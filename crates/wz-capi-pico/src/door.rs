@@ -641,13 +641,25 @@ fn declare_by(
     };
     engine
         .declare_row(keyexpr, stated, links, ask)
-        .map_err(|refused| {
-            crate::refusal::declare_refusal_code(refused, facts.door, || {
-                crate::session::Told::of_keyed(facts.keyed)
-                    .unsent(existing, engine)
-                    .unwrap_or(Z_ERR_GENERIC)
-            })
-        })
+        .map_err(|refused| refused_code(refused, facts, existing, engine))
+}
+
+/// The code a declaration of `facts`' kind the engine refused is answered with
+/// (`refusal::declare_refusal_code`), one the session's lost links cannot tell with its first
+/// send's.
+// Out of line where composites declare parts, whose body and the door's would each carry it.
+#[cfg_attr(feature = "advanced", inline(never))]
+fn refused_code(
+    refused: wz_capi_port::DeclareRefusal,
+    facts: &EntityFacts,
+    existing: Option<&DeclaredKeyexpr>,
+    engine: &crate::session::Engine,
+) -> ZResult {
+    crate::refusal::declare_refusal_code(refused, facts.door, || {
+        crate::session::Told::of_keyed(facts.keyed)
+            .unsent(existing, engine)
+            .unwrap_or(Z_ERR_GENERIC)
+    })
 }
 
 /// Declare a part of a composite, whose door read the session and the key before its first part and

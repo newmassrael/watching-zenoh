@@ -6272,6 +6272,8 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
+// Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
+#[inline(never)]
 pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
