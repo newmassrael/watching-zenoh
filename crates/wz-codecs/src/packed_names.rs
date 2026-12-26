@@ -22,8 +22,8 @@ pub const fn packed_len(names: &[&str]) -> usize {
 }
 
 /// `N` names: their `LEN` bytes of text, one name after another, and where each starts in the text
-/// and how long it is, so that a name is found by its own entry. `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C
-/// string where it lies.
+/// and how long it is, so that a name is found by its own entry. `ENDS` bytes of zero follow each
+/// name, none unless it is stated: one makes each name a C string where it lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedNames<const N: usize, const LEN: usize, const ENDS: usize = 0> {
     text: [u8; LEN],
@@ -33,8 +33,8 @@ pub struct PackedNames<const N: usize, const LEN: usize, const ENDS: usize = 0> 
 
 impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, ENDS> {
     /// `names` packed in their order. A `LEN` that is not their [`packed_len`] and `ENDS` for each,
-    /// a text past what a `u16` start counts or a name past what a `u8` does, is refused where the table is made, which a
-    /// `static` makes when the library is compiled.
+    /// a text past what a `u16` start counts or a name past what a `u8` does, is refused where the
+    /// table is made, which a `static` makes when the library is compiled.
     pub const fn new(names: [&str; N]) -> Self {
         assert!(
             LEN <= u16::MAX as usize,

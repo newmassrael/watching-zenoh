@@ -261,8 +261,12 @@ mod tests {
                 let start = &name[..end];
                 assert_eq!(lookup_id(start), in_turn(start));
                 assert_eq!(id_begun_by(start), in_turn(start));
-                let whole = in_turn(start).filter(|_| end == name.len());
-                assert_eq!(id_of_name(start), whole, "a start of a name is no name");
+                // A name may begin another, so a start is looked for among the names themselves.
+                let whole = ENCODING_ID_TO_STR
+                    .iter()
+                    .position(|name| name.as_bytes() == start)
+                    .map(|id| id as u16);
+                assert_eq!(id_of_name(start), whole, "{start:?}");
             }
             let mut longer = [b'x'; 64];
             longer[..name.len()].copy_from_slice(name);
