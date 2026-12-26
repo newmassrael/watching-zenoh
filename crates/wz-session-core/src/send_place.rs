@@ -725,30 +725,59 @@ impl FrameHead {
 /// carries the datagrams: each call reaches its lender and its wire through one adapter. A build
 /// with a link's place and a group's compiles that body once for both, over the adapter and the
 /// numbers as one type; a build with one place compiles it for that place alone.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the state ends in what each message reads
+/// and writes, which the lender and the numbers follow.
 #[derive(Debug)]
+#[repr(C)]
 pub struct SendPlace<L, const C: usize = GROUP_SN_CONDUITS> {
+    state: PlaceState,
     lend: L,
     /// The next number of each conduit and channel the place sends on.
     sns: PlaceSn<[[Sn; 2]; C]>,
-    state: PlaceState,
 }
 
 /// What a send place keeps of its batch, beside the bytes it lies in and the numbers its frames
 /// take: the state its one body writes.
+///
+/// Laid out as declared (`repr(C)`), what each message reads and writes last (`peer_row`, "Lines").
 #[derive(Debug)]
+#[repr(C)]
 struct PlaceState {
+    /// The chain kept for the sender that comes back for it (`PushDeadline::keeps_chain`): no
+    /// other message is written on the place until that sender goes on with it or lets it go.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    kept: Option<KeptChain>,
+    /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
+    #[cfg(all(
+        feature = "tx-fragment-credit",
+        wz_place_keeps,
+        all(
+            feature = "transport-fragmentation",
+            any(feature = "transport-tx-lend", feature = "alloc")
+        ),
+        wz_data_send
+    ))]
+    stop: Option<FrameHead>,
+    limits: GroupTxLimits,
+    /// How many bytes of the batch are written.
+    len: usize,
+    /// The frame or fragment the batch holds, `None` when it holds nothing.
+    head: Option<FrameHead>,
+    /// How many messages the batch's frame holds: what is read of an open one
+    /// (`SendPlace::open_messages`), and what the loss of a batch loses.
+    #[cfg(any(feature = "transport-batching", wz_place_loss))]
+    messages: u32,
+    /// What the batch's loss loses of the messages the place was handed.
+    #[cfg(wz_place_loss)]
+    loss: BatchLoss,
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
-    limits: GroupTxLimits,
     /// Whether a datagram the socket refuses is kept rather than waited on: a group's under the
     /// `multicast-send-hold` policy, and a link's, whose link refuses a batch it cannot begin
     /// yet. A build with neither holds nothing.
     #[cfg(wz_place_keeps)]
     keeps_refused: bool,
-    /// How many bytes of the batch are written.
-    len: usize,
-    /// The frame or fragment the batch holds, `None` when it holds nothing.
-    head: Option<FrameHead>,
     /// Whether a message of the head's lane may join the batch: a frame is open at its end.
     open: bool,
     /// Whether the link failed a batch since a push or a flush last began: what it answers
@@ -764,29 +793,20 @@ struct PlaceState {
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
     window: bool,
-    /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
-    #[cfg(all(
-        feature = "tx-fragment-credit",
-        wz_place_keeps,
-        all(
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc")
-        ),
-        wz_data_send
-    ))]
-    stop: Option<FrameHead>,
-    /// The chain kept for the sender that comes back for it (`PushDeadline::keeps_chain`): no
-    /// other message is written on the place until that sender goes on with it or lets it go.
-    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-    kept: Option<KeptChain>,
-    /// How many messages the batch's frame holds: what is read of an open one
-    /// (`SendPlace::open_messages`), and what the loss of a batch loses.
-    #[cfg(any(feature = "transport-batching", wz_place_loss))]
-    messages: u32,
-    /// What the batch's loss loses of the messages the place was handed.
-    #[cfg(wz_place_loss)]
-    loss: BatchLoss,
 }
+
+// What each message reads and writes of the state is no longer than one line, and what a build that
+// counts the messages it loses counts them by.
+const _: () = {
+    #[cfg(wz_place_loss)]
+    const COUNTED: usize = core::mem::size_of::<BatchLoss>();
+    #[cfg(not(wz_place_loss))]
+    const COUNTED: usize = 0;
+    assert!(
+        core::mem::size_of::<PlaceState>() - core::mem::offset_of!(PlaceState, limits)
+            <= 64 + COUNTED
+    );
+};
 
 /// What a batch's loss loses of the messages the place was handed: every message its frame holds,
 /// or the one message a chain of fragments carries, counted once however many of its fragments
@@ -2918,6 +2938,7 @@ mod tests {
         /// What the link answers each ask for a frame's room, in turn; room once they run out.
         rooms: RefCell<VecDeque<LinkRoom>>,
         /// Whether the far end reads no marker of a chain.
+        #[cfg(feature = "transport-fragmentation")]
         reads_no_markers: Cell<bool>,
         room_asks: Cell<usize>,
         /// The wait of each ask for a frame's room, in turn.

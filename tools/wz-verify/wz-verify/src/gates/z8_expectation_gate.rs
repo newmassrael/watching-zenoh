@@ -41,23 +41,17 @@ use crate::text::py_str;
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[
-        "docs/z8-examples-expected.tsv",
-        "docs/z8-expected-coop.tsv",
-        "docs/z8-expected.tsv",
-    ],
+    paths: &["docs/z8-examples-expected.tsv", "docs/z8-expected.tsv"],
     env: &[],
     outside: &["the location of the tree"],
 };
 
-/// The table of the test bridge on the tokio engine, from the root.
+/// The table of the test bridge, from the root.
 pub const EXPECTED: &str = "docs/z8-expected.tsv";
-/// The table of the test bridge on the cooperative engine, from the root.
-pub const COOP_EXPECTED: &str = "docs/z8-expected-coop.tsv";
-/// The table of each engine the test bridge measures the family on.
-pub const TABLES: [(&str, &str); 2] = [("tokio", EXPECTED), ("coop", COOP_EXPECTED)];
-/// What the line of a report that names its engine begins with.
-pub const ENGINE_LINE: &str = "# engine: ";
+/// What the line of a report that says whose crates it measured begins with.
+pub const SUBJECT_LINE: &str = "# measured: ";
+/// What that line says of the family's crates, which the table is of.
+pub const SUBJECT: &str = "family";
 /// The table of the examples bridge, from the root.
 pub const EXAMPLES_EXPECTED: &str = "docs/z8-examples-expected.tsv";
 
@@ -206,66 +200,38 @@ pub fn failed_tests(text: &str) -> BTreeMap<String, String> {
     rows
 }
 
-/// The engines a report says it measured: one, in a report a measurement wrote whole.
-pub fn report_engines(text: &str) -> Vec<&str> {
+/// Whose crates the report says it measured, one per line that says so.
+pub fn report_subjects(text: &str) -> Vec<&str> {
     py::splitlines(text)
         .into_iter()
-        .filter_map(|line| line.strip_prefix(ENGINE_LINE))
+        .filter_map(|line| line.strip_prefix(SUBJECT_LINE))
         .map(py::strip)
         .collect()
 }
 
-/// Why a report is not graded against the table of `engine`: it measured another, or it does not
-/// say which.
-pub fn engine_findings(text: &str, engine: &str) -> Vec<String> {
-    let named = report_engines(text);
-    if named == [engine] {
+/// Why the report is no measurement of the family; empty when it says, once, that it is one.
+pub fn subject_findings(text: &str) -> Vec<String> {
+    let named = report_subjects(text);
+    if named == [SUBJECT] {
         return Vec::new();
     }
     let said = if named.is_empty() {
-        "the report names no engine".to_string()
+        "the report does not say what it measured".to_string()
     } else {
-        format!("the report measured the engine {}", named.join(" and "))
+        format!("the report measured {}", named.join(" and "))
     };
     vec![format!(
-        "{said}, and this is the table of the engine {engine}: nothing of it is graded"
+        "{said}, and this is the table of the {SUBJECT}: nothing of it is graded"
     )]
 }
 
-/// Where the two engines' tables name other files or put them in another lane.
-pub fn pair_findings(tokio: &str, coop: &str) -> Result<Vec<String>, String> {
-    let lanes = |text: &str| -> Result<BTreeMap<String, bool>, String> {
-        Ok(parse_table(text)?
-            .into_iter()
-            .map(|(name, row)| (name, row.lane))
-            .collect())
-    };
-    let (tokio, coop) = (lanes(tokio)?, lanes(coop)?);
-    let mut found = Vec::new();
-    for (engine, held, other) in [("tokio", &tokio, &coop), ("coop", &coop, &tokio)] {
-        for name in held.keys().filter(|n| !other.contains_key(*n)) {
-            found.push(format!("{name}: in the table of the engine {engine} alone"));
-        }
-    }
-    for (name, lane) in &tokio {
-        if coop.get(name).is_some_and(|other| other != lane) {
-            found.push(format!(
-                "{name}: the two engines' tables give it another lane"
-            ));
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
-/// `(failures, notes, files graded)` of a report of the test bridge against the table of
-/// `engine`: a report of another engine fails whole, and none of its rows is read.
+/// `(failures, notes, files graded)` of a report of the test bridge against the table: a report of
+/// other crates than the family's fails whole, and none of its rows is read.
 pub fn judge(
     text: &str,
-    engine: &str,
     expected: &BTreeMap<String, (String, u64)>,
 ) -> (Vec<String>, Vec<String>, usize) {
-    let refused = engine_findings(text, engine);
+    let refused = subject_findings(text);
     if !refused.is_empty() {
         return (refused, Vec::new(), 0);
     }
@@ -822,73 +788,56 @@ fn selftest_tests() -> Result<(), String> {
     Ok(())
 }
 
-/// The selftest of the engines' tables and reports, on text: `Err` is the failed assertion.
-fn selftest_engines() -> Result<(), String> {
+/// The selftest of what a report says it measured, on text: `Err` is the failed assertion.
+fn selftest_subject() -> Result<(), String> {
     let fail = |what: &str| Err(format!("AssertionError: {what}"));
     let row = "acl\tpass\tran=10 passed=10 ignored=0\n";
-    for (engine, other) in [("tokio", "coop"), ("coop", "tokio")] {
-        let own = format!("# engine: {engine}\n# features: x\n{row}");
-        if !engine_findings(&own, engine).is_empty() {
-            return fail("a report of the table's engine");
-        }
-        let others = format!("# engine: {other}\n{row}");
-        if engine_findings(&others, engine)
-            != [format!(
-                "the report measured the engine {other}, and this is the table of the engine \
-                 {engine}: nothing of it is graded"
-            )]
-        {
-            return fail("a report of the other engine");
-        }
-        // Two reports joined, the control's report, and a report that does not say.
-        for text in [
-            format!("# engine: {engine}\n{row}# engine: {other}\n{row}"),
-            format!("# engine: upstream\n{row}"),
-            row.to_string(),
-        ] {
-            if engine_findings(&text, engine).len() != 1 {
-                return fail(&format!("accepted {} for {engine}", py_str(&text)));
-            }
+    let own = format!("# measured: family\n{row}");
+    let control = format!("# measured: upstream\n{row}");
+    if !subject_findings(&format!("# measured: family\n# features: x\n{row}")).is_empty() {
+        return fail("a report of the family");
+    }
+    for (text, said) in [
+        (control.clone(), "the report measured upstream"),
+        (
+            format!("{own}{control}"),
+            "the report measured family and upstream",
+        ),
+        (
+            format!("{own}{own}"),
+            "the report measured family and family",
+        ),
+        (row.to_string(), "the report does not say what it measured"),
+    ] {
+        let refused =
+            format!("{said}, and this is the table of the family: nothing of it is graded");
+        if subject_findings(&text) != [refused] {
+            return fail(&format!("accepted {}", py_str(&text)));
         }
     }
     let expected = parse_expected("acl\tunmeasured\t0\tyes\tx\nqos\tpass\t2\tyes\tx\n")?;
-    if judge(&format!("# engine: coop\n{row}"), "coop", &expected)
+    if judge(&own, &expected)
         != (
             vec![],
             vec!["acl: measured pass (10 tests pass); set its row to `pass 10`".to_string()],
             1,
         )
     {
-        return fail("a report judged by its own engine's table");
+        return fail("a report of the family judged by its table");
     }
-    let (failures, notes, scope) = judge(&format!("# engine: tokio\n{row}"), "coop", &expected);
+    let (failures, notes, scope) = judge(&control, &expected);
     if failures.len() != 1 || !notes.is_empty() || scope != 0 {
-        return fail("the rows of the other engine's report are not read");
+        return fail("the rows of a refused report are not read");
     }
-    if judge("# engine: coop\n", "coop", &expected).0 != ["the report grades no file"] {
+    if judge("# measured: family\n", &expected).0 != ["the report grades no file"] {
         return fail("a report of no file");
     }
-    let below = "# engine: coop\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n\
+    let below = "# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n\
                  qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n";
-    if judge(below, "coop", &expected).0
+    if judge(below, &expected).0
         != ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"]
     {
         return fail("a file below its row that says which of its tests failed");
-    }
-    let both = "acl\tpass\t10\tyes\tx\nqos\tpass\t2\tyes\tx\n";
-    let same = "qos\tunmeasured\t0\tyes\ty\nacl\tfail\t0\tyes\ty\n";
-    if !pair_findings(both, same)?.is_empty() {
-        return fail("two tables of the same files");
-    }
-    let apart = "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n";
-    if pair_findings(both, apart)?
-        != [
-            "acl: the two engines' tables give it another lane",
-            "qos: in the table of the engine tokio alone",
-            "shm: in the table of the engine coop alone",
-        ]
-    {
-        return fail("two tables of other files");
     }
     Ok(())
 }
@@ -1081,7 +1030,7 @@ const BAD_SCENARIOS: &[&str] = &[
 /// `--selftest`: both bridges' cases, then the committed tables parse.
 fn selftest(cx: &Context) -> Report {
     let result = selftest_tests()
-        .and_then(|()| selftest_engines())
+        .and_then(|()| selftest_subject())
         .and_then(|()| selftest_examples())
         .map_err(|e| {
             if e.starts_with("AssertionError") {
@@ -1092,11 +1041,7 @@ fn selftest(cx: &Context) -> Report {
         })
         .and_then(|()| {
             let table = |rel| table_text(cx, rel).map_err(|e| format!("FileNotFoundError: {e}"));
-            let unpaired = pair_findings(table(EXPECTED)?, table(COOP_EXPECTED)?)
-                .map_err(|e| format!("ValueError: {e}"))?;
-            if !unpaired.is_empty() {
-                return Err(format!("AssertionError: {}", unpaired.join("; ")));
-            }
+            parse_expected(table(EXPECTED)?).map_err(|e| format!("ValueError: {e}"))?;
             parse_examples_table(table(EXAMPLES_EXPECTED)?)
                 .map_err(|e| format!("ValueError: {e}"))?;
             Ok(())
@@ -1112,9 +1057,13 @@ fn selftest(cx: &Context) -> Report {
     report
 }
 
-/// `--names [--examples] [--all]`: `tests` is the table of the test bridge.
-fn names(cx: &Context, tests: &str, examples: bool, all: bool) -> Report {
-    let table = if examples { EXAMPLES_EXPECTED } else { tests };
+/// `--names [--examples] [--all]`.
+fn names(cx: &Context, examples: bool, all: bool) -> Report {
+    let table = if examples {
+        EXAMPLES_EXPECTED
+    } else {
+        EXPECTED
+    };
     let shown = cx.root().join(table).display().to_string();
     let names = table_text(cx, table)
         .map_err(|e| format!("{shown}: {e}"))
@@ -1138,11 +1087,11 @@ fn names(cx: &Context, tests: &str, examples: bool, all: bool) -> Report {
 
 /// `--check` and `--check-examples` up to the report, which the corpus cannot read
 /// (difference 1).
-fn check_report(cx: &Context, tests: &str, examples: bool, report: &str) -> Report {
+fn check_report(cx: &Context, examples: bool, report: &str) -> Report {
     let (prefix, table) = if examples {
         ("z8-examples-expectation", EXAMPLES_EXPECTED)
     } else {
-        ("z8-expectation", tests)
+        ("z8-expectation", EXPECTED)
     };
     let shown = cx.root().join(table).display().to_string();
     let parsed = table_text(cx, table)
@@ -1175,10 +1124,6 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--names"], "names"),
     Arg::flag(&["--examples"], "examples").help("--names: the scenarios of the examples table"),
     Arg::flag(&["--all"], "all").help("--names: every row, the lane's and the others"),
-    Arg::value(&["--engine"], "engine")
-        .metavar("{tokio,coop}")
-        .default("tokio")
-        .help("--names, --check: the table of the family on this engine"),
     Arg::flag(&["--selftest"], "selftest"),
 ])
 .description(DOC)
@@ -1235,17 +1180,13 @@ the host it ran on, is wrong, and it judges nothing until it is mended. A file o
 does better than its row is not a failure and is reported as a line to raise: the row is raised in
 the commit that made it better, so that the next regression is seen.
 
-THE ENGINES. The test bridge measures the family on either of its engines, and each has a table of
-its own: `docs/z8-expected.tsv` for the tokio engine, `docs/z8-expected-coop.tsv` for the cooperative
-one (`--engine coop`), which holds the same files in the same lane. A report names the engine it
-measured in its first line (`# engine: coop`), and it is graded only against that engine's table: a
-report of the other engine, of upstream's own crates, or of no engine it says, is refused whole.
+WHAT WAS MEASURED. The control runs the same files against upstream's own crates and writes the same
+rows, so a report says whose crates it measured in its first line (`# measured: family`). The table is
+the family's: a report of upstream's crates, or one that does not say, is refused whole.
 
-    z8_expectation_gate.py --names [--engine coop] [--all]
-                                                          the rows the hosted lane runs (or all)
+    z8_expectation_gate.py --names [--all]                the rows the hosted lane runs (or all)
     z8_expectation_gate.py --names --examples [--all]     the scenarios it runs (or all)
-    z8_expectation_gate.py [--engine coop] --check REPORT.tsv
-                                                          grade the report of the test bridge
+    z8_expectation_gate.py --check REPORT.tsv             grade the report of the test bridge
     z8_expectation_gate.py --check-examples REPORT.tsv    grade the report of the examples bridge
     z8_expectation_gate.py --selftest                     the parsers and the verdicts, on text
 "##;
@@ -1269,14 +1210,10 @@ impl Gate for Z8Expectation {
         Some(READS)
     }
 
-    /// The rows and scenarios the Z8 and Z8c lanes run, every one.
+    /// The rows and scenarios the Z8 lane runs, every one.
     #[cfg(test)]
     fn lane_forms(&self) -> &'static [&'static [&'static str]] {
-        &[
-            &["--names", "--all"],
-            &["--names", "--engine", "coop", "--all"],
-            &["--names", "--examples", "--all"],
-        ]
+        &[&["--names", "--all"], &["--names", "--examples", "--all"]]
     }
 
     /// The static lane runs the selftest, which holds the committed tables; `--check REPORT`
@@ -1299,33 +1236,17 @@ impl Gate for Z8Expectation {
             Ok(args) => args,
             Err(stop) => return stop.into(),
         };
-        let engine = args.value("engine").unwrap_or("tokio");
-        let Some((_, tests)) = TABLES.iter().find(|(name, _)| *name == engine) else {
-            let message = format!(
-                "argument --engine: invalid choice: {} (choose from 'tokio', 'coop')",
-                py_str(engine)
-            );
-            return CLI.error(prog, &message).into();
-        };
         if args.flag("selftest") {
             return selftest(cx);
         }
-        if engine != "tokio" && (args.flag("examples") || args.value("check_examples").is_some()) {
-            return CLI
-                .error(
-                    prog,
-                    "the examples bridge has one table, of the family on its default engine",
-                )
-                .into();
-        }
         if args.flag("names") {
-            return names(cx, tests, args.flag("examples"), args.flag("all"));
+            return names(cx, args.flag("examples"), args.flag("all"));
         }
         if let Some(report) = args.value("check") {
-            return check_report(cx, tests, false, report);
+            return check_report(cx, false, report);
         }
         if let Some(report) = args.value("check_examples") {
-            return check_report(cx, tests, true, report);
+            return check_report(cx, true, report);
         }
         Report {
             stdout: CLI.help(prog),
@@ -1343,8 +1264,7 @@ impl Gate for Z8Expectation {
 mod tests {
     use super::{
         grade, grade_examples, parse_examples_table, parse_expected, parse_report,
-        selftest_engines, selftest_examples, selftest_tests, shlex_split, BAD_SCENARIOS, CLI,
-        TABLES,
+        selftest_examples, selftest_subject, selftest_tests, shlex_split, BAD_SCENARIOS, CLI,
     };
     use std::collections::BTreeMap;
 
@@ -1359,10 +1279,10 @@ mod tests {
         assert_eq!(selftest_tests(), Ok(()));
     }
 
-    /// Red when a report is judged against the table of an engine it did not measure.
+    /// Red when a report that is not, whole, a measurement of the family is graded.
     #[test]
-    fn z8_expectation_gate_engine_cases_hold() {
-        assert_eq!(selftest_engines(), Ok(()));
+    fn z8_expectation_gate_subject_cases_hold() {
+        assert_eq!(selftest_subject(), Ok(()));
     }
 
     #[test]
@@ -1440,14 +1360,6 @@ mod tests {
             .ends_with("error: ambiguous option: --che could match --check, --check-examples\n"));
         let args = parse(&["--check-e", "r.tsv"]).expect("parses");
         assert_eq!(args.value("check_examples"), Some("r.tsv"));
-        assert_eq!(args.value("engine"), Some("tokio"));
-        let args = parse(&["--names", "--engine", "coop"]).expect("parses");
-        assert_eq!(args.value("engine"), Some("coop"));
-        assert_eq!(
-            TABLES.map(|(engine, _)| engine).join(","),
-            "tokio,coop",
-            "the engines the help and the refusal name"
-        );
         let help = CLI.help(prog);
         assert!(help.starts_with("usage: z8_expectation_gate.py [-h]"));
         assert!(help.ends_with("  --selftest\n"));

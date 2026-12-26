@@ -1130,7 +1130,7 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         _: Option<&heapless::String<N>>,
     ) -> Result<heapless::String<N>, KeyUnkept> {
         let mut held = heapless::String::new();
-        held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
+        push_text(&mut held, text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
     }
 

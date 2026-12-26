@@ -21,6 +21,8 @@
 //!
 //! [`GetParts`]: crate::query_parts::GetParts
 
+use core::hint::cold_path;
+
 use sce_forge_runtime::codec::{CodecError, SceSink};
 use wz_codecs::vle::zint_len;
 
@@ -28,7 +30,7 @@ use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
 use crate::lent_layout::{chained, len_of, Layout};
 use crate::query_mode::TARGET_EXT_ID;
-use crate::query_parts::{GetParts, QueryParts};
+use crate::query_parts::{CarriedQuery, GetParts};
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::sample::QosLevel;
 
@@ -134,11 +136,15 @@ impl RequestWriter<'_> {
             return Err(CodecError::LengthOutOfRange);
         }
 
-        let zints = envelope_extensions(query, self.form);
-        let mut left = zints
-            .iter()
-            .flatten()
-            .count()
+        // The envelope's extensions, in the owned builder's order: the QoS unless it is the default,
+        // the target where the form carries one, the timeout unless it is zero, each a header and an
+        // integer, and the timestamp stack last.
+        let qos = query.qos != QosLevel::DEFAULT;
+        let target = query.target.filter(|_| self.form.carries_target());
+        let timed = query.timeout_ms != 0;
+        let mut left = usize::from(qos)
+            .saturating_add(usize::from(target.is_some()))
+            .saturating_add(usize::from(timed))
             .saturating_add(usize::from(stack.is_some()));
         let header = if suffix.is_some() {
             REQUEST_HEADER | FLAG_N
@@ -151,24 +157,37 @@ impl RequestWriter<'_> {
         if let Some(suffix) = suffix {
             out.zbuf(suffix.as_bytes());
         }
-        for (ext, value) in zints.into_iter().flatten() {
+        // What a get rarely states is told cold: a bare get's bytes are written by code that lies
+        // together.
+        if qos {
+            cold_path();
             left = left.saturating_sub(1);
-            out.byte(chained(ext, left));
-            out.vle(value);
+            out.byte(chained(QOS_EXT_HEADER, left));
+            out.vle(u64::from(query.qos.raw));
         }
-        // The timestamp stack is the last envelope extension, as the owned builder places it.
+        if let Some(target) = target {
+            left = left.saturating_sub(1);
+            out.byte(chained(TARGET_HEADER, left));
+            out.vle(u64::from(target.wire_byte()));
+        }
+        if timed {
+            left = left.saturating_sub(1);
+            out.byte(chained(TIMEOUT_HEADER, left));
+            out.vle(u64::from(query.timeout_ms));
+        }
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
+            cold_path();
             out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
             out.zbuf(stack);
         }
 
-        let mut left = usize::from(carried.value.is_some())
+        let left = usize::from(carried.value.is_some())
             .saturating_add(usize::from(carried.source_info.is_some()))
             .saturating_add(usize::from(carried.attachment.is_some()));
         let consolidation = query
             .consolidation
-            .map(|mode| self.form.numbering.byte(mode));
+            .map(crate::query_mode::ConsolidationMode::wire_byte);
         let mut header = QUERY_HEADER;
         if consolidation.is_some() {
             header |= QUERY_FLAG_C;
@@ -185,53 +204,47 @@ impl RequestWriter<'_> {
             out.bytes(stated);
             out.bytes(anyke);
         }
-        // The value's body is its encoding and its payload, its length the bytes they take.
-        if let Some((encoding, payload)) = carried.value {
-            left = left.saturating_sub(1);
-            out.byte(chained(body_eid::QUERY_VALUE, left));
-            let id = u64::from(encoding.packed_id);
-            let schema = encoding.schema.map_or(0, |schema| {
-                let len = len_of(schema.len());
-                len_of(zint_len(len)).saturating_add(len)
-            });
-            out.vle(
-                len_of(zint_len(id))
-                    .saturating_add(schema)
-                    .saturating_add(len_of(payload.len())),
-            );
-            out.vle(id);
-            if let Some(schema) = encoding.schema {
-                out.zbuf(schema);
-            }
-            out.bytes(payload);
-        }
-        if let Some(info) = carried.source_info {
-            left = left.saturating_sub(1);
-            out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.source(info);
-        }
-        if let Some(attachment) = carried.attachment {
-            out.byte(body_eid::QUERY_ATTACHMENT);
-            out.zbuf(attachment);
+        if left != 0 {
+            write_body(out, &carried, left);
         }
         Ok(())
     }
 }
 
-/// The envelope's extensions, in the owned builder's order: the QoS unless it is the default, the
-/// target where `form` carries one, the timeout unless it is zero. Each is a header and an integer.
-fn envelope_extensions(
-    query: &QueryParts<'_>,
-    form: crate::policy::QueryForm,
-) -> [Option<(u8, u64)>; 3] {
-    [
-        (query.qos != QosLevel::DEFAULT).then_some((QOS_EXT_HEADER, u64::from(query.qos.raw))),
-        query
-            .target
-            .filter(|_| form.carries_target())
-            .map(|target| (TARGET_HEADER, u64::from(target.wire_byte()))),
-        (query.timeout_ms != 0).then_some((TIMEOUT_HEADER, u64::from(query.timeout_ms))),
-    ]
+/// The Query's body extensions into `out`, `left` of them: the value, the source info and the
+/// attachment `carried` states, in the owned builder's order.
+// Out of line: a get that states none never enters it.
+#[inline(never)]
+fn write_body(out: &mut Layout<'_>, carried: &CarriedQuery<'_>, mut left: usize) {
+    // The value's body is its encoding and its payload, its length the bytes they take.
+    if let Some((encoding, payload)) = carried.value {
+        left = left.saturating_sub(1);
+        out.byte(chained(body_eid::QUERY_VALUE, left));
+        let id = u64::from(encoding.packed_id);
+        let schema = encoding.schema.map_or(0, |schema| {
+            let len = len_of(schema.len());
+            len_of(zint_len(len)).saturating_add(len)
+        });
+        out.vle(
+            len_of(zint_len(id))
+                .saturating_add(schema)
+                .saturating_add(len_of(payload.len())),
+        );
+        out.vle(id);
+        if let Some(schema) = encoding.schema {
+            out.zbuf(schema);
+        }
+        out.bytes(payload);
+    }
+    if let Some(info) = carried.source_info {
+        left = left.saturating_sub(1);
+        out.byte(chained(body_eid::SOURCE_INFO, left));
+        out.source(info);
+    }
+    if let Some(attachment) = carried.attachment {
+        out.byte(body_eid::QUERY_ATTACHMENT);
+        out.zbuf(attachment);
+    }
 }
 
 /// The owned builder encodes through the generated codec, so these tests hold the hand-laid body to
@@ -242,7 +255,7 @@ mod tests {
     use crate::declare_ext_qos::QOS_DECLARE;
     use crate::policy::{QueryForm, RequestTarget};
     use crate::query_mode::{ConsolidationMode, QueryTarget};
-    use crate::query_parts::VALUE_RIDES;
+    use crate::query_parts::{QueryParts, VALUE_RIDES};
     use crate::reply_stage::EncodingParts;
     use crate::sample::SourceInfo;
     use crate::wire_key::WireKey;
@@ -254,7 +267,6 @@ mod tests {
     /// query states, the target among them.
     const FORM: QueryForm = QueryForm {
         target: RequestTarget::Carry,
-        numbering: crate::policy::ConsolidationNumbering::AutoAtZero,
     };
 
     /// The bytes the owned path writes for `parts`.
@@ -372,23 +384,17 @@ mod tests {
         assert!(compared > 0);
     }
 
-    /// A get numbers its consolidation as the writing session's form states
-    /// (`consolidation-numbering`): `auto-at-zero` one higher than `none-at-zero`, which has no
-    /// AUTO on the wire. The query body is last, so its header (consolidation alone) and the mode's
-    /// byte end the message on both paths. Turned red by a writer that numbers in another column
-    /// than its form's, or by the two paths numbering apart.
+    /// A get's consolidation is written as the protocol numbers it. The query body is last, so its
+    /// header (consolidation alone) and the mode's byte end the message on both paths. Turned red
+    /// by a writer that numbers as zenoh-pico's API enum does, or by the two paths numbering apart.
     #[test]
-    fn a_gets_consolidation_is_written_in_its_forms_numbering() {
-        use crate::policy::ConsolidationNumbering::{AutoAtZero, NoneAtZero};
+    fn a_gets_consolidation_is_written_as_the_protocol_numbers_it() {
         let cases = [
-            (AutoAtZero, ConsolidationMode::None, 1u8),
-            (AutoAtZero, ConsolidationMode::Monotonic, 2),
-            (AutoAtZero, ConsolidationMode::Latest, 3),
-            (NoneAtZero, ConsolidationMode::None, 0),
-            (NoneAtZero, ConsolidationMode::Monotonic, 1),
-            (NoneAtZero, ConsolidationMode::Latest, 2),
+            (ConsolidationMode::None, 1u8),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ];
-        for (numbering, mode, byte) in cases {
+        for (mode, byte) in cases {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
@@ -397,13 +403,8 @@ mod tests {
                     ..QueryParts::PLAIN
                 },
             };
-            let form = QueryForm { numbering, ..FORM };
-            let lent = lent_bytes_in(parts, form).expect("written");
-            assert_eq!(
-                lent,
-                owned_bytes_in(&parts, form).expect("built"),
-                "{parts:?}"
-            );
+            let lent = lent_bytes_in(parts, FORM).expect("written");
+            assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
             assert_eq!(
                 lent.get(lent.len() - 2..),
                 Some(&[0x23, byte][..]),
@@ -428,7 +429,6 @@ mod tests {
         }
         let omits = QueryForm {
             target: RequestTarget::Omit,
-            ..FORM
         };
         assert_eq!(
             FORM.target,

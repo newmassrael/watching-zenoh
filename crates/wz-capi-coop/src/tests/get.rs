@@ -327,35 +327,31 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
-/// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
-/// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
-/// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
-/// numbering whatever its policy states (the form `issue_order` in `engine.rs` writes in).
+/// A get's consolidation goes out as the protocol numbers it, 1 to 3, whichever original's defaults
+/// the session runs. Turned red by an engine that writes the number of zenoh-pico's API enum, one
+/// lower.
 #[test]
-fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
-    use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
+fn a_gets_consolidation_goes_out_as_the_protocol_numbers_it() {
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::query_mode::ConsolidationMode;
     each_seed(|seed| {
-        for (numbering, byte) in [
-            (ConsolidationNumbering::AutoAtZero, 3),
-            (ConsolidationNumbering::NoneAtZero, 2),
+        for (mode, byte) in [
+            (ConsolidationMode::None, 1),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ] {
             let sim = Sim::new(seed);
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(numbering)
-                .expect("a test build carries the zenoh-session-rules policies");
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_under(sim.config(), policy);
+            let engine = sim.open_under(sim.config(), SessionPolicy::defaults());
             settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
-            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let opts = remote_get().with_consolidation(mode);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
                 router.seen(|s| s.consolidations.clone()),
                 vec![Some(byte)],
-                "{numbering:?}"
+                "{mode:?}"
             );
         }
     });
