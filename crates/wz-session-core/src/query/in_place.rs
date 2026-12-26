@@ -1972,7 +1972,8 @@ mod tests {
 
     /// A Request on a key that lies whole says so, and its query is pinned with no buffer lent,
     /// showing what one pinned with the buffer shows. One whose key has to be composed says it
-    /// does not, and with none lent it is refused to the owned projection, owing nothing. Turned
+    /// does not, and with none lent its query is refused, to the owned projection where the build
+    /// makes one and ended with its Final elsewhere. Turned
     /// red by `asks_by_whole_key` answering for a composed key, or by a pin that resolves a whole
     /// key otherwise.
     #[cfg(wz_asked_requests)]
@@ -2017,7 +2018,13 @@ mod tests {
                     assert_eq!(seen_of(&query.record()).keyexpr, key);
                 }
                 Err(key) => {
-                    assert!(matches!(pinned, Err(OwedToProjection)), "{key}: composed");
+                    // A build that makes no owned projection ends the query here, with its Final.
+                    if OwedToProjection::BUILT {
+                        assert!(matches!(pinned, Err(OwedToProjection)), "{key}: composed");
+                    } else {
+                        assert!(matches!(pinned, Ok(None)), "{key}: composed");
+                        assert_eq!(owed(&mut finals).len(), 1, "{key}: its Final is owed");
+                    }
                     let mut room = KeyexprBuf::new();
                     let mut finals =
                         crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
