@@ -620,7 +620,11 @@ fn changed(
     };
     for site in allowed {
         if site.is_exact() && moved.paths.contains(site.pattern) && !used.contains(&site.key()) {
-            findings.push(Found::at_line(stale(site)));
+            let text = stale(site);
+            findings.push(Found {
+                key: text.clone(),
+                text,
+            });
         }
     }
     Ok(findings)
