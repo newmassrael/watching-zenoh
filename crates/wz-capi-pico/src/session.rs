@@ -1271,7 +1271,9 @@ unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
 
 /// Keeps the makers of prepared sessions' tables out of one another ([`held_prepared`]). One lock
 /// of the process and not a word of each session's: a session's tables are made once in its life.
-#[cfg(feature = "open-declared")]
+/// Only a build more than one thread enters has it: on a chip this lock keeps the interrupts out,
+/// and the making of every table is long for that.
+#[cfg(all(feature = "open-declared", feature = "multi-thread"))]
 static TABLES_MADE: wz_platform::sync::Lock<()> = wz_platform::sync::Lock::new(());
 
 /// The handle of a prepared session, its tables made by the first door that comes to it, its start
@@ -1284,14 +1286,19 @@ static TABLES_MADE: wz_platform::sync::Lock<()> = wz_platform::sync::Lock::new((
 #[cold]
 #[inline(never)]
 unsafe fn held_prepared<'a>(place: *mut SessionPlace) -> Option<&'a PicoSessionHandle> {
+    let make_once = || {
+        if SessionPlace::prepared(place) {
+            make_tables(place);
+        }
+    };
+    // A vacant place asks no lock; a prepared one is read again under it, as another door may have
+    // made the tables meanwhile.
+    #[cfg(feature = "multi-thread")]
     if SessionPlace::prepared(place) {
-        TABLES_MADE.with(|()| {
-            // Read again under the lock: another door may have made them meanwhile.
-            if SessionPlace::prepared(place) {
-                make_tables(place);
-            }
-        });
+        TABLES_MADE.with(|()| make_once());
     }
+    #[cfg(not(feature = "multi-thread"))]
+    make_once();
     SessionPlace::held(place)
 }
 
