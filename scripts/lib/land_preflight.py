@@ -418,7 +418,7 @@ TIP_GATES = (
     # made where no hook runs; the lane that ran the test is red after the landing.
     TipGate("drops", "scripts/lib/test_sets.py",
             ("python3", "-I", "-B", "scripts/lib/test_sets.py", "--check", "--range", "{base}..{head}"),
-            reads=("crates",)),
+            reads=("crates", "deploy/test-sets/removed.toml")),
     # what the commit hook asks of each commit (change-gates.sh), asked of the
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # main's tip already has is main's.
