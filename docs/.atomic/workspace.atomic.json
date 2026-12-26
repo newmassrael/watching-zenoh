@@ -4958,6 +4958,63 @@
       "carry_forward_bullets": [
         "three tests that share a session between threads are still on the host's clock"
       ]
+    },
+    "Round 8018": {
+      "decision_summary": "A build with QoS conduits holds a buffer for each reliability of each priority to rejoin a link's fragments in, sixteen where a build without holds two. They lay in the link's receive, among the row's parts and ahead of the locked part a row's making writes, so a row with no link was written past its first page, and the build of every feature stopped at the assertion that holds the front under one. The buffers lie now in the room that ends the row, beside the link they serve, and the receive keeps a handle that owns them there. A build without QoS conduits is as it was.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/face_rejoin.rs: a face's stage says where its peer's buffers lie: in itself, or in a place of its holder's (PlacedRejoin)",
+        "crates/wz-session-core/src/drive.rs, unicast_rx.rs, crates/wz-runtime-coop/src/session_drive.rs, reassembly_rx.rs: the stage's readers and names take either",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: the row's last part (RowBody) has the buffers' room where the build has QoS conduits"
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-coop --all-features --tests: exit 0 on this tip merged with main; the same command failed on main at direct.rs before.",
+        "cargo test --all-features --lib of the row's front and face_rejoin, one commit earlier (two type aliases moved since): 10 in wz-capi-coop and 19 in wz-session-core pass.",
+        "The landing preflight passes on the tip, and the static gates.",
+        "Not run: clippy, the form with reassembly-router off, the sizes of the images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A row is 8 bytes longer in a build with QoS conduits, the handle, and the same elsewhere",
+        "The buffers are written empty as a link is placed, as they were, and not at the first fragment"
+      ]
+    },
+    "Round 8019": {
+      "decision_summary": "The count a test makes of the times a Put is laid out from its parts follows the send its build makes. A link with an egress gate judges a kept Put by its parts and may set another QoS than its head's, so every kept Put is written from its parts there, once: the frame was right and the count the test expected was the one of a build without a gate. The test that a stream of long Puts lays each of them once asks the length of a Put's head, which no send of a gated link uses, and is not built there.",
+      "changes_bullets": [
+        "crates/wz-session-core: a_kept_put_is_the_frame_its_parts_make expects one run of the parts' writer a Put where a link has a gate; a_stream_of_long_puts_lays_each_of_them_once is built where a put is sent by its head",
+        "crates/wz-session-core/src/unicast_rx.rs: three imports ride where a fragment is rejoined or a datagram is read in place, so a build with neither compiles again"
+      ],
+      "verification_bullets": [
+        "Tests of lent_frame_refusal on 54e33fd7d6a, in the form with the egress gate: all passed, a_kept_put_is_the_frame_its_parts_make among them; in the form with neither reassembly nor reads in place, 14 passed on d59a2ab6779, which it did not compile before",
+        "Clippy of the session core with warnings refused, all targets: default and router form on 54e33fd7d6a, the form without reassembly on d59a2ab6779",
+        "The 18 static gates and the land preflight on 54e33fd7d6a: pass",
+        "The stack chains of a session, carried by the round of the lent source: measured on 9f5c1c54ef8 at 3,272 bytes named, 3,560 fan and 3,384 built, within the 3,592, 3,752 and 3,544 it named"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8020": {
+      "decision_summary": "A scouting test's wait for a program ends when the program does\n\nThe scouting tests against the real library of zenoh-c waited for a peer's dial with an accept that\nasked nothing about the peer: a peer that ended before it dialled left the test waiting for ever.\nThe wait now asks, as the waits for a program's lines do, whether the program ended, and fails by\nname. The two shapes that bind a socket of their own are functions, so the pair their caller reads\nis not one of a socket and its port, which the gate of released ports read it for.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs: until_done waits for what a program does and fails where it ended without it; the wait for the peer's dial uses it.",
+        "The shapes PeerBoundLate and PeerWalkingItsConnects of the same file are asked in functions of their own."
+      ],
+      "verification_bullets": [
+        "a_program_that_ends_before_it_dials_ends_the_wait_for_its_dial and the two tests of the moved shapes pass, the latter against the real library.",
+        "Red before: the lanes accept_deadline_lint and released_port_gate named this file; they were not run here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
