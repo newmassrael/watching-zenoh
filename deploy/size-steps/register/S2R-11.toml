@@ -1,0 +1,17 @@
+title = "a get's end finds its row once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.23"
+status = "branch"
+branch = "s2r11-1226"
+change = "I390f8d7e3bec61de8bfb1d57503ec8f8e7b8d0a9"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The images are read after the step and recorded here; the lines are the measuring lane's.
+deletes = [
+    "SessionTables::retire_marked, the retirement over a lent mark",
+    "the walk of every pending get for the one get a claim holds",
+    "the second and the third look-up of an ended get's row",
+]
+adds = ["SessionTables::get_entry", "SessionTables::retire_entry", "Session::read_faces_up"]
+after = ["S2V-1"]
