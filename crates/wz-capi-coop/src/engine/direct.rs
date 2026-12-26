@@ -7793,6 +7793,19 @@ pub(super) struct DirectWords<
 /// place, the rooms of the link's session and body, and the engine's words.
 pub(super) type DirectFace<L, C, Abi> = PeerRow<super::FaceRec<C, L, Abi>>;
 
+/// The generation of the link `face` holds (`SessionRowOwn::generation`), as the router reads it
+/// of the face a query came by; zero, no link's, for a face that holds none.
+#[cfg(all(feature = "router", feature = "link-history-gate"))]
+pub(super) fn link_generation<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    face: &DirectFace<L, C, Abi>,
+) -> u64 {
+    face.generation()
+}
+
 /// Lend `f` the send part of the group whose row is `row`, the one its send place holds
 /// (`RowTx::Group`), the place taken under `key` as `take` says: whether it was lent.
 #[cfg(feature = "group")]

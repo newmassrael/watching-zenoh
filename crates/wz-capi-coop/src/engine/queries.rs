@@ -286,7 +286,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             generation: from.generation,
             rid,
         };
-        self.ask_queryable(entity, &PeerQuery { query, from }, row);
+        self.ask_queryable(
+            entity,
+            &PeerQuery { query, from },
+            row,
+            #[cfg(feature = "link-history-gate")]
+            from.generation,
+        );
         if MARKS
             && self
                 .plane

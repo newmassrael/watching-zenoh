@@ -1780,7 +1780,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // by a take of its own, which a session that routes nothing is not asked.
             #[cfg(feature = "publish-target")]
             let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
-            if let Err(error) = Self::route_own_put(
+            // The gates its publisher's put reads are the ones the session's own way reads: the
+            // filter's whose row names the put, or the publisher's its options name.
+            #[cfg(feature = "link-history-gate")]
+            let Some(gate) = self.gate_of(put.filter(), opts.publisher) else {
+                return FilteredPut::Suppressed;
+            };
+            if let Err(error) = self.route_own_put(
                 router,
                 keyexpr,
                 put.payload,
@@ -1788,6 +1794,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 opts,
                 #[cfg(feature = "publish-target")]
                 node,
+                #[cfg(feature = "link-history-gate")]
+                gate,
             ) {
                 return FilteredPut::Sent(Err(error));
             }
@@ -2049,7 +2057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// tables hold no more: its publisher went with its session, and its gate with it, so the put
     /// is sent nowhere.
     #[cfg(feature = "link-history-gate")]
-    fn gates_of_publisher(
+    pub(in crate::engine) fn gates_of_publisher(
         core: &EngineState<L, C, Abi>,
         filter: FilterId,
     ) -> Option<Option<crate::engine::history_gates::GatedBy>> {

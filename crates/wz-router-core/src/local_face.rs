@@ -329,6 +329,9 @@ pub struct RoutedQuery {
     qos: wz_session_core::sample::QosLevel,
     requester: Option<[u8; 16]>,
     reply: RoutedReply,
+    /// The link it came over, by the engine's number of it ([`Self::over`]).
+    #[cfg(feature = "link-history-gate")]
+    link: Option<u64>,
 }
 
 impl RoutedQuery {
@@ -363,7 +366,22 @@ impl RoutedQuery {
             qos: query.qos,
             requester: query.requester,
             reply,
+            #[cfg(feature = "link-history-gate")]
+            link: None,
         }
+    }
+
+    /// The query, which came over the link the engine numbers `link`; over none of its links
+    /// where that is `None`.
+    #[cfg(feature = "link-history-gate")]
+    pub fn over(self, link: Option<u64>) -> Self {
+        Self { link, ..self }
+    }
+
+    /// The link the query came over ([`Self::over`]).
+    #[cfg(feature = "link-history-gate")]
+    pub fn link(&self) -> Option<u64> {
+        self.link
     }
 
     /// The row of the queryable the router handed it to.

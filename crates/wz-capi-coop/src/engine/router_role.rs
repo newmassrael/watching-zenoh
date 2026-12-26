@@ -65,6 +65,8 @@ use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
+#[cfg(feature = "link-history-gate")]
+use super::history_gates::GatedBy;
 #[cfg(feature = "query")]
 use super::pinned::GetHand;
 use super::pinned::{FirstPin, Walk};
@@ -1331,11 +1333,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 return;
                             };
                             let rid = local.next_rid();
+                            // Read while the face's own read routes its query, so the link is
+                            // the one that carried it.
+                            #[cfg(feature = "link-history-gate")]
+                            let link = held.read_asker(|face| direct::link_generation(face.face()));
                             let reply: RoutedReply =
                                 Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
                                     held.reply(answer);
                                 });
-                            local.hand_query(RoutedQuery::of(row, rid, query, reply));
+                            let query = RoutedQuery::of(row, rid, query, reply);
+                            #[cfg(feature = "link-history-gate")]
+                            let query = query.over(link);
+                            local.hand_query(query);
                             owed.rouse();
                         },
                     );
@@ -1428,14 +1437,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
     /// is sent to that node's face alone, where that node declared its key.
     pub(super) fn route_own_put(
+        &self,
         router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
         payload: &[u8],
         shm: InShm<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
+        #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
     ) -> Result<(), FanoutError> {
         let remote = opts.clone().with_locality(Locality::Remote);
+        // A gated publisher's put goes to the faces its gates admit alone, asked as the router
+        // picks each.
+        #[cfg(feature = "link-history-gate")]
+        if let Some(gate) = gate {
+            #[cfg(feature = "publish-target")]
+            let to = node.as_ref().map(SessionZid::as_slice);
+            #[cfg(not(feature = "publish-target"))]
+            let to = None;
+            let goes = |face: RouterFaceId| {
+                usize::try_from(face.0).map_or(true, |at| self.gate_admits(gate, at))
+            };
+            #[cfg(feature = "transport-shm")]
+            if let Some(buffer) = shm {
+                return router
+                    .publish_shm_gated(keyexpr, buffer.clone(), &remote, to, &goes)
+                    .map_err(|_| FanoutError::ExceedsCapacity);
+            }
+            return router
+                .publish_gated(keyexpr, payload, &remote, to, &goes)
+                .map_err(|_| FanoutError::ExceedsCapacity);
+        }
         // A put addressed to one node goes to that node's face alone, and only where that node
         // declared its key (`FaceRouter::publish_to`).
         #[cfg(feature = "publish-target")]
@@ -1966,7 +1998,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match call {
             Some(call) => {
                 let call = super::EntityInHand::new(self, call);
-                self.run_queryable(call.row(), &query.record(), ROUTED_QUERY);
+                self.run_queryable(
+                    call.row(),
+                    &query.record(),
+                    ROUTED_QUERY,
+                    // No gate names a query that came over no link of the session's.
+                    #[cfg(feature = "link-history-gate")]
+                    query.link().unwrap_or(ROUTED_QUERY),
+                );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
         }
