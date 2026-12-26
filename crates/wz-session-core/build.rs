@@ -24,8 +24,14 @@
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
 
+#[path = "src/policy_env.rs"]
+mod policy_env;
+
 #[path = "src/profile_rows.rs"]
 mod profile_rows;
+
+/// The policies the build has, as the crate reads them.
+const POLICIES: &str = include_str!("src/policy_generated.rs");
 
 fn on(feature: &str) -> bool {
     std::env::var_os(feature).is_some()
@@ -34,6 +40,19 @@ fn on(feature: &str) -> bool {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/ext_chains_cfg.rs");
+    for name in policy_env::declared(POLICIES) {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let unread = policy_env::undeclared(
+        std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()),
+        POLICIES,
+    );
+    assert!(
+        unread.is_empty(),
+        "the environment states {}, which no policy of this build is stated by: \
+         deploy/wz-config.toml declares the names",
+        unread.join(", ")
+    );
     println!("cargo:rustc-check-cfg=cfg(wz_ext_chains)");
     let build = ext_chains_cfg::ExtChainFeatures {
         fixed_storage: on("CARGO_FEATURE_SESSION_FIXED_STORAGE"),

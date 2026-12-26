@@ -107,6 +107,9 @@ fn naming(name: &str) -> BTreeSet<String> {
 /// id's own words, two of them at least or all of them (one word alone, `SLOTS`, `REPLIES`, is
 /// what many limits share).
 fn restates(declared: &Declared, literal: &Literal) -> bool {
+    if literal.value != declared.value {
+        return false;
+    }
     let id = naming(&declared.id);
     let says = |name: &BTreeSet<String>| {
         name.is_subset(&id) && (name.len() >= 2 || (!name.is_empty() && *name == id))
@@ -117,7 +120,7 @@ fn restates(declared: &Declared, literal: &Literal) -> bool {
         name.extend(naming(module));
         name
     });
-    literal.value == declared.value && (says(&own) || qualified.as_ref().is_some_and(says))
+    says(&own) || qualified.as_ref().is_some_and(says)
 }
 
 /// The `config` symbols a hand-written Kconfig text gives a `default`, with the line of each.

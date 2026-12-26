@@ -72,6 +72,24 @@ In, from the adapter to the LT:
 Nothing else is added until a purpose needs it. One later candidate is a `close-link` that the LT
 gives without a Close message.
 
+### Holding the reading
+
+TP-FRAG-18 (`conformance/suite/purposes/transport.toml` @ `id = "TP-FRAG-18"`) needs the
+implementation to give a message up between two of its Fragments, which it does where its link takes
+nothing more. Nothing the LT sends brings that about; the LT not reading does. So the LT has one more
+message out:
+
+- `hold-reads { step: enum { begin, end } }`: from `begin` on, the adapter reads at most the message
+  its reader waits for already, and what the implementation sends stays in the line. At `end` it
+  reads on, and hands what the line held in its order. A hold of a multicast group is a dynamic error.
+
+How much the line takes is the implementation's host's choice: it takes octets from its writer for
+several segments before the LT's host has room for them, megabytes over loopback. The end
+`accepts-narrow` of a configuration keeps that small from the LT's side alone: its listener asks for
+a small receive buffer and, where the host has the option, states a segment of 536 octets, the least
+every host takes. On a host without that option a case has to write more before its link is full, and
+one that sees no message given up ends inconclusive.
+
 ## The implementation side
 
 The implementation needs nothing new: no API, no UT request and no build switch. Both directives

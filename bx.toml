@@ -2583,8 +2583,8 @@ cache = true
 local = "never"
 
 # WHAT A LANDING CHANGES COMPILES (scripts/lib/land_compiles.py): one `cargo check` in the default form of the library that ships,
-# where what it is built by moved, and of the packages that changed. The landing waits for these (pre-push gate 1p and
-# `[land.ahead]` below), which hand the units to the plan. Its own plan is of the turn after the landing: the C interface with
+# where what it is built by moved, and of the packages that changed, and of the session core's library with no feature on. The
+# landing waits for these (pre-push gate 1p and `[land.ahead]` below), which hand the units to the plan. Its own plan is of the turn after the landing: the C interface with
 # every feature a host holds at once, no more often than that plan says, and what stands red. Every other form is
 # `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
 [checks.land-compiles]

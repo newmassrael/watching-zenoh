@@ -1,0 +1,451 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-FRAG-18, in CF-UC-IUT-DIALS-NARROW: it opens the session the client dials
+  with an InitAck that states no patch, sequence numbers of 8 bits and a batch size of 256 bytes, so
+  that the client marks nothing the lower tester takes account of. The upper tester declares a
+  subscriber on fence, and the lower tester sends its Declare of a subscriber on a/** and then a Push
+  on fence: the sample of that Push shows that the implementation has taken the Declare before it.
+  The upper tester puts 2000 bytes on a/b twice, which gives the bytes of one such message in
+  Fragments. The lower tester then reads nothing, while the upper tester makes the same put again and
+  again, each to be dropped where there is no room, until the line is full and one was given up in
+  the middle. It reads on, the upper tester makes the put once more, not to be dropped, and one more
+  that a Frame holds, which ends what is read. No Fragments of consecutive numbers up to one whose M
+  is clear may hold more bytes than the one message has: those of a message given up have then become
+  the beginning of the next one. Where no message was given up in the middle the hold is made again.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-component" name="tp_frag_18_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:import kind="test-port-type" src="../ports/ac_port.scxml" as="AcPort"/>
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_close.scxml" as="SendClose"/>
+  <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
+  <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
+  <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
+  <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/confirm_ok_of.scxml" as="ConfirmOkOf"/>
+  <sce:import kind="test-template" src="../templates/observations_lost.scxml" as="ObservationsLost"/>
+  <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_declare_subscriber.scxml" as="SendDeclareSubscriber"/>
+  <sce:import kind="test-template" src="../templates/send_push.scxml" as="SendPush"/>
+  <sce:import kind="test-template" src="../templates/sample_of.scxml" as="SampleOf"/>
+  <sce:import kind="test-template" src="../templates/send_session_put_2000.scxml" as="SendSessionPut2000"/>
+  <sce:import kind="test-template" src="../templates/send_session_put_2000_drop.scxml" as="SendSessionPut2000Drop"/>
+  <sce:import kind="test-template" src="../templates/send_session_put_block.scxml" as="SendSessionPutBlock"/>
+  <sce:import kind="test-template" src="../templates/send_hold_begin.scxml" as="SendHoldBegin"/>
+  <sce:import kind="test-template" src="../templates/send_hold_end.scxml" as="SendHoldEnd"/>
+  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
+  <sce:import kind="test-template" src="../templates/tmp_any.scxml" as="TmpAny"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="WirePort"/>
+  <sce:test-port id="ac" type="AcPort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_LT_LOCATORS" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="close_reason" sce:type="uint8" expr="0"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="subscriber" sce:type="uint64" expr="2"/>
+    <data id="sn" sce:type="uint64" expr="1"/>
+    <data id="fence_expr" sce:type="string[1024]" expr="'fence'"/>
+    <data id="fence_key" sce:type="string[256]" expr="'fence'"/>
+    <data id="fence" sce:type="bytes[4096]" expr="'fence'"/>
+    <data id="offered" sce:type="string[256]" expr="'a/**'"/>
+    <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
+    <data id="batch_size" sce:type="uint16" expr="256"/>
+    <data id="mark" sce:type="bytes[4096]" expr="'mark'"/>
+    <data id="framed" sce:type="bool" expr="false"/>
+    <data id="wholes" sce:type="uint32" expr="0"/>
+    <data id="whole" sce:type="uint64" expr="0"/>
+    <data id="puts" sce:type="uint32" expr="64"/>
+    <data id="put" sce:type="uint32" expr="0"/>
+    <data id="holds" sce:type="uint32" expr="4"/>
+    <data id="hold" sce:type="uint32" expr="0"/>
+    <data id="run" sce:type="uint64" expr="0"/>
+    <data id="next_sn" sce:type="uint64" expr="0"/>
+    <data id="reliable" sce:type="bool" expr="true"/>
+    <data id="cut" sce:type="bool" expr="false"/>
+    <data id="joined" sce:type="bool" expr="false"/>
+    <data id="followed" sce:type="bool" expr="false"/>
+    <data id="ended" sce:type="bool" expr="false"/>
+  </datamodel>
+  <state id="greeting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="done">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="done">
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
+    </transition>
+  </state>
+  <state id="opening">
+    <onentry>
+      <assign location="seq" expr="1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenClient"
+            sce:template-args="seq X_LT_LOCATORS"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="link" sce:test-template="InitSyn" target="acking">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny" target="closing">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the link opened with no InitSyn'"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester answered the open before the link carried a batch'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive" reason="'no batch on the link'"/>
+    </transition>
+  </state>
+  <state id="acking">
+    <onentry>
+      <assign location="resolution" expr="(T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendInitAck"
+            sce:template-args="resolution batch_size"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="link" sce:test-template="OpenSynAny" target="accepting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny" target="closing">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the message after the InitAck is no OpenSyn'"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open ended with no OpenSyn'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'no OpenSyn followed the InitAck'"/>
+    </transition>
+  </state>
+  <state id="accepting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAck"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session"
+                target="declaring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'the open did not end after the OpenAck'"/>
+    </transition>
+  </state>
+  <state id="declaring">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSubscriberDeclare"
+            sce:template-args="seq session fence_expr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq subscriber"
+                target="offering">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no subscriber'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="offering">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendDeclareSubscriber"
+            sce:template-args="sn offered"/>
+      <assign location="sn" expr="sn + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPush"
+            sce:template-args="sn fence_key fence"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber fence_expr fence"
+                target="measuring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the first sample is not that of the Push on fence'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no sample of the Push on fence'"/>
+    </transition>
+  </state>
+  <state id="measuring">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSessionPut2000"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="measured">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="measured">
+    <onentry>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="framed" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'a put of 2000 bytes came in no Fragments'"/>
+    </transition>
+    <transition cond="wholes === 2" target="holding">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition cond="wholes === 1 &amp;&amp; put === 0" target="measuring">
+      <sce:stop-timer timer="t_answer"/>
+      <assign location="put" expr="1"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.push">
+              <assign location="framed" expr="true"/>
+            </if>
+          </foreach>
+        </if>
+        <if cond="transport.arm.arm === transport_message_arm_tag.fragment">
+          <assign location="run" expr="run + len(transport.arm.payload)"/>
+          <if cond="!transport.arm.header_m">
+            <assign location="whole" expr="run"/>
+            <assign location="run" expr="0"/>
+            <assign location="wholes" expr="wholes + 1"/>
+          </if>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'the Fragments of the put did not end'"/>
+    </transition>
+  </state>
+  <state id="holding">
+    <onentry>
+      <assign location="hold" expr="hold + 1"/>
+      <assign location="put" expr="0"/>
+      <assign location="ended" expr="false"/>
+      <send type="http://sce.dev/ext/test-port" target="ac" sce:test-template="SendHoldBegin"/>
+    </onentry>
+    <transition target="filling"/>
+  </state>
+  <state id="filling">
+    <onentry>
+      <assign location="put" expr="put + 1"/>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSessionPut2000Drop"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="filled">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <!-- A put that is refused was given up: how much of it left is seen on the link. -->
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="letting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <send type="http://sce.dev/ext/test-port" target="ac" sce:test-template="SendHoldEnd"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <send type="http://sce.dev/ext/test-port" target="ac" sce:test-template="SendHoldEnd"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'a put that may be dropped waited for room on the link'"/>
+    </transition>
+  </state>
+  <state id="filled">
+    <transition cond="put === puts" target="letting"/>
+    <transition target="filling"/>
+  </state>
+  <state id="letting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="ac" sce:test-template="SendHoldEnd"/>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSessionPut2000"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="marking">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="marking">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSessionPutBlock"
+            sce:template-args="seq session keyexpr mark"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="reading">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="reading">
+    <onentry>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="joined" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the Fragments of a message given up are followed by those of the next with no number missing'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; followed" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition cond="ended &amp;&amp; hold === holds" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'no message was given up between two of its Fragments'"/>
+    </transition>
+    <transition cond="ended" target="holding">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <if cond="run &gt; 0 &amp;&amp; transport.arm.header_r === reliable">
+            <assign location="run" expr="0"/>
+            <assign location="cut" expr="true"/>
+          </if>
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.push">
+              <assign location="ended" expr="true"/>
+            </if>
+          </foreach>
+        </if>
+        <if cond="transport.arm.arm === transport_message_arm_tag.fragment">
+          <if cond="run &gt; 0 &amp;&amp; (transport.arm.sn !== next_sn || transport.arm.header_r !== reliable)">
+            <assign location="run" expr="0"/>
+            <assign location="cut" expr="true"/>
+          </if>
+          <assign location="reliable" expr="transport.arm.header_r"/>
+          <assign location="next_sn" expr="(transport.arm.sn + 1) % 128"/>
+          <assign location="run" expr="run + len(transport.arm.payload)"/>
+          <if cond="!transport.arm.header_m">
+            <if cond="run &gt; whole">
+              <assign location="joined" expr="true"/>
+            </if>
+            <if cond="run === whole &amp;&amp; cut">
+              <assign location="followed" expr="true"/>
+            </if>
+            <if cond="run &lt; whole">
+              <assign location="cut" expr="true"/>
+            </if>
+            <assign location="run" expr="0"/>
+          </if>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'the puts after the hold did not come'"/>
+    </transition>
+  </state>
+  <state id="closing">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendClose"
+            sce:template-args="close_reason"/>
+      <sce:start-timer timer="t_settle"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="resetting">
+      <sce:stop-timer timer="t_settle"/>
+    </transition>
+    <transition sce:timeout="t_settle" target="done"/>
+  </state>
+  <state id="settling">
+    <onentry>
+      <sce:start-timer timer="t_settle"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="resetting">
+      <sce:stop-timer timer="t_settle"/>
+    </transition>
+    <transition sce:timeout="t_settle" target="done"/>
+  </state>
+  <state id="resetting">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
+            sce:template-args="seq"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="done">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny"/>
+    <transition sce:timeout="t_answer" target="done"/>
+  </state>
+  <final id="done"/>
+</scxml>
