@@ -5817,6 +5817,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kept = handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on);
             if kept {
                 self.owed.store(true, Ordering::SeqCst);
+                #[cfg(any(feature = "listen", feature = "group"))]
+                self.look_moved();
             }
             kept
         };
