@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The leg ledger's own test held that a leg at a width is said as it ends, before a slower one declared ahead of it, by a slow leg that slept 0.3 s. On a machine busy with the other gates the slow one ended first and the static gates were red after a landing that touched none of it. The order now comes from what the ledger holds to: a leg declared after the quick one starts only once the quick one's end is said, and leaves the mark the slow leg waits for. The wait is bounded, so a ledger that never says it is red and does not hang.
+'''
+changes = '''
+- scripts/run-ci.sh: the ledger's test at a width orders its legs by a mark and not by a sleep; the two legs that meet wait by the same helper, for a minute at most in place of ten seconds
+'''
+verification = '''
+- The landing preflight's --tip: exit 0 on the tip.
+- Read, not reproduced: the red's text ends where only this case cuts what it was given, before the slow leg's first word, so the quick leg had not yet been said when the slow one ended.
+- shellcheck of scripts/run-ci.sh at the warning level says what it said of main and nothing more.
+- Not run: the ledger's test itself, a part of the static gates that a lane does not run by hand; the static gates after the landing run it.
+'''
+carry = '''
+- None.
+'''
