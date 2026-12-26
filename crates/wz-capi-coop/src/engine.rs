@@ -4033,6 +4033,9 @@ pub(crate) struct Takes {
     /// queryable a query reached.
     #[cfg(feature = "queryable")]
     pub(crate) pinned_queries: core::sync::atomic::AtomicUsize,
+    /// The peers' queries handed as an owned projection, which the lent form did not represent.
+    #[cfg(feature = "queryable")]
+    pub(crate) projected_queries: core::sync::atomic::AtomicUsize,
     /// The turns of an answer that held their link's replies and let them go after the Final: from
     /// the first reply (`Session::answer`), or across the callbacks of a query the read hands
     /// out itself (`queries`).

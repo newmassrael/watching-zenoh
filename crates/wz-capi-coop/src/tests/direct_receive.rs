@@ -297,8 +297,9 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 
 /// A peer's query reaches its queryable under its whole key whether the key came as a literal, as
 /// an id the peer declared, or as such an id with a suffix, the one form composed in a buffer of
-/// this engine's, and each is answered and ended. Turned red by a key composed for the callback in
-/// a room let go of before it runs, or by a form handed to no queryable (`DirectSink::request`).
+/// this engine's, and each is answered and ended, none of them by an owned projection. Turned red by
+/// a key composed for the callback in a room let go of before it runs, or by a composed form taken
+/// for a whole one, which is projected or handed to no queryable (`DirectSink::request`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_shows_its_whole_key_however_the_peer_named_it() {
@@ -345,6 +346,11 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             ["reply", "final", "reply", "final", "reply", "final"]
+        );
+        assert_eq!(
+            engine.takes.projected_queries.load(Ordering::SeqCst),
+            0,
+            "each was handed where its frame lies"
         );
     });
 }

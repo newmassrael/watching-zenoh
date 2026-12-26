@@ -219,6 +219,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &ReadRecords<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
+        #[cfg(test)]
+        self.takes
+            .projected_queries
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if let Some(request) = wz_session_core::query::pinned::project_request(record) {
             self.hand_owned_query(held, records, &request);
         }
