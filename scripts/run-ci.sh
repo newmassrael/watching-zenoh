@@ -4557,6 +4557,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # What the landing derives of an item made apart from its submission, which then ends with it, on a
+    # fixture repository with a bx that says how each preview ends.
+    _runci_leg land_making.selftest -- python3 scripts/lib/land_making.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest

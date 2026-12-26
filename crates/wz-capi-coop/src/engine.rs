@@ -3902,6 +3902,10 @@ pub(crate) struct Takes {
     /// How often the key of such a Push was read with the session held (`Session::name_repeat`).
     #[cfg(wz_push_runs)]
     pub(crate) keys_named: core::sync::atomic::AtomicUsize,
+    /// How often such a Push's key was looked for among the names its link keeps
+    /// (`Session::name_known`).
+    #[cfg(wz_names_kept)]
+    pub(crate) names_asked: core::sync::atomic::AtomicUsize,
     /// The deliveries those repeats were handed in, one for each stretch of them handed with the
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
@@ -12466,7 +12470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line, for the stack: each endpoint's statement is read in this frame, and not in the one
+    // the open's first look is made under.
     #[cfg(feature = "link-times")]
+    #[inline(never)]
     fn settle_first_open(&mut self) -> bool {
         let transport = &self.engine.transport;
         let endpoints = &transport.endpoints;

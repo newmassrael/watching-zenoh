@@ -11450,6 +11450,225 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7819": {
+      "decision_summary": "A router of the cases had one other face. The configuration CF-ROUTER-THREE gives it two. TP-ROUTE-4 asks that a Push reach each of two faces that declared a subscriber it matches, once. TP-ROUTE-5 asks that a Request to two queryables end once both have ended it, and after both Responses. TP-ROUTE-6 asks that a Request to all complete go to the queryables that say they are complete and include its key expression, and to no other. TP-ROUTE-7 asks that an Interest be answered with the subscriber of another face, and not with the asker's own. TP-KE-2 asks of the wildcard \"$*\" within a chunk. zenoh, zenoh-c and wz's library of each pass all five; zenoh-pico and wz's library of it route for no one, and pass TP-KE-2.",
+      "changes_bullets": [
+        "TP-ROUTE-4 to 7 and TP-KE-2: cases, components, configurations, expected verdicts and records.",
+        "CF-ROUTER-THREE: three clients that dial a router.",
+        "The made router keeps what each face declared, who sent the last Request and how many faces owe its end.",
+        "Seven faults: it sends on to one face, sends twice, ends at the first end, asks a queryable that is not complete or matches a part, echoes the asker's own, and matches past a chunk.",
+        "unasked.toml: six rows go, and four say what is still not asked of a target and of an Interest at a router."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed, made at the tip one step on, which holds the same cases.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Which queryable is the best matching one is the pinned implementation's choice, and no case asks it.",
+        "No case asks a router for the queryables or the tokens of its faces, or declares one after an Interest."
+      ]
+    },
+    "Round 7820": {
+      "decision_summary": "From efe8df79658 a deleting reply of the pico C ABI carries the attachment it was given, and one unit test, hidden while the build was broken, still wanted it dropped. The test now hears it. zenoh's Del body has the field; zenoh-pico takes the attachment and writes it on a Put alone, which the cell z_query_reply_del 0 scene-attachment judges a defect wz does not follow.",
+      "changes_bullets": [
+        "wz-capi-pico query/door_tests.rs: a_puts_attachment_and_a_dels_each_ride_their_reply wants both attachments heard"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-pico, the query::door_tests of the form with connectivity and time-base: 14 passed",
+        "cargo clippy -p wz-capi-pico in that form, all targets: no warning",
+        "land_preflight.py --tip: 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7821": {
+      "decision_summary": "The app-link test form of the coop runtime builds again\n\nA test of the app-link module, only_a_batch_cut_at_the_queues_end_is_copied, brought in a name it does not use, so the form that runs the module's tests with app-link and time-base did not build. The unused import is gone; no product code changes.",
+      "changes_bullets": [
+        "The unused AfterUnit import leaves the test module of crates/wz-runtime-coop/src/app_link.rs."
+      ],
+      "verification_bullets": [
+        "The app_link tests of wz-runtime-coop with app-link and time-base build and pass, 55 of 55. The landing preflight of the tip passed. Clippy and the other forms were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7822": {
+      "decision_summary": "A row of removed.toml that says which test holds a promise now is held to a test that stands",
+      "changes_bullets": [
+        "deploy/test-sets/removed.toml says why a test went, and 220 of its rows say which test holds the promise now. Nothing read those names. The judge of what a change takes away (scripts/lib/test_sets.py, --check --range) now asks each reason a change writes to name a test, or a module of tests, that the tree holds, by the path a run prints, and refuses a change that takes away a test a standing reason names. It is asked where that judge already is: the commit hook and the landing preflight, each now of a change of removed.toml too.",
+        "53 holders were named by no path a run prints. 52 left out the module the test stands in inside its file, and are corrected. One named a test that a later change had split; its row now names the two that hold what it held."
+      ],
+      "verification_bullets": [
+        "The self test of test_sets.py passes with ten new arms: a right name and a module, a name without its inner module, a package that is not there, a name by a package's directory, a module held by a file under it, a holder taken away with and without its reason, and a row that stood broken before the change. The self test of land_preflight.py passes.",
+        "Read over the whole tree, all 194 holders named are held. The names the rows of the previous item give were each compared with the tests of the tree, and the 201 that no layer's record holds were looked for in the listing or the build of the leg that runs them: none is lost.",
+        "The static gates and the landing preflight pass on the commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The judge does not ask that a leg runs the test a reason names, nor reads a reason that names a test by its bare name."
+      ]
+    },
+    "Round 7823": {
+      "decision_summary": "One thread keeps the ids of a list given at the open, by place",
+      "changes_bullets": [
+        "A link of one thread keeps 16 listed ids, each with its one row",
+        "A name is a place of the session's list or the build's, 3 B",
+        "It is learned in the hold that found the row, off no extra take",
+        "A link that keeps no name is asked for none, once a frame",
+        "The length of a kept Push's room is gone, its front's end tells it",
+        "A test opens a session with a list given at run time"
+      ],
+      "verification_bullets": [
+        "Red first: one thread told each listed key again, 14 for 0",
+        "Engine tests in three forms: 27, 25 and 25 passed",
+        "Core names and kept Push: 284 passed",
+        "With names kept past a declaration the new tests fail, on each form",
+        "Clippy: engine in three forms, core in two, exit 0",
+        "Measured at 7164e81da2b: 37 of 40 cells of the profile win",
+        "A listed key's turn takes 14,664 instructions, 73,890 before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RAM grew 40 B a link until two other steps repay it",
+        "Two gathered cells still lose on L1 lines, by 16.6 and 15.2",
+        "A first key beside a wildcard gained 15 L1 lines, now undecided",
+        "The default's eight gathered turns gained 20 missed branches"
+      ]
+    },
+    "Round 7824": {
+      "decision_summary": "The test that a link answering no Interest leaves a peer's unanswered passed without an Interest being sent. Its stand-in announced itself a router, and a router asks a client nothing, so the silence it read was of a question never put. The stand-in now announces itself a client, as the sibling test in direct_receive.rs has it, and the test first reads that the session was handed the Interest. The answer stays off by default, as zenoh-pico does nothing with an Interest on a unicast link.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/peer_interests.rs: a_link_that_answers_no_interest_leaves_a_peers_unanswered opens to a client stand-in and holds that one Interest was handed to the session; three imports' cfg widened to interest-answer or wz_initial_final"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features listen --lib, by the test's name: 1 passed; with --all-features: 1 passed",
+        "With the stand-in put back to a router the same test fails at its control: the session was handed 0 Interests, not 1",
+        "Clippy of wz-capi-coop, all targets, default and all features: rc 0",
+        "18 static gates and the land preflight over main 426eb0090df: rc 0",
+        "Not run: the whole suite of the crate; image sizes, as only a test file changes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The answer to an Interest on a build that has it costs 5,398 instructions where 705 are planned; its body follows the retraction and verdict steps of the declaration lane"
+      ]
+    },
+    "Round 7825": {
+      "decision_summary": "The heap form of the coop runtime's tests builds again\n\nA test of the app-link module, receives_that_fill_each_place_copy_only_the_batch_cut_at_its_end, still brought in a name whose one use the receive step before last had removed, so the heap form of the crate's tests did not build. The unused import is gone; no product code changes.",
+      "changes_bullets": [
+        "The unused AfterUnit import leaves one more test of crates/wz-runtime-coop/src/app_link.rs."
+      ],
+      "verification_bullets": [
+        "Clippy of the heap form passed; it failed before the change. The landing preflight of the tip passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7826": {
+      "decision_summary": "A config of the pico C ABI moved its link statements into the tables beside its keys, while the refusal of a path's lease task in a session the application drives still read them from the config itself. Only a build with both link-tasks and config-drive holds that refusal, so only that form stopped compiling. The refusal reads the tables now.",
+      "changes_bullets": [
+        "The open of a session the application drives reads its paths' lease tasks through the config's beside tables.",
+        "A test of the link statements names the refusal by its module, in the forms that import no name for it.",
+        "The listen test of a QUIC certificate lends its one entry in place of a copy."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-capi-pico in the host form that holds link-tasks and config-drive, every target: exit 0, and exit 101 before the repair.",
+        "The tests of the link statements and the two of an application-driven open whose path asks a task, in that form: 18 passed.",
+        "The landing preflight of the tip: exit 0.",
+        "Not run: the whole suite of the crate, its other forms and the QUIC listen test itself."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The stop came of two items that each compiled alone, and only a form built on the merged tree shows such a one."
+      ]
+    },
+    "Round 7827": {
+      "decision_summary": "Three static gates of main were red. The one that asks for a decided arm and a witness for each cause a link drops a write for had lost its witnesses with the old engine's session tests: it still read their file. The four causes now have one test beside the transmit state that decides them, run by a leg in a form another leg builds already, and the gate reads that file. A module of the cooperative engine's tests was documented both at its declaration and in its file, which rustdoc reads as one text; its file says it. The selftest of the upstream programs held that a Linux machine shows a socket's default receive buffer, which one in a network namespace of its own may not; the words are now made of given numbers.",
+      "changes_bullets": [
+        "bundle_tests.rs: a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone, over a link that drops every write for one cause",
+        "link_drop_disposition_gate reads the witnesses in the session core's bundle tests",
+        "removed.toml: the two gate tests that left name the test that holds what they held",
+        "pico_upstream_programs.py: machine_gives says the numbers it is given; the run alone reads them"
+      ],
+      "verification_bullets": [
+        "The witness runs in its leg's form, 1 passed; it ran nothing in the form first tried, which hands no frame as bytes, so it has a leg",
+        "The gate's own tests: 6 passed, 1 ignored; pico_upstream_programs.py --selftest passes 495 arms",
+        "clippy with -D warnings passes for the crates touched, in the forms touched"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Another test named by removed.toml, a send through a stale handle, is named by no recorded run; its lane is asked to pair it again"
+      ]
+    },
+    "Round 7828": {
+      "decision_summary": "A listener is made in its own frame, after the program's open call has returned\n\nOne step of the replacement of the frames an open holds. The place of a listener used to be made inside the frame of the row that opens it, twice, while the program's own open call was still under it. It is now made in a frame of its own once that call has returned, and written into the row from there; the receive path runs in the frame of its own stack kind. The seat of the faces beside the first, and the arm of a session that ended, stand outside the frames of a look and of the session's turn; the settling of the first open and the refusal of an open that waits stand outside the open's own frames. A listener of a stack that wraps another, and one of a host socket, is still made by its own stack and returned. What is opened, what is refused and in which order are as they were.",
+      "changes_bullets": [
+        "The function SessionLinks::open_listener_on and the two copies of a listener inside listen_row are gone; listen_in, listen_on_in, keep_port, listen_on_side, end_at_look and why_the_open_ended stand in their place.",
+        "The size register names what the replacement OC still owes, nostd +352, pdef +400, api +320 and ship +284 bytes, and two of its rows no longer claim a removal that did not happen."
+      ],
+      "verification_bullets": [
+        "The tests of wz-runtime-coop pass in four registered forms (app_link 56, either_links 39, faces 146 and 154), and the tests of wz-capi-coop with all features pass, 318 with 5 marked ignored. A new test holds that a refused port is not handed to its keeper and that a port its keeper refuses is closed.",
+        "The tests and the clippy runs of wz-capi-coop ran on b2d4eb7f440; what changed after it is one import of a test, documents and the register.",
+        "Clippy passed for wz-capi-coop with all features and by default and for wz-runtime-coop by default. The static gates and the landing preflight of the tip passed.",
+        "Not run: the single-thread host form, listen-set, tls, lwip and zephyr forms. The images, the stack peaks and the instruction counts are not measured yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the frame sizes, the two stack peaks and the four images of this step, read after the landing and written in the register",
+        "the bytes the replacement OC owes, paid back by its end; the first candidate is one call site of write_face in write_lane"
+      ]
+    },
+    "Round 7829": {
+      "decision_summary": "An item whose generated code nobody has made is no longer waited for by the call that submits it. The making runs in a process of the item's own, which has bx derive the commit on main as the landing queue's integrator does and submits the item once that took it.",
+      "changes_bullets": [
+        "scripts/lib/land_making.py makes what the landing derives of a commit, keeps its state by commit, and submits the item on success",
+        "scripts/lib/apart.py holds the start of a program that outlives its caller, which queue_forms.py and land_making.py share",
+        "land_preflight.py asks bx's preview of the landing in place of a run of its own, and the worktree it kept for that run is gone",
+        "land_preflight.py --tip begins the making for the lane, and --check --making leaves it to scripts/land.sh with exit 3",
+        "scripts/land.sh waits for a making for 30 seconds, then ends with LAND_MAKING=<commit>; --wait <commit> and --status read it",
+        "a program its caller gave up on before it was loaded is ended, so what was called not started does not go on"
+      ],
+      "verification_bullets": [
+        "the selftests of land_making.py, land_preflight.py and queue_forms.py pass; scripts/land.sh runs in the second against a stand-in for bx",
+        "the arms hold that an item is submitted once, that a refused or unanswered preview submits nothing and says why, and that a wait goes on to the item",
+        "land_preflight.py --tip refuses nothing on the merge with main",
+        "bx's own preview was not run by these checks; the first landing that moves a generator's input runs it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the seconds of a submission that moves a generator's input, before and after, are to be read from the landings' records",
+        "an item stacked on one ahead that changes the same inputs is derived again by the integrator in its turn"
+      ]
     }
   },
   "inventory_entries": {

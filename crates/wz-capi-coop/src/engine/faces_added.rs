@@ -948,6 +948,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// an endpoint past the places waits for one, which the face of an endpoint that refused its
     /// dial leaves it. The face's first look opens that life (`Self::look_input`), which dials the
     /// endpoint as the dial role's dials its own.
+    // Out of line, for the stack: a new face's life and the statement its row's pace is read of lie in
+    // this frame, and not under the dial and the replay of the look that asks.
+    #[inline(never)]
     pub(super) fn seat_besides(&self, core: &mut EngineState<L, C, Abi>) {
         while let Some((row, retry)) = core.next_beside() {
             let Some((held, _)) = self.free_place(core) else {
