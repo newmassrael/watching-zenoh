@@ -14338,9 +14338,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let NetworkMessage::Response(response) = msg {
             return self.open_shm_tx_response(response, reliable);
         }
-        // A Request's descriptors are read off the message; a build without it routes nothing
-        // else here.
-        #[cfg(feature = "codec-request")]
+        // A Request's descriptors are its Query's value, read off the message; a build that reads
+        // no Query body routes nothing else here.
+        #[cfg(feature = "request-query")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
@@ -14348,7 +14348,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Priority,
             ) = match msg {
                 NetworkMessage::Request(request) => match &request.body {
-                    #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
                         crate::request_build::query_value_shm_descriptors(query),
                         crate::held_list::HeldList::entries(&request.extensions).unwrap_or(&[]),
@@ -14360,7 +14359,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(feature = "codec-request"))]
+        #[cfg(not(feature = "request-query"))]
         {
             let _ = (msg, reliable);
             None
@@ -14415,7 +14414,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "session-extshm",
         any(
             feature = "codec-push",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "codec-response"
         )
     ))]
