@@ -3,5 +3,6 @@ clang
 gcc-arm-none-eabi
 libclang-dev
 libnewlib-arm-none-eabi
+libxml2-dev
 pkg-config
 qemu-system-arm

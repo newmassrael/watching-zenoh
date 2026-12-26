@@ -19,23 +19,27 @@ So the legs are judged in the few units of `units_of`, provisioned once each, an
 - `gates:asked`: every leg that is `scripts/wz-verify.sh <gate>` in the form the lane runs that gate by. One call of
   `wz-verify ask` answers them all over one reading of the tree.
 - `gates:slow`: the legs of `SLOW`, each longer than all the others of a unit together, so that no other answer waits for them.
-- `gates:<leg>` for each leg of `APART`, dear ones few landings move: a unit whose line carries a stamp, the content of all it
-  reads, so that it is asked again only once that moved ("A leg of its own", below).
+- `gates:scripts` and `gates:baselines`, the units of `APART`: dear legs few landings move, a unit's line carrying a stamp, the
+  content of all they read, so that it is asked again only once that moved ("A unit with a stamp", below).
 - `gates:0` and on, `SHARDS` of them: the rest, a part of the lane (`runci_plan.leg_parts`) whole in one of them, which one
   being told by its name alone, so that a leg stays where it is when another is added.
 
 A gate is graded here whatever its own selftest says, which the lane does not do: the two may be in different units. Both
 are named where both are red.
 
-## A leg of its own
+## A unit with a stamp
 
 A gate's selftest is a function of the gate's own code, of the modules it imports and of the few files of the tree it reads,
-and so are some checks. The six of `APART` took 256 of the 1,058 core-seconds of a turn on 2026-12-26, and each landing ran them
-all, where 55 to 62 of the 245 landings before it moved a file any of them reads. So a leg of `APART` is planned with a stamp (`stamps_of`, `changed_gate_selftests.Checkout.pass_key`):
-the content of the module, of every module of scripts/lib it imports and of the files its row names, and the day. bx hands the
+and so are some checks. The legs of `APART` took 391 of the 1,058 core-seconds of a turn on 2026-12-26, and each landing ran
+them all, where 71 of the 245 landings before it moved what those of `gates:scripts` read, and 44 what those of
+`gates:baselines` read. So such a unit is planned with a stamp (`stamps_of`, `changed_gate_selftests.Checkout.pass_key`): the
+content of its modules, of every module of scripts/lib they import and of the files its row names, and the day. bx hands the
 stamp back with the last answer, a pass or a red, and `postsubmit_forms.py` asks for no unit answered at its stamp.
 
-What a row leaves out is not believed: the leg runs under the audit of `changed_gate_selftests.py` (`run_apart`), and one that
+The legs of one unit are moved by much the same files: each unit waits for a place of its own, so six of one leg each took
+939 s for 313 s of work.
+
+What a row leaves out is not believed: each leg runs under the audit of `changed_gate_selftests.py` (`run_apart`), and one that
 reads a tracked file neither its row nor an import names is red by that file. A program it starts is not seen into and is
 named; what such a one reads and no row says is met by the day in the stamp.
 
@@ -60,19 +64,17 @@ red as not judged."""
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import io
 import itertools
 import json
 import os
-import queue
 import re
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import zlib
 from pathlib import Path
@@ -86,6 +88,7 @@ import lane_decl  # noqa: E402
 import leg_words  # noqa: E402
 import runci_plan  # noqa: E402
 import tool_memory  # noqa: E402
+from run_watch import IDLE_SECS, LOOK_SECS, Hung, Process, Still, call_watching, processes_of, waiting  # noqa: E402
 
 LANE = "C0"
 #: How the units are named, and how many hold the legs that are neither asked at once nor slow.
@@ -93,23 +96,44 @@ UNIT, ASKED, SLOW_ONES, SHARDS = "gates", "gates:asked", "gates:slow", 3
 #: The legs that took a hosted runner of four cores minutes each on 2026-12-24 and 12-25, by the time between their part's
 #: line and the next leg's: 186 to 275 s, 154 to 357 s, and over 505 s.
 SLOW = ("lane_verdicts", "verdict_ledger", "apt_package_census")
-#: The legs that are a unit each, and the globs of the tracked files each reads past its module and what that imports. A leg is
-#: one here for its processor time (45.6, 28.5, 16.0, 11.5, 8.1 and 145.8 core-seconds on 2026-12-26), where few landings move
-#: what it reads: one that reads the sources of the crates is moved by most, and one that needs a tool another leg provisions is
-#: none. What the modules of a folder or their data are read for is named by the folder.
-APART: dict[str, tuple[str, ...]] = {
-    "land_preflight.selftest": ("scripts/**", ".githooks/pre-push", "bx.toml", "deploy/capi-reference*.json"),
-    "reason_citation_gate.selftest": ("crates/wz-zenoh*/**/*.rs", "scripts/lib/debt_plane_census.py"),
-    "lane_digest.selftest": ("scripts/lib/*",),
-    "merge_keeps_parents_gate.selftest": ("scripts/lib/*", ".githooks/pre-commit", "bx.toml"),
-    "dll_lanes.selftest": ("scripts/lib/**", "tools/wz-verify/wz-plan/lane_units.toml", "README.md"),
-    "tool_memory_gate": ("scripts/**",),
+
+
+class Bundle(NamedTuple):
+    """The legs of a unit with a stamp, the dearest first, and the globs of the tracked files they read past their modules and what
+    those import. `first` are the legs of the lane that provision what these need, run by the lane before them."""
+
+    legs: tuple[str, ...]
+    reads: tuple[str, ...]
+    first: tuple[str, ...] = ()
+
+
+#: The units with a stamp. A leg is in one for its processor time (145.8 to 8.1 core-seconds each on 2026-12-26), where few
+#: landings move what it reads: one that reads the sources of the crates is moved by most, and one that reads the tree through
+#: git, as `verdict_ledger` does each job's scripts, reads past what the audit sees. What the modules of a folder or
+#: their data are read for is named by the folder.
+APART: dict[str, Bundle] = {
+    f"{UNIT}:scripts": Bundle(
+        ("tool_memory_gate", "land_preflight.selftest", "reason_citation_gate.selftest", "lane_digest.selftest",
+         "merge_keeps_parents_gate.selftest", "dll_lanes.selftest"),
+        ("scripts/**", ".githooks/pre-push", ".githooks/pre-commit", ".gitattributes", ".gitignore", "bx.toml", "README.md",
+         "tools/wz-verify/wz-plan/lane_units.toml", "deploy/capi-reference*.json", "crates/wz-zenoh*/**/*.rs")),
+    # What the baselines are read from is what the landing's `abi-file` writes them from (bx.toml), and the selftest lays a
+    # tree of every file `MACRO_TREE_RE` of the gate names.
+    f"{UNIT}:baselines": Bundle(
+        ("capi_abi_baseline_gate", "capi_abi_baseline_gate.selftest"),
+        ("Cargo.toml", "**/Cargo.toml", "scripts/lib/*.py", "scripts/lib/*.toml", "crates/wz-capi-core/src/lib.rs",
+         "crates/wz-capi-c/src/lib.rs", "docs/abi/**", "crates/wz-capi-*/include/**", "crates/wz-capi-pico/Cargo.toml", "crates/wz-capi-pico/examples/c/**",
+         "crates/wz-capi-pico/src/lib.rs", "crates/wz-capi-pico/src/revision_generated.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+         "configs/**", "deploy/Kconfig*", "deploy/wz-config.toml", "vendor/zenoh-pico", "bx.toml", "scripts/abi-file.sh",
+         "scripts/requirements-kconfig.txt", "scripts/provision-zig.sh"),
+        first=("zig",)),
 }
 #: The cores and GB a unit is given: `ask` holds near 4 GB and took 26 to 38 s with 17 cores; a unit of legs runs as many at
 #: once as it has cores.
 ROOM_OF_LEGS = (8, 10)
-ROOM = {ASKED: (12, 6), "gates:tool_memory_gate": ROOM_OF_LEGS}
-ROOM_OF_ONE = (2, 4)
+ROOM = {ASKED: (12, 6)}
+#: How many legs of a unit with a stamp run at once: the dearest has a pool of its own.
+AT_ONCE = 4
 #: The characters bx keeps of the line a run tells its reason in.
 SAID_CHARS = 240
 CODE_LENGTH = 4
@@ -121,14 +145,6 @@ KEPT = "target/gates/{}.txt"
 GATE_LINES = 200
 #: How many of a unit's longest legs are printed.
 LONGEST = 10
-#: How long a unit stands still before it is ended, in seconds: bx ends one that says nothing for half an hour. The share
-#: of a core under which it stands still is above what the loops that wait for a leg take: a unit bx ended had used 16 s
-#: of CPU in half an hour. And how often it is looked at.
-IDLE_SECS, IDLE_SHARE, LOOK_SECS = 300.0, 0.02, 5.0
-#: How many of the commands a hung run waits in are said, and how much of each.
-ENDS_SAID, WORDS_OF_ONE = 3, 90
-#: The commands that wait for the run itself, so say nothing of why it stands still: its log's tee and a leg's reader.
-_WAITS_FOR_THE_RUN = re.compile(r"^tee |\bleg_output\.py --follow\b")
 _SAID = re.compile(r"^gates: (\d+) of \d+ red(?: in \d+ s[^:]*)?: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
 _CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
@@ -158,24 +174,25 @@ def arm_of(command: list[str]) -> arms.Arm | None:
     return None
 
 
-def units_of(body: str, own: Collection[str] = tuple(APART)) -> dict[str, list[str]]:
-    """Each unit and its legs, those of `own` a unit each. ValueError unless every leg the lane declares is in one unit and no
-    more, for a leg of `SLOW` or of `own` the lane has not, for one of `own` that is no module's arm, and for a unit left
-    with none."""
+def units_of(body: str, own: dict[str, Bundle] = APART) -> dict[str, list[str]]:
+    """Each unit and its legs. ValueError unless every leg the lane declares is in one unit and no more, for a leg of `SLOW` or of
+    `own` the lane has not, for one of `own` that is no module's arm, and for a unit left with none."""
     ran = commands(body)
     parts = runci_plan.leg_parts(body)
-    for table, legs in (("SLOW", SLOW), ("APART", own)):
+    judged = [leg for bundle in own.values() for leg in bundle.legs]
+    for table, legs in (("SLOW", SLOW), ("APART", [*judged, *(leg for bundle in own.values() for leg in bundle.first)])):
         lost = [leg for leg in legs if leg not in ran]
         if lost:
             raise ValueError(f"{', '.join(lost)}: named in {table} and no leg of {LANE}")
-    other = [leg for leg in own if arm_of(ran[leg]) is None]
+    other = [leg for leg in judged if arm_of(ran[leg]) is None]
     if other:
         raise ValueError(f"{', '.join(other)}: named in APART and no arm of a module of {arms.LIB_PREFIX}")
     asked: dict[str, str] = {}
     for leg, command in ran.items():
         if asked_gate(command):
             asked.setdefault(asked_gate(command), leg)
-    units: dict[str, list[str]] = {ASKED: list(asked.values()), SLOW_ONES: list(SLOW), **{f"{UNIT}:{leg}": [leg] for leg in own}}
+    units: dict[str, list[str]] = {ASKED: list(asked.values()), SLOW_ONES: list(SLOW),
+                                   **{unit: [*bundle.first, *bundle.legs] for unit, bundle in own.items()}}
     units.update({f"{UNIT}:{n}": [] for n in range(SHARDS)})
     apart = {leg for legs in units.values() for leg in legs}
     for part, legs in parts.items():
@@ -209,15 +226,19 @@ def plan_lines() -> list[dict]:
     return lines_of(whole, units_of(body), stamps_of(arms.checkout_at(Path(".").resolve()), commands(body), time.strftime("%Y-%m-%d", time.gmtime())))
 
 
-def stamps_of(tree: arms.Checkout, ran: dict[str, list[str]], day: str, own: dict[str, tuple[str, ...]] = APART) -> dict[str, str]:
-    """The stamp of each unit of a leg of `own` in `tree` on `day`; none for one that has none there, which is asked every time."""
-    said = {f"{UNIT}:{leg}": tree.pass_key(arm, day, globs) for leg, globs in own.items() if (arm := arm_of(ran.get(leg, []))) is not None}
-    return {unit: key for unit, key in said.items() if key is not None}
+def stamps_of(tree: arms.Checkout, ran: dict[str, list[str]], day: str, own: dict[str, Bundle] = APART) -> dict[str, str]:
+    """The stamp of each unit of `own` in `tree` on `day`; none for one a leg of which has none, which is asked every time."""
+    out = {}
+    for unit, bundle in own.items():
+        keys = [tree.pass_key(arm, day, bundle.reads) if (arm := arm_of(ran.get(leg, []))) is not None else None for leg in bundle.legs]
+        if None not in keys:
+            out[unit] = hashlib.sha256(json.dumps(keys).encode()).hexdigest()
+    return out
 
 
-def idle_rows(tracked: Collection[str], own: dict[str, tuple[str, ...]] = APART) -> list[str]:
-    """Each glob of `own` that names no path of `tracked`, with its leg: a row says what is read, not what might be."""
-    return [f"{leg} {glob}" for leg, globs in own.items() for glob in globs if not any(arms.matches(path, (glob,)) for path in tracked)]
+def idle_rows(tracked: Collection[str], own: dict[str, Bundle] = APART) -> list[str]:
+    """Each glob of `own` that names no path of `tracked`, with its unit: a row says what is read, not what might be."""
+    return [f"{unit} {glob}" for unit, bundle in own.items() for glob in bundle.reads if not any(arms.matches(path, (glob,)) for path in tracked)]
 
 
 def unanswered(lines: list[dict], last: Callable[[str], str]) -> list[dict]:
@@ -226,15 +247,14 @@ def unanswered(lines: list[dict], last: Callable[[str], str]) -> list[dict]:
 
 
 def lines_of(whole: dict, units: Iterable[str], stamps: dict[str, str] | None = None) -> list[dict]:
-    """The plan line of each of `units`, `whole` being the lane's, with its stamp of `stamps`. The unit that asks and that of one
-    leg write their own `KEPT` alone in the tree, so they do not take turns with a lane of their machine."""
+    """The plan line of each of `units`, `whole` being the lane's, with its stamp of `stamps`. The unit that asks and those of
+    `APART` write their own `KEPT` alone in the tree, so they do not take turns with a lane of their machine."""
     out = []
-    apart = {f"{UNIT}:{leg}" for leg in APART}
     for name in units:
-        cores, mem_gb = ROOM.get(name, ROOM_OF_ONE if name in apart else ROOM_OF_LEGS)
+        cores, mem_gb = ROOM.get(name, ROOM_OF_LEGS)
         line = {**whole, "name": name, "argv": ["python3", "scripts/lib/gate_turn.py", "--run", name], "parallelism": cores, "mem_gb": mem_gb,
                 "artifacts": [*whole.get("artifacts", ()), KEPT.format(name.partition(":")[2])]}
-        if name == ASKED or name in apart:
+        if name == ASKED or name in APART:
             line = {key: value for key, value in line.items() if key != "exclusive"}
         if name in (stamps or {}):
             line["stamp"] = stamps[name]
@@ -485,100 +505,6 @@ class LegLines:
             self._lines = []
 
 
-class Process(NamedTuple):
-    """One process of a run: its parent, the CPU seconds it and the children it waited for used, and its command."""
-
-    parent: int
-    cpu: float
-    words: str
-
-
-def processes_of(root: int, proc: Path = Path("/proc")) -> dict[int, Process]:
-    """The process `root` and all it started, by their ids, as `proc` says them now."""
-    tick = os.sysconf("SC_CLK_TCK")
-    every: dict[int, Process] = {}
-    for entry in proc.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            command = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
-        except OSError:
-            continue
-        # The name, in parentheses, may hold a blank or a parenthesis of its own.
-        name, _, rest = stat.partition("(")[2].rpartition(")")
-        fields = rest.split()
-        words = [word.rpartition("/")[2] or word for word in command.split("\0") if word]
-        every[int(entry.name)] = Process(int(fields[1]), sum(map(int, fields[11:15])) / tick, " ".join(words) or name)
-    found = {pid: every[pid] for pid in [root] if pid in every}
-    grown = True
-    while grown:
-        more = {pid: one for pid, one in every.items() if pid not in found and one.parent in found}
-        found.update(more)
-        grown = bool(more)
-    return found
-
-
-def waiting(run: dict[int, Process]) -> str:
-    """What the processes of a run that stands still wait in: the commands of those that started none that still runs, and
-    those that wait for the run itself only where there is no other."""
-    parents = {one.parent for one in run.values()}
-    every = [run[pid].words for pid in sorted(run) if pid not in parents]
-    ends = list(dict.fromkeys(words[:WORDS_OF_ONE] for words in [w for w in every if not _WAITS_FOR_THE_RUN.search(w)] or every))
-    return "; ".join(ends[:ENDS_SAID]) + (f"; {len(ends) - ENDS_SAID} more" if len(ends) > ENDS_SAID else "")
-
-
-class Still:
-    """How long a run has stood still: since it last printed, or its processes last worked `IDLE_SHARE` of a core."""
-
-    def __init__(self, now: float, idle: float) -> None:
-        self.idle, self._from, self._cpu = idle, now, 0.0
-
-    def heard(self, now: float) -> None:
-        self._from, self._cpu = now, -1.0
-
-    def looked(self, now: float, cpu: float) -> bool:
-        """Whether the run, which has used `cpu` seconds in all, has stood still for `idle` seconds. Fewer than before is a
-        process that ended and was waited for by none of the run."""
-        if self._cpu < 0 or cpu < self._cpu or cpu - self._cpu > IDLE_SHARE * self.idle:
-            self._from, self._cpu = now if self._cpu >= 0 else self._from, cpu
-        return now - self._from >= self.idle
-
-
-class Hung(Exception):
-    """A run was ended for standing still; it says what its processes waited in."""
-
-
-def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float) -> int:
-    """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised."""
-    sys.stdout.flush()
-    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    assert child.stdout is not None
-    lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
-    # What a run leaves behind may hold its stream open, so the reader is not waited for.
-    threading.Thread(target=lambda out: [lines.put(line) for line in iter(out.readline, b"")] + [lines.put(b"")],
-                     args=(child.stdout,), daemon=True).start()
-    still = Still(time.monotonic(), idle)
-    while True:
-        try:
-            line = lines.get(timeout=look)
-        except queue.Empty:
-            run = processes_of(child.pid)
-            if not still.looked(time.monotonic(), sum(one.cpu for one in run.values())):
-                continue
-            for pid in run:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-            child.wait()
-            raise Hung(waiting(run)) from None
-        if not line:
-            return child.wait()
-        sys.stdout.buffer.write(line)
-        sys.stdout.buffer.flush()
-        still.heard(time.monotonic())
-        feed(line.decode("utf-8", "replace"))
-
-
 def hung_reds(legs: list[str], said: dict[str, str], shown: dict[str, str], ran: dict[str, float], waits: str) -> dict[str, str]:
     """The reds of a run ended for standing still: `said` is the last word of each leg, `shown` why each red leg is that
     the run had shown, and `ran` how long each leg that had not ended ran."""
@@ -617,31 +543,43 @@ def run_legs(unit: str, legs: list[str], hosted: dict[str, runci_plan.Hosted], t
     return {leg: finding(leg, kept[leg], why) if leg in kept else why for leg, why in reds.items()}
 
 
-def run_apart(leg: str, arm: arms.Arm, globs: tuple[str, ...], tree: arms.Checkout, times: Times, kept: dict[str, list[str]]) -> dict[str, str]:
+def run_apart(leg: str, arm: arms.Arm, globs: tuple[str, ...], tree: arms.Checkout, env: dict[str, str], times: Times,
+              kept: dict[str, list[str]]) -> dict[str, str]:
     """The red of `arm`, the leg `leg`, run in `tree` under the audit: what it said where it failed, and each tracked
-    file it read that neither `globs` nor an import of its module names."""
+    file it read that neither `globs` nor an import of its module names. What it printed is printed whole once it ended."""
     lines: list[str] = []
     times.feed(f"runci legs began: {LANE} {leg}")
     with tempfile.TemporaryDirectory(prefix="wz-gate-turn-") as made:
-        out, before = Path(made, "reads"), _used()
+        out = Path(made, "reads")
         try:
-            status = call_watching(*arms.audited(arm.module, arm.arm, sys.executable, {}, str(out)), lines.append, IDLE_SECS, LOOK_SECS)
+            status = call_watching(*arms.audited(arm.module, arm.arm, sys.executable, env, str(out)), lines.append, IDLE_SECS, LOOK_SECS,
+                                   lambda secs: times.cores.__setitem__(leg, secs))
         except Hung as err:
             kept[leg] = [line.rstrip() for line in lines]
+            print(f"{''.join(lines)}gates: {leg} was ended", flush=True)
             return {leg: f"hung, {times.running().get(leg, 0):.0f} s after it began, in: {err}"}
         times.feed(f"runci legs passed: {LANE} {leg}")
-        times.cores[leg] = _used() - before
         read = out.read_text(encoding="utf-8").splitlines() if out.is_file() else []
     reads, started = arms.tracked_reads(read, str(tree.root), set(tree.oids) - tree.gitlinks, tree.gitlinks)
     closure = tree.closure(arm.module)
     past = arms.undeclared(reads, closure, globs + arms.inherited_reads(closure, arms.READ_THROUGH))
-    print(f"gates: {leg} read {len(reads)} tracked file(s), {len(past)} past its row of APART{': ' if past else ''}{' '.join(past)}"
+    print(f"{''.join(lines)}gates: {leg} read {len(reads)} tracked file(s), {len(past)} past its row of APART{': ' if past else ''}{' '.join(past)}"
           f"{'; it started ' + ', '.join(sorted(started)) if started else ''}", flush=True)
     if status == 0 and not past:
         return {}
     kept[leg] = [line.rstrip() for line in lines] + past
     return {leg: finding(leg, kept[leg], f"exit {status}: {arms.reason(''.join(lines))}") if status
             else f"it reads what its row of APART does not name: {', '.join(past)}"}
+
+
+def run_bundle(bundle: Bundle, before: Callable[[tuple[str, ...]], dict[str, str]], one: Callable[[str], dict[str, str]]) -> dict[str, str]:
+    """The reds of `bundle`: of the legs `before` runs first, and of its own, `AT_ONCE` of them at a time by `one`. Where one of the
+    first is red its own are not run, and are red by it."""
+    reds = before(bundle.first) if bundle.first else {}
+    if reds:
+        return {**reds, **{leg: f"not judged: it needs {', '.join(reds)}" for leg in bundle.legs}}
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        return {leg: why for found in pool.map(one, bundle.legs) for leg, why in found.items()}
 
 
 def run(unit: str, body: str, judge: Callable[[str, list[str], Times, dict[str, list[str]]], dict[str, str]], root: Path = Path(".")) -> int:
@@ -694,24 +632,33 @@ def selftest() -> int:
             + "    _runci_leg b --after a.selftest -- \\\n        bash scripts/wz-verify.sh b_gate\n"
             + "    _runci_leg c -- bash scripts/wz-verify.sh c --no-new\n"
             + "    _runci_leg built -- bash scripts/wz-verify.sh --build\n")
-    own = tuple(APART)
+    own = [leg for bundle in APART.values() for leg in bundle.legs]
+    first = [leg for bundle in APART.values() for leg in bundle.first]
+    body += "".join(f"    _runci_leg {leg} -- true\n" for leg in first)
     body += "".join(f"    _runci_leg {leg} -- python3 scripts/lib/{leg.partition('.')[0]}.py {'--selftest' if '.' in leg else '--check --all'}\n" for leg in own)
     units = units_of(body)
     # Red if a gate `ask` answers is run by itself too, or one it asks in another form is taken for it.
     expect("a gate in the form the lane runs it by is asked", units[ASKED] == ["a", "b"], units)
     expect("the slow legs are a unit, without their selftests", units[SLOW_ONES] == list(SLOW), units)
-    # Red if a leg with a stamp of its own runs beside others, whose answers would be asked again with it.
-    expect("each leg of the table is a unit of its own", [units[f"gates:{leg}"] for leg in own] == [[leg] for leg in own], units)
-    rest = {leg: unit for unit, legs in units.items() for leg in legs if unit not in (ASKED, SLOW_ONES) and leg not in own}
+    # Red if a leg moved by other files runs beside those with a stamp, whose answers would be asked again with it, or one runs
+    # without the leg that provisions it.
+    expect("each row of the table is a unit, what it needs first", [units[unit] for unit in APART] == [[*b.first, *b.legs] for b in APART.values()], units)
+    rest = {leg: unit for unit, legs in units.items() for leg in legs if unit not in (ASKED, SLOW_ONES, *APART)}
     expect("every other leg is in one of the rest", {"a.selftest", "c", "built", f"{SLOW[0]}.selftest", "part0"} <= rest.keys()
            and len(set(rest.values())) == SHARDS, rest)
     # Red if adding a leg moves others, by which a red would seem to have come in where its unit changed.
     grown = units_of(body + "    _runci_leg zz -- true\n")
     expect("a leg stays in its unit when another is added", all(leg in grown[unit] for leg, unit in rest.items()), grown)
     expect("a slow leg the lane has not is refused", SLOW[0] in refused(lambda: units_of(body.replace(f"_runci_leg {SLOW[0]} ", "_runci_leg other "))))
-    expect("a unit left with no leg is refused", "holds no leg" in refused(lambda: units_of(slow, ())))
-    expect("and one of the other table", "no leg of" in refused(lambda: units_of(body, (*own, "gone.selftest"))))
-    expect("a leg apart that is no module's arm is refused", "no arm of a module" in refused(lambda: units_of(body, (*own, "part0"))))
+    expect("a unit left with no leg is refused", "holds no leg" in refused(lambda: units_of(slow, {})))
+
+    def beside(*legs: str, first: tuple[str, ...] = ()) -> str:
+        return refused(lambda: units_of(body, {**APART, "gates:other": Bundle(legs, (), first)}))
+
+    expect("and one of the other table", "no leg of" in beside("gone.selftest"))
+    expect("and one it needs first", "gone: named in APART and no leg" in beside("a.selftest", first=("gone",)))
+    expect("a leg with a stamp that is no module's arm is refused", "no arm of a module" in beside("part0"))
+    expect("and a leg in two of its rows", "no partition" in beside(own[0]), beside(own[0]))
     # Red if one of two legs that ask one gate alike is in no unit, or is told green by the other's answer.
     twice = units_of(body + "    _runci_leg a.again -- bash scripts/wz-verify.sh a\n")
     expect("a gate is asked for one leg", twice[ASKED] == ["a", "b"] and sum("a.again" in legs for legs in twice.values()) == 1, twice)
@@ -722,9 +669,9 @@ def selftest() -> int:
     expect("and names its own unit and room", (other["name"], other["argv"][-1], other["parallelism"], other["mem_gb"])
            == ("gates:0", "gates:0", *ROOM_OF_LEGS), other)
     expect("the unit that asks waits for no lane", "exclusive" not in asked, asked)
-    one, other = lines_of(whole, [f"gates:{own[0]}", f"gates:{own[1]}"], {f"gates:{own[0]}": "s"})
-    expect("that of one leg is stamped and waits for none either", (one["stamp"], one["parallelism"], "exclusive" in one, "stamp" in other)
-           == ("s", ROOM_OF_ONE[0], False, False), (one, other))
+    one, other = lines_of(whole, list(APART)[:2], {next(iter(APART)): "s"})
+    expect("one of the table is stamped and waits for none either", (one["stamp"], one["parallelism"], "exclusive" in one, "stamp" in other)
+           == ("s", ROOM_OF_LEGS[0], False, False), (one, other))
     # Red if one that moved, or has no stamp, is taken for answered, or one answered at its stamp is asked again.
     left = unanswered([{"name": "a", "stamp": "1"}, {"name": "b", "stamp": "2"}, {"name": "c"}], {"a": "1", "b": "1", "c": ""}.__getitem__)
     expect("a unit answered at its stamp is asked for no more", [line["name"] for line in left] == ["b", "c"], left)
@@ -732,13 +679,29 @@ def selftest() -> int:
 
     def stamped(**ids: str) -> dict[str, str]:
         tree = arms.Checkout(Path("/w"), [f"100644 {ids.get(Path(rel).stem, '1')} 0\t{rel}" for rel in files], [], files.get)
-        ran = {"x.selftest": ["python3", "scripts/lib/x.py", "--selftest"], "x": ["bash", "scripts/x.sh", "--check"]}
-        return stamps_of(tree, ran, "d", {"x.selftest": ("t/*",), "x": ("t/*",), "gone.selftest": ()})
+        ran = {"x.selftest": ["python3", "scripts/lib/x.py", "--selftest"], "x": ["bash", "scripts/x.sh", "--check"],
+               "y": ["python3", "scripts/lib/y.py", "--check"]}
+        return stamps_of(tree, ran, "d", {"gates:x": Bundle(("x.selftest",), ("t/*",)), "gates:both": Bundle(("y", "x.selftest"), ("t/*",)),
+                                          "gates:sh": Bundle(("x.selftest", "x"), ("t/*",)), "gates:gone": Bundle(("gone.selftest",), ())})
 
     first = stamped()
-    expect("a stamp is of what the leg reads, and of nothing else", list(first) == ["gates:x.selftest"] and first == stamped(u="2")
-           and len({tuple(stamped(**{name: "2"}).values()) for name in "xya"} | {tuple(first.values())}) == 4, first)
-    expect("a glob of the table that names no file is said", idle_rows(files, {"x.selftest": ("t/*", "t/b")}) == ["x.selftest t/b"])
+    # Red if a unit is stamped by some of its legs alone: one that has no stamp would be answered with the rest.
+    expect("a stamp is of what all the legs of a unit read, and of nothing else", list(first) == ["gates:x", "gates:both"] and first == stamped(u="2")
+           and all(len({stamped(**{name: "2"})[unit] for name in "xya"} | {first[unit]}) == 4 for unit in first), first)
+    expect("a glob of the table that names no file is said", idle_rows(files, {"gates:x": Bundle((), ("t/*", "t/b"))}) == ["gates:x t/b"])
+
+    ran_one: list[str] = []
+
+    def one_of(leg: str) -> dict[str, str]:
+        ran_one.append(leg)
+        return {} if leg == "b" else {leg: f"{leg} is red"}
+
+    three = Bundle(("a", "b", "c"), (), ("tool",))
+    expect("the reds of a unit's legs stand in its order", run_bundle(three, lambda _: {}, one_of) == {"a": "a is red", "c": "c is red"}, ran_one)
+    # Red if legs whose tool was not made are judged, whose reds would be told as their own.
+    unmade = run_bundle(three, lambda legs: {leg: "exited 1" for leg in legs}, one_of)
+    expect("legs whose provision is red are not run", len(ran_one) == 3 and unmade
+           == {"tool": "exited 1", **{leg: "not judged: it needs tool" for leg in three.legs}}, (ran_one, unmade))
 
     reds = {"one_gate": "FAIL -- scripts/a.py:3 is wrong | twice", "two_gate": "exit 2, and it printed nothing"}
     line = last_line(reds, 125)
@@ -908,6 +871,32 @@ def selftest() -> int:
     expect("a run is read to its end and its exit handed back", (ended, heard) == (3, ["one\n", "two\n", "three\n"]), (ended, heard))
     expect("one that stands still is ended and says in what", waits == "sleep 61", waits)
 
+    def ended_for(script: str, idle: float, silent: float | None, beside: bool = False) -> tuple[str, list[str]]:
+        """Why a run of `script` was ended, or "" where it was not, and what it had said."""
+        wrote: list[str] = []
+        try:
+            call_watching(["bash", "-c", script], dict(os.environ), wrote.append, idle, 0.05, lambda _spent: None, cwd=Path("/"),
+                          silent=silent, beside=beside)
+        except Hung as err:
+            return err.why, wrote
+        return "", wrote
+
+    # Red if a run that works and never says so is waited for until bx ends it, if the name of a test begun on a line it did not
+    # end is lost, or if a run that waits for another's lock is ended while that one works.
+    busy = "while :; do :; done"
+    got = ended_for(f"pwd; printf 'test a::b ... '; {busy}", 60.0, 0.5)
+    expect("one that works in silence past what it is given is ended, and the line it had begun is read",
+           got == ("worked and said nothing for 0.5 s", ["/\n", "test a::b ... "]), got)
+    other = subprocess.Popen(["bash", "-c", busy])
+    try:
+        got = ended_for("sleep 1", 0.5, None, beside=True)
+        alone = ended_for("sleep 61", 0.5, None)
+    finally:
+        other.kill()
+        other.wait()
+    expect("one that waits while another run of this process works is not ended", got == ("", []), got)
+    expect("which is no sign of life of its own", alone[0].startswith("stood still for"), alone)
+
     said = {"a": "passed", "b": "failed", "c": "began", "d": "failed"}
     told = hung_reds(["a", "b", "c", "d", "e"], said, {"b": "b: FAIL"}, {"c": 320.4}, "sleep 61")
     expect("a hung run says which leg, and keeps what the others said",
@@ -931,15 +920,17 @@ def selftest() -> int:
         tree = arms.Checkout(root, [f"100644 1 0\t{rel}" for rel in ("scripts/lib/x.py", "t/a")], [], lambda rel: (root / rel).read_text(encoding="utf-8"))
         arm = arms.Arm("scripts/lib/x.py", arms.SELFTEST, "")
 
+        spent = Times()
+
         def ran_apart(globs: tuple[str, ...]) -> dict[str, str]:
             with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), contextlib.chdir(root):
-                return run_apart("x.selftest", arm, globs, tree, Times(), {})
+                return run_apart("x.selftest", arm, globs, tree, {}, spent, {})
 
         told = [ran_apart(("t/*",)), ran_apart(())]
         (root / "t/a").write_text("bad", encoding="utf-8")
         told.append(ran_apart(()))
     expect("a leg apart is green, red for what its row leaves out, or red for what it says",
-           told == [{}, {"x.selftest": "it reads what its row of APART does not name: t/a"}, {"x.selftest": "x selftest FAIL: no row"}], told)
+           spent.cores["x.selftest"] > 0 and told == [{}, {"x.selftest": "it reads what its row of APART does not name: t/a"}, {"x.selftest": "x selftest FAIL: no row"}], told)
 
     def fails(_unit: str, _legs: list[str], _times: Times, _kept: dict[str, list[str]]) -> dict[str, str]:
         raise ValueError("no machine")
@@ -995,9 +986,13 @@ def main(argv: list[str]) -> int:
     def judge(unit: str, legs: list[str], times: Times, kept: dict[str, list[str]]) -> dict[str, str]:
         if unit == ASKED:
             return run_asked(legs, commands(body), hosted, times, kept)
-        arm = arm_of(commands(body)[legs[0]]) if unit == f"{UNIT}:{legs[0]}" else None
-        if arm is not None:
-            return run_apart(legs[0], arm, APART[legs[0]], arms.checkout_at(Path(".").resolve()), times, kept)
+        if unit in APART:
+            bundle, ran, tree = APART[unit], commands(body), arms.checkout_at(Path(".").resolve())
+            armed = {leg: arm for leg in bundle.legs if (arm := arm_of(ran[leg])) is not None}
+            # What the hosted job's environment requires, its provisioning made: the legs before these run it.
+            env = hosted[LANE].env if bundle.first else {}
+            return run_bundle(bundle, lambda first: run_legs(unit, list(first), hosted, times, kept),
+                              lambda leg: run_apart(leg, armed[leg], bundle.reads, tree, env, times, kept))
         return run_legs(unit, legs, hosted, times, kept)
 
     return run(args.run, body, judge)

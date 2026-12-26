@@ -162,6 +162,44 @@ fn the_first_clients_put_waits_for_the_router() {
     });
 }
 
+/// A first client whose link holds input of its own, as one over TLS does with the records its
+/// channel took off the socket, has the hub become a node too: no pass steps the link for what it
+/// may not read, so the turn that makes the router finds the link's read slot free. The CONTROL is
+/// a hub that is no node by the time its link holds input. Turned red by a step owed to a face
+/// for the input its session does not read (`Session::step_owed` that asks no gate: each pass
+/// claims the face, and the hub stays plain).
+#[test]
+fn a_first_client_whose_link_holds_input_has_the_hub_become_a_node() {
+    use std::sync::atomic::Ordering;
+    use wz_session_core::policy::ConcurrentReads;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // A read that leads keeps the slots of the faces it claimed over the session's own turn.
+        let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+            let leads = policy.select_concurrent_reads(ConcurrentReads::On);
+            assert_eq!(leads.is_ok(), cfg!(feature = "concurrent-reads"));
+        });
+        let at_hub = hearing(&hub, KEY);
+        hub.takes.lends_no_slot.store(true, Ordering::Relaxed);
+        let c = client_beside(&sim, at);
+        sim.turns_until("C to be up on the hub", || {
+            hub.faces_up() == 1 && c.established()
+        });
+        c.push(KEY, b"of a client");
+        assert!(!hub.router_made(), "CONTROL: no node yet");
+        hub.takes.lends_no_slot.store(false, Ordering::Relaxed);
+        // Told before each turn, as a channel no read empties says so after each step of its link.
+        sim.turns_with_time(1, "the hub to become a node", || {
+            let made = hub.router_made();
+            if !made {
+                hub.tell_input_held(true);
+            }
+            made
+        });
+        sim.turns_until("the hub to hear C", || heard(&at_hub).len() == 1);
+    });
+}
+
 /// What a peer was told of the hub before its first client came is not told it again, and is
 /// withdrawn as the hub undeclares it, under the ids it was told it under; what the hub declares
 /// after is told it once; and the end of the initial declarations once. Turned red by faces the

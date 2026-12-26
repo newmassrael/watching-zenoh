@@ -1,8 +1,16 @@
-// SCE-MAP: hello:49 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 9d9802e0072fb8ed36bd0a0062ade7d4ecf5e2ea2a9e0974a980063671a3a528
+// source: hello.scxml
+// SCE-MAP: hello.scxml:49 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x9d9802e0072fb8ed;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -665,8 +673,8 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for HelloWalk {
 
 impl<'f, H: HelloHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for HelloWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        HelloView::read_with(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        HelloView::read_into_with(_r, _out, _a[0], _h);
     }
 }
 
@@ -801,7 +809,7 @@ impl<'a> HelloView<'a> {
                 LocatorView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            locators = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            locators = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             locators = None;
         }

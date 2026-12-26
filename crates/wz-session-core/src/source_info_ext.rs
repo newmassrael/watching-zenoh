@@ -22,7 +22,9 @@
 
 use alloc::vec::Vec;
 
-use crate::source_info::SourceInfo;
+use crate::lent_layout::Layout;
+use crate::session_zid::ZID_MAX;
+use crate::source_info::SourceRef;
 use sce_forge_runtime::codec::{Bytes, CodecError};
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
@@ -42,9 +44,16 @@ use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 /// `None` when `zid.len()` is outside `1..=16`, which the leading nibble
 /// cannot carry (zenoh-pico's ZenohId wire constraint).
 pub fn encode_source_info_ext_body(zid: &[u8], eid: u32, sn: u32) -> Option<Vec<u8>> {
-    (1..=16)
-        .contains(&zid.len())
-        .then(|| SourceInfo::new(zid, eid, sn).view().bytes().to_vec())
+    if !(1..=ZID_MAX).contains(&zid.len()) {
+        return None;
+    }
+    // Through the one writer of a source, which lays the body's length before it: the longest body
+    // is 27 bytes, so that length is one.
+    let mut room = [0; 1 + 1 + ZID_MAX + 2 * 5];
+    let mut out = Layout::window(&mut room);
+    out.source(SourceRef::of_parts(zid, eid, sn));
+    let end = out.stored().ok()?;
+    room.get(1..end).map(<[u8]>::to_vec)
 }
 
 /// ENC_ZBUF marker packed into the ext header high bits (`0b10 << 5 = 0x40`);

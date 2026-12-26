@@ -19,10 +19,9 @@
 
 //! The entities of this crate over sessions of a simulated world (`zenoh::test_support`): no socket,
 //! clock or thread of the host is under them, so what each is handed is read once the world rests, and
-//! a run is a function of its seed. The world is the cooperative engine's, so a build that runs the
-//! tokio engine has none of these tests.
+//! a run is a function of its seed.
 
-#![cfg(all(feature = "unstable", not(feature = "engine-tokio")))]
+#![cfg(feature = "unstable")]
 
 use wz_test_panics as _;
 

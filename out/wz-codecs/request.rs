@@ -1,8 +1,16 @@
-// SCE-MAP: request:131 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: f862607b1011ae69a7e0eecb525e905372a018eac0c7ff55d79484248d2b946c
+// source: request.scxml
+// SCE-MAP: request.scxml:131 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xf862607b1011ae69;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -2044,8 +2052,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for RequestWalk {
 
 impl<'f, H: RequestHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for RequestWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        RequestView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        RequestView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -2219,6 +2227,8 @@ impl<'a> RequestView<'a> {
     /// made holding its body's default. So each body is read by one call, and
     /// this is the one body of the view (docs/adr/0227, amendment of
     /// 2026-12-13).
+    /// Each entry the view keeps of a chain is kept by the walk in its field
+    /// of `_out`, made none first (docs/adr/0227, amendment of 2026-12-22).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: RequestHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
@@ -2235,18 +2245,20 @@ impl<'a> RequestView<'a> {
         };
         let rid = ::sce_forge_runtime::cold::read_vle_u32(cursor);
         WireexprView::read_into_with(cursor, &mut _out.keyexpr, (header >> 5) & 0x1, (header >> 6) & 0x1, _hook);
+        _out.qos = ::sce_forge_runtime::codec::Maybe::none();
+        _out.target = ::sce_forge_runtime::codec::Maybe::none();
+        _out.ts_stack = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _slots_extensions: [&mut ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [&mut _out.qos, &mut _out.target, &mut _out.ts_stack];
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, REQUEST_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
-        let [_kept_qos, _kept_target, _kept_ts_stack] = _slots_extensions;
         let _peek = cursor.peek_u8();
         // Dispatch on the tag field; each arm makes `_out.body` hold its body's
         // view by one call (docs/adr/0227). A body whose view is read by its
@@ -2289,23 +2301,40 @@ impl<'a> RequestView<'a> {
             #[cfg(not(feature = "request-put-del"))]
             2u8 => cursor.fail(CodecError::VariantArmNotBuilt),
             #[cfg(feature = "request-query")]
-            3u8 => _out.body = RequestViewVariant::CodecZenohQuery(QueryView::read_with(cursor, _hook)),
+            3u8 => {
+                #[allow(unreachable_patterns)]
+                if !matches!(_out.body, RequestViewVariant::CodecZenohQuery(_)) {
+                    _out.body = RequestViewVariant::CodecZenohQuery(QueryView::default());
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::CodecZenohQuery(_b) = &mut _out.body {
+                    QueryView::read_into_with(cursor, _b, _hook);
+                }
+            }
             #[cfg(not(feature = "request-query"))]
             3u8 => _out.body = RequestViewVariant::Crossed(::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, 3u8, cross_query)),
             #[cfg(not(feature = "request-query"))]
             other => _out.body = RequestViewVariant::Crossed(::sce_forge_runtime::cross::hold::<_, { usize::MAX }>(cursor, other, cross_query)),
             #[cfg(feature = "request-query")]
-            other => _out.body = RequestViewVariant::Default {
-                tag: RequestUnknownTag(other),
-                body: QueryView::read_with(cursor, _hook),
-            },
+            other => {
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::Default { tag: _t, .. } = &mut _out.body {
+                    *_t = RequestUnknownTag(other);
+                } else {
+                    _out.body = RequestViewVariant::Default {
+                        tag: RequestUnknownTag(other),
+                        body: QueryView::default(),
+                    };
+                }
+                #[allow(irrefutable_let_patterns)]
+                if let RequestViewVariant::Default { body: _b, .. } = &mut _out.body {
+                    QueryView::read_into_with(cursor, _b, _hook);
+                }
+            }
         }
         _out.header = header;
         _out.rid = rid;
         _out.extensions = extensions.into();
-        _out.qos = _kept_qos;
-        _out.target = _kept_target;
-        _out.ts_stack = _kept_ts_stack;
 
     }
 

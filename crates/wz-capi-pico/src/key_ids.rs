@@ -211,12 +211,7 @@ pub(crate) fn admit_at_open(
         Some(beside) => beside.key_ids.over(document),
         None => document,
     };
-    at_open
-        .forms_under(policy)
-        .map_err(|refused| match refused {
-            KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
-            _ => Z_EINVAL,
-        })?;
+    at_open.forms_under(policy).map_err(form_refused)?;
     #[cfg(feature = "shared-key-ids")]
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
@@ -224,6 +219,21 @@ pub(crate) fn admit_at_open(
     #[cfg(not(feature = "shared-key-ids"))]
     let _ = limits;
     Ok(at_open)
+}
+
+/// [`admit_at_open`] of a config that states no key ids: the session's form alone is judged.
+#[cfg(feature = "key-wire-forms")]
+pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
+    wz_session_core::shared_key_ids::check_open(policy.key_wire_form(), false).map_err(form_refused)
+}
+
+/// The code of a key-wire form the open refuses.
+#[cfg(feature = "key-wire-forms")]
+fn form_refused(refused: KeyIdsRefused) -> ZResult {
+    match refused {
+        KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
+        _ => Z_EINVAL,
+    }
 }
 
 /// See the twin with the capability. A build without the forms names keys as upstream does and no other
@@ -397,6 +407,26 @@ mod tests {
             Ok(of(&state).clone()),
             "with no document the open holds what the doors stated"
         );
+    }
+
+    /// A config that states no key ids is judged by the session's form alone, as its empty tables
+    /// are. Turned red by a form one judgement refuses and the other admits, or by another code.
+    #[test]
+    fn a_config_of_no_key_ids_is_judged_as_its_empty_tables_are() {
+        let state = ConfigState::default();
+        assert!(!state.states_tables());
+        for form in [
+            KeyWireForm::Declared,
+            KeyWireForm::Literal,
+            KeyWireForm::OnUse,
+            KeyWireForm::Shared,
+        ] {
+            assert_eq!(
+                admit_none(&policy_of(form)),
+                admits(&state, form),
+                "{form:?}"
+            );
+        }
     }
 
     /// The dictionary is held to the session's `MAX_SHARED_KEY_IDS`: one entry past it is

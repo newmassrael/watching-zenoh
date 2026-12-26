@@ -1812,8 +1812,9 @@ config-plan = []
 # engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
-# where they lie, with no heap. It reads no session, so it selects no engine.
-encoding-parts = ["unstable-api"]
+# where they lie, with no heap, and `zext_encoding_name`, the text alone, which the table keeps as a C
+# string. They read no session, so they select no engine.
+encoding-parts = ["unstable-api", "wz-codecs/encoding-names-ended"]
 # `publication-options`: the `qos`, `destination`, `attachment` and `report` members of the
 # options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`, a write
 # with a QoS of its own, an attachment on a delete, one node it goes to and a report of what became

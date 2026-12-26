@@ -45,9 +45,12 @@ use crate::transport_timers::TransportTimers;
 use crate::unicast_rx::{RxReassembly, UnicastRx};
 
 /// The unicast transport of the session over one link. See the module documentation.
+///
+/// Laid out as declared (`repr(C)`), the receive last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct UnicastTransport<Router> {
-    rx: UnicastRx<Router>,
     timers: TransportTimers,
+    rx: UnicastRx<Router>,
 }
 
 impl<Router> UnicastTransport<Router> {

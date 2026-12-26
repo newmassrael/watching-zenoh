@@ -45,8 +45,8 @@ pub(crate) fn read_push<'f>(
     out: &mut PushView<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
-    let read = hook.judged(cursor, |cursor, hook| {
-        PushView::decode_with(cursor, out, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        PushView::read_into_with(reader, out, hook)
     });
     hook.admitted(read)
 }
@@ -69,8 +69,8 @@ pub(super) fn read_push_owned<'f>(
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
     let mut ahead = *cursor;
     let verdict = match (
-        hook.judged(&mut ahead, |cursor, hook| {
-            PushView::decode_with(cursor, &mut view, hook)
+        hook.read(&mut ahead, |reader, hook| {
+            PushView::read_into_with(reader, &mut view, hook)
         }),
         hook.refusal(),
     ) {
@@ -242,7 +242,7 @@ mod tests {
         qos: Option<ExtEntryView<'f>>,
         ts_stack: bool,
         attachment: Option<ExtEntryView<'f>>,
-        source_info: Option<ExtEntryView<'f>>,
+        source_info: Option<crate::sample::SourceRef<'f>>,
     }
 
     /// The entries of a body's chain other than the shared-memory marker, walked from the frame
@@ -267,7 +267,7 @@ mod tests {
                 qos: view.qos.as_option().cloned(),
                 ts_stack: view.ts_stack.is_some(),
                 attachment: attachment.as_option().cloned(),
-                source_info: source_info.as_option().cloned(),
+                source_info: crate::sample::kept_source_info(source_info.as_option()),
             }
         }
 
@@ -308,9 +308,20 @@ mod tests {
                 qos: last_by_eid_in(own(), network_eid::QOS),
                 ts_stack,
                 attachment,
-                source_info,
+                source_info: crate::sample::extract_source_info_in(source_info),
             }
         }
+    }
+
+    /// `view` with the source info its body kept left out of it.
+    fn without_source_info(mut view: PushView<'_>) -> PushView<'_> {
+        match &mut view.body {
+            PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. } => {
+                put.source_info = Default::default()
+            }
+            PushViewVariant::CodecZenohMsgDel(del) => del.source_info = Default::default(),
+        }
+        view
     }
 
     /// The extensions a delivery reads of the Push `bytes` begin with, as the reader's view kept
@@ -326,7 +337,10 @@ mod tests {
     /// decode where the first record is a Push (the verdict it judged as it read against the owned
     /// message's own): what each case below is held to.
     fn agree(bytes: &[u8], case: &dyn core::fmt::Debug) {
-        assert_reads_as_ruled(reading(bytes), ruled(bytes), case);
+        // The codec's reading is an observer's, which reads no entry's body and so keeps no source
+        // info: what the reader keeps of it is held to the walk of its chain below.
+        let read = reading(bytes).map(|(view, end)| (without_source_info(view), end));
+        assert_reads_as_ruled(read, ruled(bytes), case);
         if let Some((kept, walked)) = delivery_exts(bytes) {
             assert_eq!(kept, walked, "{case:?}");
         }
@@ -442,8 +456,8 @@ mod tests {
             "the Put's last attachment"
         );
         assert_eq!(
-            kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            Some(&[0x10u8, 0xa0, 2, 2, 2][..]),
+            kept.source_info,
+            Some(crate::sample::SourceRef::of_parts(&[0xa0, 2], 2, 2)),
             "the Put's last source info"
         );
         let del = repeated_del_exts();
@@ -454,8 +468,8 @@ mod tests {
             "the Del's own last attachment, not the Put's"
         );
         assert_eq!(
-            kept.source_info.as_ref().and_then(|e| e.plain_zbuf()),
-            Some(&[0x10u8, 0xa0, 1, 1, 1][..]),
+            kept.source_info,
+            Some(crate::sample::SourceRef::of_parts(&[0xa0, 1], 1, 1)),
             "the Del's source info"
         );
         assert!(!kept.ts_stack, "no record here carries a timestamp stack");
@@ -522,8 +536,9 @@ mod tests {
 
     /// An observer's read of a Push keeps the entries a delivery reads as a participant's does:
     /// the last of each identity the walks of its chains find, its refusals left to the
-    /// participant. Turned red by a document whose read keeps an entry under the participant's
-    /// hook alone, or by a reader that keeps them into a record of its own.
+    /// participant. The source info alone is not among them: a view keeps it as its body's
+    /// reading, and an observer reads no body. Turned red by a document whose read keeps an entry
+    /// under the participant's hook alone, or by a reader that keeps them into a record of its own.
     #[test]
     fn an_observers_read_keeps_what_a_delivery_reads() {
         let mut kept_any = 0usize;
@@ -533,9 +548,15 @@ mod tests {
                 .read_frame(|reader| PushView::read_with(reader, &mut wz_codecs::Observer))
                 .expect("an observer reads every shape");
             let kept = DeliveryExts::kept(&view);
-            assert_eq!(kept, DeliveryExts::walked(&view), "{shape:02x?}");
+            let without_info = |exts| DeliveryExts {
+                source_info: None,
+                ..exts
+            };
+            let walked = without_info(DeliveryExts::walked(&view));
+            assert_eq!(kept, walked, "{shape:02x?}");
             if let Ok((participant, _)) = reading(&shape) {
-                assert_eq!(kept, DeliveryExts::kept(&participant), "{shape:02x?}");
+                let participant = without_info(DeliveryExts::kept(&participant));
+                assert_eq!(kept, participant, "{shape:02x?}");
             }
             let none = DeliveryExts {
                 qos: None,

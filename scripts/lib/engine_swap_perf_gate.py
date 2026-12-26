@@ -32,7 +32,7 @@ the tokio side is not won. No margin wins a cell: there is no tolerance, only th
 
 ## The table
 
-`deploy/engine_swap_perf.json`, schema `wz-engine-swap-perf/2`: one row a swap, each naming the
+`deploy/engine_swap_perf.json`, schema `wz-engine-swap-perf/3`: one row a swap, each naming the
 builds it moves and the cells it is read on.
 
     {"about": ..., "schema": ...,
@@ -40,11 +40,10 @@ builds it moves and the cells it is read on.
                           "router": <bool>,
                           "builds": [{"case": "<size case>"} | {"package": "<name>"}
                                      | {"case": "<size case>", "beside": "<size case>"}
-                                     | {"case": "<size case>", "moved": "<the ruling>"}, ...],
+                                     | {"case": "<size case>", "moved": "<the ruling>"}
+                                     | {"package": "<name>", "moved": "<the ruling>"}, ...],
                           "cells": {"<cell>": {"unit": ..., "better": "higher" | "lower",
                                                "source": "<where the cell is defined>",
-                                               "row": {"family": "<parity family>",
-                                                       "metric": "<metric>"} | null,
                                                "tokio": <median or null>,
                                                "coop": <median or null>,
                                                "ratio": <coop over tokio or null>,
@@ -89,11 +88,9 @@ gone, or is owed to another debt or to none (it is won), is stale and fails.
 
 A measured cell holds the run's own row of it (`kit_compare.py --format rows`, the cooperative
 build as the image and the tokio one as the reference: `image_value`, `reference_value`,
-`ratio`, `interval`, `boots`), never a figure worked out by hand. A cell's `row` names where a
-run holds it: the family of a `scripts/pico-compare.sh` run (`parity`'s, or `fanin-engines`, the
-engine pair of `fanin`, whose `rows.json` is `scripts/host-bench/fanin.py`'s) and the metric of
-its row. The run of that family writes those cells itself (`--cells-of-run`, which the run
-calls), and `--fill` puts them in the table; a cell with no `row` is read by a run of another kind.
+`ratio`, `interval`, `boots`), never a figure worked out by hand; its `source` names the run and
+the metric it is. The one run left that reads two engines is the router's (the engine form of
+`scripts/host-bench/ap_matrix.py`), which writes its cells itself, and `--fill` puts them in the table.
 
 A build is a size case of `capability_cost_gate.py` (its package and features are read there, so a
 case keeps one definition), or a package with its default features. Every size case of the zenoh-c
@@ -114,8 +111,8 @@ none is (marked `unread` or `unmeasured`); a cell half filled is malformed. A me
 places a row rounds it to), its interval two positive figures, the low one first, and each engine
 was booted at least twice, the fewest an interval is drawn from (`kit_compare.cells`).
 
-A build marked `moved` is a size case on the cooperative engine whose package reaches the tokio
-engine by none of its features. The mark names the ruling that lets a debt stand for a cell it is
+A build marked `moved` is a size case, or a package with its defaults, on the cooperative engine
+whose package reaches the tokio engine by none of its features (a package: owner, 2026-12-26). The mark names the ruling that lets a debt stand for a cell it is
 read on; it is written by hand, so no build is excused by the deletion of its tokio arm alone.
 
 ## Which engine a build is on
@@ -162,9 +159,7 @@ cells are what the step that swaps it reads first.
 
     --selftest          every rule driven through a fixture that breaks it, and a clean one
     --check             judge the committed table against this tree's manifests and size cases
-    --cells-of-run RUN  the cells a parity run reads, as the table holds them, from the run's
-                        `rows.json` and `record.txt` (`scripts/pico-compare.sh parity` calls it)
-    --fill CELLS        put what `--cells-of-run` printed into the table
+    --fill CELLS        put the cells a run wrote (ap_matrix.py's engine_swap.json) into the table
 
 `--metadata PATH` reads a saved `cargo metadata --no-deps --format-version 1` document in
 place of running cargo.
@@ -176,7 +171,6 @@ import argparse
 import json
 import math
 import sys
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -193,17 +187,14 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/engine_swap_perf.json")
 # The rows read against upstream's own programs, each with the debt it is owed to (null once won).
 UPSTREAM_TABLE = Path("deploy/ap_superiority.json")
-SCHEMA = "wz-engine-swap-perf/2"
+SCHEMA = "wz-engine-swap-perf/3"
 TABLE_KEYS = {"about", "schema", "swaps"}
 SWAP_KEYS = {"step", "router", "builds", "cells"}
 # A build of a swap: a size case, a package with its defaults, a size case beside its partner, or one
 # moved with no engine to go back to.
 MOVED = "moved"
-BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"}, {"case", MOVED})
-CELL_KEYS = {"unit", "better", "source", "row", "tokio", "coop", "ratio", "interval", "boots",
-             "run"}
-# Where a parity run holds a cell: its family and the metric of its row.
-ROW_KEYS = {"family", "metric"}
+BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"}, {"case", MOVED}, {"package", MOVED})
+CELL_KEYS = {"unit", "better", "source", "tokio", "coop", "ratio", "interval", "boots", "run"}
 # What a measured cell holds, each filled or none.
 CELL_FIGURES = ("tokio", "coop", "ratio", "interval", "boots", "run")
 # The fewest boots of an engine an interval is drawn from (`kit_compare.cells`).
@@ -270,8 +261,9 @@ def parse_table(text: str) -> dict:
             if not (isinstance(build, dict) and set(build) in BUILD_FORMS
                     and all(isinstance(v, str) and v for v in build.values())):
                 raise Malformed(f"swap {name}: a build is one of {{\"case\": ...}}, "
-                                "{\"package\": ...}, {\"case\": ..., \"beside\": ...} and "
-                                "{\"case\": ..., \"moved\": ...}")
+                                "{\"package\": ...}, {\"case\": ..., \"beside\": ...}, "
+                                "{\"case\": ..., \"moved\": ...} and "
+                                "{\"package\": ..., \"moved\": ...}")
         cells = swap["cells"]
         if not isinstance(cells, dict) or not cells:
             raise Malformed(f"swap {name}: `cells` is not a non-empty object: a swap read on no "
@@ -302,12 +294,6 @@ def parse_table(text: str) -> dict:
                 raise Malformed(f"{where}: `better` is one of {list(BETTER)}")
             if not all(isinstance(row[k], str) and row[k] for k in ("unit", "source")):
                 raise Malformed(f"{where}: `unit` and `source` are non-empty strings")
-            held_at = row["row"]
-            if held_at is not None and not (
-                    isinstance(held_at, dict) and set(held_at) == ROW_KEYS
-                    and all(isinstance(v, str) and v for v in held_at.values())):
-                raise Malformed(f"{where}: `row` is null or the family and metric a run holds "
-                                "it under")
             filled = [row[k] is not None for k in CELL_FIGURES]
             if any(filled) and not all(filled):
                 raise Malformed(f"{where}: half filled; a cell is read on both engines in one run, "
@@ -524,70 +510,17 @@ def table_text(table: dict) -> str:
     return json.dumps(table, indent=2, ensure_ascii=False) + "\n"
 
 
-def read_record(run: Path) -> dict[str, str]:
-    """The `key=value` lines of a run's `record.txt`, the first of each key."""
-    out: dict[str, str] = {}
-    for line in (run / "record.txt").read_text(encoding="utf-8").splitlines():
-        key, sep, value = line.partition("=")
-        if sep and key and key not in out:
-            out[key] = value
-    return out
-
-
 def read_cell(spec: Mapping, **figures: object) -> dict:
     """The table's cell `spec` with the `figures` a run read of it, so no longer one unread or
     unmeasured."""
     return {**{k: v for k, v in spec.items() if k not in (UNREAD, UNMEASURED)}, **figures}
 
 
-def cells_of_run(table: dict, run: Path) -> tuple[dict, list[str]]:
-    """The cells of every swap whose `row` names the run's family, filled from its rows (the
-    cooperative build the image, the tokio one the reference), and the cells of that family the run
-    holds no row of."""
-    record = read_record(run)
-    family = record.get("family")
-    for key in ("run", "family", "host", "tree"):
-        if not record.get(key):
-            raise Malformed(f"{run}/record.txt: no `{key}=` line")
-    rows = json.loads((run / "rows.json").read_text(encoding="utf-8"))
-    if not isinstance(rows, list) or len({(r.get("image"), r.get("reference")) for r in rows}) != 1:
-        raise Malformed(f"{run}/rows.json: not the rows of one image against one reference")
-    by_metric = {r["metric"]: r for r in rows}
-    name = f"{record['run']} ({record['host']}, tree {record['tree'][:10]}, alternating boots)"
-    swaps: dict[str, dict] = {}
-    unread = []
-    for swap_name, swap in table["swaps"].items():
-        for cell, spec in swap["cells"].items():
-            held_at = spec["row"]
-            if held_at is None or held_at["family"] != family:
-                continue
-            where = f"swap {swap_name}, cell {cell}"
-            row = by_metric.get(held_at["metric"])
-            if row is None:
-                unread.append(f"{where}: the run holds no row of {held_at['metric']}")
-                continue
-            if row["better"] != spec["better"]:
-                raise Malformed(f"{where}: the run's {held_at['metric']} is better "
-                                f"{row['better']}, the cell {spec['better']}")
-            if row["interval"] is None or row["boots"] is None:
-                raise Malformed(f"{where}: the run's {held_at['metric']} has no interval "
-                                f"(boots {row['boots']})")
-            filled = read_cell(spec, tokio=row["reference_value"], coop=row["image_value"],
-                               ratio=row["ratio"], interval=list(row["interval"]),
-                               boots={"tokio": row["boots"][1], "coop": row["boots"][0]},
-                               run=name)
-            measured_cell(where, filled)
-            swaps.setdefault(swap_name, {})[cell] = filled
-    if not swaps:
-        raise Malformed(f"the run of family {family} reads no cell of any swap")
-    return {"run": record["run"], "swaps": swaps}, unread
-
-
 def fill_table(text: str, cells: dict) -> str:
-    """The table `text` with the cells `--cells-of-run` gave put in, as this gate writes it."""
+    """The table `text` with the cells a run wrote (`ap_matrix.engine_swap_figures`) put in, as this gate writes it."""
     table = parse_table(text)
     if not isinstance(cells, dict) or not isinstance(cells.get("swaps"), dict):
-        raise Malformed("the cells are not what --cells-of-run prints")
+        raise Malformed("the cells are not a run's: no swaps by name")
     for swap, rows in cells["swaps"].items():
         for cell, row in rows.items():
             if cell not in table["swaps"].get(swap, {}).get("cells", {}):
@@ -660,7 +593,7 @@ def _cell(better: str = "higher", tokio: float | None = None, coop: float | None
           interval: tuple[float, float] | None = None) -> dict:
     """A cell, measured when `tokio` is given: its ratio the medians', its interval `interval`."""
     measured = tokio is not None
-    return {"unit": "messages/s", "better": better, "source": "docs/x.md section 5", "row": None,
+    return {"unit": "messages/s", "better": better, "source": "docs/x.md section 5",
             "tokio": tokio, "coop": coop,
             "ratio": round(coop / tokio, RATIO_PLACES) if measured else None,
             "interval": list(interval) if measured else None,
@@ -989,6 +922,30 @@ def selftest() -> int:
            any("capic-gone is no size case" in f for f in fails)
            and any("wz-gone is no workspace package" in f for f in fails))
 
+    # A package moved: the same rules, asked of its default build and of every feature it has.
+    def package_run(cells: dict, coop: set[str] = frozenset({"zenoh"}),
+                    tokio_left: set[str] = frozenset()) -> tuple[list[str], list[str]]:
+        table = _table({"thr": _cell()}, {"fan-out": _cell()})
+        table["swaps"]["rust"].update(builds=[{"package": "zenoh", "moved": "a ruling"}], cells=cells)
+        fails, notes = run(table, coop=coop, tokio_left=tokio_left)
+        return [f for f in fails if "swap rust" in f], [n for n in notes if "swap rust" in n]
+
+    fails, notes = package_run({"fan-in": even, "wide": owing()})
+    expect("a moved package is held by no cell it ties and by none that names its debt, both named",
+           fails == [] and any("TIED fan-in" in n and "open debt debt-behind" in n
+                               and "WINNING" not in n for n in notes))
+    fails, _ = package_run({"fan-in": _cell("higher", 100.0, 50.0, (0.45, 0.55)), "wide": owing()})
+    expect("a moved package fails on a cell it loses",
+           fails == ["FAIL swap rust: zenoh on the cooperative engine with cell fan-in not won "
+                     "from the tokio engine"])
+    fails, _ = package_run({"wide": owing()}, coop=frozenset())
+    expect("a package marked moved whose default is the tokio engine fails",
+           any("zenoh is marked moved and is on the tokio engine" in f for f in fails))
+    fails, _ = package_run({"wide": owing()}, tokio_left={"zenoh"})
+    expect("a package marked moved that reaches the tokio engine by a feature fails",
+           any("zenoh is marked moved and zenoh still reaches the tokio engine by a feature" in f
+               for f in fails))
+
     def refused(table: dict) -> bool:
         try:
             parse_table(json.dumps(table))
@@ -1086,85 +1043,32 @@ def selftest() -> int:
     bad["swaps"]["router"]["builds"][1]["beside"] = ""
     expect("a twin beside no name is refused", refused(bad))
 
-    bad = _table({"thr": _cell()}, {"fan-out": _cell()})
-    bad["swaps"]["client"]["cells"]["thr"]["row"] = {"family": "c-engines"}
-    expect("a row with no metric is refused", refused(bad))
+    # A run's cells, put in the table by --fill.
+    read = parse_table(json.dumps(_table(
+        {"thr": _unread(_cell("higher"), {"why": "no machine had the cores"}), "other": _cell()},
+        {"fan-out": _cell()})))
+    thr = read_cell(read["swaps"]["client"]["cells"]["thr"], tokio=100.0, coop=120.0, ratio=1.2,
+                    interval=[1.1, 1.3], boots={"tokio": 23, "coop": 24}, run="run-1")
+    expect("a cell a run reads has its figures and no mark of a cell not read",
+           thr["coop"] == 120.0 and thr["unit"] == "messages/s" and UNREAD not in thr
+           and UNMEASURED not in read_cell(_cell(), run="run-1"))
+    text = table_text(read)
+    filled = parse_table(fill_table(text, {"swaps": {"client": {"thr": thr}}}))
+    expect("--fill puts the run's cells in the table, and leaves the others as they were",
+           cell_state(filled["swaps"]["client"]["cells"]["thr"]) == "won"
+           and filled["swaps"]["client"]["cells"]["other"]["interval"] is None
+           and filled["swaps"]["router"]["cells"]["fan-out"]["interval"] is None)
+    expect("a fill of nothing new writes the table as it was", fill_table(text, {"swaps": {}}) == text)
 
-    # A parity run's cells, written by the run and put in the table by --fill.
-    def row(metric: str, better: str, mine: float, theirs: float,
-            interval: list[float] | None = None) -> dict:
-        return {"image": "coop", "reference": "tokio", "metric": metric, "image_value": mine,
-                "reference_value": theirs, "ratio": round(mine / theirs, RATIO_PLACES),
-                "interval": interval or [0.9 * mine / theirs, 1.1 * mine / theirs],
-                "boots": [24, 23], "verdict": "TIE", "better": better, "run": "x"}
-
-    read = _table({"thr": _cell("higher"), "rtt": _cell("lower"), "other": _cell()},
-                  {"fan-out": _cell()})
-    read["swaps"]["client"]["cells"]["thr"]["row"] = {"family": "c-engines", "metric": "thr_m"}
-    read["swaps"]["client"]["cells"]["thr"] = _unread(read["swaps"]["client"]["cells"]["thr"],
-                                                      {"why": "no machine had the cores"})
-    read["swaps"]["client"]["cells"]["rtt"]["row"] = {"family": "c-engines", "metric": "rtt_m"}
-    read["swaps"]["router"]["cells"]["fan-out"]["row"] = {"family": "router", "metric": "thr_m"}
-    read = parse_table(json.dumps(read))
-    with tempfile.TemporaryDirectory() as tmp:
-        runs = iter(range(1000))
-
-        def run_dir(rows: list[dict], family: str = "c-engines") -> Path:
-            run = Path(tmp) / f"host-{family}-{next(runs)}"
-            run.mkdir()
-            (run / "record.txt").write_text(
-                f"run={run.name}\nfamily={family}\nhost=h1\ntree=0123456789abcdef\n"
-                "boots=24 of each image\noriginal=a line of the notes=with an equals sign\n")
-            (run / "rows.json").write_text(json.dumps(rows))
-            return run
-
-        def refused_run(rows: list[dict], family: str = "c-engines") -> bool:
-            try:
-                cells_of_run(read, run_dir(rows, family))
-            except Malformed:
-                return True
-            return False
-
-        good = run_dir([row("thr_m", "higher", 120.0, 100.0, [1.1, 1.3]),
-                        row("rtt_m", "lower", 9.0, 10.0), row("text", "lower", 1.0, 2.0)])
-        cells, unread = cells_of_run(read, good)
-        thr = cells["swaps"]["client"]["thr"]
-        expect("a run fills the cells of its family with its rows, the image the cooperative "
-               "engine and the reference the tokio one",
-               set(cells["swaps"]) == {"client"} and set(cells["swaps"]["client"]) == {"thr", "rtt"}
-               and thr["coop"] == 120.0 and thr["tokio"] == 100.0 and thr["ratio"] == 1.2
-               and thr["interval"] == [1.1, 1.3] and thr["boots"] == {"tokio": 23, "coop": 24}
-               and thr["run"] == f"{good.name} (h1, tree 0123456789, alternating boots)"
-               and thr["unit"] == "messages/s" and unread == [])
-        expect("a run that reads a cell marked unread takes the mark off it", "unread" not in thr)
-        expect("a run that reads a cell marked unmeasured takes the mark off it",
-               UNMEASURED not in cells["swaps"]["client"]["rtt"])
-        text = table_text(read)
-        filled = parse_table(fill_table(text, cells))
-        expect("--fill puts the run's cells in the table, and leaves the others as they were",
-               cell_state(filled["swaps"]["client"]["cells"]["thr"]) == "won"
-               and filled["swaps"]["client"]["cells"]["other"]["interval"] is None
-               and filled["swaps"]["router"]["cells"]["fan-out"]["interval"] is None)
-        expect("a fill of nothing new writes the table as it was",
-               fill_table(text, {"swaps": {}}) == text)
+    def unfilled(cells: dict) -> bool:
         try:
-            fill_table(text, {"swaps": {"client": {"gone": thr}}})
-            gone_refused = False
+            fill_table(text, cells)
         except Malformed:
-            gone_refused = True
-        expect("a cell the table has not is refused by --fill", gone_refused)
-        _, unread = cells_of_run(read, run_dir([row("thr_m", "higher", 120.0, 100.0)]))
-        expect("a cell of the run's family it holds no row of is named, not filled",
-               unread == ["swap client, cell rtt: the run holds no row of rtt_m"])
-        expect("a run of a family no cell names reads nothing and is refused",
-               refused_run([row("thr_m", "higher", 120.0, 100.0)], family="c"))
-        expect("a row better the other way than its cell is refused",
-               refused_run([row("thr_m", "lower", 120.0, 100.0)]))
-        expect("a row with no interval (too few boots) is refused",
-               refused_run([dict(row("thr_m", "higher", 120.0, 100.0), interval=None)]))
-        expect("rows of two references are refused",
-               refused_run([row("thr_m", "higher", 120.0, 100.0),
-                            dict(row("rtt_m", "lower", 9.0, 10.0), reference="pico")]))
+            return True
+        return False
+
+    expect("a cell the table has not, and cells of no swap, are refused by --fill",
+           unfilled({"swaps": {"client": {"gone": thr}}}) and unfilled({"cells": {}}))
 
     expect("the rows against upstream are read with the debt of each",
            upstream_debts('{"rows": {"a": {"held": null, "debt": "debt-x"}, "b": {"debt": null}}}')
@@ -1226,28 +1130,20 @@ def main(argv: list[str]) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
-    mode.add_argument("--cells-of-run", type=Path, metavar="RUN")
     mode.add_argument("--fill", type=Path, metavar="CELLS")
     parser.add_argument("--metadata", type=Path)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.cells_of_run is not None or args.fill is not None:
+    if args.fill is not None:
+        table_path = ROOT / TABLE
         try:
-            table_path = ROOT / TABLE
-            text = table_path.read_text(encoding="utf-8")
-            if args.fill is not None:
-                cells = json.loads(args.fill.read_text(encoding="utf-8"))
-                table_path.write_text(fill_table(text, cells), encoding="utf-8")
-                print(f"engine_swap_perf_gate: {TABLE} filled from {args.fill}")
-                return 0
-            cells, unread = cells_of_run(parse_table(text), args.cells_of_run)
+            cells = json.loads(args.fill.read_text(encoding="utf-8"))
+            table_path.write_text(fill_table(table_path.read_text(encoding="utf-8"), cells), encoding="utf-8")
         except (Malformed, OSError, KeyError, json.JSONDecodeError) as err:
             print(f"engine_swap_perf_gate: FAIL {err}", file=sys.stderr)
             return 1
-        for line in unread:
-            print(f"engine_swap_perf_gate: not read: {line}", file=sys.stderr)
-        print(json.dumps(cells, indent=2, ensure_ascii=False))
+        print(f"engine_swap_perf_gate: {TABLE} filled from {args.fill}")
         return 0
     return check(args.metadata)
 

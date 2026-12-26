@@ -178,7 +178,7 @@ OPEN_DEBT_SOURCE = "open-debt register"
 #: The tables of held rows a board's own gate judges, each row `{"held": ..., "debt": ...}` (perf_matrix.py,
 #: mcu_speed.py, ap_matrix.py), the engine swaps' table, and the debt a row names before it is filed.
 HELD_TABLES = ("wz-pico-perf-ceiling/2", "wz-pico-perf-ceiling-mcu/1", "wz-ap-superiority/1")
-SWAP_TABLE = "wz-engine-swap-perf/2"
+SWAP_TABLE = "wz-engine-swap-perf/3"
 UNFILED_DEBT = "debt-TBD"
 SCHEMA = "wz-perf-landings/1"
 RECEIPT_SCHEMA = "wz-perf-landing-reading/1"
@@ -583,28 +583,6 @@ def read_ap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
     return digest({"schema": doc["schema"]}), ratio_rows(ap_matrix.readings(doc["cells"]))
 
 
-def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
-    """An engine swap's cells as its run printed them (`engine_swap_perf_gate.py --cells-of-run`, or the router's
-    engine_swap.json): each `<swap>/<cell>` the cost of the cooperative engine over the tokio engine, a figure better
-    higher read as tokio over coop, so below 1 is the cooperative engine ahead. A cell the run could not read has its
-    reason."""
-    doc = json_in_log(log, lambda d: isinstance(d.get("swaps"), dict) and "run" in d)
-    rows: dict[str, Row] = {}
-    for swap, cells in doc["swaps"].items():
-        for cell, got in cells.items():
-            interval = got.get("interval")
-            if got.get("ratio") is None or not interval:
-                rows[f"{swap}/{cell}"] = Row("too-few", why="the run read no interval")
-                continue
-            lo, hi, point = float(interval[0]), float(interval[1]), float(got["ratio"])
-            if got.get("better") == "higher":
-                lo, hi, point = 1 / hi, 1 / lo, 1 / point
-            rows[f"{swap}/{cell}"] = Row(RATIO, point, lo, hi)
-    for cell, why in (doc.get("not_measured") or {}).items():
-        rows.setdefault(f"not-measured/{cell}", Row("too-few", why=str(why)))
-    return digest({"kind": "engine-swap"}), rows
-
-
 #: Where a parity run of the zenoh-c family leaves its files (pico-compare.sh parity, `bench_keep_last`).
 PARITY_C_LAST = "target/pico-compare/last/parity-c"
 #: The cells of a parity run that are one figure of a build and not of its boots: sizes, which the size gate
@@ -672,8 +650,9 @@ WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
 #: The command that makes the plans the two packages of such a run are laid out by, on a Linux machine.
 WINDOWS_PLANS = "pico-windows-plans"
 
-#: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
-ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
+#: The tables of held rows no board reads whose short rows name owners all the same: the engine swaps', whose
+#: gate (scripts/lib/engine_swap_perf_gate.py) judges what is left of them.
+OWNED_TABLES = ("deploy/engine_swap_perf.json",)
 BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("pico-ir", COUNT, COUNTS_SET, None, opcount_ratchet.FILES, sampled=False, judged_after=True),
     Board("pico-linux", RATIO, "perf-pair", None, PERF_MATRIX_INSTRUMENT, sampled=True, timeout="8h",
@@ -695,9 +674,6 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("c", RATIO, "pico-parity-c", read_parity,
           ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/host-bench/rtt_clock.c",
            "scripts/lib/kit_compare.py"), sampled=True, timeout="12h", artifacts=(PARITY_C_LAST,)),
-    Board("rust-engines", RATIO, "fanin-engines", read_swap,
-          ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
-           "scripts/lib/kit_compare.py"), sampled=True, artifacts=(FANIN_LAST,), goals=ENGINE_SWAP_GOALS),
     Board("rust-stock", RATIO, "fanin-stock", read_fanin_stock,
           ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/kit_compare.py",
            "scripts/lib/upstream_feature_census.py"), sampled=True, artifacts=(FANIN_LAST,)),
@@ -1918,8 +1894,8 @@ def check(root: Path) -> list[str]:
     """The committed register reads, every board's command is declared in bx.toml unless the board names its
     gap (a paired board's check set, with the units `--pair-units` prints), each board reads one commit's run or
     a pair's, every instrument file of a board is in the tree, every board's goals are, the goals file reads
-    (`parse_goals`), and every row of a board's own table that falls short of a WIN names an owner of
-    `owners_of` (`owner_findings`)."""
+    (`parse_goals`), and every row of a board's own table, or of OWNED_TABLES, that falls short of a WIN names
+    an owner of `owners_of` (`owner_findings`)."""
     _, found = parse_register((root / REGISTER).read_text(encoding="utf-8"))
     text = (root / "bx.toml").read_text(encoding="utf-8")
     declared, sets = bx_commands(text), bx_checks(text)
@@ -1929,7 +1905,7 @@ def check(root: Path) -> list[str]:
         return [*found, f"the owners cannot be read ({SIZE_REGISTER}, {STORE}): {why}"]
     _, said = parse_goals((root / GOALS).read_text(encoding="utf-8"), owners)
     found += [f"{GOALS}: {line}" for line in said]
-    for name in sorted({board.goals for board in BOARDS.values()} - {GOALS}):
+    for name in sorted({*OWNED_TABLES, *(board.goals for board in BOARDS.values())} - {GOALS}):
         if (root / name).is_file():
             found += owner_findings(name, (root / name).read_text(encoding="utf-8"), owners)
     try:
@@ -2321,18 +2297,8 @@ def selftest() -> int:
                 return True
             return False
 
-        # A reading a run printed whole into its log.
-        printed = 'noise {"x": 1}\n{\n "run": "r",\n "swaps": {"s": {"thr": {"ratio": 1.25, "interval": [1.1, 1.4], ' \
-                  '"better": "higher"}, "lat": {"ratio": 0.8, "interval": [0.7, 0.9], "better": "lower"}, ' \
-                  '"gone": {"ratio": null, "interval": null, "better": "lower"}}},\n "not_measured": {"n": "few"}\n}\nend\n'
-        _, swapped = read_swap(printed, files, "a" * 40)
-        expect("an engine swap's cells are read as the cooperative engine's cost, a rate turned over",
-               swapped["s/lat"] == Row(RATIO, 0.8, 0.7, 0.9)
-               and abs(swapped["s/thr"].point - 0.8) < 1e-9 and abs(swapped["s/thr"].lo - 1 / 1.4) < 1e-9
-               and abs(swapped["s/thr"].hi - 1 / 1.1) < 1e-9
-               and swapped["s/gone"].state == "too-few" and swapped["not-measured/n"].state == "too-few", swapped)
         expect("a log with no reading of the board is unread",
-               unread(lambda: read_swap('{"run": "r"}\n', files, "a" * 40)))
+               unread(lambda: read_ap('{"run": "r"}\n', files, "a" * 40)))
         expect("the last reading a log printed is the one read",
                json_in_log('{"k": 1}\n{"k": 2}\n', lambda d: "k" in d) == {"k": 2})
         mcu_runs = files / "target/mcu-speed"
@@ -2423,9 +2389,9 @@ def selftest() -> int:
         shutil.rmtree(par)
 
         # The goals: a baseline, a target, and the owner of a gap.
-        gboards = {"r": Board("r", RATIO, "c", read_swap, (), sampled=True),
-                   "n": Board("n", COUNT, "c", read_swap, (), sampled=False),
-                   "t": Board("t", RATIO, "c", read_swap, (), sampled=True, goals="deploy/table.json")}
+        gboards = {"r": Board("r", RATIO, "c", read_ap, (), sampled=True),
+                   "n": Board("n", COUNT, "c", read_ap, (), sampled=False),
+                   "t": Board("t", RATIO, "c", read_ap, (), sampled=True, goals="deploy/table.json")}
         short = {"board": "r", "row": "lat", "unit": "us", "owner": "debt-gap",
                  "baseline": {"wz": 200, "reference": 100, "host": "h", "date": "2026-12-11"},
                  "target": {"at_most": 1.0}}

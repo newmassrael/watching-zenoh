@@ -71,9 +71,8 @@ use alloc::vec::Vec;
 
 use crate::agg::{IdReaders, KeyexprSpaces};
 use crate::bounded_slots::BoundedSlots;
-use crate::link::FlowKey;
 use crate::list_moves::ListMoves;
-use crate::node::SessionGrouping;
+use crate::node::{ListContext, SessionGrouping};
 use crate::progress::Progress;
 use crate::{Dissection, NewMessages, OrderMarks};
 
@@ -125,21 +124,21 @@ pub(crate) trait OrderedFold: Clone {
     /// asked would be handed payloads cut short, or pay for every one whole.
     fn payload_bytes_read(&self) -> usize;
 
-    /// Take one message: the row `frame` of the list at `list`, its position in
-    /// [`Dissection::message_lists_with_origin`], and `packet` the capture packet
-    /// it resolves to; `grouping` is the capture's session grouping. `message`
-    /// is the bytes the capture holds of the frame's transport message, where
-    /// [`Self::wants_message`] says so, and `None` otherwise. The ROW and not its frame, because a fold that keys what it
-    /// says by row keys it by the row's place in its list
-    /// ([`crate::payload::RowKey`]).
+    /// Take one message: the row `frame` of the list `ctx` names, placed at the
+    /// capture packet it resolves to and holding the bytes the capture has of its
+    /// transport message where [`Self::wants_message`] says so. The ROW and not its
+    /// frame, because a fold that keys what it says by row keys it by the row's
+    /// place in its list ([`crate::payload::RowKey`]).
+    ///
+    /// `keys` is what every id names, up to the end of this row: the walk has
+    /// absorbed what the row declares, and stands at it. A fold reads a record's
+    /// references where the record stands ([`KeyexprSpaces::at_record`]) and adds
+    /// nothing, so that the planes of one walk share one table.
     fn feed(
         &mut self,
-        flow: &FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &SessionGrouping,
+        ctx: ListContext<'_>,
+        keys: &mut KeyexprSpaces,
     );
 
     /// Whether this fold may go on under a later session grouping that only
@@ -168,13 +167,14 @@ pub(crate) trait OrderedFold: Clone {
     /// compile error until someone says whether it names a list.
     fn relist(&mut self, moves: &ListMoves);
 
-    /// The table of key ids each plane of this fold reads references by. It is
-    /// handed what the rows a ceiling took declared, and kept to what the messages
-    /// held can read ([`Resumable`]). None for a fold that has no table.
+    /// The key ids a declaration text fixed for what this fold reads, each with its
+    /// key: what the table its walk hands it answers after the wire
+    /// ([`KeyexprSpaces::fixed_binding`]). None for a fold that reads the wire's
+    /// alone.
     ///
-    /// Required for the reason [`Self::moving_facts`] is: a table nobody was told
-    /// of grows with the capture.
-    fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces>;
+    /// Required for the reason [`Self::moving_facts`] is: a fold that carries one
+    /// which fixes some would drop them by silence.
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)>;
 
     /// A ceiling took messages of the list at `list` before any walk of this
     /// fold read them: called before the walk that finds them gone feeds what
@@ -200,17 +200,41 @@ pub(crate) fn fold_whole_capture<F: OrderedFold>(
     grouping: &SessionGrouping,
 ) {
     let nothing_taken = OrderMarks::default();
-    let gone = dissection.gone_ids(&nothing_taken, grouping);
-    for ids in fold.key_ids_mut() {
-        ids.take_in(&gone);
-    }
+    let mut keys = keys_of(fold);
+    keys.take_in(&dissection.gone_ids(&nothing_taken, grouping));
     let order = dissection
         .message_frames_in_capture_order()
         .reading(fold.payload_bytes_read());
-    for (flow, list, packet, frame) in order.iter() {
-        let held = held_for_fold(&*fold, &order, dissection, list, &frame);
-        fold.feed(&flow, list, packet, &frame, held.as_deref(), grouping);
+    for row in order.iter() {
+        feed_row(fold, &mut keys, &order, dissection, grouping, &row);
     }
+}
+
+/// The table a walk of `fold` begins with.
+fn keys_of<F: OrderedFold>(fold: &F) -> KeyexprSpaces {
+    let mut keys = KeyexprSpaces::new();
+    keys.fix_key_ids(fold.fixed_key_ids());
+    keys
+}
+
+/// Feed `fold` one row of `order`, after `keys` took what the row declares: once,
+/// however many planes the fold is.
+fn feed_row<F: OrderedFold>(
+    fold: &mut F,
+    keys: &mut KeyexprSpaces,
+    order: &crate::OrderedFrames<'_>,
+    dissection: &Dissection,
+    grouping: &SessionGrouping,
+    (flow, list, packet, frame): &(crate::link::FlowKey, usize, usize, crate::messages::Row<'_>),
+) {
+    let (list, packet, produced) = (*list, *packet, frame.produced());
+    keys.absorb_row(grouping.owners(list), (packet, list, produced), frame);
+    let held = held_for_fold(&*fold, order, dissection, list, frame);
+    let ctx = grouping
+        .context(list)
+        .placed(*flow, Some(packet), produced)
+        .holding(held.as_deref());
+    fold.feed(frame, ctx, keys);
 }
 
 /// The bytes `fold` is handed for `frame`: its transport message's, where
@@ -286,6 +310,9 @@ impl Observed {
 #[derive(Debug, Clone)]
 struct Saved<F> {
     fold: F,
+    /// What every key id the messages taken read or declared names: one table for
+    /// every plane of the fold.
+    keys: KeyexprSpaces,
     grouping: SessionGrouping,
     origin_ms: Option<u64>,
     marks: OrderMarks,
@@ -322,26 +349,30 @@ impl<F: OrderedFold> Saved<F> {
         origin_ms: Option<u64>,
     ) -> Option<Self> {
         let going = self.goes_on(dissection, grouping, origin_ms)?;
-        self.fold.relist(&going.moves);
+        self.relist(&going.moves);
         self.observed.unobserved += self.step_over(dissection, grouping);
         self.marks = going.new.marks_after(0);
         self.grouping = grouping.clone();
         Some(self)
     }
 
+    /// Name the lists and the sessions by the names `moves` gives them.
+    fn relist(&mut self, moves: &ListMoves) {
+        self.fold.relist(moves);
+        self.keys.relist(moves);
+    }
+
     /// Tell the fold, which names the lists as they stand now and their spaces as
     /// `grouping` does, of the messages a ceiling took past where it stopped, and
-    /// say how many they are. The key ids they declared are handed to it, so what
+    /// say how many they are. The key ids they declared go into the table, so what
     /// follows them is read under the names they gave.
     fn step_over(&mut self, dissection: &Dissection, grouping: &SessionGrouping) -> u64 {
         let trimmed = dissection.trimmed_unwalked(&self.marks);
         if trimmed.is_empty() {
             return 0;
         }
-        let gone = dissection.gone_ids(&self.marks, grouping);
-        for ids in self.fold.key_ids_mut() {
-            ids.take_in(&gone);
-        }
+        self.keys
+            .take_in(&dissection.gone_ids(&self.marks, grouping));
         let mut all = 0;
         for (list, gone) in trimmed {
             self.fold.let_go(list);
@@ -439,11 +470,21 @@ impl<F: OrderedFold> Resumable<F> {
             .map(|saved| &mut saved.fold)
     }
 
-    /// The fold as it stands, for a reader that sets in it only what no message's
-    /// folding reads.
+    /// The fold as it stands, and what every key id its messages read or declared
+    /// names: a reader that resolves a row where it stands reads the table as the
+    /// fold did when it took that row. Where the reader leaves the walk's place in
+    /// the table is nobody's: the walk sets it at each message.
     #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-    pub(crate) fn fold_mut(&mut self) -> Option<&mut F> {
-        self.saved.as_mut().map(|saved| &mut saved.fold)
+    pub(crate) fn fold_and_keys(&mut self) -> Option<(&F, &mut KeyexprSpaces)> {
+        self.saved
+            .as_mut()
+            .map(|saved| (&saved.fold, &mut saved.keys))
+    }
+
+    /// The table of key ids as the last call left it.
+    #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+    pub(crate) fn keys(&self) -> Option<&KeyexprSpaces> {
+        self.saved.as_ref().map(|saved| &saved.keys)
     }
 
     /// The fold as it stands after every copy kept below it. A copy shares what
@@ -527,7 +568,7 @@ impl<F: OrderedFold> Resumable<F> {
                 copies.truncate(copy + 1);
                 let mut saved = copies.pop().expect("the copy the fold goes on from");
                 if !going.moves.stand() {
-                    saved.fold.relist(&going.moves);
+                    saved.relist(&going.moves);
                 }
                 self.moves = match &late {
                     Some(late) => late.moves.clone(),
@@ -556,8 +597,10 @@ impl<F: OrderedFold> Resumable<F> {
                 let new = dissection
                     .new_messages_since(None)
                     .expect("a walk with nothing remembered has nothing to disagree with");
+                let fold = begin();
                 let mut saved = Saved {
-                    fold: begin(),
+                    keys: keys_of(&fold),
+                    fold,
                     grouping: grouping.clone(),
                     origin_ms,
                     marks: OrderMarks::default(),
@@ -594,7 +637,7 @@ impl<F: OrderedFold> Resumable<F> {
         let NewMessages { frames, marks, .. } = new;
         let frames = frames.reading(saved.fold.payload_bytes_read());
         let before = saved.observed;
-        for (taken, (flow, list, packet, frame)) in frames.iter().enumerate() {
+        for (taken, row) in frames.iter().enumerate() {
             if !steps(progress, F::PLANES) {
                 // A fold that was beginning touched nothing of what was held;
                 // one that went on has taken some of the new messages, and is
@@ -609,16 +652,15 @@ impl<F: OrderedFold> Resumable<F> {
                     ..saved.clone()
                 });
             }
-            let held = held_for_fold(&saved.fold, &frames, dissection, list, &frame);
-            saved
-                .fold
-                .feed(&flow, list, packet, &frame, held.as_deref(), grouping);
+            let Saved { fold, keys, .. } = &mut saved;
+            feed_row(fold, keys, &frames, dissection, grouping, &row);
             #[cfg(all(feature = "dissect", feature = "network-codecs"))]
-            if behind
-                .as_ref()
-                .is_some_and(|late| late.put_back((packet, list, frame.produced())))
             {
-                self.again.push(crate::payload::RowKey::of(list, &frame));
+                let (_, list, packet, frame) = &row;
+                let place = (*packet, *list, frame.produced());
+                if behind.as_ref().is_some_and(|late| late.put_back(place)) {
+                    self.again.push(crate::payload::RowKey::of(*list, frame));
+                }
             }
             stats.messages_folded += F::PLANES;
         }
@@ -632,11 +674,10 @@ impl<F: OrderedFold> Resumable<F> {
         }
         // The bindings that a later one took the place of are kept for the rows
         // that were read under them, and those are what a ceiling takes.
-        if saved.fold.key_ids_mut().iter().any(|ids| ids.outgrown()) {
-            let readers = IdReaders::of(dissection, grouping);
-            for ids in saved.fold.key_ids_mut() {
-                ids.forget_unread(&readers);
-            }
+        if saved.keys.outgrown() {
+            saved
+                .keys
+                .forget_unread(&IdReaders::of(dissection, grouping));
         }
         self.below = copies_to_keep(below, &saved.marks, &places);
         self.saved = Some(saved);
@@ -804,23 +845,16 @@ impl OrderedFold for CensusFold {
 
     fn feed(
         &mut self,
-        flow: &FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &SessionGrouping,
+        ctx: ListContext<'_>,
+        keys: &mut KeyexprSpaces,
     ) {
-        self.keyexprs
-            .feed(flow, list, packet, frame, message, grouping);
+        self.keyexprs.feed(frame, ctx, keys);
         #[cfg(feature = "network-codecs")]
         {
-            self.exchanges
-                .feed(flow, list, packet, frame, message, grouping);
-            self.payloads
-                .feed(flow, list, packet, frame, message, grouping);
-            self.interests
-                .feed(flow, list, packet, frame, message, grouping);
+            self.exchanges.feed(frame, ctx, keys);
+            self.payloads.feed(frame, ctx, keys);
+            self.interests.feed(frame, ctx, keys);
         }
     }
 
@@ -843,25 +877,9 @@ impl OrderedFold for CensusFold {
         }
     }
 
-    fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces> {
-        let Self {
-            keyexprs,
-            #[cfg(feature = "network-codecs")]
-            exchanges,
-            #[cfg(feature = "network-codecs")]
-            payloads,
-            #[cfg(feature = "network-codecs")]
-            interests,
-        } = self;
-        #[allow(unused_mut)]
-        let mut ids = keyexprs.key_ids_mut();
-        #[cfg(feature = "network-codecs")]
-        {
-            ids.extend(exchanges.key_ids_mut());
-            ids.extend(payloads.key_ids_mut());
-            ids.extend(interests.key_ids_mut());
-        }
-        ids
+    /// The census reads no declarations, so its counts stay the wire's.
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        Vec::new()
     }
 
     fn settle(&mut self) {

@@ -113,29 +113,24 @@ impl InterestForm {
 }
 
 /// How a session writes the Request of a query it asks, read off its policy where the Request is
-/// written: whether the Request carries the target its asker states (`request-target`) and how
-/// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
-/// session's, not the query's: every query a session asks goes in one form.
+/// written: whether the Request carries the target its asker states (`request-target`). The form is
+/// the writing session's, not the query's: every query a session asks goes in one form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueryForm {
     /// Whether a Request carries its asker's target.
     pub target: RequestTarget,
-    /// How a Request numbers its consolidation mode.
-    pub numbering: ConsolidationNumbering,
 }
 
 impl QueryForm {
     /// The form of a session at the build's defaults, zenoh-pico's.
     pub const DEFAULT: Self = Self {
         target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
-        numbering: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
     };
 
     /// The form `policy` states.
     pub const fn of(policy: &SessionPolicy) -> Self {
         Self {
             target: policy.request_target(),
-            numbering: policy.consolidation_numbering(),
         }
     }
 
@@ -945,51 +940,27 @@ mod tests {
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
-        zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
-    /// A session's query form is its `request-target` and its `consolidation-numbering`: the
-    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
-    /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
-    /// that reads another policy, or a default that numbers as zenoh.
+    /// A session's query form is its `request-target`: the default carries the asker's target as
+    /// its policy's default says. Turned red by a form that reads another policy.
     #[test]
-    fn a_query_form_is_the_target_and_numbering_its_policy_states() {
+    fn a_query_form_is_the_target_its_policy_states() {
         let defaults = SessionPolicy::defaults();
         assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
-        assert_eq!(
-            QueryForm::of(&defaults).numbering,
-            defaults.consolidation_numbering()
-        );
         assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
         assert_eq!(
             QueryForm::DEFAULT.carries_target(),
             RequestTarget::DEFAULT == RequestTarget::Carry
         );
-        if !ConsolidationNumbering::STATED {
-            assert_eq!(
-                QueryForm::DEFAULT.numbering,
-                ConsolidationNumbering::NoneAtZero,
-                "zenoh-pico's numbers none 0"
-            );
-        }
         if RequestTarget::DOMAIN.contains(RequestTarget::Omit) {
             let mut policy = SessionPolicy::defaults();
             policy
                 .select_request_target(RequestTarget::Omit)
                 .expect("inside the domain");
             assert!(!QueryForm::of(&policy).carries_target());
-        }
-        if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
-                .expect("inside the domain");
-            assert_eq!(
-                QueryForm::of(&policy).numbering,
-                ConsolidationNumbering::AutoAtZero
-            );
         }
     }
 
@@ -1584,15 +1555,6 @@ mod tests {
                 SessionPolicy::of_original(pico).request_target(),
                 RequestTarget::DEFAULT
             );
-            if !ConsolidationNumbering::STATED
-                && !ConsolidationNumbering::own_allowance_stated(pico)
-            {
-                assert!(ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::NoneAtZero));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).consolidation_numbering(),
-                    ConsolidationNumbering::NoneAtZero
-                );
-            }
             if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
             {
                 assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
@@ -1934,7 +1896,6 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);

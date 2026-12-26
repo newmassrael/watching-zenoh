@@ -1,0 +1,19 @@
+title = "one thread reads a stretch of repeats by one body and hands it from one call"
+design = "docs/size/steps/turn-work.md"
+section = "9.11"
+status = "branch"
+branch = "st-rx3-17d-1226"
+change = "Ia142d53042ff284170b3e5ab51857e9328b246f4"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# For the gathered cells of several keys one thread loses on L1 lines alone: at bf85ecadf2c, one link order, 192.0 against 179.0 and
+# 205.9 against 202.1 in the default form, 188.8 against 153.0 and 192.9 against 188.5 with a list given at the open. Estimated: 4 lines
+# less a turn of sixteen. It wins none of them alone: the steps of the insert path are to bring the most of it. RAM +0.
+estimate = [0, 0]
+measured = ["nostd=-160", "pdef=+0", "api=+0"]
+deletes = [
+    "the read of a stretch's first Push apart from the read of those behind it (RepeatedPush::first)",
+    "the hand-out's second call inside a delivery (OneThreadDeliveries::within)",
+]
+after = ["ST-RX3-17c"]

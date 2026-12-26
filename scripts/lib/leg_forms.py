@@ -119,7 +119,7 @@ the forms up to the cut, with the name of each form past it, and `--after N` tho
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-No form is compiled on a landing's way. Every form a landing asked for is compiled after it, with every other
+No form is compiled on a landing's way but the plain builds of what it changed (`land_compiles.py`). Every form a landing asked for is compiled after it, with every other
 form of main (`postsubmit_forms.py`), which names the landings since one that does not compile last did. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
 beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
 checks, not a run of a lane.

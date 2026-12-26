@@ -6,7 +6,7 @@
 \* semantics reads beside the tables, instantiates it over them as the
 \* reference and as the promise, and checks that each step of the flat
 \* module is the reference's (Refines).
-\* sce-semantics-sha256: 8097d9cddc7f5905206794242fc9c04b75e92ddff71a82f0bf22b684a42d9e67
+\* sce-semantics-sha256: 28ebf1c2ffd509cf29df81ac447575929d00cf4b0e476e8d8a44820dd0db2631
 EXTENDS TransportChartLeaseCloseFlat
 
 \* @type: $structure;
@@ -23,7 +23,7 @@ RefGuard(cond, data, event, conf) ==
 RefExecute(block, data, event, conf, pending) ==
     DocExecute(block, data, event, ConfRecord(conf), pending)
 
-\* @type: (Str, $data, $event, Set(Str), $services) => Set({intq: Seq($event), extq: Seq($event), services: $services, kept: Bool, cut: Bool});
+\* @type: (Str, $data, $event, Set(Str), $services) => Set({intq: Seq($event), extq: Seq($event), wait: Seq({state: Str, events: Seq($event)}), services: $services, kept: Bool, cut: Bool});
 RefInvoke(state, data, event, conf, sv) ==
     DocInvoke(state, data, event, ConfRecord(conf), sv)
 
@@ -50,6 +50,7 @@ Ref == INSTANCE AppendixD WITH
     Structure <- DocStructure,
     Invokers <- DocInvokers,
     ServicesStart <- DocServicesStart,
+    Takers <- DocTakers,
     Guard <- RefGuard,
     Execute <- RefExecute,
     Invoke <- RefInvoke,
@@ -81,6 +82,7 @@ Promise == INSTANCE AppendixD WITH
     Structure <- DocStructure,
     Invokers <- DocInvokers,
     ServicesStart <- DocServicesStart,
+    Takers <- DocTakers,
     Guard <- RefGuard,
     Execute <- RefExecute,
     Invoke <- RefInvoke,
@@ -100,7 +102,8 @@ Promise == INSTANCE AppendixD WITH
     RunToCompletion <- TRUE,
     ExitOneByOne <- TRUE,
     EntryUpToActive <- TRUE,
-    HistoryEntryInactive <- TRUE
+    HistoryEntryInactive <- TRUE,
+    CallsComplete <- TRUE
 
 \* A machine and a step's result of the flat module as AppendixD.tla holds
 \* them: the configuration and the history values as the sets their records
@@ -134,6 +137,8 @@ Agrees ==
     /\ CanInvoke = Ref!CanInvoke
     /\ CanInvoke => InvokeAnswers = Ref!InvokeAnswers
     /\ CallsKeepPreconditions = Ref!CallsKeepPreconditions
+    /\ CanComplete = Ref!CanComplete
+    /\ \A e \in Outside : Handed(e) = Ref!Handed(e)
     /\ Settled = Ref!Settled
     /\ MacrostepDone(Machine) = Ref!MacrostepDone(Ref!Machine)
     /\ StepEnabled = Ref!StepEnabled

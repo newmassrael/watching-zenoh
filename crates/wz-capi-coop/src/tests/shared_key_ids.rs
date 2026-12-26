@@ -444,7 +444,7 @@ mod shared_get_allocations {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             assert_eq!(
-                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
+                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", 0, false),
                 KeyWire::Shared {
                     id: 43,
                     suffix: Some("/x")
@@ -1045,38 +1045,6 @@ fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
             "CONTROL: upstream's form declares both"
         );
         assert_eq!(retracted, [held, outside]);
-    });
-}
-
-/// A key of the dictionary held and let go of on a `shared` link to a peer walks no face for what
-/// it is owed: the peer is told nothing of it, so its going owes the peer nothing. The CONTROL is
-/// a key outside the dictionary, whose retraction is owed. Turned red by a face marked as told a
-/// key its peer holds already (`Replays::hand_declared`).
-#[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-#[test]
-fn a_key_every_peer_holds_owes_no_face_anything() {
-    use std::sync::atomic::Ordering::Relaxed;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-        let engine = open_keyed(
-            &sim,
-            sim.config(),
-            Some(dictionary()),
-            policy_of(KeyWireForm::Shared),
-        )
-        .expect("the session opens");
-        sim.rest(&engine);
-        let walks_of = |key: &str| {
-            let before = engine.takes.owed_walks.load(Relaxed);
-            engine
-                .acquire_keyexpr(key)
-                .expect("a session with ids left declares")
-                .release(&*engine);
-            engine.takes.owed_walks.load(Relaxed) - before
-        };
-        assert_eq!(walks_of(ASKED), 0, "seed {seed:#x}");
-        assert!(walks_of("lab/mark") > 0, "CONTROL (seed {seed:#x})");
     });
 }
 

@@ -517,8 +517,8 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
         segments.renumber_lists(|list| moves.list(list));
     }
 
-    fn key_ids_mut(&mut self) -> Vec<&mut crate::agg::KeyexprSpaces> {
-        self.plane.key_ids_mut()
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        self.plane.fixed_key_ids()
     }
 
     fn let_go(&mut self, list: usize) {
@@ -552,12 +552,9 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
     ) {
         let held = &mut self.held;
         let mut sink = |sighting: crate::payload::Sighting<'_>| match sighting {
@@ -610,15 +607,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
                 });
             }
         };
-        self.plane.feed_selecting(
-            flow,
-            list,
-            packet,
-            frame,
-            message,
-            grouping,
-            Some(&mut sink),
-        );
+        self.plane.feed_selecting(frame, ctx, keys, Some(&mut sink));
     }
 }
 
@@ -1069,16 +1058,10 @@ impl ValuesMemory {
 impl ValuesMemory {
     /// How many bindings of key ids the walks keep beyond the one each id has.
     pub(crate) fn superseded_key_ids(&self) -> usize {
-        use crate::ordered_fold::OrderedFold as _;
         self.walks
             .values()
-            .filter_map(|walk| walk.fold.fold().cloned())
-            .map(|mut fold| {
-                fold.key_ids_mut()
-                    .iter()
-                    .map(|ids| ids.superseded())
-                    .sum::<usize>()
-            })
+            .filter_map(|walk| walk.fold.keys())
+            .map(crate::agg::KeyexprSpaces::superseded)
             .sum()
     }
 }

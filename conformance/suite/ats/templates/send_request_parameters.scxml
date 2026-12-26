@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one Frame of the reliable channel, of the sequence number `sn`, that holds one Request
+  of the id `request_id`: a Query on `key`, with the parameters `parameters` (B-QUERY-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_request_parameters"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="request_id" sce:type="uint32" sce:direction="in"/>
+    <data id="key" sce:type="string[256]" sce:direction="in"/>
+    <data id="parameters" sce:type="string[256]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:specific field="header_r" value="true"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:omit field="extensions"/>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="request">
+                    <sce:record-match>
+                      <sce:specific field="header_m" value="false"/>
+                      <sce:specific field="request_id" param="request_id"/>
+                      <sce:record-match field="key">
+                        <sce:specific field="scope" value="0"/>
+                        <sce:specific field="suffix" param="key"/>
+                      </sce:record-match>
+                      <sce:omit field="extensions"/>
+                      <sce:record-match field="body">
+                        <sce:union-match field="arm" variant="query">
+                          <sce:record-match>
+                            <sce:omit field="consolidation"/>
+                            <sce:specific field="parameters" param="parameters"/>
+                            <sce:omit field="extensions"/>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

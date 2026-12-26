@@ -66,7 +66,8 @@ impl<T: SizedOut> Out<T> {
 
     /// [`Self::put`] of what `make` makes, written field by field where the program's struct is this
     /// build's: for a door asked so often that the copy of the struct is worth taking out.
-    // Its one caller counts a session's links; not gated by its feature, as `Self::room` is not.
+    // Its callers count a session's links and read an encoding's parts; not gated by their features,
+    // as `Self::room` is not.
     #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn put_in_line(&self, make: impl Fn() -> T) {

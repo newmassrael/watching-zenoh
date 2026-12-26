@@ -476,7 +476,7 @@ pub struct NodeCensus {
     /// [`Self::space_of`].
     ///
     /// On the census for [`Self::anchors`]' reason, and taken as an argument
-    /// for `crate::interest::InterestCensus::observe_flow`'s: without it, two
+    /// for `crate::interest::InterestCensus::observe_frame`'s: without it, two
     /// directions of two different stream lists are one number, and a node seen
     /// on both would have its anchor pair silently extended across a boundary
     /// the pair cannot cross.
@@ -917,7 +917,7 @@ impl NodeCensus {
 
     /// R2456 (open-debt item 701) — the space token an observation is in.
     ///
-    /// `crate::agg::ThroughputTable::observe_flow_where`'s composition, spelled
+    /// `crate::agg::ThroughputTable::observe_frame_where`'s composition, spelled
     /// the same way for the same reason: every
     /// [`crate::AnchorSpace::PacketIndex`] list shares one token because a
     /// packet index is global to the capture, while a byte offset is absolute
@@ -997,7 +997,7 @@ impl NodeCensus {
         };
         let node = &mut self.nodes[idx];
         // R2456 (open-debt item 701) — the pair belongs to the space that
-        // OPENED it, which is `crate::agg::ThroughputTable::observe_flow_where`'s
+        // OPENED it, which is `crate::agg::ThroughputTable::observe_frame_where`'s
         // rule and is here for the reason `ObservedNode::anchors_exact` states.
         // An observation from another space cannot extend an interval it is not
         // in; what it does instead is make the interval partial, which the node
@@ -2110,114 +2110,13 @@ pub fn stream_list_indices(dissection: &crate::Dissection) -> alloc::vec::Vec<us
 /// `DatagramDissection::frame_lists_with_origin`, so the k-th such list is the
 /// k-th row of that table.
 ///
-/// ⚠ This names the flow's FIRST list, not its only one. A caller that wants
-/// the flow's whole id space has to fold over
-/// `DatagramDissection::frame_lists`: the QUIC sub-lists carry declarations
-/// too, and open-debt item 705 is the three production walks that do not.
+/// ⚠ This names the flow's FIRST list, not its only one: the QUIC sub-lists carry
+/// declarations too. A walk that reads keys takes every list's
+/// (`crate::agg::absorb_every_declaration`).
 pub fn datagram_list_indices(dissection: &crate::Dissection) -> alloc::vec::Vec<usize> {
     list_indices(dissection, |origin| {
         matches!(origin, crate::MessageListOrigin::Datagram)
     })
-}
-
-/// R2460 (open-debt item 705) — the `Dissection::message_lists` index of EVERY
-/// list a datagram flow holds, one row per `Dissection::datagram_flows` entry
-/// and in `DatagramDissection::frame_lists_with_origin` order.
-///
-/// # Why the flow's whole span and not only its first list
-///
-/// [`datagram_list_indices`] names the CLEARTEXT list, which is the one the two
-/// field documents render. The declarations are not all there: a QUIC sub-list
-/// carries `DeclKexpr` too, and the three production walks that absorbed
-/// `flow.frames` alone left those out of every per-flow table. The census
-/// planes never had the defect because they walk
-/// `Dissection::message_lists` — every list, one `KeyexprSpaces` — so the two
-/// renderings of one capture disagreed about whether an id resolves.
-///
-/// # Why an index per list rather than the flow's one owner reused
-///
-/// [`SessionGrouping`] is keyed by LIST — see [`ObservedLink::list`], and
-/// `by_list` above — because a link is recorded only where both ends sent an
-/// INIT on that list. A QUIC sub-list whose stream carried the handshake gets
-/// the SAME `agg::SpaceOwner::Session` token as its flow's cleartext list, and
-/// one that did not gets the `agg::SpaceOwner::Flow` fallback. Reusing the
-/// cleartext owner for every sub-list would resolve references the census
-/// leaves unresolved — more generous than the plane this is supposed to agree
-/// with, which is the same class of defect pointing the other way.
-///
-/// DERIVED, not counted: the enumeration emits a flow's lists contiguously and
-/// `MessageListOrigin::Datagram` is the first of each run, so a row opens at
-/// that origin and the QUIC origins join the row already open. `flows.len() + i`
-/// is what this replaces, and it is right only for a capture holding no QUIC
-/// flow.
-pub fn datagram_flow_list_indices(
-    dissection: &crate::Dissection,
-) -> alloc::vec::Vec<alloc::vec::Vec<usize>> {
-    let mut rows: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec::Vec::new();
-    for (list, (_, origin, _)) in dissection.message_lists_with_origin().enumerate() {
-        match origin {
-            crate::MessageListOrigin::Datagram => rows.push(alloc::vec![list]),
-            crate::MessageListOrigin::QuicStream(_) | crate::MessageListOrigin::QuicDatagram => {
-                // Cannot precede its own `Datagram` — the enumeration emits the
-                // cleartext list first for every flow. Skipped rather than
-                // panicking if that ever stops holding, because a renderer is
-                // the wrong place to learn it: the zip below is what would then
-                // be short, and it is checked there.
-                if let Some(row) = rows.last_mut() {
-                    row.push(list);
-                }
-            }
-            crate::MessageListOrigin::Stream | crate::MessageListOrigin::Serial => {}
-        }
-    }
-    rows
-}
-
-/// R2460 (open-debt item 705) — fold a datagram flow's NON-cleartext lists into
-/// `spaces`, each under its own owners.
-///
-/// # The division of labour, and why the cleartext list is not here
-///
-/// The cleartext list is folded by the caller, one frame at a time, INTERLEAVED
-/// with rendering that list's rows: an id has to resolve through the binding
-/// that was live when the record travelled, or a replay re-publishes a payload
-/// under a name the sender never used. The sub-lists are folded whole, which is
-/// the generous form, and `wz-analyze`'s stream half states the reason for the
-/// identical decision about its own sink rows: a recovered row does not travel
-/// with the frame that produced it, so there is no point in the sequence to
-/// fold up to.
-///
-/// # The order is the census's, which is the whole point
-///
-/// `DatagramDissection::frame_lists_with_origin` runs Datagram → QuicStream* →
-/// QuicDatagram, and `agg::aggregate_grouped` sees those same lists in that
-/// same order because both project `Dissection::message_lists`. Folding here,
-/// after the caller's cleartext pass and before the next flow, puts this walk
-/// on the census's schedule — so the two renderings of one capture answer the
-/// same way about whether an id resolves, which is the disagreement item 705
-/// names.
-///
-/// Ends by re-entering the cleartext list's owners, so a caller that renders
-/// more of this flow afterwards is in the state it was in. The only effect on
-/// such a caller is the absorption.
-pub fn absorb_datagram_sublists(
-    flow: &crate::DatagramDissection,
-    lists: &[usize],
-    grouping: &SessionGrouping,
-    spaces: &mut crate::agg::KeyexprSpaces,
-) {
-    let mut pairs = flow.frame_lists_with_origin().zip(lists.iter());
-    // The cleartext list, dropped: see the division of labour above.
-    let _ = pairs.next();
-    for ((_, messages), &list) in pairs {
-        spaces.enter_flow(grouping.owners(list));
-        for frame in messages {
-            spaces.absorb_frame(&frame);
-        }
-    }
-    if let Some(&cleartext) = lists.first() {
-        spaces.enter_flow(grouping.owners(cleartext));
-    }
 }
 
 /// The one walk both doors above project, so a producer added to

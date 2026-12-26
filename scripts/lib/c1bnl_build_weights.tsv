@@ -59,7 +59,6 @@ wz-capi-c:fbcb5121 8
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 34 wz-capi-c:ab978553
-wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 35 wz-capi-c:8b4d9fd5
 wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 32 wz-capi-c:0bae02d2
 wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f 69 wz-capi-c:2e002883
 wz-capi-c:session::coop_engine::tests::one_transport:::593af7da 22 wz-capi-c:3f3a1f34
@@ -1401,7 +1400,6 @@ zenoh:api::config::tests:::393d45d5 56 zenoh:5e184710
 zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 62 zenoh:fe07958a
 zenoh:api::loader:::8fa37c02 54 zenoh:26e0c2f4
 zenoh:api::plugins:::5b69e0e8 70 zenoh:893ee6d6
-zenoh:api::receive_watch:::d3b899f3 55 zenoh:a9230d61
 zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
@@ -1411,14 +1409,11 @@ zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
 zenoh:api::session::coop_engine::tests::plugins:::9739ad13 54 zenoh:0691537c
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
 zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
-zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36
 zenoh:api::session::tests::admin_bytes:::3057e504 53 zenoh:825cf0a2
-zenoh:api::time_base::tests:::0a17fd74 50 zenoh:cc4e9841
 zenoh:e4d34a3b 52
 zenoh:f7743964 53
 zenoh:fe07958a 31
 zenoh:files:::9c18b97a 49 zenoh:3750bfed
-zenoh:files::spans:::04183806 44 zenoh:b7c5abcb
 zenoh:files::spans:::e90a09c9 63 zenoh:1d67e508
 zenoh:links:::2043d774 57 zenoh:543d799a
 zenoh:links:::cb9002a0 72 zenoh:f7743964
