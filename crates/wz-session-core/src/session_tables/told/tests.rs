@@ -5,8 +5,8 @@ use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
-    kind, Declared, FilterOwner, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present,
-    TableRows, Unpublished, Watching, RETIRES,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
+    Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -1152,7 +1152,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
             &quiet,
             FilterNumber::Names,
             KeyForm::default(),
-            FilterOwner::Entity,
+            crate::session_tables::FilterOwner::Entity,
             RowLinks::ANY,
         )
         .map(Declared::entity)
