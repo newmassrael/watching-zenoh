@@ -18216,6 +18216,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut waits = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
         let mut refused = made.is_some_and(|made| self.write_made(core, made));
+        #[cfg(test)]
+        core.assert_goings_handed();
         if !self.owes_no_face(core) {
             // The operation takes back what a link refused, so what it left owed is not written.
             if !refused {

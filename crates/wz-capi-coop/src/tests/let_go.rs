@@ -346,6 +346,43 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
     );
 }
 
+/// The last write filter's undeclaration leaves no verdict of it published, though a session that
+/// keeps no filter judges none, and a filter declared after it, which may take its slot, is judged
+/// anew. The CONTROL is the first filter's own verdict, held back with no peer that declared a
+/// match. Turned red by a let-go that leaves the words of a filter that went
+/// (`FilterVerdicts::clear` left out of `Declarations::write_verdicts_at`).
+#[cfg(feature = "push")]
+#[test]
+fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let filter = || {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                FIRST,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a row is free")
+            .id
+    };
+    let first = filter();
+    assert_eq!(
+        engine.verdict_published(first),
+        (Some(true), true),
+        "CONTROL"
+    );
+    engine.undeclare_write_filter(first);
+    assert_eq!(engine.verdict_published(first), (None, true));
+    let second = filter();
+    assert_eq!(engine.verdict_published(second), (Some(true), true));
+    assert_eq!(engine.verdict_published(first), (None, true));
+}
+
 /// The key of the filter whose opening is the barrier before `writes_marked_with` counts.
 const FIRST: &str = "demo/let-go/first";
 /// The key of the filter whose opening ends what `writes_marked_with` counts.

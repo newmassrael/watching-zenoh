@@ -13397,8 +13397,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// [`Self::publish_verdicts`] where the verdicts stand at other inputs than
     /// [`Self::verdict_inputs`] reads now: every filter's verdict judged and written at those. A
-    /// session that keeps no write filter and has no word of a gone one published has none to
-    /// judge.
+    /// session that keeps no write filter judges none, and leaves no word of one that went.
     fn write_verdicts_at(&self, published: Published<'_>);
 
     /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
@@ -13446,7 +13445,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// build that keeps nothing of what its faces were told, to each face, once the rows went, so a
     /// send never finds the tables borrowed: the entity's retraction or the end of the write
     /// filter's Interest, then the retraction of the key expression declaration let go of last
-    /// ([`Self::tell_key_gone`]). The faces the told sets mark are owed theirs off the rows' going.
+    /// ([`Self::tell_key_gone`]). The faces told the rows are told theirs with what the operation
+    /// declares (`Replays::hand_gone`).
     /// The row, with the program's callback, is written to `taken` to be let go of after the lock
     /// ([`TakenEntity`]), and the join of its calls in flight answered where `joins` asks for it. A
     /// write filter a matching listener is declared on answers that listener, which goes first. For
@@ -13643,7 +13643,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
-        if tables.keeps_no_write_filter() && published.verdicts.none_written() {
+        // None is judged where none is kept: the word of each that went is cleared.
+        if tables.keeps_no_write_filter() {
+            published.verdicts.clear();
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            published.ways.clear();
             return;
         }
         let own_stands = wz_session_core::session_tables::OWN_COUNTED
@@ -13764,6 +13768,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     .unwrap_or(StaleWord::Unknown))
             }
         };
+        #[cfg(not(wz_told_at_once))]
+        self.hand_gone(gone.row, legs);
         // A gated publisher's gates go with its filter.
         #[cfg(feature = "link-history-gate")]
         if gone.row.table == DeclaredTable::Interests {
@@ -13823,9 +13829,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     ) where
         C: Clone,
     {
+        let row = DeclaredRow::of(key.handle);
+        #[cfg(not(wz_told_at_once))]
+        self.hand_gone(row, legs);
         if key.told {
-            let gone = Delta::KeyexprGone(key.id);
-            self.retract(DeclaredRow::of(key.handle), Some(gone), key.on, legs);
+            self.retract(row, Some(Delta::KeyexprGone(key.id)), key.on, legs);
         }
     }
 
@@ -19444,9 +19452,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "a message of the operation's own waits behind a face owed nothing"
         );
         if quiet && legs.declares_nothing() {
+            #[cfg(test)]
+            core.assert_goings_handed();
             return false;
         }
         let refused = core.tell_rows(legs);
+        #[cfg(test)]
+        core.assert_goings_handed();
         if quiet && self.owes_no_face(core) {
             return refused;
         }
@@ -19976,8 +19988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
     /// that judged the filters found a listener's status moved (`CoreGuard::let_go_telling`,
     /// `Self::matching_moved`), or a key held back for a peer's match that has one, told first
-    /// (`Declarations::tell_matched_keys`), or it declared a listener, which is owed its first
-    /// verdict whether or not a filter's status changed. Called by the producer on its own thread once it let go of
+    /// (`Declarations::tell_matched_keys`), or read one that moved as it declared a listener, whose
+    /// own first call that hold begins (`Self::declare_matching`). Called by the producer on its own
+    /// thread once it let go of
     /// that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
@@ -23575,6 +23588,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
+        // The first call of the listener, begun under the hold and made after it.
+        let mut first = None;
+        let mut moved = false;
         let declared = self.planned_rows(|core, legs| -> Result<MatchId, Declined> {
             let on = match on {
                 MatchingOn::Key {
@@ -23601,7 +23617,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
-            tables(&core.app).read_listened(watching.handle, &core.peers());
+            moved = tables(&core.app).read_listened(watching.handle, &core.peers());
+            // The call is begun as the row is written: no walk after the hold looks for it.
+            first = tables(&core.app).begin_owed(watching.handle);
             // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
             // so the one undeclaration of every entity retracts it; one on a key by its handle's.
             Ok(if on_filter {
@@ -23615,7 +23633,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(refused_call);
         match declared {
             Some(Ok(id)) => {
-                self.tell_matching(true);
+                match first {
+                    Some((call, matching)) => self.call_listener(call, matching),
+                    None => self.tell_matching(moved),
+                }
                 Ok(id)
             }
             Some(Err(why)) => Err(why),
@@ -24938,7 +24959,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].
-    #[inline(never)]
+    // Inlined: it is the naming of the row and the one body's call.
+    #[inline(always)]
     pub fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
@@ -26241,6 +26263,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let told = declared.told || core.tells_matched(&declared, keyexpr);
                 if told && core.announce(row, true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
+                    #[cfg(not(wz_told_at_once))]
+                    core.hand_gone(row, legs);
                     return Err(Declined::ExceedsCapacity);
                 }
                 made = Some(declared.handle);

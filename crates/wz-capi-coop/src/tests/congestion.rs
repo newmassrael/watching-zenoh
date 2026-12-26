@@ -3249,6 +3249,41 @@ mod stalled_link {
         });
     }
 
+    /// A retraction each link takes as its row goes leaves no face owing, so no face is walked for
+    /// what it is owed, and the peer reads it once. CONTROL: one whose link has no room is owed,
+    /// and walked for. Turned red by a row whose going marks the faces told it before its
+    /// retraction is offered to a link (`Replays::hand_gone`).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_retraction_its_link_takes_is_walked_for_by_none() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xd2);
+            let walks = || sender.takes.owed_walks.load(Relaxed);
+            let taken = subscribe(&sender, "demo/stall/taken").expect("the subscriber");
+            let owed = subscribe(&sender, "demo/stall/owed").expect("the subscriber");
+            sim.rest(&sender);
+            let before = walks();
+            let _ = sender.undeclare_entity(taken);
+            assert_eq!(walks(), before, "none is owed anything (seed {seed:#x})");
+            sim.rest(&sender);
+            assert_eq!(
+                peer.seen(|seen| seen.undeclared_subscribers.len()),
+                1,
+                "the peer is told it (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let before = walks();
+            let _ = sender.undeclare_entity(owed);
+            assert!(walks() > before, "CONTROL: it is owed (seed {seed:#x})");
+            assert!(rested_with_room(&sim, &sender), "the session is kept");
+        });
+    }
+
     /// A retraction whose link has no room for it waits for none, in every form, as a declaration:
     /// the subscriber declared while the link had room is retracted with no room, the face is owed
     /// the retraction, and the peer reads it once the link has room again. CONTROL: the declaration

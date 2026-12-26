@@ -8187,6 +8187,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         (listener.told.get() != now && !row.callback.running()).then_some((listener, now))
     }
 
+    /// Begin the call the matching listener `listener` is owed, if it is owed one
+    /// ([`Self::read_listened`]): the call, and the status it is told, recorded as told. What the
+    /// hold that declared it begins, so its first call is found by no walk of the table.
+    pub fn begin_owed(
+        &self,
+        listener: MatchingListenerHandle,
+    ) -> Option<(RowCall<SubscriberCallback<F>>, bool)> {
+        let named = DeclaredRow::of(listener);
+        let (listener, owed) = self.owed_status(self.entity_row(named)?)?;
+        let call = self.begin_entity(named)?;
+        listener.told.set(owed);
+        Some((call, owed))
+    }
+
     // ---- pending gets ----------------------------------------------------------------------
 
     /// Whether a get of `kind` finds a row now: the table has one free, and the gets of its kind

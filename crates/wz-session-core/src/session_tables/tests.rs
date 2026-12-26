@@ -4213,6 +4213,51 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
 }
 
+/// The hold that declares a matching listener begins the call it is owed on its own row, told the
+/// status read there and recorded as told, so no pin after it finds the listener owed; one whose
+/// filter has no match is owed none, and one undeclared begins none. The CONTROL is the pin of the
+/// first listener, owed by the same change. Turned red by a begin that records nothing as told
+/// (`SessionTables::begin_owed`), or one that begins a call of a listener owed nothing.
+#[test]
+fn a_listener_declared_on_a_matching_filter_begins_its_own_first_call() {
+    let mut tables = latched_tables();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    let first = tables
+        .declare_matching_listener(filter, latched(3))
+        .unwrap();
+    let peers = Peers::default();
+    assert!(!tables.read_listened(first, &peers));
+    assert!(tables.begin_owed(first).is_none(), "nothing declared");
+    peers.declares.set(true);
+    peers.written.set(1);
+    let second = tables
+        .declare_matching_listener(filter, latched(4))
+        .unwrap();
+    assert!(tables.read_listened(second, &peers), "the status moved");
+    let (call, matching) = tables.begin_owed(second).expect("owed its first call");
+    assert_eq!((call.call(), matching), (4, true));
+    assert!(!ended(call), "a standing row is not let go");
+    assert!(tables.begin_owed(second).is_none(), "told once");
+    let pinned = |tables: &mut LatchedTables| {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let reach = PinReach::Verdict {
+            now: &mut false,
+            taken: false,
+        };
+        tables.pin(reach, &mut calls, |callback| callback.begin());
+        let taken = numbers(&calls);
+        end_all(&mut calls);
+        taken
+    };
+    assert_eq!(pinned(&mut tables), [3], "CONTROL: the first is owed it");
+    assert_eq!(pinned(&mut tables), [0_u32; 0], "the second was told");
+    let _ = tables.undeclare_matching_listener(second);
+    assert!(tables.begin_owed(second).is_none(), "undeclared");
+}
+
 #[test]
 fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     use crate::get_legs::LegOwes;
