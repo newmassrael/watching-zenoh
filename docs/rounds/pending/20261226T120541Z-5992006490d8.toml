@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The runner of zenoh-pico's own programs no longer declares that a Windows host cannot carry zenoh-pico's multicast peer test, and it takes no verdict from a play in which zenoh-pico's own session did not open. zenoh-pico passes the test on the hosted Windows runners on both widths in the four nights read since 2026-12-13, once the runner names the adapter the host sends by. Where it failed it on one x64 host, six plays in a row, no program came to the test: each of the four sessions printed that it could not be opened. Such a play says nothing of the scenario, so it is a sample of no rate.
+'''
+changes = '''
+- scripts/lib/pico_upstream_programs.py: the row of HOST_CANNOT_CARRY for the multicast peer test on Windows is gone; the library is judged on it there as on any other scenario
+- a play of zenoh-pico alone that fails with a session of its own unopened measured nothing; a play with the library in it is still judged, whichever side's session did not open
+- in a scenario judged on pairs, a control that measured nothing leaves its pair out of every test and the library unplayed, and counts to the cap; before, it was counted as a failure of the host
+- in a scenario no row declares, the library's own play is read alone beside such a control: PASS where it passes, NOT-MEASURED where it fails
+'''
+verification = '''
+- pico_upstream_programs.py --selftest: 499 of 499 arms pass, the new ones among them
+- land_preflight.py --tip: rc 0
+- no play was made of zenoh-pico's programs on a Windows host for this change
+'''
+carry = '''
+- Why the six opens failed is read from the source and not measured: zenoh-pico reads the host's adapter table once into 15,000 bytes and ends where the table is larger (vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c @ `unsigned long outBufLen = 15000;`), where the library asks again for the size the host names.
+- The row of the test in docs/pico-windows-proof.md still reads unproven on the package's DLL; whoever reads the package's runs for that document moves it.
+'''
