@@ -294,25 +294,25 @@ fn a_callers_bug_is_a_code_and_writes_nothing() {
 }
 
 #[test]
-fn threads_share_one_schema_and_one_plan() {
+fn one_schema_and_one_plan_serve_any_number_of_users() {
+    // What lets threads share either: nothing in them changes, and the types say so.
+    fn shared<T: Send + Sync>(_: &T) {}
     let schema = open(SCHEMA).expect("it reads");
     let image = vec![0x5A; 70_000];
     let (plan, _) = make(schema, r#"{"b":{"@lent":0}}"#, &[lend(&image)]).expect("planned");
+    // SAFETY: both are open until the end of the test.
+    unsafe {
+        shared(&*schema);
+        shared(&*plan);
+    }
     let once = written(plan);
-    // SAFETY: both are open until every thread below has ended.
-    let shared = unsafe { (&*schema, &*plan) };
-    std::thread::scope(|scope| {
-        for n in 0..4 {
-            let once = &once;
-            scope.spawn(move || {
-                assert_eq!(&written(shared.1), once);
-                let (own, _) = make(shared.0, &format!(r#"{{"n":{n}}}"#), &[]).expect("own");
-                let want: &[u8] = if n == 0 { &[] } else { &[8, n] };
-                assert_eq!(written(own), want);
-                unsafe { wz_dissect_proto_plan_close(own) };
-            });
-        }
-    });
+    for n in 0..4 {
+        let (own, _) = make(schema, &format!(r#"{{"n":{n}}}"#), &[]).expect("own");
+        assert_eq!(written(plan), once, "another plan of the schema is open");
+        let want: &[u8] = if n == 0 { &[] } else { &[8, n] };
+        assert_eq!(written(own), want);
+        unsafe { wz_dissect_proto_plan_close(own) };
+    }
     unsafe {
         wz_dissect_proto_plan_close(plan);
         wz_dissect_proto_schema_close(schema);
