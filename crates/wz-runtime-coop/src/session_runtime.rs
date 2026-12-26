@@ -492,8 +492,12 @@ impl<S: EntropySource + Send> DrawsEntropy for wz_host_sync::in_place::Mutex<S> 
 /// alone, and never copied: one outside a cell has no source to draw from.
 #[cfg(not(feature = "session-slot"))]
 pub struct Drawer {
-    draw: unsafe fn(core::ptr::NonNull<Drawer>, &mut [u8]) -> Result<(), EntropyUnavailable>,
+    draw: DrawFn,
 }
+
+/// The call of a draw: the place of the drawer it is made on, and the bytes to fill.
+#[cfg(not(feature = "session-slot"))]
+type DrawFn = unsafe fn(core::ptr::NonNull<Drawer>, &mut [u8]) -> Result<(), EntropyUnavailable>;
 
 /// What a cell of a session's entropy holds: how its source is drawn from, and the source as the
 /// session's lock kind holds it.
@@ -553,12 +557,16 @@ impl<S: EntropyHolding> Bare<S> {
     /// kept for good and never let go of.
     const HOLDS: bool = core::mem::size_of::<S>() == 0 && !core::mem::needs_drop::<S>();
 
-    /// Fill `buf` from the one value of `S`.
+    /// Fill `buf` from the one value of `S`. Of the shape of a cell's draw ([`Drawer`]), so a
+    /// handle calls both alike; the place is not read.
     ///
     /// # Safety
     /// `S` is held bare ([`Self::HOLDS`]), a value of it was made and forgotten, and, where it has
     /// no shared draw, no other draw of it runs at once.
-    unsafe fn draw(buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+    unsafe fn draw(
+        _: core::ptr::NonNull<Drawer>,
+        buf: &mut [u8],
+    ) -> Result<(), EntropyUnavailable> {
         let mut at = core::ptr::NonNull::<S>::dangling();
         match S::SHARED {
             // SAFETY: a value of no bytes lies at any aligned address, and this one is never
@@ -629,7 +637,7 @@ unsafe impl<S: Send> Sync for DrawnShared<S> {}
 #[cfg(not(feature = "session-slot"))]
 enum EntropyHandle<N: CountKind> {
     Cell(CellRc<Drawer, N>),
-    Bare(unsafe fn(&mut [u8]) -> Result<(), EntropyUnavailable>),
+    Bare(DrawFn),
 }
 
 // A bare handle makes no handle larger than a counted one: each link keeps one.
@@ -881,22 +889,22 @@ impl SessionEntropy<crate::link_cells::Atomic> {
 
 #[cfg(not(feature = "session-slot"))]
 impl<N: CountKind> EntropySource for SessionEntropy<N> {
+    // Out of line: a session draws where a link is made, never on a message, and each of those
+    // places would else hold the choice of the two handles and the call.
+    #[inline(never)]
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-        match &self.0 {
-            EntropyHandle::Cell(cell) => {
-                let whole = CellRc::place_of(cell);
-                // SAFETY: a drawer behind a handle is the first of a `Drawn` its cell holds
-                // (`Drawn::as_drawer`), whose place the handle keeps the whole of, and the handle
-                // keeps the value for as long as the call runs; it is reached by shared references
-                // alone.
-                unsafe { (cell.draw)(whole, buf) }
-            }
-            // SAFETY: a handle is made bare only of a value held so, which it forgot (`Self::bare`);
-            // one with no shared draw is held bare only by the handles of a session's lock kind
-            // (`Self::try_held_by`, `Self::placed_by`), which draw one at a time: the task that
-            // holds the session, or a thread under its owner's lock.
-            EntropyHandle::Bare(draw) => unsafe { draw(buf) },
-        }
+        let (draw, at) = match &self.0 {
+            EntropyHandle::Cell(cell) => (cell.draw, CellRc::place_of(cell)),
+            EntropyHandle::Bare(draw) => (*draw, core::ptr::NonNull::dangling()),
+        };
+        // SAFETY: a drawer behind a handle is the first of a `Drawn` its cell holds
+        // (`Drawn::as_drawer`), whose place the handle keeps the whole of, and the handle keeps the
+        // value for as long as the call runs; it is reached by shared references alone. A handle is
+        // made bare only of a value held so, which it forgot (`Self::bare`), and whose draw reads
+        // no place; one with no shared draw is held bare only by the handles of a session's lock
+        // kind (`Self::try_held_by`, `Self::placed_by`), which draw one at a time: the task that
+        // holds the session, or a thread under its owner's lock.
+        unsafe { draw(at, buf) }
     }
 }
 
