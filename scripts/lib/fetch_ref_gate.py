@@ -123,6 +123,8 @@ def python_findings(path: str, text: str) -> list[str]:
 def findings(files: dict[str, str]) -> list[str]:
     out: list[str] = []
     for path, text in sorted(files.items()):
+        if "fetch" not in text:
+            continue  # both readings ask for the word
         out += python_findings(path, text) if path.endswith(".py") else shell_findings(path, text)
     return out
 
