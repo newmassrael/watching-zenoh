@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get's Request is built from where its slots lie and lends the source it names, as every other send does, and an identity's body is laid in one frame. The deepest stack of a session grew by 32 bytes when the lent source of a message came to hold its identity's length beside its pointer: 24 bytes by value where it had been 16. The assembly of the image names the growth: the frame that writes a Request went from 384 to 416 bytes and the one that writes a Response from 176 to 208, and two bodies of 32 and 64 bytes that lay an identity stood under them. It was hand code and nothing the codec engine generated. The query's parts now hold the source as a reference, one body writes a Query from those parts alone, and one body of 64 bytes lays an identity where two of 96 together did.
+'''
+changes = '''
+- crates/wz-session-core: QueryParts holds its source info as a reference; QueryParts::metadata and QueryBuilder::from_meta are deleted, and request_build::build_query is the one writer of a Query's body from lent parts
+- crates/wz-session-core/src/lent_layout.rs: lay_identity is deleted; Layout::identity asks the room of the longest body once and lays it, and identity_apart lays or counts it store by store where the window is short
+- crates/wz-capi-coop: a get a router routes lends its parts, and a put's own subscribers are handed it in a body apart; crates/wz-capi-pico: a get lends the source its options name
+- A get's lent source reaches the session's own queryables, which were shown none
+'''
+verification = '''
+- Clippy with warnings refused on 9f5c1c54ef8, exit 0: session core in its default, all-features and router forms, wz-runtime-coop all-features, wz-ext-pubsub and wz-capi-pico default
+- Tests on 9f5c1c54ef8: 181 of session core passed; those of wz-runtime-coop and wz-ext-pubsub exit 0; wz-capi-pico 148 passed and one failed, get::tests::a_get_doors_options_move_their_parts_in_once, which fails on main too and has another owner
+- Size against 78c3f78f32a: nostd 0, pdef -32 flash, RAM 0 in both. Frames of pdef: the Request's writer 288 to 256, its body 96 to 80, the Response's writer 208 to 192, an identity's 32 and 64 to one of 64, a get's 624 to 608
+- The 18 static gates and the land preflight on 9f5c1c54ef8: pass
+- Not run: the measured stack chains of a session, whose bound the fix is made for
+'''
+carry = '''
+- The stack chains named, fan and built of a session on this tip: no more than 3,592, 3,752 and 3,544 bytes
+'''

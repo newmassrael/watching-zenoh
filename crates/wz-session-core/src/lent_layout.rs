@@ -157,7 +157,6 @@ impl<'w> Layout<'w> {
     ///
     /// A sender asks a batch it is filling for the room of each message, and a batch that is full
     /// refuses one for every batch it sends, so the refusal is part of a stream of long messages.
-    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
     #[inline(never)]
     pub(crate) fn passes(&mut self, len: usize) -> bool {
         let room = self.rest.len();
@@ -225,8 +224,10 @@ impl<'w> Layout<'w> {
     /// The body of an extension that names an entity, after its length: the nibble of the zid's
     /// length, the zid and the numbers, a responder's entity id (`[eid]`) or a source's entity id
     /// and its message's number ([`Self::source`]): `[(zid_len - 1) << 4 | zid | VLE(number)...]`.
-    /// The room is asked for once, for the longest body: a window with less left takes the body as
-    /// one store ([`Self::identity_apart`]). The caller has checked that `zid` is 1 to 16 bytes.
+    /// The room is asked for once, for the longest body: a window with less left takes the body
+    /// store by store ([`Self::identity_apart`]). The body is laid before its length: at most 27
+    /// bytes, so that length is the one byte before it. The caller has checked that `zid` is 1 to
+    /// 16 bytes.
     // Out of line where a source is written too: a replier's body and three messages' share it.
     #[cfg_attr(
         any(
@@ -237,27 +238,50 @@ impl<'w> Layout<'w> {
         inline(never)
     )]
     pub fn identity(&mut self, zid: &[u8], numbers: &[u32]) {
-        let Some(out) = self.rest.first_chunk_mut() else {
+        let Some(out) = self.rest.first_chunk_mut::<IDENTITY_ROOM>() else {
             return self.identity_apart(zid, numbers);
         };
-        let len = lay_identity(out, zid, numbers);
+        out[1] = zid_nibble(zid);
+        let mut end: usize = 2;
+        if let Some(into) = out.get_mut(end..end.saturating_add(zid.len())) {
+            into.copy_from_slice(zid);
+            end = end.saturating_add(zid.len());
+        }
+        for number in numbers {
+            if let Some(into) = out.get_mut(end..).and_then(<[u8]>::first_chunk_mut) {
+                end = end.saturating_add(wz_codecs::vle::encode_zint_out(into, u64::from(*number)));
+            }
+        }
+        out[0] = (end as u8).wrapping_sub(1);
         self.rest = core::mem::take(&mut self.rest)
-            .get_mut(len..)
+            .get_mut(end..)
             .unwrap_or_default();
     }
 
-    /// [`Self::identity`] laid apart and stored as one store, as [`Self::vle_apart`] does a VLE.
+    /// [`Self::identity`] store by store, for a window with less left than the longest body: a body
+    /// that does not fit it writes nothing of it there, as any store, and is counted whole.
     #[cold]
     #[inline(never)]
     fn identity_apart(&mut self, zid: &[u8], numbers: &[u32]) {
-        let mut out = [0; IDENTITY_ROOM];
-        let len = lay_identity(&mut out, zid, numbers);
-        self.bytes(out.get(..len).unwrap_or(&out));
+        let body = numbers
+            .iter()
+            .map(|number| wz_codecs::vle::zint_len(u64::from(*number)))
+            .fold(zid.len().saturating_add(1), usize::saturating_add);
+        let len = body.saturating_add(1);
+        if len > self.rest.len() && self.passes(len) {
+            return;
+        }
+        self.byte(body as u8);
+        self.byte(zid_nibble(zid));
+        self.bytes(zid);
+        for number in numbers {
+            self.vle(u64::from(*number));
+        }
     }
 
     /// The body of a source-info extension, after its length: the one writer of it.
     #[cfg(feature = "storage-profile")]
-    pub fn source(&mut self, source: crate::source_info::SourceRef<'_>) {
+    pub fn source(&mut self, source: &crate::source_info::SourceInfo) {
         self.identity(source.zid(), source.numbers());
     }
 
@@ -414,27 +438,14 @@ impl<'e> Entry<'e> {
     }
 }
 
-/// The room [`lay_identity`] writes in: the length, the nibble, the longest zid and, for each of two
-/// numbers, the room of the one encoder.
+/// The room [`Layout::identity`] writes in: the length, the nibble, the longest zid and, for each of
+/// two numbers, the room of the one encoder.
 const IDENTITY_ROOM: usize = 2 + crate::session_zid::ZID_MAX + 2 * wz_codecs::vle::VLE_LEN;
 
-/// The length and the body [`Layout::identity`] says, at the front of `out`, and how many bytes they
-/// are. The body is laid first: at most 27 bytes, so its length is the one byte before it.
-#[inline(never)]
-fn lay_identity(out: &mut [u8; IDENTITY_ROOM], zid: &[u8], numbers: &[u32]) -> usize {
-    let mut end: usize = 2;
-    if let Some(into) = out.get_mut(end..end.saturating_add(zid.len())) {
-        into.copy_from_slice(zid);
-        end = end.saturating_add(zid.len());
-    }
-    for number in numbers {
-        if let Some(into) = out.get_mut(end..).and_then(<[u8]>::first_chunk_mut) {
-            end = end.saturating_add(wz_codecs::vle::encode_zint_out(into, u64::from(*number)));
-        }
-    }
-    out[0] = (end as u8).wrapping_sub(1);
-    out[1] = (zid.len() as u8).wrapping_sub(1).wrapping_shl(4);
-    end
+/// The byte before a zid of 1 to 16 bytes in an identity's body: its length less one, in the high
+/// nibble.
+fn zid_nibble(zid: &[u8]) -> u8 {
+    (zid.len() as u8).wrapping_sub(1).wrapping_shl(4)
 }
 
 /// A length as the VLE that writes it: of the control messages and a chain's entries, which the
@@ -794,8 +805,8 @@ mod tests {
     /// A window with room for the longest identity takes the bytes the exact window takes, for a
     /// zid of each length and one number or two, with what lies behind the body left as it was and
     /// the next store right after it; one a byte short takes none of it. Turned red by an end
-    /// counted without the second number, a length that counts itself, or a body laid apart whose
-    /// first bytes reach a window it does not fit.
+    /// counted without the second number, a length that counts itself, or a body laid store by store
+    /// whose first bytes reach a window it does not fit.
     #[test]
     fn an_identity_is_the_same_bytes_in_a_long_window_and_in_the_exact_one() {
         let zid: [u8; 16] = core::array::from_fn(|at| at as u8 + 1);
