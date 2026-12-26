@@ -4050,7 +4050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         } else {
             ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
                 crate::arena::LinkCellFlag,
-            >>::chains(chains)))
+            >>::own_chains(chains)))
         };
         (self.link_place(), stage)
     }
@@ -4065,7 +4065,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
-        >>::chains(chains));
+        >>::own_chains(chains));
         (self.link_place(), stage)
     }
 

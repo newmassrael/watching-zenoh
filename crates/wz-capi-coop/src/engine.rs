@@ -7405,11 +7405,11 @@ fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> Option<SessionR
 #[cfg(feature = "reassembly-router")]
 type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 
-/// The link's own buffers a face's link may stage its fragments in, one for each reliability,
-/// claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in a buffer for
-/// each reliability.
+/// The link's own buffers a face's link may stage its fragments in, one for each reliability of
+/// each conduit, claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in
+/// a buffer for each reliability.
 type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
-    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains,
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
 >;
 
 // Where several threads step the faces of one session, each face's buffers are claimed of the
@@ -7419,6 +7419,9 @@ const _: fn() = || {
     fn stepped_on_any_thread<T: Send>() {}
     stepped_on_any_thread::<<crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains>(
     );
+    stepped_on_any_thread::<
+        <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
+    >();
 };
 
 /// What the receive of a face's link stages its fragments in (`TransportFaces::LinkStage`): the

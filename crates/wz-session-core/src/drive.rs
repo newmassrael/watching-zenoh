@@ -1892,7 +1892,7 @@ where
 }
 
 /// An admissible `Fragment` read into its face's buffer for its
-/// reliability from where it lies (`FaceRejoin`), in zenoh-pico's order: the
+/// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
 /// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
 /// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
@@ -1942,7 +1942,7 @@ where
         && leaves_long_request(
             step.may_stop,
             more,
-            rejoin.staged(reliable),
+            rejoin.staged(reliable, priority),
             unit.len().saturating_sub(payload_at),
             on_event,
         )

@@ -363,6 +363,11 @@ pub const GROUP_SN_CONDUITS: usize = if cfg!(feature = "transport-qos") {
     1
 };
 
+/// How many channels a peer numbers its frames and fragments on: each reliability of each conduit
+/// ([`GROUP_SN_CONDUITS`]). Each carries the fragments of one message at a time, so a peer has at
+/// most this many messages under way at once.
+pub const PEER_CHANNELS: usize = 2 * GROUP_SN_CONDUITS;
+
 /// The next numbers a send place numbers its frames from (`crate::send_place::SendPlace`): the ring
 /// its sender stated last, and for each conduit the place sends on (`T`, a row a conduit) the
 /// counts of its two channels, best effort and reliable, each read as its position on the ring.

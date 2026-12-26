@@ -3549,7 +3549,7 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::RejoinPair<S::Chain>>
+impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::PeerRejoin<S::Chain>>
     for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
@@ -3564,14 +3564,14 @@ where
     fn clear_channel(
         &mut self,
         _member: usize,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>,
         priority: crate::qos::Priority,
         reliable: bool,
     ) {
         crate::face_rejoin::MemberRejoin::clear_channel(self, chains, reliable, priority);
     }
 
-    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::RejoinPair<S::Chain>) {
+    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>) {
         crate::face_rejoin::MemberRejoin::let_go(self, chains);
     }
 
@@ -3584,7 +3584,7 @@ where
 
     fn stage<'f>(
         &mut self,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>,
         fragment: MemberFragment<'f>,
     ) -> Self::Staged<'f> {
         let MemberFragment {
@@ -6724,7 +6724,7 @@ mod tests {
         #[cfg(feature = "alloc")]
         type OwnRow = crate::member_row::RowWithChains<
             core::cell::Cell<u64>,
-            crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>,
+            crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>,
         >;
 
         /// What the members of a table of [`OwnRow`]s claim their buffers of, four at most.
@@ -6842,7 +6842,7 @@ mod tests {
             use crate::chain_staging::{ChainClaims, HeapChain};
             type Row = crate::member_row::RowWithChains<
                 core::cell::Cell<u64>,
-                crate::face_rejoin::RejoinPair<HeapChain<4096>>,
+                crate::face_rejoin::PeerRejoin<HeapChain<4096>>,
             >;
             assert_eq!(
                 <MulticastDispatcher<3, FixedTable, Row> as ChainClaims>::AT_ONCE,

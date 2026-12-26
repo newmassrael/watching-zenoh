@@ -501,7 +501,7 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
     use wz_session_core::qos::Priority;
     use wz_session_core::reassembly_dispatch::FirstAfterGap;
 
-    type Chains = <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::Chains;
+    type Chains = <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains;
     const FACES: usize = 4;
     let config = super::client_config()
         .with(|config| CoopConfig {
@@ -528,7 +528,7 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
         .map(|_| {
             SessionFaceRejoin::new(<crate::ChainPolicy as ChainStore<
                 crate::arena::LinkCellFlag,
-            >>::chains(&source))
+            >>::own_chains(&source))
         })
         .collect();
     let first = FaceFragment {
@@ -550,7 +550,7 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
         "each face's first fragment is staged"
     );
     assert!(
-        faces.iter().all(|face| face.holds(true)),
+        faces.iter().all(|face| face.holds(true, Priority::DEFAULT)),
         "each face holds its message's buffer"
     );
 }

@@ -1788,7 +1788,7 @@ mod batch_walk_tests {
 
     /// The buffers of one member of the group ([`OwnTable`]), heap ones.
     #[cfg(feature = "reassembly")]
-    type OwnBufs = crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>;
+    type OwnBufs = crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>;
 
     /// A group's table whose rows hold their members' buffers.
     #[cfg(feature = "reassembly")]

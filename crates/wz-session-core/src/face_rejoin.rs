@@ -5,11 +5,14 @@
 //! the face's peer, claimed from the session's chain buffers at a message's first fragment and
 //! given back once the message is handed or dropped, as zenoh-pico keeps `_dbuf_reliable` and
 //! `_dbuf_best_effort` for each peer (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-//! `static z_result_t _z_unicast_handle_fragment_inner(`). What an engine stages a link's
+//! `static z_result_t _z_unicast_handle_fragment_inner(`). A build whose links carry a conduit for
+//! each priority (`transport-qos`) keeps such a pair for each of them, as zenoh does
+//! (`io/zenoh-transport/src/common/priority.rs` @ `pub(crate) defrag: DefragBuffer,`), so messages
+//! of several priorities whose fragments interleave are each rejoined. What an engine stages a link's
 //! fragments in where it names no reassembly Router (`docs/design/face-fragment-rejoin.md`):
 //! no slot machine, no quota of chains, no deadline. A partial message waits for its next
 //! fragment, or for a fragment or a drop of its channel's gate that clears it. A group's members
-//! hold two such buffers each, in the member's row of the group's table ([`MemberRow`]), as
+//! hold such buffers each, in the member's row of the group's table ([`MemberRow`]), as
 //! zenoh-pico's member entries do.
 //!
 //! [`MemberRow`]: crate::member_row::MemberRow
@@ -33,6 +36,7 @@ use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
 use crate::qos::Priority;
 use crate::reassembly_dispatch::FirstAfterGap;
+use crate::sn::PEER_CHANNELS;
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +51,9 @@ pub struct FaceFragment<'a> {
     pub follows: bool,
     /// Whether more fragments of its message follow (the `M` bit).
     pub more: bool,
-    /// Its priority: a fragment of another priority than the message under way does not follow it.
+    /// Its priority, whose conduit's buffer it is read into where the build carries a conduit for
+    /// each; where it carries one, a fragment of another priority than the message under way does
+    /// not follow it.
     pub priority: Priority,
     /// Its chain markers where the handshake settled the peer marks its chains, `None` where it
     /// does not, so none is read.
@@ -103,7 +109,8 @@ struct RejoinBuf<C> {
     chain: Option<C>,
     /// The message passed the bound: its last fragment drops it.
     overflow: bool,
-    /// The priority of the message under way.
+    /// The priority of the message under way, where one conduit carries every priority's.
+    #[cfg(not(feature = "transport-qos"))]
     priority: Priority,
 }
 
@@ -112,7 +119,21 @@ impl<C> RejoinBuf<C> {
         Self {
             chain: None,
             overflow: false,
+            #[cfg(not(feature = "transport-qos"))]
             priority: Priority::DEFAULT,
+        }
+    }
+
+    /// Whether the message under way is of `priority`: always, in a buffer of that priority's own
+    /// conduit.
+    fn carries(&self, _priority: Priority) -> bool {
+        #[cfg(feature = "transport-qos")]
+        {
+            true
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            self.priority == _priority
         }
     }
 
@@ -131,17 +152,12 @@ impl<C> RejoinBuf<C> {
     }
 }
 
-/// The two buffers of one peer, one for each reliability, as zenoh-pico's peer entry holds
-/// `_dbuf_reliable` and `_dbuf_best_effort`: a face's ([`FaceRejoin`]) or a group member's, which
-/// lie in its row of the member table ([`MemberRejoin`]). The chain buffers they hold are claimed of
-/// a staging the holder keeps.
-pub struct RejoinPair<C> {
+/// The two buffers of one conduit, one for each reliability, as zenoh-pico's peer entry holds
+/// `_dbuf_reliable` and `_dbuf_best_effort`.
+struct RejoinPair<C> {
     reliable: RejoinBuf<C>,
     best_effort: RejoinBuf<C>,
 }
-
-/// The buffers one peer's pair holds at once: one for each reliability.
-const PAIR_CHAINS: usize = 2;
 
 impl<C> RejoinPair<C> {
     const fn empty() -> Self {
@@ -159,16 +175,67 @@ impl<C> RejoinPair<C> {
         }
     }
 
-    /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
-    pub fn holds(&self, reliable: bool) -> bool {
-        self.channel(reliable).chain.is_some()
-    }
-
     fn channel_mut(&mut self, reliable: bool) -> &mut RejoinBuf<C> {
         if reliable {
             &mut self.reliable
         } else {
             &mut self.best_effort
+        }
+    }
+}
+
+/// The buffers of one peer, a pair for each conduit its sequence numbers are kept on
+/// (`crate::sn::RxConduits`): a face's ([`FaceRejoin`]) or a group member's, which lie in its row of
+/// the member table ([`MemberRejoin`]). The chain buffers they hold are claimed of a staging the
+/// holder keeps.
+pub struct PeerRejoin<C> {
+    #[cfg(feature = "transport-qos")]
+    conduits: [RejoinPair<C>; Priority::NUM],
+    #[cfg(not(feature = "transport-qos"))]
+    conduit: RejoinPair<C>,
+}
+
+impl<C> PeerRejoin<C> {
+    const fn empty() -> Self {
+        #[cfg(feature = "transport-qos")]
+        {
+            Self {
+                conduits: [const { RejoinPair::empty() }; Priority::NUM],
+            }
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            Self {
+                conduit: RejoinPair::empty(),
+            }
+        }
+    }
+
+    fn channel(&self, reliable: bool, _priority: Priority) -> &RejoinBuf<C> {
+        #[cfg(feature = "transport-qos")]
+        {
+            _priority.of(&self.conduits).channel(reliable)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            self.conduit.channel(reliable)
+        }
+    }
+
+    /// Whether the buffer `priority`'s fragments of the channel are read into holds a chain buffer
+    /// now: a message is under way there.
+    pub fn holds(&self, reliable: bool, priority: Priority) -> bool {
+        self.channel(reliable, priority).chain.is_some()
+    }
+
+    fn channel_mut(&mut self, reliable: bool, _priority: Priority) -> &mut RejoinBuf<C> {
+        #[cfg(feature = "transport-qos")]
+        {
+            _priority.of_mut(&mut self.conduits).channel_mut(reliable)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            self.conduit.channel_mut(reliable)
         }
     }
 
@@ -182,19 +249,25 @@ impl<C> RejoinPair<C> {
     ) where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
     {
-        let buf = self.channel_mut(reliable);
-        if buf.priority == priority {
+        let buf = self.channel_mut(reliable, priority);
+        if buf.carries(priority) {
             buf.clear(staging);
         }
     }
 
-    /// Both buffers given back to `staging`, with what they held.
+    /// Every buffer given back to `staging`, with what it held.
     fn clear<const SLOTS: usize, const CAP: usize, S>(&mut self, staging: &mut S)
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
     {
-        self.reliable.clear(staging);
-        self.best_effort.clear(staging);
+        #[cfg(feature = "transport-qos")]
+        let conduits = &mut self.conduits;
+        #[cfg(not(feature = "transport-qos"))]
+        let conduits = core::slice::from_mut(&mut self.conduit);
+        for pair in conduits {
+            pair.reliable.clear(staging);
+            pair.best_effort.clear(staging);
+        }
     }
 
     /// Read `frag` into its channel's buffer, its chain buffer claimed of `staging` at its
@@ -212,7 +285,7 @@ impl<C> RejoinPair<C> {
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
     {
-        let buf = self.channel_mut(frag.reliable);
+        let buf = self.channel_mut(frag.reliable, frag.priority);
         let holds = buf
             .chain
             .as_ref()
@@ -229,7 +302,7 @@ impl<C> RejoinPair<C> {
         // A start marker is read as the start it is, whatever the message under way, as zenoh reads
         // the markers first; under `drop` one past a gap goes with that message instead.
         let starts = first && (frag.first_after_gap.restarts() || frag.follows);
-        let out_of_order = holds && !starts && (frag.priority != buf.priority || !frag.follows);
+        let out_of_order = holds && !starts && (!buf.carries(frag.priority) || !frag.follows);
         if first || dropped || out_of_order {
             buf.clear(staging);
         }
@@ -240,7 +313,10 @@ impl<C> RejoinPair<C> {
             return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::SenderDropped));
         }
         let superseded = (first && holds).then_some(ReassemblyDropReason::Superseded);
-        buf.priority = frag.priority;
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            buf.priority = frag.priority;
+        }
         let chain = match &mut buf.chain {
             Some(chain) => chain,
             None => match staging.acquire() {
@@ -272,12 +348,12 @@ impl<C> RejoinPair<C> {
     }
 }
 
-impl<C> MemberColumn for RejoinPair<C> {
+impl<C> MemberColumn for PeerRejoin<C> {
     const EMPTY: Self = Self::empty();
-    const CHAINS: usize = PAIR_CHAINS;
+    const CHAINS: usize = PEER_CHANNELS;
 }
 
-/// What [`RejoinPair::fragment`] read: its answer, or the chain of the message its fragment
+/// What [`PeerRejoin::fragment`] read: its answer, or the chain of the message its fragment
 /// completed, with the partial message it superseded on the way.
 pub(crate) enum FragmentRead<C> {
     Answered(Rejoined),
@@ -321,20 +397,20 @@ where
     Rejoined::of(Rejoin::Handed, superseded)
 }
 
-/// The two buffers of a face's peer, one for each reliability, and the session's chain buffers
-/// they claim from (`S`, at most two chains open at once). The face's own: a column of the face's
+/// The buffers of a face's peer ([`PeerRejoin`]) and the session's chain buffers they claim from
+/// (`S`, at most [`PEER_CHANNELS`] chains open at once). The face's own: a column of the face's
 /// receive, so nothing is lent to the receive and nothing asks whether it is.
 pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> {
     staging: S,
-    peer: RejoinPair<S::Chain>,
+    peer: PeerRejoin<S::Chain>,
 }
 
-// A face's peer holds a buffer for each reliability, and hands the message its last fragment
-// completes in that same buffer.
+// A face's peer holds a buffer for each reliability of each conduit, and hands the message its last
+// fragment completes in that same buffer.
 impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> ChainClaims
     for FaceRejoin<SLOTS, CAP, S>
 {
-    const AT_ONCE: Option<usize> = Some(PAIR_CHAINS);
+    const AT_ONCE: Option<usize> = Some(PEER_CHANNELS);
 }
 
 impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejoin<SLOTS, CAP, S> {
@@ -342,7 +418,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
     pub const fn new(staging: S) -> Self {
         Self {
             staging,
-            peer: RejoinPair::empty(),
+            peer: PeerRejoin::empty(),
         }
     }
 
@@ -351,16 +427,17 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         &self.staging
     }
 
-    /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
-    pub fn holds(&self, reliable: bool) -> bool {
-        self.peer.holds(reliable)
+    /// Whether a message is under way where `priority`'s fragments of the channel are read
+    /// ([`PeerRejoin::holds`]).
+    pub fn holds(&self, reliable: bool, priority: Priority) -> bool {
+        self.peer.holds(reliable, priority)
     }
 
-    /// The bytes of the message under way on the channel of `reliable`, none where none is. Gated as
-    /// its reader, the unicast receive (`drive`), is.
+    /// The bytes of the message under way where `priority`'s fragments of the channel are read, none
+    /// where none is. Gated as its reader, the unicast receive (`drive`), is.
     #[cfg(feature = "session-unicast")]
-    pub(crate) fn staged(&self, reliable: bool) -> &[u8] {
-        let chain = self.peer.channel(reliable).chain.as_ref();
+    pub(crate) fn staged(&self, reliable: bool, priority: Priority) -> &[u8] {
+        let chain = self.peer.channel(reliable, priority).chain.as_ref();
         chain.map_or(&[], |chain| self.staging.bytes(chain))
     }
 
@@ -388,8 +465,8 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
 }
 
 /// What a group's members' buffers are claimed of: the session's chain buffers (`S`), each claimed
-/// at its message's first fragment. The buffers themselves, two for each member
-/// ([`RejoinPair`]), lie in the member's row of the group's member table
+/// at its message's first fragment. The buffers themselves, each member's its own
+/// ([`PeerRejoin`]), lie in the member's row of the group's member table
 /// (`crate::member_row::RowWithChains`), as each of zenoh-pico's member entries holds its own
 /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `static z_result_t _z_multicast_handle_fragment_inner(`), so each call is handed the row's. A
@@ -432,7 +509,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     /// ([`FaceRejoin::clear_channel`]).
     pub fn clear_channel(
         &mut self,
-        member: &mut RejoinPair<S::Chain>,
+        member: &mut PeerRejoin<S::Chain>,
         reliable: bool,
         priority: Priority,
     ) {
@@ -441,7 +518,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
 
     /// The member that holds `member` left: both its buffers given back, before its row is given
     /// again.
-    pub fn let_go(&mut self, member: &mut RejoinPair<S::Chain>) {
+    pub fn let_go(&mut self, member: &mut PeerRejoin<S::Chain>) {
         member.clear(&mut self.staging);
     }
 
@@ -450,7 +527,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     /// bounded by the group's bound.
     pub fn fragment(
         &mut self,
-        member: &mut RejoinPair<S::Chain>,
+        member: &mut PeerRejoin<S::Chain>,
         frag: FaceFragment<'_>,
         deliver: impl FnOnce(ChainBytes<'_, S::Flag>),
     ) -> Rejoined {
@@ -462,7 +539,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     /// before the message it completed is handed ([`Self::hand`]).
     pub(crate) fn read(
         &mut self,
-        member: &mut RejoinPair<S::Chain>,
+        member: &mut PeerRejoin<S::Chain>,
         frag: FaceFragment<'_>,
     ) -> FragmentRead<S::Chain> {
         member.fragment(&mut self.staging, frag, self.max_bytes)
@@ -499,8 +576,8 @@ mod tests {
     /// The longest message a test's buffers take.
     const CAP: usize = 16;
 
-    /// A face's buffers, two chains open at most, each in a buffer of [`CAP`] bytes.
-    type Face = FaceRejoin<2, CAP, LentStaging<2, CAP>>;
+    /// A face's buffers, one for each channel at most, each in a buffer of [`CAP`] bytes.
+    type Face = FaceRejoin<PEER_CHANNELS, CAP, LentStaging<PEER_CHANNELS, CAP>>;
 
     /// A session's table of `N` chain buffers: its record, the links of at most a record's bytes
     /// of buffers and its bytes, in the test's frame, aligned as an arena's spans are.
@@ -547,6 +624,26 @@ mod tests {
         }
     }
 
+    /// Every channel a peer numbers its fragments on, the default priority's first.
+    fn channels() -> Vec<(bool, Priority)> {
+        let others = (0..Priority::NUM as u8)
+            .map(Priority::from_wire)
+            .filter(|priority| *priority != Priority::DEFAULT);
+        core::iter::once(Priority::DEFAULT)
+            .chain(others)
+            .take(crate::sn::GROUP_SN_CONDUITS)
+            .flat_map(|priority| [(true, priority), (false, priority)])
+            .collect()
+    }
+
+    /// [`frag`] on `channel`.
+    fn on((reliable, priority): (bool, Priority), more: bool, payload: &[u8]) -> FaceFragment<'_> {
+        FaceFragment {
+            priority,
+            ..frag(reliable, more, payload)
+        }
+    }
+
     /// Read `f` into `face`: its answer and the message it handed, if any.
     fn read(face: &mut Face, f: FaceFragment<'_>) -> (Rejoined, Option<Vec<u8>>) {
         let mut handed = None;
@@ -582,7 +679,7 @@ mod tests {
         let kept = kept.expect("a lent table's buffer is kept by the delivery");
         assert_eq!(kept.as_slice(), b"abcde");
         assert!(
-            !face.holds(true),
+            !face.holds(true, Priority::DEFAULT),
             "the face holds no buffer past its message"
         );
         assert_eq!(cells.in_use(), 1, "the delivery holds the buffer");
@@ -602,12 +699,15 @@ mod tests {
             Some(at_once) => at_once,
             None => usize::MAX,
         };
-        assert_eq!(AT_ONCE, 2, "one buffer for each reliability");
+        assert_eq!(AT_ONCE, PEER_CHANNELS, "one buffer for each channel");
         let mut table = Table::<AT_ONCE>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, AT_ONCE));
-        assert_eq!(read(&mut face, frag(true, true, b"ab")), (STAGED, None));
-        assert_eq!(read(&mut face, frag(false, true, b"xy")), (STAGED, None));
+        for (at, channel) in channels().into_iter().enumerate() {
+            assert_eq!(cells.in_use(), at);
+            assert_eq!(read(&mut face, on(channel, true, b"ab")), (STAGED, None));
+        }
+        assert_eq!(cells.in_use(), AT_ONCE);
         assert_eq!(
             read(&mut face, frag(true, false, b"c")),
             (HANDED, Some(b"abc".to_vec()))
@@ -621,15 +721,19 @@ mod tests {
         let mut short = Table::<{ AT_ONCE - 1 }>::new();
         let short_cells = short.cells();
         let mut face = Face::new(LentStaging::over(&short_cells, AT_ONCE));
-        assert_eq!(
-            read(&mut face, frag(true, true, b"ab")),
-            (STAGED, None),
-            "CONTROL: the first channel finds its buffer"
-        );
-        assert_eq!(
-            read(&mut face, frag(false, true, b"xy")).0.rejoin,
-            Rejoin::NoBuffer
-        );
+        for (at, channel) in channels().into_iter().enumerate() {
+            let rejoin = read(&mut face, on(channel, true, b"ab")).0.rejoin;
+            let last = at + 1 == AT_ONCE;
+            assert_eq!(
+                rejoin,
+                if last {
+                    Rejoin::NoBuffer
+                } else {
+                    Rejoin::Staged
+                },
+                "CONTROL: every channel but the last finds its buffer"
+            );
+        }
     }
 
     /// A message rejoined in a buffer of the allocator's table is handed lent, as the very buffer
@@ -637,7 +741,7 @@ mod tests {
     /// delivery's and owes the table nothing. CONTROL: the same message rejoined in a buffer of a
     /// lent table, the form a build without an allocator stages in, is kept as it always was, its
     /// buffer out of the table until the delivery drops it. Turned red by a face that keeps where
-    /// its arena lends (`staging.lend` not asked in `RejoinPair::fragment`), an own table that
+    /// its arena lends (`staging.lend` not asked in `PeerRejoin::fragment`), an own table that
     /// does not lend (`OwnStaging::lend`), or a lend that copies the bytes (`OwnBuf::into_vec`).
     #[cfg(feature = "rx-shared-bytes")]
     #[test]
@@ -651,7 +755,7 @@ mod tests {
         assert_eq!(face.fragment(frag(true, true, b"cd"), CAP, |_| {}), STAGED);
         let staged = face
             .peer
-            .reliable
+            .channel(true, Priority::DEFAULT)
             .chain
             .as_ref()
             .map(|chain| face.staging.bytes(chain).as_ptr())
@@ -727,8 +831,82 @@ mod tests {
         );
     }
 
-    /// A fragment of another priority than the message under way does not follow it, though the
-    /// gate of its own conduit found it the next there. Turned red by a priority left unread.
+    /// Messages of every priority and both reliabilities whose fragments interleave are each handed
+    /// whole, as each channel's fragments are of its own message: a gap or a dropped frame of one
+    /// priority ends that priority's message alone, and a start marker starts its own priority's
+    /// message and supersedes no other. Turned red by one buffer for a reliability's priorities
+    /// (`PeerRejoin::channel_mut`).
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn interleaved_messages_of_every_priority_are_each_rejoined() {
+        let mut table = Table::<PEER_CHANNELS>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, PEER_CHANNELS));
+        let part = |channel: (bool, Priority), last: bool| -> [u8; 2] {
+            [
+                channel.1.wire_byte() + u8::from(channel.0) * 16,
+                u8::from(last),
+            ]
+        };
+        for channel in channels() {
+            assert_eq!(
+                read(&mut face, on(channel, true, &part(channel, false))),
+                (STAGED, None),
+                "{channel:?}"
+            );
+        }
+        let (gap, dropped, marked) = (
+            (true, Priority::RealTime),
+            (false, Priority::RealTime),
+            (true, Priority::DataLow),
+        );
+        assert_eq!(
+            read(
+                &mut face,
+                FaceFragment {
+                    follows: false,
+                    ..on(gap, true, b"?")
+                }
+            ),
+            (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
+        );
+        face.clear_channel(dropped.0, dropped.1);
+        assert_eq!(
+            read(
+                &mut face,
+                FaceFragment {
+                    markers: Some(FragmentMarkers {
+                        first: true,
+                        dropped: false,
+                    }),
+                    ..on(marked, true, &part(marked, false))
+                }
+            ),
+            (
+                Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
+                None
+            )
+        );
+        assert_eq!(cells.in_use(), PEER_CHANNELS - 2);
+        for channel in channels() {
+            let whole = [part(channel, false), part(channel, true)].concat();
+            let ended = channel == gap || channel == dropped;
+            assert_eq!(face.holds(channel.0, channel.1), !ended, "{channel:?}");
+            if !ended {
+                assert_eq!(
+                    read(&mut face, on(channel, false, &part(channel, true))),
+                    (HANDED, Some(whole)),
+                    "{channel:?}"
+                );
+            }
+        }
+        assert_eq!(cells.in_use(), 0);
+    }
+
+    /// Where one conduit carries every priority, a fragment of another priority than the message
+    /// under way does not follow it, though the gate found it the next there. Turned red by a
+    /// priority left unread.
+    #[cfg(not(feature = "transport-qos"))]
     #[test]
     fn a_fragment_of_another_priority_does_not_follow_the_message() {
         let mut table = Table::<3>::new();
@@ -750,9 +928,10 @@ mod tests {
         );
     }
 
-    /// A start marker starts its message whatever the priority of the message under way, which it
-    /// supersedes: one that follows it under either `fragment-first-after-gap` value, one past a
+    /// Where one conduit carries every priority, a start marker starts its message whatever the
+    /// priority of the message under way, which it supersedes: one that follows it under either `fragment-first-after-gap` value, one past a
     /// gap under `restart`. Turned red by a priority judged before the start marker.
+    #[cfg(not(feature = "transport-qos"))]
     #[test]
     fn a_start_marker_of_another_priority_starts_its_message() {
         for (policy, follows) in [
@@ -967,12 +1146,15 @@ mod tests {
         assert_eq!(cells.in_use(), 2, "CONTROL: one buffer for each channel");
         face.clear_channel(true, Priority::DataHigh);
         assert!(
-            face.holds(true),
+            face.holds(true, Priority::DEFAULT),
             "another priority's drop leaves the message"
         );
         face.clear_channel(true, Priority::DEFAULT);
-        assert!(!face.holds(true));
-        assert!(face.holds(false), "the best-effort message stands");
+        assert!(!face.holds(true, Priority::DEFAULT));
+        assert!(
+            face.holds(false, Priority::DEFAULT),
+            "the best-effort message stands"
+        );
         assert_eq!(cells.in_use(), 1);
     }
 
@@ -989,7 +1171,7 @@ mod tests {
                 read(&mut face, frag(reliable, true, b"a")),
                 (Rejoined::of(Rejoin::NoBuffer, None), None)
             );
-            assert!(!face.holds(reliable));
+            assert!(!face.holds(reliable, Priority::DEFAULT));
         }
         drop(held);
         assert_eq!(
@@ -1045,7 +1227,7 @@ mod tests {
     /// at most, each in a buffer of [`CAP`] bytes.
     struct Members {
         rejoin: MemberRejoin<4, CAP, LentStaging<4, CAP>>,
-        rows: [RejoinPair<crate::chain_staging::LentChain>; 3],
+        rows: [PeerRejoin<crate::chain_staging::LentChain>; 3],
     }
 
     impl Members {
@@ -1057,7 +1239,7 @@ mod tests {
         }
 
         fn holds(&self, member: usize, reliable: bool) -> bool {
-            self.rows[member].holds(reliable)
+            self.rows[member].holds(reliable, Priority::DEFAULT)
         }
 
         fn let_go(&mut self, member: usize) {
@@ -1172,13 +1354,13 @@ mod tests {
         let cells = HeapByteCells::try_new(CAP, 2).expect("a table's count");
         let mut rejoin =
             MemberRejoin::<2, CAP, OwnStaging<2, CAP>>::new(OwnStaging::over(&cells, 1));
-        let mut row = RejoinPair::EMPTY;
+        let mut row = PeerRejoin::EMPTY;
         assert_eq!(
             rejoin.fragment(&mut row, frag(true, true, b"ab"), |_| {}),
             STAGED
         );
         assert_eq!(cells.in_use(), 1, "CONTROL: the message holds a buffer");
-        row = RejoinPair::EMPTY;
+        row = PeerRejoin::EMPTY;
         assert_eq!(cells.in_use(), 0, "the buffer went with the row");
         assert_eq!(
             rejoin.fragment(&mut row, frag(true, true, b"ab"), |_| {}),
