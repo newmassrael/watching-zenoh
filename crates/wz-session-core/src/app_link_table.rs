@@ -1788,8 +1788,11 @@ pub struct AnyQueueMemory {
     /// The memory ([`Self::of`]).
     at: NonNull<()>,
     /// [`Self::turn`] of the memory's type.
-    turn: unsafe fn(NonNull<()>, Option<NonNull<u8>>, usize) -> Option<NonNull<u8>>,
+    turn: QueueTurn,
 }
+
+/// [`AnyQueueMemory::turn`]: the memory, a block that goes back to it or none, and the bytes.
+type QueueTurn = unsafe fn(NonNull<()>, Option<NonNull<u8>>, usize) -> Option<NonNull<u8>>;
 
 // SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
 // address of a function.
