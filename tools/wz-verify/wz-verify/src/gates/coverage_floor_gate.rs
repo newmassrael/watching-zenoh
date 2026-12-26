@@ -865,6 +865,10 @@ fn read_both(doc: &Pj, table_text: &str) -> Result<(Table, Reading), Refusal> {
     Ok((table, reading))
 }
 
+/// The exit code of a check in which no row fails and one is not filled yet: no pass, and no
+/// failure of the export either, which was read and judged whole.
+const UNMEASURED: u8 = 3;
+
 fn check(
     doc: &Pj,
     table_text: &str,
@@ -935,7 +939,7 @@ fn check(
             "  coverage-floor NOT-MEASURED: a row is not filled yet (Layer {LAYER} reads no pass \
              from it)"
         ));
-        report.code = 3;
+        report.code = UNMEASURED;
     }
     report
 }
@@ -1274,7 +1278,8 @@ impl Gate for CoverageFloor {
                 &summary,
                 "--uncovered-out",
                 &uncovered,
-            ]),
+            ])
+            .unmeasured_with(UNMEASURED),
             LaneRun::of(&["--fill", &export]),
         ]
     }
