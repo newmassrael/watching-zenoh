@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two keys of any depth are related by one walk with no chunk bound
+'''
+changes = '''
+- One walk answers the match, the intersection and the inclusion
+- Where both keys hold `**` it goes on from the last chunks of both
+- The programme over the chunks and the key's shape are deleted
+- Two keys past 63 chunks that both hold `**` are answered now
+- The table of prefixes left the code for the tests, as their oracle
+'''
+verification = '''
+- 30, 28, 21 and 17 tests of the matcher pass in its four forms
+- The session core's 61 key tests pass on the new walk
+- 21 of 24 changes of the generated code turn the corpus red
+- One left was the ends of two $* chunks; a test now asks them
+- Sizes: nostd, api and pdef 624 bytes less each, RAM the same
+- Clippy passes on the matcher by default and with every feature
+- The core without features is red on main by an unused len_of
+'''
+carry = '''
+- footprint.tsv has no row yet for the new generated units
+- They are keyexpr_tail, keyexpr_tail_schema, keyexpr_chunks_on
+- and keyexpr_step_schema; scripts/c11-lane.sh --record writes them
+- The lines missed are measured by the measuring lane after landing
+'''
