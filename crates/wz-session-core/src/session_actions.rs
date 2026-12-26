@@ -634,7 +634,7 @@ pub use crate::session_init_params::{
 /// A staged handshake chain as the session core keeps it: its mutex, dropped through one body for
 /// the four of them.
 #[cfg(wz_ext_chains)]
-type KeptChain<R> = crate::ext_chain::OneDrop<<R as wz_runtime_core::Runtime>::Mutex<ExtChainBuf>>;
+type KeptChain<R> = one_drop::OneDrop<<R as wz_runtime_core::Runtime>::Mutex<ExtChainBuf>>;
 
 /// The link set an aggregated session routes by (`transport-multilink`), the one type its
 /// session core holds and every transmit route borrows.
@@ -3617,6 +3617,9 @@ pub type BlockFirstHandoff = alloc::boxed::Box<dyn Fn(BlockFirstJob) + Send + Sy
 // message's encoded body.
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 mod send_deferral;
+
+#[cfg(wz_ext_chains)]
+mod one_drop;
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 use crate::send_deferral::SendDeferral;
 
