@@ -2134,18 +2134,25 @@ impl PassiveFrame {
             _ => return 0,
         };
         let records = batch.messages.iter().zip(&batch.spans);
-        records.fold(0, |sum, (message, span)| match message {
-            #[cfg(feature = "codec-declare")]
-            crate::network_message::NetworkMessage::Declare(declare) => [
-                core::mem::size_of_val(message),
-                core::mem::size_of_val(&**declare),
-                core::mem::size_of_val(span),
-                span.1,
-            ]
-            .into_iter()
-            .fold(sum, usize::saturating_add),
-            _ => sum,
-        })
+        records
+            .filter(|(message, _)| declares(message))
+            .fold(0, |sum, (message, span)| {
+                let boxed = match message {
+                    #[cfg(feature = "codec-declare")]
+                    crate::network_message::NetworkMessage::Declare(declare) => {
+                        core::mem::size_of_val(&**declare)
+                    }
+                    _ => 0,
+                };
+                [
+                    core::mem::size_of_val(message),
+                    boxed,
+                    core::mem::size_of_val(span),
+                    span.1,
+                ]
+                .into_iter()
+                .fold(sum, usize::saturating_add)
+            })
     }
 
     /// Let go of what the message carried, records and all but its

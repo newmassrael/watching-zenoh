@@ -592,6 +592,46 @@ fn what_arrived_since_the_last_step_is_readable_up_to_the_ceiling() {
     unsafe { wz_dissect_live_close(handle) };
 }
 
+/// WHAT COMES TO LESS THAN HALF THE CEILING IS ALL READABLE, one byte under it,
+/// when older messages have left as much as they may: the messages before are so
+/// many that what stays of them fills its half and the oldest have gone whole.
+#[test]
+fn a_step_under_half_the_ceiling_loses_no_body_whatever_older_messages_left() {
+    const STEP: usize = 4;
+    let units: Vec<Vec<u8>> = (0..100).map(|sn| framed_put(sn, &[7u8; 400])).collect();
+    let one = units[0].len();
+    assert!(units.iter().all(|unit| unit.len() == one));
+    let half = STEP * one + 1;
+    let handle = open_with(&WzDissectLiveOptions {
+        stream_bytes_total: 2 * half as u64,
+        ..options(WZ_DISSECT_LIMITS_NONE)
+    })
+    .expect("the ceiling opens");
+    let mut at = 0usize;
+    for (k, step) in units.chunks(STEP).enumerate() {
+        for unit in step {
+            let packet = tcp_packet(1000 + at as u32, unit);
+            push_live(handle, WZ_DISSECT_NO_TIMESTAMP, &packet);
+            at += unit.len();
+        }
+        let records = drain_all(handle);
+        assert_eq!(records.len(), STEP, "step {k}");
+        for (record, unit) in records.iter().zip(step) {
+            assert_eq!(
+                live_bytes(handle, record),
+                Ok(unit[2..].to_vec()),
+                "step {k}"
+            );
+        }
+    }
+    let doc = live_retention(handle).expect("a fed handle");
+    assert!(
+        !doc.contains("\"dropped_by_limits\":{\"frames\":0,"),
+        "what older messages left filled its half: {doc}"
+    );
+    unsafe { wz_dissect_live_close(handle) };
+}
+
 /// A MESSAGE JOINED OUT OF FRAGMENTS IS HANDED BACK WHILE ITS FRAGMENTS' BYTES
 /// ARE HELD, and answers that they are gone once the ceiling took them: which is
 /// not the answer of a record that completed no message.

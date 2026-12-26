@@ -99,6 +99,10 @@
 //! the moment its stream lets go of them, so `stream_bytes` alone no longer says
 //! what the bodies cost.
 //!
+//! Since retention revision 10 it also counts what a message leaves when its body
+//! goes (its headers and keys, and its declarations whole), which the ceiling
+//! holds since then too: before, those bytes were held and in no figure.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -327,7 +331,7 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":9},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":10},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
              \"stream_bytes\":0,\"body_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\
