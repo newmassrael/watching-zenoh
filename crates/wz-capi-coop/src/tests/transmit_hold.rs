@@ -359,12 +359,13 @@ fn a_close_read_behind_the_declaration_whose_listener_keeps_the_hold_waits_for_t
 
     use wz_capi_port::{FilterPlane, MatchingSink};
 
+    use super::sim::STAND_IN_AT;
     use super::Command;
 
     super::sim::each_seed(|seed| {
         let sim = super::sim::Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         let told: Arc<Mutex<Vec<bool>>> = Arc::default();
         let (session, into) = (crate::EngineHold::downgrade(&engine), told.clone());
         engine
