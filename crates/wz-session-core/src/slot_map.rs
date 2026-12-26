@@ -442,9 +442,9 @@ impl ChainedMark<'_> {
         self.0.generation = u32::from(run);
     }
 
-    /// The row hung under this one on `side`, in a table of an indexed pool, whose rows spend on
-    /// two such rows the word a run is noted in: its place plus one in the half of the side, none
-    /// as the slot is taken.
+    /// The row hung under this one on `side`, in a table whose rows hang in a tree and spend on two
+    /// such rows the word a run is noted in: its place plus one in the half of the side, none as the
+    /// slot is taken.
     fn kid(&self, side: Side) -> Option<u16> {
         // Half of the word, a `u16`.
         ((self.0.generation >> side.shift()) as u16).checked_sub(1)
@@ -930,8 +930,6 @@ struct ChainHead {
     /// The most slots made at once, before the table last made its first slot again
     /// ([`Self::start_again`]).
     touched: u16,
-    /// Whether the rows of a keyed table lie in a tree of their ids ([`ChainSlots::index`]).
-    indexed: bool,
 }
 
 impl ChainHead {
@@ -1092,7 +1090,6 @@ impl ChainSlots {
                 peak: 0,
                 refused: 0,
                 touched: 0,
-                indexed: false,
             });
         }
         Self { base: head }
@@ -1186,18 +1183,8 @@ impl ChainSlots {
         let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
     }
 
-    /// Have every keyed table of these rows find an id by a tree of its rows ([`crate::row_pool`]):
-    /// said of a pool that holds no row.
-    pub(crate) fn index(self) {
-        self.with(|head| head.indexed = true);
-    }
-
-    /// Whether [`Self::index`] was said.
-    pub(crate) fn indexed(self) -> bool {
-        self.with(|head| head.indexed)
-    }
-
-    /// The row hung under the held one at `at` on `side` ([`Self::index`]).
+    /// The row hung under the held one at `at` on `side`, in a table whose rows hang in a tree
+    /// ([`crate::row_pool`]).
     pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
         self.with(|head| head.held(at, |row| row.kid(side)))
             .flatten()
