@@ -5907,7 +5907,7 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
 #: which targets cargo discovers, for a lane that reads the package graph.
 PRESENT = "present"
 #: What a part of a lane of `runci_plan.LEG_TABLE_PARTED` lists its table of legs with in place of
-#: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
+#: its blob: this prefix and the sha256 of its legs' names and rows (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
 #: The budgets of the python tools and the module that holds a tool to its own, which every tool
 #: imports: a unit that reads the table through that module alone reads the rows of the tools it runs,
@@ -5920,7 +5920,7 @@ BY_TOOLS = "tool rows"
 #: What a script that reads the table by itself says of it.
 _TABLE_READER = re.compile(r"tool_budgets|tool_memory\.(?:TABLE|read_table|parse)\b|from tool_memory import")
 
-#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
+#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one build
 #: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
 LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
 
@@ -6425,28 +6425,22 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask, opened: bool 
 _LEGS = git_tree.Bounded(8 << 20, lambda key, legs: len(key) + git_tree.held_bytes(legs))
 
 
-def _legs(text: str) -> dict[str, row_table.Leg]:
-    """{part: its leg} of a table of legs, the first leg of a part where two name one; a
-    table's parts are asked one after another, and reading it takes longer than a part does."""
-    def made() -> dict[str, row_table.Leg]:
-        out: dict[str, row_table.Leg] = {}
-        for leg in row_table.legs(row_table.parse(text)):
-            out.setdefault(row_table.leg_part(leg.name), leg)
-        return out
-
-    return _LEGS.take(text, made)
+def _legs(text: str) -> dict[str, list[row_table.Leg]]:
+    """`row_table.legs_by_part` of a table of legs; a table's parts are asked one after another, and reading it takes longer
+    than a part does."""
+    return _LEGS.take(text, lambda: row_table.legs_by_part(row_table.legs(row_table.parse(text))))
 
 
 def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
-    """(the analysis, the sources its build's scans read, the table of legs) of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
-    legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
-    builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
+    """(the analysis, the sources its build's scans read, the table of legs) of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: the legs of one build of the table of
+    legs its entry declares (`legs`), those `row_table.legs_by_part` puts in it. The part
+    builds their package alone, in the form they share, so of the files of local packages it keeps
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
-    for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
-    of its blob, so a row another leg owns moves no other part. It keeps what
+    for those legs' rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
+    of its blob, so a row of another part's leg moves this one not. It keeps what
     that build names outside the packages and what is the lane's own (`_lanes_own`): what another
-    leg's package names is that leg's. It holds no table of
+    part's package names is that part's. It holds no table of
     weights (`LEG_WEIGHTS`). Its scripts and its
     definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
@@ -6455,12 +6449,12 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     table = entry.legs if entry is not None else ""
     try:
         legs = _legs(ctx.tree.text(table) or "") if table else {}
-    except row_table.Malformed as err:
+    except ValueError as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {table}: {err}") from err
-    leg = legs.get(part)
-    if leg is None:
-        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
-                          "(row_table.leg_part)")
+    if part not in legs:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no part of {table or 'its table'} "
+                          "(row_table.legs_by_part)")
+    leg = legs[part][0]
     found = lane_graph.product_package(ctx.spaces, leg.package)
     if len(found) != 1:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
@@ -6469,7 +6463,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     own = _lanes_own(ctx, whole)
     files = {p for p in whole.files if (p in reach.files and p not in left_out) or own(p)}
     scripts = dict(whole.scripts)
-    rows = "\0".join((leg.name, leg.row))
+    rows = "\0".join(word for leg in legs[part] for word in (leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
     files -= {table, *LEG_WEIGHTS}
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
@@ -12527,12 +12521,12 @@ def selftest() -> int:
     # changed would land unjudged), reads another package than its leg's closure, or reads of that
     # closure what its leg's build does not compile: an optional dependency its features leave off,
     # a dependency's tests, a module they gate off. The fixture's lane W becomes C1bnl, whose entry declares a table of
-    # four legs: two of core, and two of app, whose feature `x` turns on its dependency on leaf.
+    # five legs: two of core, and three of app, whose feature `x` turns on its dependency on leaf and two of which are one build.
     table_of = "scripts/lib/legs.toml"
     app_manifest, graph_lock = "crates/app/Cargo.toml", "crates/Cargo.lock"
 
-    def legs_table(core_tokens: str) -> str:
-        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||"])
+    def legs_table(core_tokens: str, beside: str = "n::") -> str:
+        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||", f"app|hook||{beside}|"])
 
     leg_files = {**parted_files,
                  RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bnl layer_w_workspace"),
@@ -12545,8 +12539,8 @@ def selftest() -> int:
                  + '\n[features]\nx = ["dep:leaf"]\n',
                  graph_lock: FIXTURE[graph_lock].replace(' "core",\n "support",\n', ' "core",\n "leaf",\n "support",\n'),
                  table_of: legs_table("-default,y")}
-    one_leg = {leg.name: row_table.leg_part(leg.name)
-               for leg in row_table.legs(row_table.parse(leg_files[table_of]))}
+    one_leg = {legs[0].name: part
+               for part, legs in row_table.legs_by_part(row_table.legs(row_table.parse(leg_files[table_of]))).items()}
     expect("the leg fixture renames lane W, declares its table and C1bnl is parted by its legs",
            f'legs = "{table_of}"' in leg_files[lane_decl.DECL_PATH]
            and 'x = ["dep:leaf"]' in leg_files[app_manifest] and ' "leaf",\n "support"' in leg_files[graph_lock]
@@ -12647,6 +12641,9 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        # Red if a part keeps its key when a leg that is not its first changes, or another part's moves with it.
+        retold = fx6.commit({table_of: legs_table("-default,y,z", "o::")}, None)
+        expect("a change of any leg of a build moves that build's part alone", moved(elsewhere, retold) == [None, "app:*:3"], moved(elsewhere, retold))
         # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
         weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
         light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
@@ -12671,13 +12668,13 @@ def selftest() -> int:
                    [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
         finally:
             _LEG_REACH.most, _GATED_OFF.most = mosts
-        for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
+        for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000", row_table.leg_part("app:n:::4")):
             try:
                 digest(fx6.root, start, f"C1bnl:{bad}", env_reader=reader)
                 refused = False
             except DigestError:
                 refused = True
-            expect(f"a part that is no leg of the table has no digest ({bad})", refused)
+            expect(f"a part that is no build of the table has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.
@@ -13961,7 +13958,7 @@ def selftest() -> int:
     expect("a lane reads the table that holds the set it names, and not the other",
            forms_tables_read(of_lane, {"a.toml": of_table, "b.toml": '# t\n\n"forms o" = "o"\n"forms o k" = "k"\n'})
            == {"a.toml"})
-    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
+    fcalls = cargo_calls('cargo test -p wz-capi-coop --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
     # Red if a computed value is read as known, or `--all-features` as unknown.

@@ -267,8 +267,6 @@ PERMISSIVE: dict[str, str] = {
     # `(self & QUEUE_MASK) as *const ThreadData`), read by a thread that parks on any lock of the
     # crate while another waits on the same bucket.
     "wz-runtime-tokio": "parking_lot_core's word lock",
-    # The same word lock, under the session tables' locks a listener's threads wait on.
-    "wz-capi-core": "parking_lot_core's word lock",
 }
 PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
 

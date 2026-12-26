@@ -23,8 +23,8 @@
 #                 feature       `<crate>.<feature>`: the crate's closure and, of its own sources, those
 #                               `doc_part_sources.py` selects for the feature
 #                 crate         `<crate>`: the crate's closure and every source of it
-#                 table-leg     one leg of the table of legs the lane runs (`row_table.leg_part`): the leg's
-#                               package closure and its rows alone (docs/design/test-fixtures.md)
+#                 table-leg     the legs of one build of the table of legs the lane runs (`row_table.legs_by_part`):
+#                               their package's closure and their rows alone (docs/design/test-fixtures.md)
 #                 product       a unit of the product `product` names, an action of bx.toml: the plan lays the
 #                               product, the lister reads it, and it says what each unit reads
 #                 verification  a unit of `verify_plan.py` (`<unit>.<crate>`), a test build of its crate, or a leg of

@@ -20,7 +20,6 @@ wz-app-schema 5
 wz-auth 8
 wz-capi-c 16.8
 wz-capi-coop 10.9
-wz-capi-core 11.1
 wz-capi-pico 10.6
 wz-capi-pico-ext 0.1
 wz-capi-port 4.8

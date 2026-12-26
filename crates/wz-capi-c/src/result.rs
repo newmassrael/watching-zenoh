@@ -12,7 +12,7 @@
 //! Both C ABIs wz exports typedef the result to `int8_t` and then disagree about
 //! what the numbers MEAN: pico's generic failure is `-128` and its null-argument
 //! error is `-127`, while zenoh-c's are the `Z_E*` set below. That is exactly why
-//! `wz-capi-core` reports neutral error enums instead of a code — shared code
+//! the port (`wz-capi-port`) reports neutral error enums instead of a code — shared code
 //! returning one ABI's constant would be silently wrong in the other.
 //!
 //! Values transcribed from `zenoh_concrete.h`, which defines them as plain

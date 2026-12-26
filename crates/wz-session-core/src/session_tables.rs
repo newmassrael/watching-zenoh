@@ -3815,6 +3815,12 @@ pub struct HistoryQueryables {
     pub declared: usize,
 }
 
+impl HistoryQueryables {
+    /// Whether the build lays out rows for them at all: no open of one that does not keeps any. This
+    /// crate's own tests place tables of more rows than their build's, so they read what those keep.
+    pub const LAID_OUT: bool = TableRows::BUILD.history_queryables != 0 || cfg!(test);
+}
+
 /// A share of the rows kept for history caches past those the session's open kept, or any share
 /// where it kept none ([`SessionTables::share_history_queryables`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4120,6 +4126,10 @@ impl SubscriberBounds {
 
     /// The rows the open kept for history caches, and the share of them the caches take now.
     const fn history(self) -> (usize, usize) {
+        // What an open kept is told from the build's rows, which says nothing of there being none.
+        if !HistoryQueryables::LAID_OUT {
+            return (0, 0);
+        }
         let build = TableRows::BUILD.history_queryables;
         (
             under(build, self.under_history),
@@ -5443,13 +5453,19 @@ fn admit_key<P: Storage>(
             _ => Some((own.handle, keyexprs.declared(own.handle)?.held_at())),
         })
     });
-    // The declaration of the entity's own key keeps the text already.
-    let own = named.map(|(_, at)| {
-        &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
-            .row()
-            .key
-    });
-    let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
+    // Where the policy's keys are shared ones and the declaration of the entity's own key keeps the
+    // text, the row takes that key, with no search of them.
+    let own = named
+        .map(|(_, at)| {
+            &KeyexprRow::<P::Key, P::KeyLen>::by_head(at.cast())
+                .row()
+                .key
+        })
+        .filter(|own| own.held().is_some() && KeyBacking::as_str(*own) == text);
+    let key = match own {
+        Some(own) => own.clone(),
+        None => KeyMaker::key(keys, text).map_err(unkept)?,
+    };
     let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,

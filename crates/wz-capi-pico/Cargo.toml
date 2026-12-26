@@ -2461,11 +2461,11 @@ path = "tests/system/open_takes_no_clock_bound_from_the_environment.rs"
 name = "subscriber_bound"
 required-features = ["peer"]
 
-# The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
-# the full build to talk to. It asks queries and answers them, so the build has both ends of one.
+# The node that listens which upstream's own programs dial (`wz-integration-tests`'
+# `pico_dials_a_wz_listener`), publishing, subscribing and answering queries.
 [[example]]
 name = "hold_a_listener"
-required-features = ["peer", "query", "queryable", "liveliness"]
+required-features = ["peer", "queryable"]
 
 # The program that dials a node that listens, for a foreign node (upstream's CLI in `peer`
 # mode with a `listen` endpoint) to be the node. The reverse of the example above, and built for
@@ -2621,6 +2621,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "link-end-names",
     "policy-selection",
 ] }
+# Where a test's payload blocks come from, and what it reads of a block (`payload::test_arena`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["test-doors"] }
 # Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the
 # holds one put or one get costs the sessions, which `tests/it/files/lock_holds.rs` counts.
 wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }

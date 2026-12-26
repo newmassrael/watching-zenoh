@@ -852,12 +852,12 @@ emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
     --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
     --resolved "$resolved")
-# ONE LEG (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
-# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the leg whose part `row_table.leg_part` names, run alone because the change moved that
-# leg's inputs (`lane_digest.py` keys the part by its rows and its package's closure).
+# ONE BUILD (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
+# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the legs `row_table.legs_by_part` puts in the part, run alone because the
+# change moved their inputs (`lane_digest.py` keys the part by their rows and their package's closure).
 if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
     if (( legs_shards != 1 )); then
-        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one leg and comes with" \
+        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one build and comes with" \
              "WZ_LEGS_SHARDS=$legs_shards; a part is never sharded" >&2
         exit 1
     fi

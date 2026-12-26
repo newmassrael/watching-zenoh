@@ -527,7 +527,6 @@ mod tests {
         // The image crates this engine's router is linked into, which must reach it through
         // `RouterForwarder` alone.
         let image_sources = [
-            wz_codegen_build::data_dir("crates/wz-capi-core/src"),
             wz_codegen_build::data_dir("crates/wz-capi-c/src"),
             wz_codegen_build::data_dir("crates/wz-zenoh/src"),
         ];
