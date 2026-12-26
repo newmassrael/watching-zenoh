@@ -21,3 +21,9 @@ id      = "debt-coop-engine-changes-no-rule-while-it-runs"
 status  = "active"
 reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write under a node's `config/` space changes the access rules and the downsampling of a router that is running (`WzConfig::reconfigure_interceptors`, the feature `config-mutate-runtime`). Upstream stores such a write and builds no interceptor from it. The owner ruled on 2026-12-26 that the tokio engine's body goes and the capability is built on the cooperative engine. The storage manager's change of a running host is another thing: `wz-storage-host` has it over the Rust API, and it stays. DONE WHEN a permitted write to a simulated cooperative router denies the next sample of a key it let through, and one that is not permitted changes nothing.'''
 source  = "open-debt register"
+
+[[inventory_add]]
+id      = "debt-coop-engine-stamps-no-given-time"
+status  = "active"
+reason  = '''OPEN (filed 2026-12-26; a capability the cooperative engine does not have yet, no defect of what it has). wz's own: a write or a queryable's reply given a time alone, the node's identity in its timestamp filled in by the session (the tokio engine's `put_at` and `delete_at` and `NodeStamp::reply_at`, which tests alone called). Upstream takes a whole timestamp from its caller, which both engines do. DONE WHEN a simulated put and a reply given a time on the cooperative engine reach their peer stamped with that time and the session's own identity.'''
+source  = "open-debt register"

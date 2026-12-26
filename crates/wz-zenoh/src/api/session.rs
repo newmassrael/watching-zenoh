@@ -2081,11 +2081,7 @@ impl SessionInner {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        let LinkTerms {
-            links,
-            retry,
-            atomic,
-        } = terms.admitted(self.engine.session_policy())?;
+        let LinkTerms { links, .. } = terms.admitted(self.engine.session_policy())?;
         tracing::trace!("declare_publisher({:?})", key_expr);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
