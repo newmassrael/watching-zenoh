@@ -7,8 +7,8 @@ use crate::locality::Locality;
 #[cfg(feature = "declare-queryable")]
 use crate::session_tables::EntityAsk;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprRef, KeyexprStage, Plane, Present,
-    Retraction, TableRows, Unpublished, Watching, RETIRES,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
+    Unpublished, Watching, RETIRES,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -2366,6 +2366,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
 #[test]
 fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, SessionPolicy, WriteFilterScope};
+    use crate::session_tables::{KeyexprRef, Retraction};
     let every = "the test build's domain holds every value";
     let ruled = |scope, retire| {
         let mut policy = SessionPolicy::defaults();
