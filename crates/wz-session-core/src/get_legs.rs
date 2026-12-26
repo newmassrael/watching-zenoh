@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The legs of a pending get: a column of the get's row, either the count of the Finals it is still
-//! owed ([`FinalCount`], zenoh-pico's), or the faces that owe them, by their place in the engine's
-//! face table ([`OwedLegs`], the wider column, where a face's loss ends its own legs).
+//! The legs of a pending get: a column of the get's row that names the faces still owing it a Final,
+//! by their place in the engine's face table ([`OwedLegs`]), so a face's loss ends its own legs.
+//! zenoh-pico's pending query counts its Finals and names no peer
+//! (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;`), so there a get
+//! asked of a peer that left keeps the replies of the others until its timeout, which discards them.
 //!
 //! What a get is (the key its replies must intersect, its consolidation, its deadline, its
 //! callback, how many of its legs still owe a Final) is its row's, and so are its legs: no leg is
@@ -42,6 +44,14 @@ struct GroupFinals {
     finals: u16,
 }
 
+/// The count of the group at place `at` among `groups`, while it owes Finals.
+fn group_among(groups: &mut [GroupFinals], at: usize) -> Option<&mut GroupFinals> {
+    let place = u16::try_from(at).ok()?;
+    groups
+        .iter_mut()
+        .find(|group| group.finals > 0 && group.place == place)
+}
+
 impl<const WORDS: usize, const GROUPS: usize> Default for OwedLegs<WORDS, GROUPS> {
     fn default() -> Self {
         Self::NONE
@@ -75,13 +85,6 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
         clear_bit(rows_of_mut(&mut self.owed), at)
     }
 
-    /// The count of the group at place `at`, while it owes Finals.
-    fn group_at(&mut self, at: usize) -> Option<&mut GroupFinals> {
-        let place = u16::try_from(at).ok()?;
-        rows_of_mut(&mut self.groups)
-            .iter_mut()
-            .find(|group| group.finals > 0 && group.place == place)
-    }
     /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
     /// walk of the places that owe, which reads the column's words and none of its width.
     pub fn next_owed(&self, from: usize) -> Option<usize> {
@@ -307,11 +310,10 @@ pub(crate) fn clear_bit(owed: &mut [u64], at: usize) -> bool {
 }
 
 /// The column of a pending get's row that keeps what its legs still owe it: what the session's
-/// tables ask of it, the count of its Finals ([`FinalCount`]) or the faces that owe them, whatever
-/// the width of the engine's face table ([`OwedLegs`]).
+/// tables ask of it, whatever the width of the engine's face table ([`OwedLegs`]).
 pub trait LegColumn: Copy + Default + core::fmt::Debug {
-    /// Whether a reply or a Final that came from the face at place `at` is one the get is owed:
-    /// a count's while it owes any, the faces' while that face owes one.
+    /// Whether the face at place `at` owes the get a Final: a reply or a Final that came from it is
+    /// the get's while it does.
     fn owes(&self, at: usize) -> bool;
 
     /// Whether no face owes the get anything.
@@ -327,20 +329,18 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// nothing.
     fn owe_links(&mut self, links: &[u64]);
 
-    /// The legs of the places whose bit `links` sets taken back, a link's one Final each, and by
-    /// the faces' column what each place still owes, a group's whole count among it: the legs a
-    /// get's issue sent to nobody, in one write. A count, which names no place, takes besides
-    /// the `members` a group's leg among them owed past its first.
-    fn take_links(&mut self, links: &[u64], members: u16);
+    /// The legs of the places whose bit `links` sets taken back, what each place still owes, a
+    /// group's whole count among it: the legs a get's issue sent to nobody, in one write.
+    fn take_links(&mut self, links: &[u64]);
 
     /// A Final came from the face at place `at`: whether it ends one of the get's legs. A link's
     /// clears its bit; a group member's takes one from its group's count, the bit clearing at the
-    /// last. A face that owes nothing ends none. A count takes one, whichever face sent it.
+    /// last. A face that owes nothing ends none.
     fn answer(&mut self, at: usize) -> bool;
 
     /// The face at place `at` owes the get nothing from now on: its leg was not sent, or the face
     /// was lost or left. The legs it still owed: a link's one, a group's remaining count, none for
-    /// a face that owed nothing. A count names no face, so it takes nothing.
+    /// a face that owed nothing.
     fn take(&mut self, at: usize) -> u16;
 }
 
@@ -385,8 +385,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         }
     }
 
-    // The face's own bit names what it owed, a group's whole count with it.
-    fn take_links(&mut self, links: &[u64], _: u16) {
+    fn take_links(&mut self, links: &[u64]) {
         let mut from = 0;
         while let Some(at) = first_bit_from(links, from) {
             from = at.saturating_add(1);
@@ -395,19 +394,25 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     fn answer(&mut self, at: usize) -> bool {
-        if !self.owes(at) {
+        // Every Final of every get comes through here, so its word is found once, for the test of
+        // its bit and the clear.
+        let Some((word, bit)) = owed_bit(at) else {
             return false;
-        }
-        let last = match self.group_at(at) {
-            Some(group) => {
-                group.finals = group.finals.saturating_sub(1);
-                group.finals == 0
-            }
-            None => true,
         };
-        if last {
-            self.clear(at);
+        let groups = rows_of_mut(&mut self.groups);
+        let Some(owed) = rows_of_mut(&mut self.owed)
+            .get_mut(word)
+            .filter(|owed| **owed & bit != 0)
+        else {
+            return false;
+        };
+        if let Some(group) = group_among(groups, at) {
+            group.finals = group.finals.saturating_sub(1);
+            if group.finals > 0 {
+                return true;
+            }
         }
+        *owed &= !bit;
         true
     }
 
@@ -415,80 +420,10 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
         if !self.clear(at) {
             return 0;
         }
-        match self.group_at(at) {
+        match group_among(rows_of_mut(&mut self.groups), at) {
             Some(group) => core::mem::take(&mut group.finals),
             None => 1,
         }
-    }
-}
-
-/// The Finals a pending get is still owed, a column of the get's row
-/// (`crate::session_tables::GetRow`) that names no face, as zenoh-pico's pending query
-/// counts them (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `pq->_remaining_finals = (uint32_t)remaining_finals;`): a link's leg and the session's own owe
-/// one each, a group's one of each member counted when it is asked, and a Final of the get from any
-/// face takes one (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;`),
-/// the last ending the get. A count names no face, so a face's loss or its leaving takes nothing
-/// from it: a get whose face went before its Final stands until its deadline, as zenoh-pico's does.
-/// The wider column, a face's loss ending its own legs and a reply taken only of a face that owes
-/// one, is [`OwedLegs`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FinalCount(u32);
-
-impl FinalCount {
-    /// The Finals the leg `leg` owes, `None` for a group of no member.
-    fn of(leg: LegOwes) -> Option<u32> {
-        match leg {
-            LegOwes::Final => Some(1),
-            LegOwes::Members(0) => None,
-            LegOwes::Members(members) => Some(u32::from(members)),
-        }
-    }
-
-    /// The count of the places whose bit `links` sets.
-    fn places(links: &[u64]) -> u32 {
-        links
-            .iter()
-            .map(|word| word.count_ones())
-            .fold(0, u32::saturating_add)
-    }
-}
-
-impl LegColumn for FinalCount {
-    // Any face's reply or Final is the get's while it is owed one: the count names none.
-    fn owes(&self, _: usize) -> bool {
-        self.0 > 0
-    }
-
-    fn is_empty(&self) -> bool {
-        self.0 == 0
-    }
-
-    fn owe(&mut self, _: usize, leg: LegOwes) -> Option<u16> {
-        let finals = Self::of(leg)?;
-        self.0 = self.0.checked_add(finals)?;
-        u16::try_from(finals).ok()
-    }
-
-    fn owe_links(&mut self, links: &[u64]) {
-        self.0 = self.0.saturating_add(Self::places(links));
-    }
-
-    fn take_links(&mut self, links: &[u64], members: u16) {
-        let finals = Self::places(links).saturating_add(u32::from(members));
-        self.0 = self.0.saturating_sub(finals);
-    }
-
-    fn answer(&mut self, _: usize) -> bool {
-        let Some(left) = self.0.checked_sub(1) else {
-            return false;
-        };
-        self.0 = left;
-        true
-    }
-
-    fn take(&mut self, _: usize) -> u16 {
-        0
     }
 }
 

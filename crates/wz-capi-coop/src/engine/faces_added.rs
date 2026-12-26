@@ -795,12 +795,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .transport
             .links
             .put_link(&mut self.faces, at, Link::Idle);
-        self.departed.remove_face(
-            #[cfg(all(feature = "query", feature = "get-legs-by-face"))]
-            tables_mut(&mut self.app),
-            &self.matching,
-            HeldFace::new(at, id),
-        );
+        self.departed
+            .remove_face(&self.matching, HeldFace::new(at, id));
         if let Some(place) = self.faces.get_mut(at) {
             place.told.departed = true;
         }

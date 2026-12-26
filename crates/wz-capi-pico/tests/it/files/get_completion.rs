@@ -592,10 +592,8 @@ fn c_get_with_no_peer_completes_immediately_without_a_reply() {
     }
 }
 
-/// A face dying mid-flight still completes the get exactly once: PROMPTLY in a build that keeps
-/// a get's legs by face (`get-legs-by-face`), where the dead face's leg goes with the face, and
-/// at the get's deadline in a build that counts its Finals, as zenoh-pico does, where the lost
-/// face's Final is still owed and only the deadline ends the get.
+/// A face dying mid-flight still completes the get exactly once and PROMPTLY: the dead face's leg
+/// goes with the face, where zenoh-pico's get stands until its deadline.
 ///
 /// The face is killed by the PEER going away (it closes its session, and with it
 /// the link) — the link-loss path. Closing the LOCAL session would be a
@@ -616,10 +614,8 @@ fn c_get_completes_once_when_the_face_dies_mid_flight() {
         // otherwise the peer would just answer it and the test would prove nothing.
         far.go_silent();
 
-        // A 30 s timeout: far beyond the bound below, so in a build that keeps the legs by face
-        // the timeout cannot be what completes this get.
-        #[cfg(not(feature = "get-legs-by-face"))]
-        let issued_at = world.now_ms();
+        // A 30 s timeout: far beyond the bound below, so the timeout cannot be what completes
+        // this get.
         let probe = issue_get(z_session_loan(&*zs), GET_TIMEOUT_MS);
         world.for_ms(DECLARED_MS);
         assert!(
@@ -633,21 +629,11 @@ fn c_get_completes_once_when_the_face_dies_mid_flight() {
         far.die(&world);
         let elapsed = probe.await_completion(&world, died_at);
         // The fallback, were the link's close not seen, is the 10 s lease; the timeout is 30 s.
-        #[cfg(feature = "get-legs-by-face")]
         assert!(
             elapsed < 1_000,
             "face death completes the get from the PEER's link closing, not from the \
              lease expiring and not from the timeout (took {elapsed} ms)"
         );
-        #[cfg(not(feature = "get-legs-by-face"))]
-        {
-            let since_issued = elapsed + (died_at - issued_at);
-            assert!(
-                (GET_TIMEOUT_MS..GET_TIMEOUT_MS + 1_000).contains(&since_issued),
-                "a get that counts its Finals still owes the lost face's, so its deadline ends \
-                 it, not the link's close (took {since_issued} ms from its issue)"
-            );
-        }
         assert_eq!(
             probe.completions.load(Ordering::SeqCst),
             1,

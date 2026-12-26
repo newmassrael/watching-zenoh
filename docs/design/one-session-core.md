@@ -369,8 +369,8 @@ tests and the pico twin's `.text`, gated.
 Landed in the session core: a get's legs are a column of its row (`get_legs::OwedLegs<WORDS, GROUPS>`
 behind `LegColumn`, `PendingGetRow::owed`): a bit per face-table place, the session's own queryables
 one place more, and for each group asked its own count of member Finals, kept by the group's place.
-The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`, `lose_face_legs`,
-`forget_face_legs`); a snapshot is asked under the Interest id its row holds (`snapshot_interest`), an
+The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`,
+`lose_face_legs`); a snapshot is asked under the Interest id its row holds (`snapshot_interest`), an
 id of the session's one count of entities, which its other Interests take theirs from, and read back
 by `snapshot_get`; ids are never handed out twice, so a late answer names no later snapshot. The
 coop engine still sets `GetLegs = OwedLegs<0, 0>`
@@ -398,9 +398,8 @@ The switch, in this order, one commit:
    queryables' `own_get_of` / `end_own_leg` read the get by the reply's rid and `LEG_PLACES`;
    `SnapshotAsks::claims` (the observer's token keep) is `snapshot_get(id)` and that row's
    `owed().owes(face.at())`, and so are the token offers that read `snapshots.get_of`.
-6. A face's loss and departure: `Dispatch::lose_face` calls `lose_face_legs(at)`;
-   `Departed::remove_face`, `depart` and `faces_ended` call `forget_face_legs(at)` for each place they
-   let go of, in place of `legs.let_go_of`.
+6. A face's loss: `Dispatch::lose_face` calls `lose_face_legs(at)`, which takes the place's bit from
+   every get, ended ones among them, so a face that departs after it has nothing to forget.
 7. The part and its layout go: `registry::Legs`, `SnapshotLegs`, `OwnLegsOf` and `counted_legs` become
    a part holding only the own queryables' `ReplyReceive` (`local-queryable`), by value in every form
    (no `RegionField`); `FaceLegs`, `face_legs`, `impl LegHeads`, `impl LegFaces` and the face row's

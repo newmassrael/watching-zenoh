@@ -445,7 +445,7 @@ type GetsRun = (Vec<(bool, usize)>, Option<Arc<Mutex<Leg>>>, [usize; 2]);
 /// quiet read and turn the face once a get. Each get is asked inside a wait of the read at rest,
 /// and its end is read at the next. The CONTROL is the gets, each asked of the client and answered
 /// by the rest after it. Turned red by a leg held as a write of the face's tables
-/// (`registry::leg_place`).
+/// (`registry::GetColumn`).
 #[test]
 fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     each_seed(|seed| {

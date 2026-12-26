@@ -55,7 +55,6 @@
 "class filter-listeners" = "none"
 "class filter-room" = "none"
 "class fragment-pacing" = "wire"
-"class get-legs-by-face" = "none"
 "class get-to-peer" = "none"
 "class gossip" = "none"
 "class group" = "wire"
