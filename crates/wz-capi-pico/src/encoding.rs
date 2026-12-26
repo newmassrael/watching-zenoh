@@ -1291,6 +1291,23 @@ mod tests {
         }
     }
 
+    /// An encoding of `text/plain` reads as spent once its schema is let go of, and not before. Turned
+    /// red by a `spent` that reads the id alone.
+    #[test]
+    fn an_encoding_is_spent_once_its_schema_is_let_go_of() {
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: a live local and a NUL-terminated string.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_str(&mut owned, c"text/plain;s".as_ptr()),
+                Z_OK
+            );
+            assert!(!spent(&owned));
+            z_encoding_drop(z_encoding_move(&mut owned));
+            assert!(spent(&owned));
+        }
+    }
+
     /// A dropped encoding of the default id reads as unset, as zenoh-pico's check of id 0 with no
     /// schema does. Turned red by `handle_after_drop` keeping the default id's word.
     #[test]
