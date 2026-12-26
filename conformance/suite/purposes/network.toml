@@ -69,6 +69,17 @@ when = "The UT puts through the publisher with the timestamp, then deletes with 
 then = "The Put, and then the Del, that the LT reads carries the timestamp the UT gave, not one the advanced publisher made."
 
 [[purpose]]
+id = "TP-PUSH-5"
+asks = [
+    { of = "B-NET-4", words = ["bit 3 (D) is the congestion control block, clear for drop", "A sender writes it exactly when ... takes a message without it as that"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b to drop and not express, of the priority 5 and then of the priority 2; the LT then sends on fence a Push of the priority 3 and one without a QoS extension."
+then = "The first Push the LT reads has no QoS extension and the second has one (id 0x1) of the value 0x02, and the UT indicates the first sample on fence as of the priority 3 and the second as of the priority 5."
+
+[[purpose]]
 id = "TP-ZENC-1"
 asks = [
     { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
@@ -194,6 +205,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT declares the key expression c/d under the expression id 7, undeclares it, declares a under the same id, and sends a Push whose key scope is 7, M set, and whose suffix is /b."
 then = "The UT indicates one sample on a/b."
+
+[[purpose]]
+id = "TP-DECL-9"
+asks = [
+    { of = "B-DECL-4", words = ["A queryable declaration may carry ... says the queryable is complete"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE"]
+with = "A session is established."
+when = "The UT declares a queryable on a/b that is complete, then one on c/d that is not."
+then = "The declaration of the first that the LT reads carries the queryable info extension (id 0x01) with the bit 0 set, and that of the second carries none or one with the bit 0 clear."
 
 [[purpose]]
 id = "TP-REQ-1"
