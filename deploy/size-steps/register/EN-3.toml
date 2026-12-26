@@ -11,3 +11,4 @@ deletes = [
     "the splitting of a schema byte by byte in parts_of",
     "the copy of an encoding's parts for a struct of this build's size",
 ]
+# Its bytes are in ET-1's row, one branch with it.

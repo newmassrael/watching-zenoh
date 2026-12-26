@@ -515,11 +515,12 @@ impl PolicyStatements {
     }
 
     /// A statement no door takes, by its policy's id and its value's: a policy only the build
-    /// decides, or a value the build's domain leaves out; `None` in a build that refuses none.
+    /// decides, or a value the build's domain leaves out, and in a build that refuses none of its
+    /// own, a value no policy has.
     #[cfg(test)]
-    pub(crate) fn refused_statement() -> Option<(&'static str, &'static str)> {
+    pub(crate) fn refused_statement() -> (&'static str, &'static str) {
         use wz_session_core::policy_binding::Binding;
-        POLICIES.iter().find_map(|entry| {
+        let of_the_build = POLICIES.iter().find_map(|entry| {
             let value = if entry.binding() == Binding::Build {
                 entry.values().get(0)
             } else {
@@ -529,7 +530,8 @@ impl PolicyStatements {
                     .find(|value| !entry.domain().contains(value))
             }?;
             Some((entry.id(), value))
-        })
+        });
+        of_the_build.unwrap_or((POLICIES[0].id(), "no-such-value"))
     }
 }
 
@@ -2837,10 +2839,7 @@ mod tests {
     /// a door that keeps a statement it did not judge.
     #[test]
     fn a_statement_the_build_refuses_reaches_no_open() {
-        // A build whose every value a door admits refuses no statement.
-        let Some((policy, value)) = PolicyStatements::refused_statement() else {
-            return;
-        };
+        let (policy, value) = PolicyStatements::refused_statement();
         let mut config = Config::new();
         assert_eq!(config.policy(policy, value), Z_ERR_CONFIG_INVALID_VALUE);
         #[cfg(feature = "config-document")]

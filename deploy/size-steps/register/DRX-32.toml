@@ -1,0 +1,13 @@
+title = "a declaration told with fewer bodies"
+design = "docs/size/steps/decl-receive.md"
+section = "28"
+status = "branch"
+branch = "drx-32-1226"
+change = "If6317e5c0bcd8c02ca9f2bec933cc86d6b2c2f95"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-30"]
+# A step for instructions and lines.
+estimate = [-128, 192]
+deletes = ["hand_declared, the body between a declaration and the operation's rows", "the call that asks at each end of an operation whether a face is owed anything"]

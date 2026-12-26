@@ -848,7 +848,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capture/src/payload.rs:5310",
-  "crates/wz-runtime-tokio/src/node_declaration.rs:23",
+  "crates/wz-open-plan/src/node_declaration.rs:23",
 ]
 source = "crates/wz-capture/src/payload.rs"
 register = []
@@ -8456,6 +8456,7 @@ why = "3 field(s) copied by of_endpoint, over, port_pace"
 [[second_form]]
 key = "form:wz-session-core::link_life::PaceRule~wz-session-core::link_settings::RetryStated"
 count = 3
+allow = "one states the waits an endpoint names and leaves the rest out, the other is the whole rule its tries run by"
 bytes = 1695
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]

@@ -47,6 +47,11 @@
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-ext-advanced)`, a compound.
 "axis_reachable wz zenoh-ext-advanced" = ""
 
+# `zenoh-session-lifecycle` joins with its OFF_AXIS row: its one site, `ext::session_lifecycle`,
+# is inside `pub mod ext` behind `all(zenoh-session-lifecycle, any(api-compat-rust,
+# zenoh-engine-coop))`, nested and compound.
+"axis_reachable wz zenoh-session-lifecycle" = ""
+
 # `zenoh-storage-host` joins with its OFF_AXIS row: it gates the crate-root `storage_host`
 # re-export and the `ext::storage_host` module under a simple cfg.
 "axis_reachable wz zenoh-storage-host" = ""
@@ -122,6 +127,7 @@
 "axis_reachable wz-router-core gossip" = ""
 "axis_reachable wz-router-core interceptor-rules" = ""
 "axis_reachable wz-router-core interceptors" = ""
+"axis_reachable wz-router-core link-history-gate" = ""
 "axis_reachable wz-router-core pubsub-delete" = ""
 "axis_reachable wz-router-core pubsub-ts-stack" = ""
 "axis_reachable wz-router-core resource-snapshot" = ""
@@ -385,6 +391,10 @@
 # is the `zenoh-ext` crate's own, its items upstream's.
 "off_axis wz zenoh-ext-advanced" = ""
 
+# `zenoh-session-lifecycle` re-exports the zenoh crate's `session_lifecycle` module in
+# `ext::session_lifecycle`: the items are `zenoh`'s, whose row is where they are held.
+"off_axis wz zenoh-session-lifecycle" = ""
+
 # `zenoh-storage-host` re-exports the `wz-storage-host` crate whole and opens `ext::storage_host`,
 # a re-export of the `zenoh` crate's `storage-placement` door: the subtrees are those crates', whose
 # rows are where they are probed.
@@ -540,6 +550,7 @@
 "off_axis wz-capi-coop scout-datagram" = ""
 "off_axis wz-capi-coop scout-survey" = "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a client's lookup on and `scout::tests` runs against a responder on loopback"
 "off_axis wz-capi-coop serial-host" = "`serial-host` gates `host_serial`'s `SerialStream`, `SerialPlace`, `WithSerial` and `with_serial`, the `serial/` links every ABI composes over the host's ttys, which the crate's own `tests::host_serial` runs between two sessions over two pty pairs"
+"off_axis wz-capi-coop session-close-ingress" = "`session-close-ingress` gates `lifecycle` (`SessionLifecycle`, `COMPLETE`), the lifecycle queries a session answers for the commanders its node's declaration grants, wz's own and off by default; the crate's own `tests::session_lifecycle` run it between sessions of the simulated world"
 "off_axis wz-capi-coop session-counts" = "`session-counts` gates `Session::session_counts`, what a session counted since its open over every link it held and every join of a group, those up and those let go of, which the pico ABI's `zext_session_get_counts` reads and the crate's own `tests::session_counts` (the simulated world) and `tests::group` run"
 "off_axis wz-capi-coop session-state" = "`session-state` gates `SessionPhase`, `Session::phase` and `Session::begin_closing`, where a session is in its life and a close begun with nothing closed, which the pico ABI's `zext_session_get_state` and `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` read and the crate's own `engine::held` tests and `tests::get` run"
 "off_axis wz-capi-coop shared-key-ids" = "`shared-key-ids` gates `OpenKeyIds::shared`, the dictionary an open hands the session, which `tests/shared_key_ids.rs` runs over loopback"
@@ -1115,6 +1126,7 @@
 "off_axis wz-open-plan adminspace-core" = ""
 "off_axis wz-open-plan interceptors" = ""
 "off_axis wz-open-plan open-plan" = "`open-plan`'s modules hold no test of their own and are run through the tokio engine's C ABI crate, whose `open-plan` turns it on"
+"off_axis wz-open-plan session-close-ingress" = ""
 "off_axis wz-open-plan session-defaults" = ""
 "off_axis wz-open-plan transport-unicast" = ""
 "off_axis wz-open-plan zenoh-config" = ""
@@ -1127,7 +1139,7 @@
 "off_axis wz-platform tls-psk" = "`tls-psk` gates `tls_material::TlsPsk` and the key `tls_material::PskMaterial` holds, a link's pre-shared key as TLS material, which the cooperative engine's `link-tls-psk` turns on for its `tls/` links of such a key and this crate's own tests run"
 "off_axis wz-quic" = "`publish = false`, and the only workspace edge that turns `conformance` on is a `dev-dependency` (`wz-tls-mbedtls`'s, whose `quic` tests hold PSA to RFC 9001 appendix A through it); no feature definition anywhere in this workspace enables it either, so the only sites that can name its gated module are test targets. The CRATE is not test-only -- `wz-tls-mbedtls`'s `quic` takes it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` and not to `TEST_ONLY_REACH`"
 "off_axis wz-quic conformance" = ""
-"off_axis wz-router-core" = "the router's tables, lifted out of the tokio engine: `routing-peer` gates every table module at the crate root, which a consumer meets at the paths they had in `wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and `gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio engine's `gossip_plane` re-exports behind its `routing-gossip`. `interceptors` gates the crate-root `pub mod interceptor` and `interceptor-rules` the crate-root `pub mod interceptor_rules`, which the tokio engine's `interceptor` and the open plan's `interceptor_rules` re-export; the five `access-*` features each gate their enforcer and rule modules inside those two, as the tokio engine's features of the same names forward here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and hats every routing node builds, which the tokio engine re-exports behind its `routing-accept`, and `route-instruments` the route memo's instruments inside `route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, and `session-extauth` the `SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports behind its `session-extauth`. `transport-stats` gates the form of `linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's statistics, at the path its twin without the feature has, which the tokio engine re-exports behind its `transport-stats`. `router` gates the crate-root `pub mod router_forward`, the router itself, which the tokio engine re-exports at the path it had there behind its `routing-router-hat`, and the engine's features of the same names forward the rest of that module's gated items here. `std` gates the crate-root `pub mod host_router` behind `all(std, routing-peer)`, the host's locks, wake and dial queue as a router's engine, which a host engine (the cooperative one's `router`) runs the router over. `routing-interest-pending-gc` gates the module of the router's broker of interests, whose methods `FaceRouter::set_interest_timeout`, `pending_interests_len` and `pending_interests_timed_out` the public router carries, nested, which the tokio engine's feature of the same name forwards here. Held to `AXIS_REACHABLE` below rather than to this sentence"
+"off_axis wz-router-core" = "the router's tables, lifted out of the tokio engine: `routing-peer` gates every table module at the crate root, which a consumer meets at the paths they had in `wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and `gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio engine's `gossip_plane` re-exports behind its `routing-gossip`. `interceptors` gates the crate-root `pub mod interceptor` and `interceptor-rules` the crate-root `pub mod interceptor_rules`, which the tokio engine's `interceptor` and the open plan's `interceptor_rules` re-export; the five `access-*` features each gate their enforcer and rule modules inside those two, as the tokio engine's features of the same names forward here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and hats every routing node builds, which the tokio engine re-exports behind its `routing-accept`, and `route-instruments` the route memo's instruments inside `route_cache`, which the tokio engine's tests turn on. `transport-shm` gates the crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, and `session-extauth` the `SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports behind its `session-extauth`. `transport-stats` gates the form of `linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's statistics, at the path its twin without the feature has, which the tokio engine re-exports behind its `transport-stats`. `router` gates the crate-root `pub mod router_forward`, the router itself, which the tokio engine re-exports at the path it had there behind its `routing-router-hat`, and the engine's features of the same names forward the rest of that module's gated items here. `std` gates the crate-root `pub mod host_router` behind `all(std, routing-peer)`, the host's locks, wake and dial queue as a router's engine, which a host engine (the cooperative one's `router`) runs the router over. `routing-interest-pending-gc` gates the module of the router's broker of interests, whose methods `FaceRouter::set_interest_timeout`, `pending_interests_len` and `pending_interests_timed_out` the public router carries, nested, which the tokio engine's feature of the same name forwards here. Held to `AXIS_REACHABLE` below rather than to this sentence. `link-history-gate` gates the doors by which the node's own session publishes past its publishers' gates (`FaceRouter::publish_gated`, `publish_shm_gated`) and reads which face a held query came by (`HeldRouterQuery::read_asker`), which the cooperative engine's feature of the same name forwards here and its `tests::history_gate` and `tests::router_role::becomes` run"
 "off_axis wz-router-core access-acl" = ""
 "off_axis wz-router-core access-acl-multicast" = ""
 "off_axis wz-router-core access-downsampling" = ""
@@ -1139,6 +1151,7 @@
 "off_axis wz-router-core gossip" = ""
 "off_axis wz-router-core interceptor-rules" = ""
 "off_axis wz-router-core interceptors" = ""
+"off_axis wz-router-core link-history-gate" = ""
 "off_axis wz-router-core pubsub-delete" = ""
 "off_axis wz-router-core pubsub-ts-stack" = ""
 "off_axis wz-router-core resource-snapshot" = ""
@@ -1594,6 +1607,7 @@
 "off_axis zenoh open-policies" = ""
 "off_axis zenoh plugins" = ""
 "off_axis zenoh program-driver" = ""
+"off_axis zenoh session-lifecycle" = ""
 "off_axis zenoh shared-memory" = ""
 "off_axis zenoh storage-placement" = ""
 "off_axis zenoh targeted-query" = ""

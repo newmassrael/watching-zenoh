@@ -44,6 +44,8 @@ use crate::qos::{CongestionControl, Priority};
 #[cfg(feature = "request-query")]
 use crate::query_mode::{ConsolidationMode, QueryTarget, TARGET_EXT_ID};
 #[cfg(feature = "request-query")]
+use crate::query_parts::{QueryParts, PARAMETERS_RIDE};
+#[cfg(feature = "request-query")]
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::wire::parts::WireexprOwnedVariant;
 #[cfg(feature = "request-query")]
@@ -185,17 +187,28 @@ pub fn build_request_query_with_meta(
     meta: &crate::metadata::QueryMetadata,
     form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
+    build_request_query_of(rid, key, &QueryParts::of_metadata(meta), form)
+}
+
+/// [`build_request_query_with_meta`] of a query whose slots lie with their holder: `query` is read
+/// where it lies, and the Request holds the one copy of its bytes.
+#[cfg(feature = "request-query")]
+pub fn build_request_query_of(
+    rid: crate::wire_id::RequestId,
+    key: WireKey<'_>,
+    query: &QueryParts<'_>,
+    form: crate::policy::QueryForm,
+) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta);
-    if let Some(target) = meta.target.filter(|_| form.carries_target()) {
+    if let Some(target) = query.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }
-    if meta.timeout_ms != 0 {
-        builder = builder.request_timeout_ms(meta.timeout_ms as u64);
+    if query.timeout_ms != 0 {
+        builder = builder.request_timeout_ms(query.timeout_ms as u64);
     }
     // Request-level QoS ext threading. UNGATED, matching the
     // [`RequestQueryBuilder::request_qos`] setter it feeds and the
-    // `QueryMetadata::qos` slot itself — there is no `query-qos` cargo atom;
+    // `QueryParts::qos` slot itself — there is no `query-qos` cargo atom;
     // the Request outer QoS ext is part of the Request envelope every query
     // build already emits into, not a separately composable codec vertical.
     //
@@ -205,16 +218,14 @@ pub fn build_request_query_with_meta(
     // so emitting `QosLevel::DEFAULT` explicitly would put bytes on the wire
     // that carry no information and would make an options-default `z_get`
     // wire-differ from a no-options one.
-    if let Some(qos) = meta.qos {
-        if qos != crate::sample::QosLevel::DEFAULT {
-            builder = builder.request_qos(qos.raw);
-        }
+    if query.qos != crate::sample::QosLevel::DEFAULT {
+        builder = builder.request_qos(query.qos.raw);
     }
     #[cfg(feature = "pubsub-ts-stack")]
-    if let Some(stack) = &meta.ts_stack {
+    if let Some(stack) = query.ts_stack {
         builder = builder.request_ts_stack(stack);
     }
-    builder.build()
+    builder.build_over(build_query(query)?)
 }
 
 /// transport-shm -- give a built Query the VALUE that a shared-memory buffer holds:
@@ -547,9 +558,8 @@ pub type Budget = u32;
 pub const BUDGET_BITS: u32 = Budget::BITS;
 
 /// The Query body a Request carries: its consolidation, its parameters and its body extensions
-/// (the value, the source info, the attachment). Built inside [`RequestQueryBuilder`] for a
-/// Request, and on its own where only the body is wanted, as for a query a session answers
-/// itself (`crate::query_options::QueryOptions::loopback_query`).
+/// (the value, the source info, the attachment), set one by one inside [`RequestQueryBuilder`]. Whoever
+/// has them all states them to [`build_query`].
 #[cfg(feature = "request-query")]
 #[derive(Default)]
 pub struct QueryBuilder {
@@ -570,44 +580,6 @@ impl QueryBuilder {
         Self::default()
     }
 
-    /// The Query body `meta` states: its consolidation, value, source info, attachment and
-    /// selector parameters, each under the feature that composes it. An attachment or parameters
-    /// of no bytes state that there are none.
-    pub fn from_meta(meta: &crate::metadata::QueryMetadata) -> Self {
-        let mut query = Self::new();
-        if let Some(consolidation) = meta.consolidation {
-            query = query.consolidation(consolidation);
-        }
-        // The builder applies zenoh-pico's `.body` empty-value predicate at `build()`, so a
-        // fully-empty value threads through as no extension.
-        #[cfg(feature = "query-value")]
-        if let Some((encoding, payload)) = meta.value.as_ref() {
-            query = query.query_value(payload, encoding.clone());
-        }
-        #[cfg(feature = "query-source-info")]
-        if let Some(ref source_info) = meta.source_info {
-            query = query.query_source_info(source_info.clone());
-        }
-        // The setter refuses an empty attachment (zenoh-pico's
-        // `_z_n_msg_query_needed_exts` clears the ext on len=0), so "attachment = Some(empty)
-        // means clear the ext" is honoured by skipping the call.
-        #[cfg(feature = "query-attachment")]
-        if let Some(attachment) = meta.attachment.as_deref() {
-            if !attachment.is_empty() {
-                query = query.query_attachment(attachment);
-            }
-        }
-        // As for the attachment: the setter refuses empty parameters (zenoh-pico's encoder
-        // clears Q_P on len=0), so "parameters = Some(empty) means clear Q_P" skips the call.
-        #[cfg(feature = "query-selector-parameters")]
-        if let Some(params) = meta.parameters.as_deref() {
-            if !params.is_empty() {
-                query = query.parameters(params);
-            }
-        }
-        query
-    }
-
     /// Set the Query-body consolidation mode. Subsequent calls
     /// overwrite (last-wins; standard builder idiom). See
     /// [`ConsolidationMode`] for the wire-byte contract.
@@ -624,12 +596,7 @@ impl QueryBuilder {
             !params.is_empty(),
             "QueryBuilder::parameters requires a non-empty params slice",
         );
-        assert!(
-            params.len() <= REQUEST_QUERY_PARAMETERS_MAX_LEN,
-            "params slice length {} exceeds the Query codec's max-size ({})",
-            params.len(),
-            REQUEST_QUERY_PARAMETERS_MAX_LEN,
-        );
+        assert_parameters_fit(params);
         self.parameters = Some(params.to_vec());
         self
     }
@@ -701,89 +668,137 @@ impl QueryBuilder {
         self
     }
 
-    /// Materialise the Query body: the header, with `Q_C` (0x20), `Q_P` (0x40) and `Q_Z` (0x80)
-    /// set as the consolidation, the parameters and the extension chain are there.
+    /// Materialise the Query body, as [`build_query`] does.
     pub fn build(self) -> Result<QueryOwned, CodecError> {
-        let mut query = QueryOwned {
-            // MID 0x03 (_Z_MID_Z_QUERY); the flags follow from what is set.
-            header: 0x03,
-            consolidation: Default::default(),
-            parameters_len: Default::default(),
-            parameters: Default::default(),
-            extensions: Default::default(),
-        };
-        if let Some(mode) = self.consolidation {
-            query.header |= 0x20;
-            query.consolidation = Some(u64::from(mode.wire_byte())).into();
-        }
-        if let Some(params) = self.parameters {
-            query.header |= 0x40;
-            query.parameters_len = Some(params.len() as u64).into();
-            query.parameters = Some(owned_bytes(&params)?).into();
-        }
-        // Query body ext chain in zenoh-pico encode order:
-        // value (0x03) → source_info (0x01) → attachment (0x05)
-        // (message.c:433-448 — the value/body ext is emitted FIRST, before
-        // source_info, despite its higher id). Z chain-continuation bit set
-        // on every entry except the last (mirrors the Request-level ext
-        // assembly below); the Q_Z (0x80) header flag marks the chain's
-        // presence.
-        let mut query_exts: Vec<ExtEntryOwned> = Vec::new();
-        #[cfg(feature = "query-value")]
-        if let Some((encoding, payload)) = self.value {
-            // zenoh-pico emits the value ext iff the value is non-empty:
-            // `_z_msg_query_required_extensions.body =
-            //  _z_bytes_check(payload) || _z_encoding_check(encoding)`
-            // (definitions/message.c:33), where `_z_encoding_check` = id != 0
-            // || schema present (net/encoding.h). A fully-empty value (empty
-            // payload + default encoding id 0 / no schema) emits NO ext —
-            // matching pico byte-for-byte rather than a spurious empty
-            // `0x43 || VLE(1) || 0x00`. `EncodingHint.packed_id` is
-            // `id << 1 | schema_flag`, so id != 0 is `packed_id >> 1 != 0`.
-            let encoding_non_default = (encoding.packed_id >> 1) != 0 || encoding.schema.is_some();
-            if !payload.is_empty() || encoding_non_default {
-                // The value ext (ENC_ZBUF|0x03, body = encoding || payload);
-                // emitted first per pico's order. Z bit applied in the
-                // finalize loop below.
-                query_exts.push(crate::query_value_ext::encode_query_value_ext(
-                    &encoding, &payload,
-                )?);
-            }
-        }
-        #[cfg(feature = "query-source-info")]
-        if let Some(si) = self.source_info {
-            // The full-entry source_info SSOT (header ENC_ZBUF|0x01 +
-            // ExtZbuf wrap); the Z bit is applied in the finalize loop.
-            query_exts.push(crate::source_info_ext::encode_source_info_ext_entry(
-                si.zid(),
-                si.eid(),
-                si.sn(),
-            )?);
-        }
-        #[cfg(feature = "query-attachment")]
-        if let Some(attachment) = self.attachment {
-            query_exts.push(crate::attachment::encode_attachment_ext(
-                crate::attachment::ATTACHMENT_EXT_ID_QUERY,
-                &attachment,
-            )?);
-        }
-        if !query_exts.is_empty() {
-            query.header |= 0x80; // Q_Z (Query body exts present)
-            crate::ext_nodeid::apply_chain_z_bits(&mut query_exts);
-            // R3044 -- the Query's chain holds its own kind of entry (the
-            // ZBuf arm reads a value differently after a shared-memory
-            // marker). The three entries built above are all plain, so each
-            // becomes the plain shape of the Query's entry.
-            query.extensions = Some(crate::held_list::lawful(crate::held_list::held(
-                query_exts
-                    .into_iter()
-                    .map(crate::ext_view::query_ext_from_generic)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )?)?)
-            .into();
-        }
-        Ok(query)
+        query_body(&QueryParts {
+            consolidation: self.consolidation,
+            parameters: self.parameters.as_deref().unwrap_or(&[]),
+            #[cfg(feature = "query-value")]
+            value: self.value.as_ref().map(|(encoding, payload)| {
+                (crate::sample::EncodingRef::of(encoding), payload.as_slice())
+            }),
+            #[cfg(feature = "query-source-info")]
+            source_info: self.source_info.as_ref(),
+            #[cfg(feature = "query-attachment")]
+            attachment: self.attachment.as_deref().unwrap_or(&[]),
+            ..QueryParts::PLAIN
+        })
     }
+}
+
+/// The Query body `parts` states: its consolidation, value, source info, attachment and selector
+/// parameters, each under the feature that composes it. The header has `Q_C` (0x20), `Q_P` (0x40)
+/// and `Q_Z` (0x80) set as the consolidation, the parameters and the extension chain are there: an
+/// attachment or parameters of no bytes state none, as zenoh-pico's encoder writes none. Panics on
+/// parameters past [`REQUEST_QUERY_PARAMETERS_MAX_LEN`].
+#[cfg(feature = "request-query")]
+pub fn build_query(parts: &QueryParts<'_>) -> Result<QueryOwned, CodecError> {
+    if PARAMETERS_RIDE {
+        return query_body(parts);
+    }
+    query_body(&QueryParts {
+        parameters: &[],
+        anyke: false,
+        ..*parts
+    })
+}
+
+/// [`build_query`], with the parameters whatever the build composes: [`QueryBuilder::parameters`]
+/// writes them in every build.
+#[cfg(feature = "request-query")]
+fn query_body(parts: &QueryParts<'_>) -> Result<QueryOwned, CodecError> {
+    let mut query = QueryOwned {
+        // MID 0x03 (_Z_MID_Z_QUERY); the flags follow from what is set.
+        header: 0x03,
+        consolidation: Default::default(),
+        parameters_len: Default::default(),
+        parameters: Default::default(),
+        extensions: Default::default(),
+    };
+    if let Some(mode) = parts.consolidation {
+        query.header |= 0x20;
+        query.consolidation = Some(u64::from(mode.wire_byte())).into();
+    }
+    if let Some(params) = parts.sent_parameters() {
+        assert_parameters_fit(&params);
+        query.header |= 0x40;
+        query.parameters_len = Some(params.len() as u64).into();
+        query.parameters = Some(owned_bytes(&params)?).into();
+    }
+    // Query body ext chain in zenoh-pico encode order:
+    // value (0x03) → source_info (0x01) → attachment (0x05)
+    // (message.c:433-448 — the value/body ext is emitted FIRST, before
+    // source_info, despite its higher id). Z chain-continuation bit set
+    // on every entry except the last (mirrors the Request-level ext
+    // assembly below); the Q_Z (0x80) header flag marks the chain's
+    // presence.
+    let mut query_exts: Vec<ExtEntryOwned> = Vec::new();
+    #[cfg(feature = "query-value")]
+    if let Some((encoding, payload)) = parts.value {
+        // zenoh-pico emits the value ext iff the value is non-empty:
+        // `_z_msg_query_required_extensions.body =
+        //  _z_bytes_check(payload) || _z_encoding_check(encoding)`
+        // (definitions/message.c:33), where `_z_encoding_check` = id != 0
+        // || schema present (net/encoding.h). A fully-empty value (empty
+        // payload + default encoding id 0 / no schema) emits NO ext —
+        // matching pico byte-for-byte rather than a spurious empty
+        // `0x43 || VLE(1) || 0x00`. `EncodingHint.packed_id` is
+        // `id << 1 | schema_flag`, so id != 0 is `packed_id >> 1 != 0`.
+        let encoding_non_default = (encoding.packed_id >> 1) != 0 || encoding.schema.is_some();
+        if !payload.is_empty() || encoding_non_default {
+            // The value ext (ENC_ZBUF|0x03, body = encoding || payload);
+            // emitted first per pico's order. Z bit applied in the
+            // finalize loop below.
+            query_exts.push(crate::query_value_ext::encode_query_value_ext(
+                &encoding.to_hint(),
+                payload,
+            )?);
+        }
+    }
+    #[cfg(feature = "query-source-info")]
+    if let Some(si) = parts.source_info {
+        // The full-entry source_info SSOT (header ENC_ZBUF|0x01 +
+        // ExtZbuf wrap); the Z bit is applied in the finalize loop.
+        query_exts.push(crate::source_info_ext::encode_source_info_ext_entry(
+            si.zid(),
+            si.eid(),
+            si.sn(),
+        )?);
+    }
+    #[cfg(feature = "query-attachment")]
+    if !parts.attachment.is_empty() {
+        query_exts.push(crate::attachment::encode_attachment_ext(
+            crate::attachment::ATTACHMENT_EXT_ID_QUERY,
+            parts.attachment,
+        )?);
+    }
+    if !query_exts.is_empty() {
+        query.header |= 0x80; // Q_Z (Query body exts present)
+        crate::ext_nodeid::apply_chain_z_bits(&mut query_exts);
+        // R3044 -- the Query's chain holds its own kind of entry (the
+        // ZBuf arm reads a value differently after a shared-memory
+        // marker). The three entries built above are all plain, so each
+        // becomes the plain shape of the Query's entry.
+        query.extensions = Some(crate::held_list::lawful(crate::held_list::held(
+            query_exts
+                .into_iter()
+                .map(crate::ext_view::query_ext_from_generic)
+                .collect::<Result<Vec<_>, _>>()?,
+        )?)?)
+        .into();
+    }
+    Ok(query)
+}
+
+/// The bound of the Query codec's parameters, which a caller holds its selector to.
+#[cfg(feature = "request-query")]
+fn assert_parameters_fit(params: &[u8]) {
+    assert!(
+        params.len() <= REQUEST_QUERY_PARAMETERS_MAX_LEN,
+        "params slice length {} exceeds the Query codec's max-size ({})",
+        params.len(),
+        REQUEST_QUERY_PARAMETERS_MAX_LEN,
+    );
 }
 
 #[cfg(feature = "request-query")]
@@ -1002,7 +1017,13 @@ impl RequestQueryBuilder {
     /// ([`QueryBuilder::build`]), then the Request-level extensions
     /// in zenoh-pico's emit order with proper Z chain-continuation
     /// bits on intermediate entries.
-    pub fn build(self) -> Result<RequestOwned, CodecError> {
+    pub fn build(mut self) -> Result<RequestOwned, CodecError> {
+        let query = core::mem::take(&mut self.query).build()?;
+        self.build_over(query)
+    }
+
+    /// [`Self::build`] around `query`, a body built apart.
+    fn build_over(self, query: QueryOwned) -> Result<RequestOwned, CodecError> {
         let key = self.key.as_key();
         let mut request = RequestOwned {
             // MID 0x1C (_Z_MID_N_REQUEST), M for the sender's space the key is named in, and N
@@ -1011,7 +1032,7 @@ impl RequestQueryBuilder {
             rid: self.rid,
             keyexpr: crate::wireexpr_build::key_wireexpr(key)?,
             extensions: Default::default(),
-            body: RequestOwnedVariant::CodecZenohQuery(self.query.build()?),
+            body: RequestOwnedVariant::CodecZenohQuery(query),
         };
 
         // Request-level extensions in zenoh-pico encode order: qos →
@@ -1938,6 +1959,36 @@ mod tests {
             via_empty, no_meta,
             "empty parameters must elide Q_P (no-meta parity)",
         );
+    }
+
+    /// Lent parameters and the reply-keyexpr-any flag asked beside them ride as one slot, and the
+    /// flag alone rides after no parameters. A build that composes no parameters sends neither.
+    /// Turned red by `build_query` reading the stated parameters without the flag, or by its mask
+    /// leaving either in a build without the slot.
+    #[cfg(feature = "request-query")]
+    #[test]
+    fn lent_parameters_and_the_any_flag_ride_as_one_slot() {
+        for (stated, sent) in [
+            (&b"a=1"[..], &b"a=1;_anyke"[..]),
+            (&b""[..], &b"_anyke"[..]),
+        ] {
+            let parts = QueryParts {
+                parameters: stated,
+                anyke: true,
+                ..QueryParts::PLAIN
+            };
+            let built = build_query(&parts).expect("a body");
+            let direct = QueryBuilder::new()
+                .parameters(sent)
+                .build()
+                .expect("a body");
+            let bare = QueryBuilder::new().build().expect("a body");
+            let expected = if PARAMETERS_RIDE { direct } else { bare };
+            assert_eq!(
+                built.try_as_borrowed().expect("a view").encode_to_vec(),
+                expected.try_as_borrowed().expect("a view").encode_to_vec()
+            );
+        }
     }
 
     /// R311y551 — `build_request_query_with_meta` threads the QueryMetadata

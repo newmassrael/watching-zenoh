@@ -391,7 +391,7 @@ impl QueryAsk<'_> {
                     }
                 }),
                 attachment: carried.attachment,
-                source_info: carried.source_info,
+                source_info: carried.source_info.map(crate::sample::SourceInfo::view),
                 plain_value: carried
                     .value
                     .map(|(encoding, payload)| crate::encoding::ValueParts {

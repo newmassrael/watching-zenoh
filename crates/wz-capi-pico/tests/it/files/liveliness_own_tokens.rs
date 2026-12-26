@@ -387,6 +387,8 @@ fn a_callback_told_an_own_token_by_a_get_may_call_its_session() {
         z_reply_is_ok,
     };
 
+    let _program = crate::programs::admit();
+
     /// The session asked, and what its get was answered with.
     struct Asked {
         session: *const z_owned_session_t,
@@ -405,7 +407,6 @@ fn a_callback_told_an_own_token_by_a_get_may_call_its_session() {
             .store(true, Ordering::SeqCst);
     }
 
-    let _program = crate::programs::admit();
     // SAFETY: every value is a live local of this frame, let go of once, at its end.
     unsafe {
         let world = World::new();
@@ -468,6 +469,8 @@ fn an_advanced_subscriber_detects_a_publisher_of_its_own_session() {
         ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
     };
 
+    let _program = crate::programs::admit();
+
     unsafe extern "C" fn ignore(_: *const z_loaned_sample_t, _: *mut c_void) {}
     /// A detectable publisher of `session` on the key both sessions publish.
     unsafe fn publisher(session: &z_owned_session_t) -> ze_owned_advanced_publisher_t {
@@ -489,7 +492,6 @@ fn an_advanced_subscriber_detects_a_publisher_of_its_own_session() {
         );
     }
 
-    let _program = crate::programs::admit();
     let heard = Heard::default();
     // SAFETY: every value is a live local of this frame, let go of once, at its end.
     unsafe {

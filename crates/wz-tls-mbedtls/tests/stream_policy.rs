@@ -8,7 +8,7 @@
 //! each role is proved against a rustls peer, and the two ends of the channel meeting is the
 //! engine's test (T3).
 //!
-//! What is held here: a chain dial verifies the server and offers no credential zid, with the
+//! What is held here: a chain dial verifies the server and names the zid of its key, with the
 //! name checked only when asked, against the host name the endpoint writes or else the address
 //! dialled, and a client chain only under mutual TLS; a chain listener
 //! presents its chain and requires a client chain only under mutual TLS; a pinned listener names
@@ -154,7 +154,7 @@ fn serve_echo<S: StreamSocket>(stream: &mut S) {
 }
 
 #[test]
-fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
+fn a_chain_dial_verifies_the_server_and_names_the_zid_of_its_key() {
     let _library = library();
     let network = Network::new();
     let authority = Authority::new();
@@ -168,8 +168,8 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
     assert_eq!(stream.peer_zid(), Some(server.zid()));
     assert_eq!(
         stream.peer_credential_zid(),
-        None,
-        "a router's zid is its own, not its key's: the chain was the proof"
+        Some(server.zid()),
+        "the key the server proved, whatever zid it goes on to state"
     );
     echo_through(&mut stream);
     stream.shutdown();

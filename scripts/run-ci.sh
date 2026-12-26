@@ -14057,22 +14057,23 @@ layer_zpu_pico_upstream_linux() {
 # querier whose write filter and matching listener count the listener's queryable, holds a
 # liveliness token the node sees while it hears the node's, asks it which tokens are alive, and
 # delivers its own puts and gets to its own subscribers and queryables, and lists the node as its
-# one transport and hears it leave (`crates/wz-capi-pico/tests/client_only_dials_a_listener.rs`). Such a build cannot listen, so
-# the node is the `hold_a_listener` example of a build that does (`os-host` with `peer`, step
-# L4 of `docs/capi-pico-on-coop-engine.md`), run as a process. A feature set is one per build,
-# so this takes several invocations, which no row of the non-default test table (built on the
-# default features) can spell.
+# one transport and hears it leave
+# (`crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs`). Such a build cannot listen,
+# so the node is the test, which plays a zenoh peer's bytes in the simulated world. A feature set is
+# one per build, so this takes several invocations, which no row of the non-default test table
+# (built on the default features) can spell.
 #
-# Two legs against the listener: with the answering end and without it. The leg without it is
+# Two legs of it: with the answering end and without it. The leg without it is
 # not a repeat: a querier still has to hear the listener's queryable there.
 layer_c1co_pico_client_dials_a_listener() {
-    # The node is the `hold_a_listener` fixture (scripts/lib/fixtures.toml), the example of a
-    # build that listens (`wz_build_hold_a_listener` in scripts/lib/wz-builds.sh), in the fixture's
-    # own target directory: the build a test of it run by itself asks for too.
+    # The node the real zenoh-pico dials is the `hold_a_listener` fixture
+    # (scripts/lib/fixtures.toml), the example of a build that listens (`wz_build_hold_a_listener` in
+    # scripts/lib/wz-builds.sh), in the fixture's own target directory: the build a test of it run by
+    # itself asks for too.
     local fixtures="$WZ_ARTIFACTS/target/fixtures"
     _runci_legs_open C1co || return 1
     _runci_leg build-hold-a-listener -- _runci_fixture wz-hold-a-listener
-    # The real zenoh-pico dials each listener too: upstream's own `z_pub`, `z_sub` and `z_get`
+    # The real zenoh-pico dials the listener: upstream's own `z_pub`, `z_sub` and `z_get`
     # against the node, so the accepting side's handshake is read by a foreign implementation
     # and not only by this tree's codec (`crates/wz-integration-tests/tests/pico_dials_a_wz_listener.rs`).
     _runci_leg build-zenoh-pico-cli -- _runci_fixture zenoh-pico
@@ -14092,10 +14093,9 @@ layer_c1co_pico_client_dials_a_listener() {
         leg=os-host-on-a-listener
         [[ "${answering[i]}" == none ]] || leg="os-host.${answering[i]}-on-a-listener"
         wz_test_args wz-capi-pico client_only_dials_a_listener
-        _runci_leg "$leg" --after build-hold-a-listener -- \
+        _runci_leg "$leg" -- \
             _runci_guarded_test "C1co ${leg%-on-a-listener} on a listener" \
-            env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
-            WZ_POLICY_LOCAL_QUERYABLE=on \
+            env WZ_POLICY_LOCAL_SUBSCRIBER=on WZ_POLICY_LOCAL_QUERYABLE=on \
             cargo test -p wz-capi-pico --no-default-features \
             --features "${answering_features[i]}" \
             "${WZ_TEST_ARGS[@]}"
@@ -14103,12 +14103,11 @@ layer_c1co_pico_client_dials_a_listener() {
     # The advanced plane: a subscriber declared after the publisher put is handed the publisher's
     # cache and then its live puts, in order (`mod advanced` of the same test).
     wz_test_args wz-capi-pico client_only_dials_a_listener
-    _runci_leg os-host-advanced-on-a-listener --after build-hold-a-listener -- \
+    _runci_leg os-host-advanced-on-a-listener -- \
         _runci_guarded_test "C1co os-host advanced on a listener" \
-        env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
-        WZ_POLICY_LOCAL_QUERYABLE=on \
+        env WZ_POLICY_LOCAL_SUBSCRIBER=on WZ_POLICY_LOCAL_QUERYABLE=on \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+        --features "os-host,link-udp,link-tcp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool,app-transport,time-base,session-step,config-drive" \
         "${WZ_TEST_ARGS[@]}"
     # The other direction: a wz session DIALS a node that listens, and the node is upstream's own
     # CLI run as `-m peer -l` (`z_sub`, `z_pub`, `z_queryable`), so the dial role's handshake is
@@ -26002,12 +26001,13 @@ layer_e6_peer_mesh() {
     # hosts them unless that flag is typed, so no other E6 leg changes behaviour.
     # `tls` with it: the verbs compile only beside a secure channel (decision D2
     # of docs/session-lifecycle-intent.md), and the build is refused without one.
+    # `engine-coop` with them: that leg runs its peers on both engines (`--coop-engine`).
     _e6_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E6 || return 1
     _runci_leg demo -- _e6_cargo build -p wz-ap-demo \
-        --features routing-peer,router-hat-router,adminspace-write,routing-interceptor-hotreload,routing-interest-pending-gc,session-close-ingress,tls,zenoh-config --quiet
+        --features routing-peer,router-hat-router,adminspace-write,routing-interceptor-hotreload,routing-interest-pending-gc,session-close-ingress,tls,zenoh-config,engine-coop --quiet
     wz_test_args wz-integration-tests wz_peer_mesh
     _runci_leg wz-peer-mesh --after demo -- _runci_guarded_test "E6 wz-peer-mesh" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
@@ -26041,7 +26041,8 @@ layer_e6_peer_mesh() {
     # verdict (and that peer's face really goes DOWN), and a key the declaration does not
     # list is refused; over plain TCP no commander is proved and the same GET is refused;
     # a node that grants nothing answers `refused` with a reason. Rides the SAME E6 binary
-    # (built above with `session-close-ingress`).
+    # (built above with `session-close-ingress`). Each of the three runs a second time with its
+    # peers on the cooperative engine.
     wz_test_args wz-integration-tests wz_peer_session_lifecycle_query
     _runci_leg wz-peer-session-lifecycle-query --after demo -- _runci_guarded_test "E6 session lifecycle query" \
         cargo test -p wz-integration-tests \
