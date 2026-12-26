@@ -1,0 +1,10 @@
+summary = '''
+The session profile `fixed-keys` is retired: the library declares it no more, and a program that names it,
+through zext_config_set_profile or in a config document, is answered Z_ERR_CONFIG_INVALID_VALUE, the
+config left as it was. A build whose own file of profiles declares one of that name takes it as that
+file states it. A program can state each of its values by itself, except `zid-bytes` of
+`link-tie-order`, which no build takes any more.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: the profile was the set of values one deployment needs, which the build of that deployment states for itself. The ruling adds no public function.'''
+approved_by = "the owner, 2026-12-26"
