@@ -570,18 +570,21 @@ fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
         );
         sim.rest(&engine);
         assert_eq!(engine.faces_up(), 2, "CONTROL: a link to each peer");
-        answering(&engine, "demo/lq/**", Locality::Any, b"own");
-        sim.rest(&engine);
-        let owns = |leg: &Arc<Mutex<Leg>>| {
-            let leg = leg.lock().unwrap();
-            leg.replies.iter().filter(|r| r.2 == b"own").count()
-        };
-        let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
-        assert_eq!(
-            (issued, owns(&leg)),
-            (Ok(3), 1),
-            "CONTROL: both peers' legs"
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::Any,
+            move |engine, query, row| {
+                count.fetch_add(1, Ordering::SeqCst);
+                reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+            },
         );
+        sim.rest(&engine);
+        let (issued, _leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+        assert_eq!(issued, Ok(3), "CONTROL: both peers' legs and the session's");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: its own is asked");
         sim.rest(&engine);
         assert_eq!(
             (first.seen(|s| s.queries), second.seen(|s| s.queries)),
@@ -590,9 +593,13 @@ fn a_get_one_of_two_links_took_asks_the_sessions_own_queryables() {
         );
         sim.lose_writes_to(SECOND_AT);
         for (at, key) in ["demo/lq/b", "demo/lq/c"].into_iter().enumerate() {
-            let (issued, leg) = ask(&engine, key, &get_unconsolidated(), None);
+            let (issued, _leg) = ask(&engine, key, &get_unconsolidated(), None);
             assert!(issued.is_ok(), "{key}: {issued:?}");
-            assert_eq!(owns(&leg), 1, "{key}: the session's own is asked");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2 + at,
+                "{key}: the session's own is asked"
+            );
             sim.rest(&engine);
             assert_eq!(
                 (first.seen(|s| s.queries), second.seen(|s| s.queries)),

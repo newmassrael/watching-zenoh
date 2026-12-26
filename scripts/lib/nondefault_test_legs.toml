@@ -4762,6 +4762,7 @@
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
+"wz-capi-pico:*:24b1f6a5 local-queryable" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-beside-unicast" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-loopback" = ""
