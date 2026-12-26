@@ -11796,6 +11796,45 @@
       "carry_forward_bullets": [
         "Nothing"
       ]
+    },
+    "Round 7836": {
+      "decision_summary": "A peer may declare an id again on another key. zenoh-pico keeps the key the id named first, so its publisher on that key still matches; zenoh replaces it, and so does wz. The difference is a row of the pico differential, judged by a program compiled against each library with the test as its peer.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/system/files/pico_redeclared_id_twice_and_diff.rs: the program and the peer",
+        "deploy/capi-pico-differential/cells.toml: the cell, its defect named by both upstreams' lines"
+      ],
+      "verification_bullets": [
+        "On 5aa3c48cf58: cargo test -p wz-integration-tests, the one test an_id_declared_again_leaves_its_first_key_on_wz, ran 1; none failed",
+        "On 5aa3c48cf58: clippy of wz-integration-tests with warnings denied, exit 0",
+        "On 5aa3c48cf58: the static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7837": {
+      "decision_summary": "An item whose generated code is still being made is no item of the queue yet, so nothing could take it back: the queue's cancel has no id to name, and the item was submitted by itself once made. land.sh --cancel <commit> keeps it from being submitted.",
+      "changes_bullets": [
+        "scripts/land.sh --cancel takes the commit LAND_MAKING named, and scripts/lib/land_making.py keeps it from being submitted",
+        "the cancel and the submission are decided under one lock, so a cancel that says so is never followed by the item",
+        "a cancel that comes after the submission ends in 1 and names the item for bx --land-cancel",
+        "a maker killed while it submitted is told apart from one that never did, and --status shows one at its submission"
+      ],
+      "verification_bullets": [
+        "the selftests of land_making.py and land_preflight.py pass; the second runs scripts/land.sh --cancel and --wait against a stand-in for bx",
+        "the arms hold that a cancelled item is not submitted when its making ends, and that submitting it again takes the cancel back",
+        "the arms hold that a cancel beside a submission waits for the queue's answer and names the item",
+        "not run: a cancel of a making by the installed bx"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the derive of a cancelled item runs to its end and its result is kept; it is not stopped"
+      ]
     }
   },
   "inventory_entries": {
