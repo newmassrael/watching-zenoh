@@ -1,0 +1,42 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "transfer_receiving",
+  "source_hash": "1e872afc167c5e8f1181fb759e9ded647494066a423f87e39810af5b2101f128",
+  "states": [
+    "Free",
+    "Deciding",
+    "Receiving",
+    "Held",
+    "Kept",
+    "Judging",
+    "Quiet",
+    "EndAsked",
+    "Lingering",
+    "Returned",
+    "Lost",
+    "Failed"
+  ],
+  "events": [
+    "decision.over",
+    "end.asked",
+    "failure.told",
+    "judge.over",
+    "lease.over",
+    "linger.over",
+    "message.asked",
+    "message.judged",
+    "message.rejected",
+    "message.returned",
+    "message.whole",
+    "offer.asked",
+    "offer.refused",
+    "offer.repeated",
+    "offer.taken",
+    "piece.taken",
+    "piece.wrong",
+    "receiver.cancelled",
+    "sender.aborted",
+    ""
+  ]
+}
