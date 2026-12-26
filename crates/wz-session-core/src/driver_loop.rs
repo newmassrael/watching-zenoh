@@ -5625,8 +5625,12 @@ mod lending_walk_tests {
     /// A payload of one Interest its host passes is read to its end with nothing handed, and is no
     /// empty frame: its records end once, as they do where the Interest is handed, the CONTROL.
     /// Turned red by a host asked nothing before it is handed one, or by a frame of an Interest
-    /// passed told as one of no record (`LentRecords::passes_interest`).
-    #[cfg(feature = "rx-control")]
+    /// passed told as one of no record (`LentRecords::passes_interest`). A build that counts its
+    /// records hands each, so it has none passed.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
     #[test]
     fn a_frame_of_an_interest_passed_is_no_empty_frame() {
         let payload =

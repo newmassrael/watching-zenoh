@@ -2732,6 +2732,16 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.leave_undecoded(undecoded);
     }
 
+    // One a gate judges or a counter counts is handed, for it to be seen.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
+    #[inline(always)]
+    fn passes_interest(&mut self) -> bool {
+        self.ingress.is_none() && self.each.passes_interest()
+    }
+
     fn admit(
         &mut self,
         ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,

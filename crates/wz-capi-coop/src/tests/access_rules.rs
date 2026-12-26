@@ -149,10 +149,10 @@ fn an_interest_the_ingress_rules_judge_is_handed_where_no_link_answers_it() {
     use wz_session_core::driver_loop::RecordKind;
 
     use super::sim::STAND_IN_AT;
-    use super::{CatchAll, Command, ROUTER_ZID};
+    use super::{CatchAll, Command, PASSED_AND_HANDED, ROUTER_ZID};
 
     each_seed(|seed| {
-        for (judged, passed_and_handed) in [(false, (1, 0)), (true, (0, 1))] {
+        for (judged, passed_and_handed) in [(false, PASSED_AND_HANDED), (true, (0, 1))] {
             let sim = Sim::new(seed);
             // Announced as a client, so the session asks it nothing and it answers nothing.
             let peer = sim.stand_in_announcing(

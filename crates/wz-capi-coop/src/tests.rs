@@ -139,6 +139,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
 
+/// How many Interests the read passed and how many it handed (`DirectSink::passes_interests`), of
+/// one that came to a link that answers none: a build that counts its records hands each.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transport-stats") {
+    (0, 1)
+} else {
+    (1, 0)
+};
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
 /// [`SERVER_COMMON_NAME`], which a dial of that address checks.

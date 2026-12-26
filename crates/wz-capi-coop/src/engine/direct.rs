@@ -2800,27 +2800,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // session judges, or keeps the key interests of, is handed.
     #[inline(always)]
     fn passes_interests(&self) -> bool {
-        if self.engine.answers_link_interests() {
-            return false;
-        }
+        let handed = self.engine.answers_link_interests();
         #[cfg(feature = "group")]
-        if self.group.is_some() {
-            return false;
-        }
+        let handed = handed || self.group.is_some();
         #[cfg(feature = "interceptors")]
-        if self.judges() {
-            return false;
-        }
+        let handed = handed || self.judges();
         #[cfg(feature = "keyexpr-declare-on-interest")]
-        if self.records.answer.keeps_peer_key_interests() {
-            return false;
-        }
+        let handed = handed || self.records.answer.keeps_peer_key_interests();
         #[cfg(test)]
-        self.engine
-            .takes
-            .interests_passed
-            .fetch_add(1, Ordering::Relaxed);
-        true
+        if !handed {
+            self.engine
+                .takes
+                .interests_passed
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        !handed
     }
 
     /// A Request of a link that owes answers stays where it lies in a session that keeps none: the

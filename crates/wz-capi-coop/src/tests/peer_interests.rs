@@ -342,7 +342,7 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
                 engine.takes.interests_passed.load(Ordering::SeqCst),
                 engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
             ),
-            (1, 0),
+            super::PASSED_AND_HANDED,
             "CONTROL: seed {seed:#x}: the session's read passed the Interest"
         );
         assert!(

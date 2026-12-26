@@ -3920,7 +3920,8 @@ fn a_token_alone_is_handed_with_room_to_be_lent_in() {
 
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
 /// of that name off, the default) is read and handed to nobody, and the declaration behind it is
-/// heard. The CONTROL is the count of the Interests passed. Turned red by a walk that hands one its
+/// heard. The CONTROL is the count of the Interests passed, none in a build that counts its records.
+/// Turned red by a walk that hands one its
 /// link answers nothing of (`DirectSink::passes_interests`), or by a link that answers under the
 /// policy off.
 #[cfg(wz_initial_final)]
@@ -3940,18 +3941,23 @@ fn an_interest_a_link_answers_none_of_is_handed_to_nobody() {
             CatchAll::None,
         );
         let engine = sim.open(sim.config());
-        let passed = || engine.takes.interests_passed.load(Ordering::SeqCst);
         let hands = |kind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
-        let (before, declares) = (passed(), hands(RecordKind::Declare));
+        let read = || {
+            (
+                engine.takes.interests_passed.load(Ordering::SeqCst),
+                hands(RecordKind::Interest),
+            )
+        };
+        let declares = hands(RecordKind::Declare);
         peer.send(Command::AskSubscribers(INTEREST, "demo/**"));
-        sim.reads_until(&engine, "the Interest to be passed", || passed() > before);
+        sim.reads_until(&engine, "the Interest to be read", || read() != (0, 0));
         peer.send(Command::DeclareSubscriber(9, "demo/behind"));
         sim.reads_until(&engine, "the declaration behind it", || {
             hands(RecordKind::Declare) > declares
         });
         assert_eq!(
-            hands(RecordKind::Interest),
-            0,
+            read(),
+            super::PASSED_AND_HANDED,
             "an Interest passed was handed"
         );
     });
