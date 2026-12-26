@@ -3192,14 +3192,15 @@ kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
 # Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
 # sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
 # (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
-# declared with no set takes the set its row names; a door over the sets switch-doors states,
-# which it implies. Without it a document that states zext/link-sets, and a key set row that
-# names a set, are refused.
+# declared with no set takes the set its row names; a door over the sets switch-doors states and
+# the key set key-set-closed takes, which it implies: with no key set no row names a set, and
+# z_open would refuse every config that holds a table. Without it a document that states
+# zext/link-sets, and a key set row that names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["switch-doors"]
+implies = ["switch-doors", "key-set-closed"]
 help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
 
 [[capability]]

@@ -1163,6 +1163,7 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	bool "entity-link-table"
 	default n
 	select WZ_CAP_SWITCH_DOORS
+	select WZ_CAP_KEY_SET_CLOSED
 	help
 	  A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door).
 	  Exported by: pico.
