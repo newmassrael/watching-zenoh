@@ -283,3 +283,17 @@ is with it lies before the let go, and the same walk reads it.
 | `AppStreamSocket::let_go_input` | 84 | 8 | stays, with one word more in its answer |
 
 The sum is 50 instructions and 5 lines a batch (E). The link's framing, the plain sockets and the datagram links ask as they did.
+
+## 9. Two bodies a receive and a step read for their rare arms
+
+A body whose rare arms lie between the ones that run is read in more lines than what ran fills. Two
+sessions' links opened at once, one thread, main `a1ee7790487`, in lines read for the first time:
+
+| step | body | lines | filled |
+|---|---|---:|---:|
+| `rxs-lend-1` | `network_message::pull::lend_view` | 23 | 15 |
+| `rxs-due-1` | `TransportTimers::read_due` | 17 | 11 |
+
+`rxs-lend-1` takes the rare heads' reads out of line, writes the lent view once (a Declare is read into a
+default one, an Interest read and then moved) and reads no head the walk has read. `rxs-due-1` takes out
+of line what a due that came is judged by.

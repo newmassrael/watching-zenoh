@@ -1,0 +1,11 @@
+title = "a received message's view filled once, the arms of a rare head out of the body that fills it"
+design = "docs/size/steps/receive-hand.md"
+section = "9"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# network_message::pull::lend_view: of 23 lines read for the first time the bytes that ran fill 15.
+# Estimated, not measured. A get with threads (counts-mt get/op): 5 L1 misses and 30 instructions fewer. Two sessions'
+# links opened at once, one thread: 7 lines read for the first time, about 130 bytes.
+deletes = ["the default view a Declare is read into and moved from", "the second read of a message's head behind the walk's"]
