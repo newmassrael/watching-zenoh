@@ -79,7 +79,7 @@ const WHOLE: &[u8] = b"\x3D\x00\x03a/b\x01\x04next";
 const CLOSED: &[u8] = b"\x02\x00\x23\x05";
 
 /// Read `link` until it held one of `words`, and say which. The link's end is the failure.
-fn which<'w>(link: &mut TcpStream, words: &[&'w [u8]]) -> &'w [u8] {
+pub(super) fn which<'w>(link: &mut TcpStream, words: &[&'w [u8]]) -> &'w [u8] {
     link.set_nonblocking(true).expect("a link that is asked");
     let mut read = Vec::new();
     let found = until("one of the program's words", || {

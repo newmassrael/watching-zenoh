@@ -78,7 +78,6 @@ use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
 use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
-use crate::config_policy::PolicyStatements;
 use crate::result::ZResult;
 #[cfg(test)]
 use crate::string_array::HeldArray;
@@ -947,10 +946,8 @@ const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::A
 
 /// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
 /// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES` and the table's
-/// marks. `Z_OK`;
-/// `Z_ERR_NULL` for a null `out` or `config`; the open's code for a config whose policies or
-/// limits the build refuses, resolved as `z_open` resolves them, as the scout refuses it. `out`
-/// is 0 on each error. The config is read, not consumed.
+/// marks. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`, with 0 in `out`. The config is read,
+/// not consumed.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `out` is null or writable.
@@ -967,18 +964,13 @@ pub unsafe extern "C" fn zext_scout_storage_size(
         // SAFETY: the caller's: `out` is writable and `config` null or live.
         unsafe {
             out.write(0);
-            let Some(cfg) =
-                crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
-            else {
+            if crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
+                .is_none()
+            {
                 return crate::result::Z_ERR_NULL;
-            };
-            match crate::session::resolve_snapshots(&cfg.policies) {
-                Ok(_) => {
-                    out.write(window::storage::BYTES);
-                    crate::result::Z_OK
-                }
-                Err(code) => code,
             }
+            out.write(window::storage::BYTES);
+            crate::result::Z_OK
         }
     })
 }
@@ -1080,15 +1072,9 @@ unsafe fn scout_for(
         Ok(read) => read,
         Err(code) => return code,
     };
-    // The scout's two snapshots, resolved as `z_open` resolves them from its config: a scout
-    // handed no config reads pico's defaults, the empty config, and one whose policies or limits
-    // the build refuses is refused with the open's code.
-    let unstated = PolicyStatements::none();
-    let policy = match crate::session::resolve_snapshots(cfg.map_or(&unstated, |cfg| &cfg.policies))
-    {
-        Ok((policy, _)) => policy,
-        Err(code) => return code,
-    };
+    // The policies `z_open` opens the config under; a scout handed no config reads pico's
+    // defaults, as one of a config that states nothing.
+    let policy = cfg.map_or(&crate::session::OPENING_POLICY, |cfg| cfg.policies.policy());
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
@@ -1102,8 +1088,8 @@ unsafe fn scout_for(
     let Some(scouting) = scouting_locator(locator) else {
         return crate::result::Z_ERR_CONFIG_LOCATOR_INVALID;
     };
-    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, &policy);
-    let leaving = window::leaving(scouting.iface(), &policy);
+    let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, policy);
+    let leaving = window::leaving(scouting.iface(), policy);
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -1748,52 +1734,6 @@ mod tests {
         assert!(closure._this.drop.is_none(), "the closure was consumed");
     }
 
-    /// `z_scout` with a config whose policies the build refuses answers the open's
-    /// `Z_ERR_CONFIG_INVALID_VALUE` before it scouts, and runs the closure's drop once. Only a
-    /// build with the policy doors holds a statement to refuse.
-    #[cfg(feature = "config-policy")]
-    #[test]
-    fn a_scout_refuses_a_config_whose_policies_the_open_refuses() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
-            (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-        }
-
-        use crate::config_policy::Against;
-        let policies = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to a scout.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let cfg = ConfigState {
-            policies,
-            ..ConfigState::default()
-        };
-        let mut config = crate::abi::z_moved_config_t {
-            _this: crate::abi::z_owned_config_t {
-                handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
-                _pad: [core::ptr::null_mut(); 3],
-            },
-        };
-        let drops = AtomicUsize::new(0);
-        let mut closure = z_moved_closure_hello_t {
-            _this: z_owned_closure_hello_t {
-                context: &drops as *const AtomicUsize as *mut c_void,
-                call: None,
-                drop: Some(count_drop),
-            },
-        };
-        // SAFETY: both values are live locals, and `z_scout` consumes them.
-        let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
-        assert!(config._this.handle.is_null(), "the config was consumed");
-    }
-
     /// A hello lends its locator array by POINTER, so the array handle must
     /// survive the call that returns it. A `zp_hello_locators` that built its
     /// return value on the stack would pass a same-statement read and dangle
@@ -2128,34 +2068,6 @@ mod tests {
             (MARKS_BYTES + caps::SCOUT_RECORD_BYTES).div_ceil(window::storage::ALIGN)
                 * window::storage::ALIGN
         );
-    }
-
-    /// `zext_scout_storage_size` of a config whose policies the build refuses answers the open's
-    /// `Z_ERR_CONFIG_INVALID_VALUE` with 0 in `out`, as `z_scout` refuses that config. Only a
-    /// build with the policy doors holds a statement to refuse. Turned red by a size answered for
-    /// a config no scout runs.
-    #[cfg(all(feature = "scout-storage", feature = "config-policy"))]
-    #[test]
-    fn the_storage_size_of_a_config_the_open_refuses_is_refused() {
-        use crate::config_policy::Against;
-        let policies = match PolicyStatements::against_the_resolution() {
-            Against::Refused(refused) => refused,
-            // A build whose every value the resolution admits refuses no statement to a scout.
-            Against::Admitted(admitted) => {
-                assert!(crate::session::resolve_policy(&admitted).is_ok());
-                return;
-            }
-        };
-        let cfg = ConfigState {
-            policies,
-            ..ConfigState::default()
-        };
-        let config = loaned(&cfg);
-        let mut out = 7usize;
-        // SAFETY: the loaned config and `out` are live locals.
-        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
-        assert_eq!(answered, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(out, 0);
     }
 
     /// `zext_scout_in` over a byte less than `zext_scout_storage_size` answers is refused with

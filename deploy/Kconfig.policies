@@ -4332,9 +4332,18 @@ choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
 	  `at-first-entity` keeps it in the session until a publisher, subscriber,
 	  queryable, querier, token or liveliness subscriber is declared on it, and sends
 	  it then, before that entity; a put, a delete or a get on a key no entity named
-	  yet sends the key whole. A key no entity ever named is never on the wire, and
-	  its undeclaration sends nothing. What the session receives is read the same
-	  under either value.
+	  yet sends the key whole. `at-first-match` does the same for a subscriber, a
+	  queryable, a token and a liveliness subscriber, whose own declaration names the
+	  key, and keeps a publisher's and a querier's key, and one the program only
+	  declared, in the session until a peer declares a subscriber or a queryable whose
+	  key meets it or a key beneath it: every link is told the key then, once, and
+	  each later link as it comes up. Until then a put, a delete, a get and the
+	  Interest a publisher or a querier asks send the key whole, so it suits a session
+	  most of whose publishers no peer listens to. A peer's declaration is known only
+	  where the peer is asked for it, so a key put on with no publisher declared may
+	  stay whole. A key told stays told when the peer's declaration goes. A key that
+	  was never told is never on the wire, and its undeclaration sends nothing. What
+	  the session receives is read the same under every value.
 	  Upstream: Sends a key expression's declaration as the program declares it
 	  (`zenoh/src/api/session.rs` @
 	  `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
@@ -4344,6 +4353,9 @@ config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
 
 config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
 	bool "at-first-entity"
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_MATCH
+	bool "at-first-match"
 
 endchoice
 
@@ -4360,6 +4372,14 @@ config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY
 	default y
 	help
 	  Whether `at-first-entity` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_MATCH
+	bool "declared-key-announce allows at-first-match" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_MATCH
+	default y
+	help
+	  Whether `at-first-match` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

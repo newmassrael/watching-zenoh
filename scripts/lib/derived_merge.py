@@ -1408,11 +1408,26 @@ def hook_scripts(root: pathlib.Path) -> list[str]:
                    if not line.lstrip().startswith("#") for m in re.findall(r"\bscripts/lib/(\w+)\.py\b", line)})
 
 
-@functools.lru_cache(maxsize=None)
+#: What each source read imports, by its digest: the sources of the tree are megabytes a caller would hold to its end.
+_IMPORTED: dict[bytes, tuple[str, ...]] = {}
+
+
 def _imported(text: str) -> tuple[str, ...]:
     """The modules the python source `text` imports, by the first part of their names."""
+    name = hashlib.sha256(text.encode("utf-8")).digest()
+    if name not in _IMPORTED:
+        _IMPORTED[name] = _imports_of(text)
+    return _IMPORTED[name]
+
+
+def _imports_of(text: str) -> tuple[str, ...]:
     out: list[str] = []
-    for node in ast.walk(ast.parse(text)):
+    # The statements alone: an import is one, and the expressions are most of a tree.
+    todo: list[ast.AST] = [ast.parse(text)]
+    while todo:
+        node = todo.pop()
+        for held in ("body", "orelse", "finalbody", "handlers", "cases"):
+            todo += getattr(node, held, ())
         if isinstance(node, ast.Import):
             out += [a.name.partition(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:

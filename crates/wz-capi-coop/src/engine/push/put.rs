@@ -554,6 +554,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.session
             .leg_on_link(self.legs, self.how, self.again, tx, no_room)
     }
+
+    #[inline(always)]
+    fn without_link(&self) -> Option<FanoutError> {
+        self.session.without_link()
+    }
 }
 
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
@@ -2382,7 +2387,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 asked.answer_first(*answer);
-                return Ok(0);
+                // A put whose link was lost as it waited for room was answered by its first leg:
+                // this one's word of it is the send's failure.
+                return if matches!(answer, Answer::Unlinked) {
+                    Err(FanoutError::LinkLost)
+                } else {
+                    Ok(0)
+                };
             }
             PutGoes::Sent(decided) => decided,
         };
@@ -3705,7 +3716,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(report) = legs.leg.report() {
                 report.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, None);
             }
-            return None;
+            return self.without_link();
         };
         let at = tx.leg_place().unwrap_or(0);
         if self.passes_over_owing(
@@ -3843,7 +3854,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
             leg.settle_offer(tx.leg_place().unwrap_or(0), offered.1, offered.0.err());
-            offered
+            match (tx.alone_wire(), self.without_link()) {
+                (None, Some(lost)) => (Err(lost), None),
+                _ => offered,
+            }
         };
         let mut passes = RetryPasses::of(retry);
         let mut again = None;
@@ -5014,6 +5028,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // answers the failure.
             #[cfg(wz_runtime_link_owes)]
             let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            // Lost in the pause, the links leave the put as they leave one decided now.
+            if !took && links_lost(&core.0) {
+                return Err(FanoutError::LinkLost);
+            }
             held = Some(core);
             again = Some(no_room);
             ask = EgressAsk::Qos;
@@ -5195,6 +5213,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut core) = held.take().or_else(|| self.live_to_send()) else {
                 return outcome;
             };
+            // Lost while the put waited, its links leave it as they leave one decided now.
+            if again.is_some() && links_lost(&core.0) {
+                outcome = Err(FanoutError::LinkLost);
+                return outcome;
+            }
             // Marked as the holder for as long as it holds the session, as every publish is.
             let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             // What was handed to the session before this pass leaves before it, and what was
