@@ -1741,6 +1741,20 @@
 "wz-capi-coop:tests:::3190dcc0 queryable" = ""
 "wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
 
+# The engine's suite where one thread steps the dial role's one link, whose sends wait for its room,
+# beside a reader that waits for none (`reader-never-waits`): the one form that holds an answer and
+# has a link tell a spent wait as a refusal, and where a change waits for its link's room in its own
+# send (`at_once::send`) and a replay's turn with no room waits and keeps the link where a change of
+# the reader's own ends it (`at_once::resynced`).
+"wz-capi-coop:tests:::44e96b1d" = "wz-capi-coop|hook|tests::|"
+"wz-capi-coop:tests:::44e96b1d -default" = ""
+"wz-capi-coop:tests:::44e96b1d c-library-form" = ""
+"wz-capi-coop:tests:::44e96b1d connectivity" = ""
+"wz-capi-coop:tests:::44e96b1d push" = ""
+"wz-capi-coop:tests:::44e96b1d queryable" = ""
+"wz-capi-coop:tests:::44e96b1d reader-never-waits" = ""
+"wz-capi-coop:tests:::44e96b1d std" = ""
+
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
 # the form of the deadlines' leg below, which turns `task-attributes` on too, so the two are one
@@ -3902,17 +3916,6 @@
 "wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
 
-# The answers held where the reader waits for no room on the dial role's one link, whose sends wait
-# for it: the one form that holds an answer and has a link tell a spent wait as a refusal.
-"wz-capi-coop:tests::queryable:::44e96b1d" = "wz-capi-coop|hook|tests::queryable::|"
-"wz-capi-coop:tests::queryable:::44e96b1d -default" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d c-library-form" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d connectivity" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d push" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d queryable" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d reader-never-waits" = ""
-"wz-capi-coop:tests::queryable:::44e96b1d std" = ""
-
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
 "wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"
@@ -4443,19 +4446,6 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d queryable" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d std" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d threads" = ""
-
-# What a session that keeps nothing of what its peers were told tells them where the reader waits
-# for no room (`reader-never-waits`), on the dial role's one link: a change waits for its link's
-# room in its own send (`at_once::send`), and a replay's turn with no room waits and keeps the
-# link where a change of the reader's own ends it (`at_once::resynced`).
-"wz-capi-coop:tests::told_at_once:::44e96b1d" = "wz-capi-coop|hook|tests::told_at_once::|"
-"wz-capi-coop:tests::told_at_once:::44e96b1d -default" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d c-library-form" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d connectivity" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d push" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d queryable" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d reader-never-waits" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d std" = ""
 
 # The told-at-once suite on the one link of one thread, whose sends end in their call.
 "wz-capi-coop:tests::told_at_once:::688f24e7" = "wz-capi-coop|hook|tests::told_at_once::|"
