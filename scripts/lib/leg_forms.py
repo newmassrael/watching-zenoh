@@ -1270,8 +1270,8 @@ def word_of(links: str) -> str:
     return f"DEP_{links.upper().replace('-', '_')}_"
 
 
-#: A source a build script takes in as text.
-INCLUDED = re.compile(r'\binclude!\(\s*"([^"]+)"\s*\)')
+#: A file a build script takes in when it is compiled.
+INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)')
 
 
 class Programs(NamedTuple):
@@ -1364,7 +1364,7 @@ class Scripts:
             for name in INCLUDED.findall(src.text):
                 path = posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
                 if self.sources.has(path):
-                    texts[path] = self.sources.source(path).text
+                    texts[path] = self.sources.tree.text(path) or ""
         for path, text in texts.items():
             (home / path).parent.mkdir(parents=True, exist_ok=True)
             (home / path).write_text(text, encoding="utf-8")
@@ -3296,6 +3296,10 @@ def selftest() -> None:
     left_open, unread_as, _ = of_script('fn main() {\n    let at = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/Cargo.toml";\n'
                                         '    if std::fs::read_to_string(at).unwrap().contains("tool") {\n'
                                         '        println!("cargo:rustc-cfg=made");\n    }\n}\n')
+    assert (left_open, unread_as) == ([], {}), (left_open, unread_as)
+    # Nor is a file it takes in as text, on which its compile fails alone.
+    left_open, unread_as, _ = of_script('const SAID: &str = include_str!("src/lib.rs");\n\nfn main() {\n'
+                                        '    if SAID.contains("plain") {\n        println!("cargo:rustc-cfg=made");\n    }\n}\n')
     assert (left_open, unread_as) == ([], {}), (left_open, unread_as)
     for word in ("rustc-cfg=late", "waits=1", ":metadata=waits=1"):
         hidden = marked + f'#[cfg(not({SCRIPT_ALONE}))]\nfn late() {{\n    println!("cargo:{word}");\n}}\n'

@@ -374,7 +374,9 @@ fn plane_of(plane: FilterPlane) -> MatchPlane {
 impl wz_capi_port::KeyHolds for RouterState {
     /// The node holds no declaration: `acquire_keyexpr` refuses every key, so no hold reaches
     /// here and there is nothing to give back.
-    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) {}
+    fn release_keyexpr(&self, _row: wz_session_core::session_tables::KeyexprHandle) -> bool {
+        false
+    }
 
     // No row is the node's: every key is named whole.
     fn declared_prefix(
