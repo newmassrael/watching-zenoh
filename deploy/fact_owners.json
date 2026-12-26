@@ -524,7 +524,7 @@
         "wz-capi-pico::link_table",
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
-        "wz-capi-pico::session::OpenReading",
+        "wz-capi-pico::session::TablesAtOpen",
         "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",

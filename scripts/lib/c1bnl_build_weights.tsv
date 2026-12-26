@@ -59,7 +59,6 @@ wz-capi-c:fbcb5121 8
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 34 wz-capi-c:ab978553
-wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 35 wz-capi-c:8b4d9fd5
 wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 32 wz-capi-c:0bae02d2
 wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f 69 wz-capi-c:2e002883
 wz-capi-c:session::coop_engine::tests::one_transport:::593af7da 22 wz-capi-c:3f3a1f34

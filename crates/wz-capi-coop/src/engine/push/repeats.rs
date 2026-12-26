@@ -49,7 +49,7 @@
 use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
-use super::super::pinned::Walk;
+use super::super::pinned::{FirstPin, Walk};
 use super::super::registry::{PushCame, NOTHING_CAME};
 use super::*;
 use wz_capi_port::EngineCallbacks;
@@ -106,7 +106,7 @@ struct FrameStretch<
     /// The count of [`Session::runs_cut`] the stretch stands on.
     cut_at: usize,
     frame: FrameRepeat<'f>,
-    /// The records behind the one handed last, and where they are told as the stretch ends.
+    /// The records not handed yet, and where they are told as the stretch ends.
     after: &'f [u8],
     left: &'a mut &'f [u8],
 }
@@ -348,7 +348,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The arms said cold (`cold_path`) lie behind the body, so that the lines a repeat passes hold
         // what it runs. A stretch that ends at the frame's end leaves nothing to ask another of.
         while !left.is_empty() {
-            let before = left.len();
             // Read before what a stretch stands on: an event told after this is read between two
             // Pushes, and one told before it wrote what is asked below before it was told.
             let cut_at = self.runs_cut();
@@ -384,14 +383,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
-            if self
-                .hand_stretch(repeats, &mut run, cut_at, &mut left, frame)
-                .is_none()
-            {
+            let before = left.len();
+            self.hand_stretch(repeats, &mut run, cut_at, &mut left, frame);
+            // Nothing handed: the read of the whole Push says what becomes of it.
+            if left.len() == before {
+                cold_path();
                 break;
             }
-            // One that handed and left the read where it was would hand the same Pushes for ever.
-            debug_assert!(left.len() < before, "a stretch handed and moved nothing");
         }
         rest.len().saturating_sub(left.len())
     }
@@ -690,10 +688,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.reached_alone(repeats, run, parts, call, reached_at);
             return Some(rest);
         }
-        let first = push.first(rest, frame, &mut sample);
+        let read = push.reads(rest, frame, &mut sample);
         #[cfg(feature = "gossip")]
-        let first = first.filter(|(repeat, _)| !self.asks_name(repeat));
-        let behind = first.map(|(_, behind)| behind);
+        let read = read.filter(|read| !self.asks_name(read));
+        let behind = read.and_then(|read| read.next(rest, &mut sample));
         #[cfg(wz_links_lent)]
         {
             sample.payload_cell = self.rx_shares.cell();
@@ -713,7 +711,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reached = self.call_pinned(
             &mut calls,
-            whole,
+            FirstPin::Made(whole),
             &mut Walk::Sample(&sample, &mut fan),
             false,
         );
@@ -733,10 +731,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the Pushes at the front of `left`, the first of which repeats the one `repeats` keeps, in
-    /// one delivery of this thread's, `left` moved past each as it is handed: `None` where the read
-    /// goes on with no repeat. What the stretch stands on was asked before its first Push, after
-    /// `cut_at` was read: the session open, no link joined, the rows unmoved. Between two Pushes that one
-    /// count is asked, which whatever changes those moves ([`Self::runs_cut`]).
+    /// one delivery of this thread's, `left` moved past those handed: it stands where none was. What the
+    /// stretch stands on was asked after `cut_at` was read: the session open, no link joined, the rows
+    /// unmoved. Before each Push that one count is asked, which whatever changes those moves
+    /// ([`Self::runs_cut`]).
     #[inline(always)]
     fn hand_stretch<'f>(
         &self,
@@ -745,7 +743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         cut_at: usize,
         left: &mut &'f [u8],
         frame: UnitFrame<'f>,
-    ) -> Option<()> {
+    ) {
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
         let mut sample = repeats.push.sample();
@@ -753,23 +751,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.link_peer = repeats.link_peer;
         }
-        let first = repeats.push.first(left, frame, &mut sample);
+        let read = repeats.push.reads(left, frame, &mut sample);
         #[cfg(feature = "gossip")]
-        let first = first.filter(|(repeat, _)| !self.asks_name(repeat));
-        let Some((frame, after)) = first else {
+        let read = read.filter(|read| !self.asks_name(read));
+        let Some(frame) = read else {
             cold_path();
-            return None;
+            return;
         };
         let Some(call) = repeats.row.and_then(|row| run.on(row, repeats.reached_at)) else {
             cold_path();
-            return None;
+            return;
         };
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.
         let entity = unsafe { call.row() };
         let Listener::Samples(row) = entity.callback() else {
             cold_path();
-            return None;
+            return;
         };
         // The pool the record lies in is named, with a payload or none: which of its buffers it is, and
         // whether the links have another, is asked by a callback that keeps the payload.
@@ -777,18 +775,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.payload_cell = self.rx_shares.cell();
         }
-        // A let-go owed already waits for this delivery's end, which a second Push would put off: it is
-        // told as one more event, a count no other asking answers.
-        let cut_at = if self.deliveries.owes() {
-            cold_path();
-            cut_at.wrapping_sub(1)
-        } else {
-            cut_at
-        };
+        // A let-go owed already waits for this delivery's end, which a second Push would put off.
+        let owed = self.deliveries.owes();
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
         #[cfg(feature = "advanced")]
         let each_alone = row.sink.column_route().is_some() || row.column().is_some();
+        #[cfg(not(feature = "advanced"))]
+        let each_alone = false;
+        let after = *left;
         let next = FrameStretch {
             engine: self,
             #[cfg(feature = "advanced")]
@@ -803,23 +798,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             {
                 self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
-                self.count_repeat(true);
             }
-            #[cfg(feature = "advanced")]
-            if each_alone {
-                cold_path();
-                let mut next = next;
-                loop {
-                    self.hand_subscriber(entity, row, &sample);
-                    if !next.next_apart(&mut sample) {
-                        break;
-                    }
-                }
-                return;
+            if each_alone || owed {
+                return self.hand_apart((entity, row), &mut sample, next, owed);
             }
             row.hand_each(&mut sample, next);
         });
-        Some(())
+    }
+
+    /// Hand each Push of the stretch `next` to the subscriber `row`, the record of the row `entity`, by
+    /// itself (`Self::hand_subscriber`): the first alone where a let-go is `owed`.
+    #[cold]
+    #[inline(never)]
+    fn hand_apart<'s, 'f: 's>(
+        &self,
+        (entity, row): (&EntityLatched<Abi>, &SubscriberRow<Abi>),
+        sample: &mut SampleRef<'s>,
+        mut next: FrameStretch<'_, 'f, L, C, Abi>,
+        owed: bool,
+    ) {
+        while next.next_apart(sample) {
+            self.hand_subscriber(entity, row, sample);
+            if owed {
+                // Told as one more event, a count no other asking answers.
+                next.cut_at = next.cut_at.wrapping_sub(1);
+            }
+        }
     }
 
     /// A let-go owed by another thread's delivery until what this hands back is dropped.
