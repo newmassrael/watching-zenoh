@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bc group_tx band :: wz-session-core|src/lib.rs|session_actions::bundle_tests::group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs" = ""

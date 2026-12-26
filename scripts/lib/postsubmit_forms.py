@@ -320,7 +320,7 @@ CHAIN = 200
 COLUMNS = "cause | units | last answered at | came in with | landing that changed the file since | ask one again"
 CAUSE_MOST, CAME_NAMED = 200, 3
 #: What stands before a unit's cause in its last line; a last line that is none; and the place a cause names.
-_BEFORE_CAUSE = re.compile(r"^(preflight: first error: |runci_plan: \S+ is red: )")
+_BEFORE_CAUSE = re.compile(r"^(preflight: first error: |runci_plan: \S+ is red(, rows \S+ of \S+)?: )")
 _NO_CAUSE = re.compile(r"run-ci: full log|^nondefault-tests: (build|run|planned)\b")
 _PLACE = re.compile(r"((?:[\w.+-]+/)+[\w.+-]+\.\w+):\d+")
 _COLUMN = re.compile(r"(\.\w+:\d+):\d+\b")
@@ -1544,6 +1544,8 @@ def selftest() -> int:
         for said, want in ((f"preflight: first error: error[E1]: no x --> {engine}:3:9", (f"error[E1]: no x --> {engine}:3", engine)),
                            ("error: far --> w/app/src/../../engine/src/lib.rs:3:9", (f"error: far --> {engine}:3", engine)),
                            ("runci_plan: C0 is red: leg a: FAIL two of one name", ("leg a: FAIL two of one name", "")),
+                           # Red if two builds red for one cause are two lines of the table.
+                           ("runci_plan: C1bnl is red, rows 24b1f6a5 of t.toml: leg a: FAIL two of one name", ("leg a: FAIL two of one name", "")),
                            ("run-ci: full log -> run-ci-1.log", ("C0: the run kept no reason", "")),
                            ("nondefault-tests: build a:b -> 17s", ("C0: the run kept no reason", "")), ("", ("C0: the run kept no reason", ""))):
             expect(f"the cause of {said!r}", cause_of(red_of("C0:x", said)) == want, cause_of(red_of("C0:x", said)))

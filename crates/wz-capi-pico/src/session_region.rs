@@ -243,11 +243,9 @@ unsafe impl Sync for SessionRegion {}
 impl SessionRegion {
     /// The memory the open's arena is reserved from, the region taken for that open: `None`
     /// while another open or a session holds it.
-    pub(crate) fn claim(
-        self,
-    ) -> Option<(&'static dyn wz_capi_coop::arena::ArenaMemory, RegionClaim)> {
+    pub(crate) fn claim(self) -> Option<(wz_capi_coop::arena::AnyMemory, RegionClaim)> {
         let claim = self.head.claim(self.origin, self.len)?;
-        Some((self.head, claim))
+        Some((wz_capi_coop::arena::AnyMemory::of(self.head), claim))
     }
 }
 

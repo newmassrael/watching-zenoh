@@ -1,0 +1,28 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"Layer E19 (the cooperative engine's clients through a router) :: differential-coop|tests/zenoh_routed.rs|two_clients_through_a_router_exchange_as_through_an_upstream_router" = ""
+"Layer E19 (the cooperative engine's edges) :: differential-coop|tests/zenoh_edges.rs|a_get_in_flight_ends_at_a_close_as_upstreams_does" = ""
+"Layer E19 (the cooperative engine's edges) :: differential-coop|tests/zenoh_edges.rs|a_gets_timeout_and_consolidation_modes_hand_what_upstreams_do" = ""
+"Layer E19 (the cooperative engine's edges) :: differential-coop|tests/zenoh_edges.rs|a_mebibyte_crosses_in_fragments_each_way_as_between_two_upstream_peers" = ""
+"Layer E19 (the cooperative engine's edges) :: differential-coop|tests/zenoh_edges.rs|a_slow_subscriber_holds_a_blocking_publisher_back_as_an_upstream_one_does" = ""
+"Layer E19 (the cooperative engine's group) :: differential-coop|tests/zenoh_group.rs|a_member_that_falls_silent_leaves_by_its_lease_as_an_upstream_member_sees_it_leave" = ""
+"Layer E19 (the cooperative engine's group) :: differential-coop|tests/zenoh_group.rs|two_members_of_a_group_hear_each_other_as_two_upstream_members_do" = ""
+"Layer E19 (the cooperative engine's peer link) :: differential-coop|tests/zenoh_unicast.rs|a_liveliness_token_comes_and_goes_across_a_link_as_between_two_upstream_peers" = ""
+"Layer E19 (the cooperative engine's peer link) :: differential-coop|tests/zenoh_unicast.rs|two_peers_put_ask_and_answer_each_way_as_two_upstream_peers_do" = ""
+"Layer E19 (the cooperative engine's peers through a router) :: differential-coop|tests/zenoh_routed_peers.rs|two_peers_through_a_router_exchange_as_through_an_upstream_router" = ""
+"Layer E19 (the cooperative engine's relinked dialler) :: differential-coop|tests/zenoh_relinked.rs|a_dialler_links_again_and_its_declarations_reach_the_new_listener_as_upstreams_do" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|src/main.rs|tests::a_priority_the_api_has_not_is_refused_by_its_name" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|src/main.rs|tests::a_session_takes_the_largest_message_it_is_told" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|src/main.rs|tests::a_session_that_names_an_address_keeps_to_it" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|src/main.rs|tests::a_session_that_names_none_has_the_default_configuration" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|src/main.rs|tests::an_address_that_is_none_is_refused_by_its_key" = ""
+"Layer E19 (the upper tester above upstream's zenoh) :: ut-zenoh|tests/system/main.rs|files::upper_tester_on_zenoh::each_primitive_on_zenoh" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|../src/main.rs|tests::a_priority_the_api_has_not_is_refused_by_its_name" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|../src/main.rs|tests::a_session_takes_the_largest_message_it_is_told" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|../src/main.rs|tests::a_session_that_names_an_address_keeps_to_it" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|../src/main.rs|tests::a_session_that_names_none_has_the_default_configuration" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|../src/main.rs|tests::an_address_that_is_none_is_refused_by_its_key" = ""
+"Layer E19 (the upper tester above wz's zenoh) :: ut-zenoh-wz|tests/system/main.rs|files::upper_tester_on_wz::each_primitive_on_wz" = ""

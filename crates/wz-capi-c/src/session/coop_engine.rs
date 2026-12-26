@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::{ArenaRefused, HostPages};
+use wz_capi_coop::arena::{AnyMemory, ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
@@ -1682,7 +1682,7 @@ fn open_planned(
         &policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {
-            memory: &HostPages,
+            memory: AnyMemory::of(&HostPages),
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
     )
