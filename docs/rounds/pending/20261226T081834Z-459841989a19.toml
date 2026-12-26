@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A leg that crosses two nodes' dials meets, by its own design, a dial made before the other node listens. The counting relay between them panicked on the refusal, on a thread of no test, which was lost until the test harness began to end the process on such a panic; since then the leg could not pass. The relay of this leg now closes the refused dial, as the port itself would, and relays the next. Every other relay still fails its leg on a refusal. Two group tests that run only with a multicast route were also listed alone by a leg that never runs ignored tests; Layer M runs them and the leg is gone.
+'''
+changes = '''
+- crates/wz-integration-tests/src/lib.rs: spawn_counting_relay_to_a_later_upstream, and its unit test
+- crates/wz-integration-tests/tests/it/files/wz_crossed_dials_zenohd_interop.rs: dials through it
+- crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs: a program ended by a signal is reported with its name
+- scripts/lib/nondefault_test_legs.toml, scripts/lib/nondefault-tests-gate.sh: the two-link group tests are skip rows, named as Layer M's
+- scripts/verify-coverage.sh: names itself in what it prints
+'''
+verification = '''
+- the relay's three unit tests pass, and clippy of wz-integration-tests with all targets
+- run by name, the crossed-dials leg passed its zenohd half and stopped at the demo, which outside Layer Z is built without the peer role; the lane itself was not run
+'''
+carry = '''
+- why upstream's callback_drop_on_undeclare test ended by a signal in Layer Z is not known; the leg now names the signal
+'''
