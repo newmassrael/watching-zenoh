@@ -87,8 +87,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
 
   **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
   the library that ships, where what it is built by moved, and the packages that
-  changed, each `cargo check` in its default form, in the fleet
-  (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  changed, each `cargo check` in its default form, and the session core's
+  library with every feature off, in the fleet (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
   and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
   left and says for how many seconds. A build that fails returns the item. No
   test, lint or other form is asked before a landing.
