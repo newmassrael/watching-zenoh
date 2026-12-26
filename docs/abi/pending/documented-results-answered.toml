@@ -1,0 +1,17 @@
+summary = '''
+Four functions answer what the header says of them.
+zext_subscriber_get_settings, zext_subscriber_set_settings, zext_subscriber_redeclare and the same of
+a queryable and of a liveliness token answer Z_ERR_ENTITY_UNKNOWN (-110) for the loan of an entity
+that was undeclared, whose declaration no longer stands; they answered Z_ERR_NULL (-127), which is
+left for a NULL loan.
+z_open answers Z_ERR_CONFIG_INVALID_VALUE (-89), before the group is joined, for a member cap that
+zext_config_set_link_settings stated past MAX_GROUP_MEMBERS for a group that states none; it answered
+_Z_ERR_TRANSPORT_OPEN_FAILED (-102) as it joined.
+zext_interface_bytes_view writes the empty view to whichever of its two places is given when the
+other is NULL; it wrote neither. Its answer is as before.
+zext_transfer_endpoint_bind says in refusal why it refuses a struct_size short of the options; it
+left refusal empty. Its answer is as before.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a function that refuses says what its documentation promises it says.'''
+approved_by = "the owner, 2026-12-26"
