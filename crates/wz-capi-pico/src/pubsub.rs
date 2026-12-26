@@ -6353,7 +6353,6 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let keys = session.handle.ext.entity_keys();
     // SAFETY: the caller's, for a publisher's options.
     let ask = unsafe {
         publisher_asks(
@@ -6363,19 +6362,8 @@ pub(crate) unsafe fn declare_publisher_part(
             None,
         )
     }?;
-    crate::door::declare_part(
-        &PUBLISHER_FACTS,
-        session.engine(),
-        keys,
-        Some(session.mode()),
-        keyexpr,
-        None,
-        PUBLISHER_FACTS.announced_on_callers(keys),
-        ask,
-        links,
-        crate::keyexpr::row_owner(session.engine()),
-    )
-    .map(WriteFilter::declared)
+    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+        .map(WriteFilter::declared)
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
