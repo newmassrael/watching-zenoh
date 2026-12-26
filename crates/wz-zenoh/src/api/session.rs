@@ -89,8 +89,8 @@ use crate::api::{
     query::{ConsolidationMode, QueryConsolidation, Reply, ReplyKeyExpr},
     queryable::Query,
     sample::{
-        admit_atomic, admit_links, admit_retry, admit_target, Atomic, Links, Locality, Policy, QoS,
-        Retry, Sample, SampleKind, TargetPeer, ANY_LINKS, NOT_ATOMIC, NO_PEER, NO_RETRY,
+        admit_links, admit_target, Atomic, LinkTerms, Links, Locality, Policy, QoS, Retry, Sample,
+        SampleKind, TargetPeer, TimedWrites, ANY_LINKS, NO_PEER,
     },
     selector::Selector,
     subscriber::SubscriberKind,
@@ -4182,16 +4182,16 @@ impl SessionInner {
         self: &Arc<Self>,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms {
+            links,
+            retry,
+            atomic,
+        } = terms.admitted(self.engine.session_policy())?;
         tracing::trace!("declare_publisher({:?})", key_expr);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
@@ -4227,9 +4227,7 @@ impl SessionInner {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -4240,9 +4238,11 @@ impl SessionInner {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms {
+            links,
+            retry,
+            atomic,
+        } = terms.admitted(self.engine.session_policy())?;
         // A publication that asks for its instrumentation starts the stack the nodes it crosses
         // record on, with what this node records at the send, and the one that leaves the node
         // has what it records on routing the message out as well.
@@ -5435,9 +5435,7 @@ impl WeakSession {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -5454,9 +5452,7 @@ impl WeakSession {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
             #[cfg(feature = "link-history-gate")]
             publisher,
             #[cfg(feature = "unstable")]
@@ -5918,12 +5914,14 @@ impl Session {
         &self,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
-        self.0
-            .declare_publisher_inner(key_expr, destination, links, retry, atomic)
+        self.0.declare_publisher_inner(key_expr, destination, terms)
+    }
+
+    /// What becomes of the timed writes of a publisher declared here, and not to stamp.
+    pub(crate) fn timed_writes(&self) -> TimedWrites {
+        TimedWrites::unasked(self.0.engine.session_policy())
     }
 
     /// Obtain a [`Liveliness`] struct tied to this Zenoh [`Session`].
@@ -6077,9 +6075,7 @@ impl Session {
             #[cfg(feature = "unstable")]
             reliability: Reliability::DEFAULT,
             destination: Locality::default(),
-            links: ANY_LINKS,
-            retry: NO_RETRY,
-            atomic: NOT_ATOMIC,
+            terms: LinkTerms::UNSTATED,
         }
     }
 
@@ -6296,9 +6292,7 @@ impl Session {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -6315,9 +6309,7 @@ impl Session {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
             #[cfg(feature = "link-history-gate")]
             publisher,
             #[cfg(feature = "unstable")]
@@ -6536,6 +6528,7 @@ mod tests {
     use zenoh_core::Wait;
 
     use super::*;
+    use crate::api::sample::{admit_atomic, admit_retry, NOT_ATOMIC, NO_RETRY};
 
     // The reference bytes and their judge, which the cooperative engine's half reads in the
     // simulated world and the tokio engine's over the host.
@@ -8884,7 +8877,10 @@ mod tests {
         let session = open(peer("a1b2a1")).wait().expect("opens");
         assert_eq!(session.declare_subscriber("demo/links/a").links, Links::Any);
         assert_eq!(session.declare_queryable("demo/links/a").links, Links::Any);
-        assert_eq!(session.declare_publisher("demo/links/a").links, Links::Any);
+        assert_eq!(
+            session.declare_publisher("demo/links/a").terms.links,
+            Links::Any
+        );
         assert_eq!(session.declare_querier("demo/links/a").links, Links::Any);
         assert_eq!(session.get("demo/links/a").links, Links::Any);
         assert_eq!(session.liveliness().get("demo/links/a").links, Links::Any);
@@ -8899,8 +8895,14 @@ mod tests {
                 .links,
             Links::Any
         );
-        assert_eq!(session.put("demo/links/a", "v").publisher.links, Links::Any);
-        assert_eq!(session.delete("demo/links/a").publisher.links, Links::Any);
+        assert_eq!(
+            session.put("demo/links/a", "v").publisher.terms.links,
+            Links::Any
+        );
+        assert_eq!(
+            session.delete("demo/links/a").publisher.terms.links,
+            Links::Any
+        );
     }
 
     #[test]
@@ -8950,7 +8952,7 @@ mod tests {
         queryable.links = some_links();
         assert_policy_decides("queryable", queryable.wait());
         let mut publisher = session.declare_publisher("demo/links/c");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher", publisher.wait());
         let mut querier = session.declare_querier("demo/links/c");
         querier.links = some_links();
@@ -8961,10 +8963,10 @@ mod tests {
     fn a_put_a_delete_and_a_get_limited_to_some_links_are_made_only_when_the_policy_is_on() {
         let session = open(peer("a1b2a4")).wait().expect("opens");
         let mut put = session.put("demo/links/d", "v");
-        put.publisher.links = some_links();
+        put.publisher.terms.links = some_links();
         assert_policy_decides("put", put.wait());
         let mut delete = session.delete("demo/links/d");
-        delete.publisher.links = some_links();
+        delete.publisher.terms.links = some_links();
         assert_policy_decides("delete", delete.wait());
         let mut get = session.get("demo/links/d");
         get.links = some_links();
@@ -8978,7 +8980,7 @@ mod tests {
             .declare_publisher("demo/links/e")
             .wait()
             .expect("declares");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher put", publisher.put("v").wait());
         assert_policy_decides("publisher delete", publisher.delete().wait());
         let mut querier = session
@@ -9219,6 +9221,7 @@ mod tests {
             session
                 .declare_publisher("demo/links/h")
                 .allowed_links(links)
+                .terms
                 .links,
             links
         );
@@ -9262,6 +9265,7 @@ mod tests {
                 .put("demo/links/h", "v")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9270,6 +9274,7 @@ mod tests {
                 .delete("demo/links/h")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9447,17 +9452,17 @@ mod tests {
         let session = open(peer("c7d1b1")).wait().expect("opens");
         assert_eq!(session.get("demo/reach/a").peer, None);
         assert_eq!(session.declare_querier("demo/reach/a").peer, None);
-        assert_eq!(session.declare_publisher("demo/reach/a").retry, None);
-        assert_eq!(session.put("demo/reach/a", "v").publisher.retry, None);
-        assert_eq!(session.delete("demo/reach/a").publisher.retry, None);
+        assert_eq!(session.declare_publisher("demo/reach/a").terms.retry, None);
+        assert_eq!(session.put("demo/reach/a", "v").publisher.terms.retry, None);
+        assert_eq!(session.delete("demo/reach/a").publisher.terms.retry, None);
     }
 
     #[test]
     fn a_builder_states_no_all_or_none_until_it_is_told() {
         let session = open(peer("c7d1c1")).wait().expect("opens");
-        assert!(!session.declare_publisher("demo/reach/a2").atomic);
-        assert!(!session.put("demo/reach/a2", "v").publisher.atomic);
-        assert!(!session.delete("demo/reach/a2").publisher.atomic);
+        assert!(!session.declare_publisher("demo/reach/a2").terms.atomic);
+        assert!(!session.put("demo/reach/a2", "v").publisher.terms.atomic);
+        assert!(!session.delete("demo/reach/a2").publisher.terms.atomic);
     }
 
     /// The snapshot of a session opened with no document: zenoh's own values, which is what
@@ -9551,13 +9556,13 @@ mod tests {
     fn a_publish_stating_all_or_none_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1c2")).wait().expect("opens");
         let mut put = session.put("demo/reach/k", "v");
-        put.publisher.atomic = true;
+        put.publisher.terms.atomic = true;
         assert_atomic_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/k");
-        delete.publisher.atomic = true;
+        delete.publisher.terms.atomic = true;
         assert_atomic_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/k");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher", publisher.wait());
     }
 
@@ -9568,7 +9573,7 @@ mod tests {
             .declare_publisher("demo/reach/l")
             .wait()
             .expect("declares");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher put", publisher.put("v").wait());
         assert_atomic_decides("publisher delete", publisher.delete().wait());
     }
@@ -9577,8 +9582,8 @@ mod tests {
     fn a_publish_stating_a_retry_and_all_or_none_names_the_policy_that_is_off() {
         let session = open(peer("c7d1c4")).wait().expect("opens");
         let mut put = session.put("demo/reach/m", "v");
-        put.publisher.retry = Some(some_retry());
-        put.publisher.atomic = true;
+        put.publisher.terms.retry = Some(some_retry());
+        put.publisher.terms.atomic = true;
         let both_on = retry_policy_on() && atomic_policy_on();
         match put.wait() {
             Ok(()) => assert!(both_on, "a build without a policy took what it states"),
@@ -9686,13 +9691,13 @@ mod tests {
     fn a_publish_stating_a_retry_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1b4")).wait().expect("opens");
         let mut put = session.put("demo/reach/d", "v");
-        put.publisher.retry = Some(some_retry());
+        put.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/d");
-        delete.publisher.retry = Some(some_retry());
+        delete.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/d");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher", publisher.wait());
     }
 
@@ -9703,7 +9708,7 @@ mod tests {
             .declare_publisher("demo/reach/e")
             .wait()
             .expect("declares");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher put", publisher.put("v").wait());
         assert_retry_decides("publisher delete", publisher.delete().wait());
     }
@@ -9824,6 +9829,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/i")
                 .admission_retry(retry)
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9832,6 +9838,7 @@ mod tests {
                 .put("demo/reach/i", "v")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9840,6 +9847,7 @@ mod tests {
                 .delete("demo/reach/i")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9874,6 +9882,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/o")
                 .all_links_or_none()
+                .terms
                 .atomic
         );
         assert!(
@@ -9881,6 +9890,7 @@ mod tests {
                 .put("demo/reach/o", "v")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
         assert!(
@@ -9888,6 +9898,7 @@ mod tests {
                 .delete("demo/reach/o")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
     }
@@ -9922,14 +9933,14 @@ mod tests {
             .declare_publisher("demo/reach/q")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(publisher.retry, Some(retry));
-        assert!(publisher.atomic);
+        assert_eq!(publisher.terms.retry, Some(retry));
+        assert!(publisher.terms.atomic);
         let put = session
             .put("demo/reach/q", "v")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(put.publisher.retry, Some(retry));
-        assert!(put.publisher.atomic);
+        assert_eq!(put.publisher.terms.retry, Some(retry));
+        assert!(put.publisher.terms.atomic);
     }
 
     #[test]
