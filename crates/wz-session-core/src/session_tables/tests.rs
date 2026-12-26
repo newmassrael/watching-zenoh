@@ -6739,6 +6739,45 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     assert_eq!(tables.subscribers().len(), 0);
 }
 
+/// A key's text is read for its facts once by the declaration of an entity whose row keeps them,
+/// and not at all by one the tables refuse or by a write filter's, whose row keeps none.
+///
+/// Turned red by an admission that reads the facts for every row (`admit_key`), or before the
+/// declaration is admitted (`write_row`).
+#[test]
+fn a_declaration_reads_its_keys_facts_once_and_only_for_a_row_that_keeps_them() {
+    let read = crate::keyexpr_match::keys_read;
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let filter = EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        count_peers: true,
+        ask: Some(false),
+        schema: None,
+    };
+    let subscriber = |callback| EntityAsk::subscriber(Locality::Any, callback);
+    let before = read();
+    tables
+        .declare_entity("demo/a", KeyForm::default(), filter)
+        .map_err(|refused| refused.why)
+        .expect("a write filter");
+    assert_eq!(read() - before, 0, "a write filter's row keeps no facts");
+    tables
+        .declare_entity("demo/a", KeyForm::default(), subscriber(1))
+        .map_err(|refused| refused.why)
+        .expect("a subscriber");
+    assert_eq!(read() - before, 1, "read once for the row that keeps them");
+    let refused = tables
+        .declare_entity("demo/b", KeyForm::default(), subscriber(2))
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(read() - before, 1, "not read for a row refused");
+}
+
 /// A declaration refused at its entity's row gives back every hold it took: the declaration its
 /// key is named by is held as before, the one of its own key its caller handed stays the
 /// caller's, and the refusal names no hold for the caller to let go of.
