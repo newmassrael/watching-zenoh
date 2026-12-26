@@ -1384,6 +1384,35 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-12)
+
+Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
+plain cell and the profile. None is built.
+
+- **OD-7, a document read before is not read again.** A config's place goes back to its pool with
+  the policies it composed and a text room past its values, and the next config takes the lowest
+  free place, the same one. The pool keeps one word that says the place still holds a document of
+  policies and limits alone; the word goes when the place is taken by anything else. The next
+  document of the same bytes, stated on a config that stated the same before it, takes the policies
+  as they lie. No memory is added but the word. A text with no room is not kept, nor one that
+  states a key, an endpoint or a credential. 1,900 and, with the dictionary's own keeping, 4,235.
+- **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
+  place in the table and an offset in the text (8 B), and the listener entries one checked slice
+  read again where they are written. `apply_document` 2,208 B to about 320.
+- **OD-9, the assembly without what the build prepares.** A policy value's name is compared with
+  those of its length only (300), the kind of a session is told by the schemes the insert read
+  (343), `assemble_read` hands the build what it holds rather than copy it (300, and 336 B of its
+  frame), and a config let go drops what it filled (300). It repays what OD-5 and OD-6 added.
+- **OD-10, a row of a key list read by the shape of the row before.** The names of a row and their
+  order are the same in each row: their bytes are compared at once, and a row that differs is read
+  as now, so the grammar stays. About 3,000 of a first session's 24 rows.
+- **OD-11, the open's values read by a table.** `read_open_in` and `assemble_read` touch 87 and 84
+  code lines of 1,327 (M), each once. A row a value, its key, its form and its place, and one loop
+  over them, in place of the straight code: about 90 lines.
+- **OD-12, a refusal's code made behind one cold door.** OE-F moved the branches; what makes each
+  code and lets go of what was held is still in the bodies. Tried on `read_open_in` first, kept
+  only where the lines fall and no image grows. How many lines it takes is not known.
+
 ### 7.4 The rest of the cell, by owner
 
 | Item | Bytes | Owner, structure |
