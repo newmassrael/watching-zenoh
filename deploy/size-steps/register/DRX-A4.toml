@@ -1,0 +1,17 @@
+title = "a token's retraction read with its chain's walk in place"
+design = "docs/size/steps/chain-in-place.md"
+section = "1"
+status = "branch"
+branch = "sce-pin2-1226"
+change = "I5f6ac033fa70a2aad1cac9e2bd673a9842417bb4"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Read at 8be52aeeda8 over 359719be458, whose output is the same but for the name; static RAM 0 in each.
+# 131 instructions of a retraction received with one thread and 132 with threads (M). The cell is still 71
+# and 1,192 over the reference, so the bytes are owed until the chain's one entry is read with no loop.
+# It lands with the pin and rxs-S5: the four images of the three together shrink, and the landing's round
+# says by how much.
+estimate = [0, 800]
+measured = ["nostd=+800", "pdef=+640", "api=+640", "ship=+704"]
+deletes = ["the call of the shared walk and the count of an identity's rank in the read of a token's retraction"]

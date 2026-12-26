@@ -108,6 +108,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402
+# lane-digest: builds in . -- it runs the test command of a leg, and its probe is a package it writes
 
 #: A per-unit name: `<16 hex>`, alone or after a stem, with an optional extension.
 HASH_RE = re.compile(r"(?:^|-)([0-9a-f]{16})(?:\.|$)")

@@ -835,7 +835,6 @@ mod tests {
             ("reply-err-key", "query-key"),
             ("reply-err-qos", "query"),
             ("unwritable-reply", "answer-err"),
-            ("consolidation-numbering", "auto-at-zero"),
             ("liveliness-interest-qos", "carry"),
             ("join-sn-resolution", "default"),
             ("open-initial-sn", "zid-hash"),
@@ -861,7 +860,6 @@ mod tests {
             "unwritable-reply",
             "initial-push-remote",
             "request-target",
-            "consolidation-numbering",
             "liveliness-interest-qos",
             "closed-entity-key",
         ];

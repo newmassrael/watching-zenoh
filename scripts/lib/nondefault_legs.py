@@ -70,7 +70,8 @@ builds is judged as it was. A leg is judged by the names its harness lists (`scr
 `judge`): each command it runs is run once listing (`--list`) and once running, both with
 `--format pretty`, and it passes when every test listed ran and passed, nothing ran that was not
 listed, and at least one test is listed and passed. A non-zero exit is a FAIL, and a leg that never
-ran because the run stopped is a FAIL too.
+ran because the run stopped is a FAIL too. So is one whose tests hang: they are ended here
+(`run_watch.py`), and the leg says which had not ended.
 
 ## Two drivers
 
@@ -153,6 +154,8 @@ import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals item
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
+import run_watch  # noqa: E402  (a sibling: a run that hangs is ended by who started it)
+# lane-digest: builds in . -- a leg is a package of the workspace of the tree itself
 
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {"--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv")}
@@ -169,6 +172,10 @@ HOST = "host"
 SLOT_LOCK = ".wz-ndt-slot"
 SLOTS = 64
 DRIVERS = ("cargo", "exec", "both")
+#: How long the tests of a leg may print nothing though they work, in seconds, and the exit such a one is given, which is
+#: `timeout`'s. The harness prints each test as it ends, the longest leg of the table takes 451 s, and bx ends a run that is
+#: silent for half an hour.
+SILENT_SECS, HUNG = 1500.0, 124
 #: The crate types of a library cargo runs doc tests for (cargo's `Target::doctestable`).
 DOCTESTABLE = ("lib", "rlib", "proc-macro")
 #: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
@@ -361,6 +368,31 @@ class Reading:
     output: str
     findings: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+
+
+#: What the harness prints, as a line, of a test that runs long and, of a test that ended, before its result; with one thread it
+#: prints a test's name as the test begins.
+_RUNS_LONG = re.compile(r"^test (.+) has been running for over \d+ seconds$")
+_TEST_LINE = re.compile(r"^test (.+?)(?: - should panic(?: with .*)?)? \.\.\. ?(.*)$")
+
+
+def hung_in(output: str) -> list[str]:
+    """The tests a run that was ended had begun and not ended, as far as its harness said so."""
+    begun: dict[str, None] = {}
+    for line in output.splitlines():
+        if (long := _RUNS_LONG.match(line)) is not None:
+            begun[long.group(1)] = None
+        elif (one := _TEST_LINE.match(line)) is not None:
+            if one.group(2):
+                begun.pop(one.group(1), None)
+            else:
+                begun[one.group(1)] = None
+    return list(begun)
+
+
+def hung_told(output: str, why: str, waits: str) -> tuple[int, str]:
+    """The exit and the words of tests that were ended for `why` while their processes waited in `waits`."""
+    return HUNG, f"FAIL: ended, having {why}, in {', '.join(hung_in(output)) or 'no test its harness named'}; it waits in: {waits}\n{output}"
 
 
 #: What `test_legs.judge` says of one command that lists or passes nothing, which a leg of several
@@ -1116,12 +1148,26 @@ class Slot:
             if leg_target(leg) is not None:
                 continue
             argv = ["cargo", *doc_argv(leg)]
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing), cwd=self.crates,
-                                           env=self.env_with(leg.env), stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, text=True, errors="replace",
-                                           check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout, listed.stdout, argv)
+            env = self.env_with(leg.env)
+            status, output = self.told(test_legs.leg_argv(argv, False), self.crates, env)
+            built.docs[leg.idx] = (status, output, self.listed(test_legs.leg_argv(argv, True), self.crates, env), argv)
+
+    def listed(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
+        """What the harness of a leg lists, by `argv`."""
+        return subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              check=False, pass_fds=self.pass_fds).stdout
+
+    def told(self, argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+        """How the tests `argv` runs ended, and what they printed. Tests that hang are ended here, and the first line says
+        which: bx keeps one line of a red leg. One that waits for cargo's lock of the target hangs only once the builder
+        that holds it stands still too."""
+        lines: list[str] = []
+        try:
+            status = run_watch.call_watching(argv, env, lines.append, run_watch.IDLE_SECS, run_watch.LOOK_SECS, lambda _spent: None,
+                                             cwd=cwd, pass_fds=self.pass_fds, silent=SILENT_SECS, beside=True)
+        except run_watch.Hung as err:
+            return hung_told("".join(lines), err.why, str(err))
+        return exit_status(status), "".join(lines)
 
     def cargo_leg(self, leg: Leg, built: Built) -> Reading:
         argv = ["cargo", *leg_argv(leg)]
@@ -1132,11 +1178,9 @@ class Slot:
             # finds them built.
             run = ["python3", str(self.crates.parent / "scripts" / "lib" / "run_tests.py"), "--profile",
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
-        done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       errors="replace", check=False, pass_fds=self.pass_fds)
-                        for words in (run, listing))
-        return read_leg([(exit_status(done.returncode), done.stdout, listed.stdout, argv)])
+        env = self.env_with(leg.env)
+        status, output = self.told(run, self.crates, env)
+        return read_leg([(status, output, self.listed(listing, self.crates, env), argv)])
 
     def exec_leg(self, leg: Leg, built: Built, manifest) -> Reading:
         exes, out_dirs, linked = manifest
@@ -1150,15 +1194,10 @@ class Slot:
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):
             argv = exec_argv(leg, exe)
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing),
-                                           cwd=Path(pkg["manifest_path"]).parent,
-                                           env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
-                                                        self.facts.cargo),
-                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                           errors="replace", check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            parts.append((exit_status(done.returncode), done.stdout, listed.stdout, argv))
-            if done.returncode != 0:
+            at, env = Path(pkg["manifest_path"]).parent, exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib, self.facts.cargo)
+            status, output = self.told(test_legs.leg_argv(argv, False), at, env)
+            parts.append((status, output, self.listed(test_legs.leg_argv(argv, True), at, env), argv))
+            if status != 0:
                 return read_leg(parts)
         if leg.idx in built.docs:
             parts.append(built.docs[leg.idx])
@@ -1498,6 +1537,17 @@ def selftest() -> int:
         assert log_times(times.read_text(encoding="utf-8").splitlines()) == (
             {"a:*:1": (7, "label a:*:1")}, {"a:*:1": (41, "a:0000000b")}), times.read_text()
         assert [p.name for p in Path(kept).iterdir()] == ["shard-0.log"]
+    # Red if a leg whose tests hang says no more than that its build passed, names a test that had ended for the one that had
+    # not, or is no failure.
+    long = "test {} has been running for over 60 seconds\n"
+    for said, want in ((f"running 3 tests\ntest a::x ... ok\n{long.format('a::y')}{long.format('a::z')}test a::y ... ok\n", ["a::z"]),
+                       ("test a::x ... ok\ntest a::y ... ", ["a::y"]), ("test a::x - should panic ... ok\ntest a::y - should panic ... ", ["a::y"]),
+                       ("test src/lib.rs - f (line 3) ... ok\ntest src/lib.rs - g (line 9) ... ", ["src/lib.rs - g (line 9)"]), ("running 1 test\n", [])):
+        assert hung_in(said) == want, (said, hung_in(said))
+    hung = hung_told("test a::y ... ", "stood still for 300 s", "a-1 --format pretty")
+    assert hung == (HUNG, "FAIL: ended, having stood still for 300 s, in a::y; it waits in: a-1 --format pretty\ntest a::y ... "), hung
+    passed, _, err = judge(legs[0], read_leg([(*hung, "a::y: test\n", ["x"])]), 300)
+    assert not passed and err.splitlines()[1] == hung[1].splitlines()[0], err
     # Red if a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run given no
     # tier says one, or the record a landing writes of it does not read back.
     import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need

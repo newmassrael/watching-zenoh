@@ -1,8 +1,16 @@
-// SCE-MAP: linkstate:109 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 0b9921d688c6c9522a822ce51aa16622d66eeb5cd95f667bf906d1bfc664012c
+// source: linkstate.scxml
+// SCE-MAP: linkstate.scxml:109 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x0b9921d688c6c952;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -1013,8 +1021,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for LinkstateWalk {
 
 impl<'f, H: LinkstateHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for LinkstateWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        LinkstateView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        LinkstateView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -1178,7 +1186,7 @@ impl<'a> LinkstateView<'a> {
                 LocatorView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            locators = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            locators = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             locators = None;
         }
@@ -1201,7 +1209,7 @@ impl<'a> LinkstateView<'a> {
                 LinkstateLinkView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            links = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements));
+            links = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements).unwrap_or_default();
         }
         #[allow(clippy::needless_late_init)]
         let weights: Option<Bounded<ListView<'a, super::linkstate_weight::LinkstateWeightWalk, 0>, { usize::MAX }>>;
@@ -1222,7 +1230,7 @@ impl<'a> LinkstateView<'a> {
                 LinkstateWeightView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            weights = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            weights = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             weights = None;
         }
@@ -1239,7 +1247,7 @@ impl<'a> LinkstateView<'a> {
             num_locators: num_locators.into(),
             locators: locators.into(),
             links_len,
-            options_h: cursor.settle(if (options & 0x08u8) != 0 { weights.ok_or(CodecError::PresentIfMismatch).and_then(|_s| ::sce_forge_runtime::codec::Aligned::new(links, _s).ok_or(CodecError::InconsistentSource)).map(|_m0| LinkstateOptionsH::H { links_weights: _m0 }) } else { Ok(LinkstateOptionsH::NotH { links }) }),
+            options_h: Option::unwrap_or_default(if (options & 0x08u8) != 0 { cursor.require(weights, CodecError::PresentIfMismatch).and_then(|_s| cursor.require(::sce_forge_runtime::codec::Aligned::new(links, _s), CodecError::InconsistentSource)).map(|_m0| LinkstateOptionsH::H { links_weights: _m0 }) } else { Some(LinkstateOptionsH::NotH { links }) }),
         }
 
     }

@@ -1,0 +1,17 @@
+title = "a session's tables are made by its start, or by the first door that comes to it before"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.15"
+status = "branch"
+branch = "start-builds-1226"
+change = "Idd5675c9a815d8a20753ade7c6ef17c7d582f74b"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 2 of 3 of the open's second half moved to the start: work is moved, not taken away, so the
+# prepare falls and the sum of the prepare, the start and the links must not rise. Not measured at its
+# tip: sizes and instructions are filed here when they are read.
+# Stays until a declaration of an open's array is judged and written and told by the build (step B2 of
+# the declarations): an open handed such an array makes the tables inside its prepare, by the ordinary
+# door. That branch goes in the commit that brings the step.
+deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners"]
+after = ["ALLOC-two-steps"]

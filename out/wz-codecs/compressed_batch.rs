@@ -1,8 +1,16 @@
-// SCE-MAP: compressed_batch:26 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 0b87e53bf596e32858fbec60102405f6b0c3b093336a04af58c3a07f9a88e1c8
+// source: compressed_batch.scxml
+// SCE-MAP: compressed_batch.scxml:26 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x0b87e53bf596e328;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -164,7 +172,7 @@ unsafe impl<S: CompressedBatchStated> ::sce_forge_runtime::table::TableType for 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x0b87e53bf596e328,
                 codec: "compressed_batch",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -519,6 +527,15 @@ impl CompressedBatchWire {
         _n += src.payload().len();
         _n
     }
+
+    /// Whether the frame [`Self::encode_form`] writes for `src` ends with a
+    /// read to the end of the frame, which a codec that holds the value
+    /// before another read refuses (docs/adr/0102, amendment of
+    /// 2026-12-22).
+    #[allow(unused_variables)]
+    pub fn reads_to_end<S: CompressedBatchForm + ?Sized>(src: &S) -> bool {
+        true
+    }
 }
 
 impl<S: CompressedBatchForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for CompressedBatchWire {
@@ -582,7 +599,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for CompressedBatchParts<'
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x0b87e53bf596e328,
                 codec: "compressed_batch",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -683,8 +700,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for CompressedBatchWalk {
 
 impl<'f, H: CompressedBatchHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for CompressedBatchWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        CompressedBatchView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        CompressedBatchView::read_into_with(_r, _out, _h);
     }
 }
 

@@ -1,0 +1,20 @@
+title = "the words of a step and of a face lie in lines of their own"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.21"
+status = "branch"
+branch = "ao-face-hot-1226"
+change = "If496af47e8773ef62acc4bfd3c83eb28e80a2e96"
+families = ["read-turn"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place, of lines and not of bytes: structures are laid out as declared, the words
+# a step or a send reads beside each other, and none grows. The estimate is the lines of a face an
+# order inside its structures can reach, replayed over a record of accesses: 39 to 31 for a session
+# that asks, 22 to 17 for one that puts. A step that finds nothing read twelve lines, four of which
+# met in two sets of the cache with five sessions; it reads six or seven, held by a test of the
+# build's own layout to lie in as many sets. Not measured.
+# Measured: nostd +256 B, pdef +24 B, api -88 B, RAM +0 in each: a word past the first 128 bytes of its
+# structure takes a wider address. The 256 and the 24 are owed at the finished replacement.
+estimate = [0, 0]
+deletes = []
+after = ["AO-prepared-apart"]

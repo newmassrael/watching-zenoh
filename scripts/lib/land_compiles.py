@@ -32,7 +32,8 @@ features hold together was compiled by nobody until the forms after the landing 
 library in such a form had not compiled for hours, and no set had said so. So the interface is also built with every
 feature a host holds at once (`WIDE`, `wide_of`), whenever what it is made of moved, by one item or by two. After a landing it is
 asked for in place of the default build of the library, whose crates it compiles, and no more often than
-`postsubmit_forms.WIDE_SECS`: the landings between two are answered together.
+`postsubmit_forms.WIDE_SECS`; between two of it the library is asked for, `LIBRARY_SECS` after the last answer of either, once
+what it is made of moved. The landings between two answers are answered together.
 
 ## Who asks
 

@@ -1108,16 +1108,16 @@ with no reply either way.
 Where the two originals disagree on the wire, each preset writes and reads its own original's
 form, chosen in one place (`WireDialect` in `crates/wz-session-core/src/wire_dialect.rs`, set by
 the ABI's open): no row above, since no preset departs from its original. A Query's consolidation
-byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `None`, `Monotonic`,
-`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @
-`ConsolidationMode::Latest => 3,`); zenoh-pico writes its API enum as it is, `NONE` 0 to
+byte is not among them: every preset writes and reads it as the protocol numbers it, `Auto` 0 and
+`None`, `Monotonic`, `Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @
+`ConsolidationMode::Latest => 3,`). zenoh-pico writes its API enum as it is, `NONE` 0 to
 `LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c`
 @ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`,
 `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-`Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
-zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
-consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read
-as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none), the liveliness
+`Z_CONSOLIDATION_MODE_LATEST = 2,`), so zenoh reads `Latest` asked by it as `Monotonic`: a defect
+the pico preset does not follow, judged by the cell `z_get 0 scene-consolidation-byte` of
+`deploy/capi-pico-differential/cells.toml`. A stock zenoh-pico loses nothing by it, since it reads
+the byte of a Query it receives nowhere. The query Final's QoS extension (pico writes none), the liveliness
 Interest a peer sends on each new link (a pico peer sends none), the Close a session's close
 writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
 transport (pico pushes nothing to it) follow the same dialect.

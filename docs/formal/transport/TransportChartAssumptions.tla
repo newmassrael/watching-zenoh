@@ -5,7 +5,7 @@
 \* TransportChartFlat extends it, so every run of either module of the document
 \* checks each assumption at the constants it is given, and a theorem of
 \* the flat module rests on these and on no other (docs/adr/0179, D4).
-\* sce-semantics-sha256: 8097d9cddc7f5905206794242fc9c04b75e92ddff71a82f0bf22b684a42d9e67
+\* sce-semantics-sha256: 28ebf1c2ffd509cf29df81ac447575929d00cf4b0e476e8d8a44820dd0db2631
 EXTENDS Naturals
 
 CONSTANTS
@@ -40,7 +40,9 @@ CONSTANTS
     \* @type: Bool;
     EntryUpToActive,
     \* @type: Bool;
-    HistoryEntryInactive
+    HistoryEntryInactive,
+    \* @type: Bool;
+    CallsComplete
 
 \* Arrivals are counted from none, and each part of Appendix D is in or
 \* out.
@@ -60,6 +62,7 @@ ASSUME
     /\ ExitOneByOne \in BOOLEAN
     /\ EntryUpToActive \in BOOLEAN
     /\ HistoryEntryInactive \in BOOLEAN
+    /\ CallsComplete \in BOOLEAN
 
 \* The capacity of the external queue, which the internal queue takes too
 \* (docs/adr/0076): 2, declared by sce:capacity; held in the slots s1..s1.

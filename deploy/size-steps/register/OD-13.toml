@@ -1,0 +1,11 @@
+title = "the plan of a config is kept with its place"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 110 of the code lines a second session's prepare touches, estimated.
+estimate = [-100, 200]
+deletes = ["the second judgement of a config that states what the one before it stated"]
+after = ["OD-7"]

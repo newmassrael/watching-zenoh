@@ -6,7 +6,8 @@
 //! this test and makes a burst of such puts, more than the kernel keeps of a link nobody reads;
 //! this test reads nothing until the burst ended or its thread waits, then reads the link to the
 //! put made after the burst and counts. Each wz arm is held to whether its original's burst came
-//! whole. No count is written here: each original's run is the expected value.
+//! whole, and to whether that put came behind it: a link that is ended while the burst waits loses
+//! puts too, and is no drop. No count is written here: each original's run is the expected value.
 //!
 //! zenoh drops a best-effort message whatever its congestion control
 //! (`commons/zenoh-protocol/src/network/mod.rs` @
@@ -167,18 +168,32 @@ fn waits_for_room(pid: u32, from: SocketAddr, to: SocketAddr) -> bool {
     held.unacknowledged > Some(0) && held.unread > Some(0) && state.starts_with('S')
 }
 
-/// The burst's puts that arrive on `link` before the put that follows them, or before its end.
-fn arrived(link: TcpStream) -> usize {
+/// What this test read of one publisher's link.
+struct Came {
+    /// The burst's puts, up to the put that follows them or the link's end.
+    burst: usize,
+    /// Whether the put that follows them came, so the link outlived the burst.
+    followed: bool,
+}
+
+/// What arrives on `link` up to the put that follows the burst, or to its end.
+fn arrived(link: TcpStream) -> Came {
     let mut link = BufReader::new(link);
     let mut count = 0;
     loop {
         let mut len = [0; 2];
         if link.read_exact(&mut len).is_err() {
-            return count;
+            return Came {
+                burst: count,
+                followed: false,
+            };
         }
         let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
         if link.read_exact(&mut message).is_err() {
-            return count;
+            return Came {
+                burst: count,
+                followed: false,
+            };
         }
         let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&message) else {
             continue;
@@ -189,15 +204,19 @@ fn arrived(link: TcpStream) -> usize {
             .filter(|record| matches!(record, NetworkMessage::Push(_)))
             .count();
         if payload.windows(8).any(|octets| octets == b"demo/end") {
-            return count + puts - 1;
+            return Came {
+                burst: count + puts - 1,
+                followed: true,
+            };
         }
         count += puts;
     }
 }
 
-/// How many of the burst of `publisher` reach this test, which reads nothing until the burst has
-/// ended or, where `or_waits`, its thread waits for room; and what the program printed.
-fn delivered(publisher: &Path, burst: usize, or_waits: bool) -> (usize, String) {
+/// Whether the whole burst of `publisher` reaches this test, which reads nothing until the burst
+/// has ended or, where `or_waits`, its thread waits for room; and what is said of it: the count and
+/// what the program printed. The put made after the burst comes behind it from every publisher.
+fn whole(publisher: &Path, burst: usize, or_waits: bool) -> (bool, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
     // Before the dial: a connection takes its window from the listener's buffer.
     socket2::SockRef::from(&listener)
@@ -214,20 +233,26 @@ fn delivered(publisher: &Path, burst: usize, or_waits: bool) -> (usize, String) 
             || publisher.has_ended()
             || or_waits && waits_for_room(pid, from, address)
     });
-    let count = arrived(link);
+    let came = arrived(link);
     publisher.let_go();
     let printed = publisher.its_end();
     assert!(
         printed.contains("published "),
         "the publisher ended within its burst:\n{printed}"
     );
-    (count, printed)
+    let said = format!("{} of {burst} came:\n{printed}", came.burst);
+    assert!(
+        came.followed,
+        "the link ended before the put behind the burst, so what is missing was not dropped: {said}"
+    );
+    (came.burst == burst, said)
 }
 
 /// Each wz arm drops a best-effort put that blocks as its original does: under the pico interface
 /// the burst waits for room and comes whole, under zenoh-c's the puts that find no room are
-/// dropped. Turned red by a session whose `droppable` policy is read otherwise than its value says
-/// (`Droppable::drops`), or a send that judges a put by another rule.
+/// dropped, and under both the link outlives the burst. Turned red by a session whose `droppable`
+/// policy is read otherwise than its value says (`Droppable::drops`): a best-effort put that waits
+/// where its original drops it ends the link once its wait is over.
 // wz-proves: none -- grades a stalled burst's delivery of both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a publisher against both pico and both zenoh-c libraries and reads nothing \
@@ -237,24 +262,21 @@ fn a_best_effort_put_that_blocks_is_dropped_as_its_original_drops_it_on_wz_and_o
     let on = on_each(dir.path(), PICO_PUBLISHER, ZENOH_C_PUBLISHER);
     let burst = burst();
 
-    let (pico, pico_said) = delivered(&on.zenoh_pico, burst, true);
-    let (zenoh_c, zenoh_c_said) = delivered(&on.zenoh_c, burst, false);
+    let (pico, pico_said) = whole(&on.zenoh_pico, burst, true);
+    let (zenoh_c, zenoh_c_said) = whole(&on.zenoh_c, burst, false);
     assert_ne!(
-        pico == burst,
-        zenoh_c == burst,
-        "the two originals delivered the burst alike ({pico} and {zenoh_c} of {burst}), so this \
-         row tells nothing apart:\n--- zenoh-pico ---\n{pico_said}\n--- zenoh-c ---\n{zenoh_c_said}"
+        pico, zenoh_c,
+        "the two originals delivered the burst alike, so this row tells nothing apart:\n\
+         --- zenoh-pico ---\n{pico_said}\n--- zenoh-c ---\n{zenoh_c_said}"
     );
-    let (wz_pico, said) = delivered(&on.wz_pico, burst, true);
+    let (wz_pico, said) = whole(&on.wz_pico, burst, true);
     assert_eq!(
-        wz_pico == burst,
-        pico == burst,
-        "wz's pico library delivered {wz_pico} of {burst}, zenoh-pico {pico}:\n{said}"
+        wz_pico, pico,
+        "--- wz's pico library ---\n{said}\n--- zenoh-pico ---\n{pico_said}"
     );
-    let (wz_zenoh_c, said) = delivered(&on.wz_zenoh_c, burst, false);
+    let (wz_zenoh_c, said) = whole(&on.wz_zenoh_c, burst, false);
     assert_eq!(
-        wz_zenoh_c == burst,
-        zenoh_c == burst,
-        "wz's zenoh-c library delivered {wz_zenoh_c} of {burst}, zenoh-c {zenoh_c}:\n{said}"
+        wz_zenoh_c, zenoh_c,
+        "--- wz's zenoh-c library ---\n{said}\n--- zenoh-c ---\n{zenoh_c_said}"
     );
 }
