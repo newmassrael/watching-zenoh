@@ -11234,9 +11234,13 @@ fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
     #[cfg(wz_own_snapshot)]
     for own in [&[1][..], &[1, registry::LOCAL_PLACE]] {
         let mut notes = registry::LinkNotes::NONE;
-        own.iter().for_each(|&at| notes.note(LegNote::Gone, at));
+        for &at in own {
+            notes.note(LegNote::Lost, at);
+            notes.note(LegNote::Gone, at);
+        }
         let mut planned = of(own);
         let _ = planned.owe(0, LegOwes::Final);
+        notes.note(LegNote::Lost, 0);
         assert_eq!(
             answered_by_tables(&notes, &notes.given_back(&planned), true, false),
             of(own),
@@ -22677,13 +22681,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A snapshot of a session that answers itself owes a leg on the session's own tokens,
                 // noted passed over: its tables answer it, as they do for a face it does not ask.
-                // One asked of another node owes none: the session's tokens are its own node's.
+                // One asked of another node owes none: the session's tokens are its own node's. Nor does
+                // one of a session that holds no token as it asks, whose walk would hand none.
                 #[cfg(wz_own_snapshot)]
-                let answers_itself = query.is_none()
-                    && core.engine.config.liveliness_to_self.is_some()
-                    && reach.takes_own(self.zid.as_slice());
+                {
+                    answers_itself = query.is_none()
+                        && core.engine.config.liveliness_to_self.is_some()
+                        && reach.takes_own(self.zid.as_slice());
+                }
                 #[cfg(wz_own_snapshot)]
-                if answers_itself {
+                let owes_own = answers_itself && !tables(&core.app).tokens().is_empty();
+                #[cfg(wz_own_snapshot)]
+                if owes_own {
                     let _ = planned.owe(registry::LOCAL_PLACE, leg);
                     let mut legs = send.legs.get();
                     legs.note(LegNote::Lost, registry::LOCAL_PLACE);
@@ -22894,7 +22903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A snapshot the session answers itself, as its first hold noted.
                 #[cfg(all(wz_own_snapshot, feature = "get-to-peer"))]
-                if answers_itself {
+                if owes_own {
                     tables_mut(&mut core.app).answer_by_own_tokens(get);
                 }
                 #[cfg(feature = "router")]
@@ -23004,14 +23013,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 given_back = notes.given_back(&planned);
             }
             issued = issued.saturating_add(taken.places_owing());
+            // One the session answers itself is asked of it, whether or not it holds a token.
+            #[cfg(wz_own_snapshot)]
+            if answers_itself {
+                issued = issued.saturating_add(1);
+            }
             // What a snapshot asks no link for, the session's own tables answer
             // (`answered_by_tables`), once the links were asked: none where no face was noted.
             #[cfg(feature = "liveliness-get")]
             if query.is_none() && notes.any() {
-                #[cfg(wz_own_snapshot)]
-                if answers_itself {
-                    issued = issued.saturating_add(1);
-                }
                 let known = answered_by_tables(&notes, &given_back, issued > 0, unsent.is_some());
                 if !known.is_empty() {
                     // Its legs there stay among those the round below gives back, which ends them
