@@ -1916,7 +1916,7 @@ pub(super) fn unbound_streams() {
 #[cfg(all(
     feature = "threads",
     any(
-        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(feature = "push", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",

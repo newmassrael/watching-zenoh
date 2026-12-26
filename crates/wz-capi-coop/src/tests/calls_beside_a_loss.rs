@@ -14,9 +14,7 @@
 //! drop of the link's stream (`Sim::beside_the_link_drop`), which gives way to it there, so the
 //! search runs the call as far as it goes with the link half gone.
 
-#[cfg(not(wz_in_place))]
 use std::cell::Cell;
-#[cfg(not(wz_in_place))]
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -34,9 +32,9 @@ use wz_session_core::publish_options::{PublishOptions, QosLevels, WriteOwn};
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 
-#[cfg(not(wz_in_place))]
-use super::sim::{each_seed, end_stream_beside};
-use super::sim::{every_schedule, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
+use super::sim::{
+    each_seed, end_stream_beside, every_schedule, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
+};
 use super::{CatchAll, Command, DoorPut, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -442,6 +440,32 @@ fn answered_as_its_link_goes(
 fn a_put_that_waits_for_room_as_its_link_is_lost_is_answered_as_one_after() {
     for expected in ANSWERS {
         answered_as_its_link_goes(in_its_wait, (b"waits", &blocking()), expected);
+    }
+}
+
+/// A put whose link waits for its stream's room itself, the peer ending that stream meanwhile, is
+/// answered as one decided after the loss, not as one whose wait was spent: zenoh-pico's send, which
+/// waits in its socket's write, fails there with it (`vendor/zenoh-pico/src/link/link.c` @
+/// `if ((wb == SIZE_MAX) || (wb > n)) {`). Turned red by a link that waits its whole wait out on an
+/// ended stream, or answers no room for it.
+#[cfg(wz_in_place)]
+#[test]
+fn a_put_whose_stream_ends_in_its_links_own_wait_is_answered_as_one_after() {
+    for (unsent, answer) in ANSWERS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_router, engine, _) = session_of(&sim, unsent);
+            let ended = Rc::new(Cell::new(false));
+            let mark = Rc::clone(&ended);
+            sim.withhold_room(STAND_IN_AT);
+            sim.beside_withheld_room(move || {
+                end_stream_beside(STAND_IN_AT);
+                mark.set(true);
+            });
+            let put = engine.publish_on_wire_all(KEY, &WireKey::literal(), b"waits", &blocking());
+            assert!(ended.get(), "CONTROL: the put waits (seed {seed:#x})");
+            assert_eq!(put, answer, "{unsent:?} (seed {seed:#x})");
+        });
     }
 }
 
