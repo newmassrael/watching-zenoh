@@ -239,22 +239,6 @@ impl<C> PeerRejoin<C> {
         }
     }
 
-    /// The partial message of the channel of `reliable`, where one of `priority` is under way,
-    /// dropped and its buffer given back to `staging`.
-    fn clear_channel<const SLOTS: usize, const CAP: usize, S>(
-        &mut self,
-        staging: &mut S,
-        reliable: bool,
-        priority: Priority,
-    ) where
-        S: ChainStaging<SLOTS, CAP, Chain = C>,
-    {
-        let buf = self.channel_mut(reliable, priority);
-        if buf.carries(priority) {
-            buf.clear(staging);
-        }
-    }
-
     /// Every buffer given back to `staging`, with what it held.
     fn clear<const SLOTS: usize, const CAP: usize, S>(&mut self, staging: &mut S)
     where
@@ -441,14 +425,6 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         chain.map_or(&[], |chain| self.staging.bytes(chain))
     }
 
-    /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
-    /// one of that priority is under way, is dropped and its buffer given back, as zenoh-pico
-    /// clears its buffer on a message out of order.
-    pub fn clear_channel(&mut self, reliable: bool, priority: Priority) {
-        self.peer
-            .clear_channel(&mut self.staging, reliable, priority);
-    }
-
     /// Read `frag` into its channel's buffer, its message at most `max_bytes` long, and hand the
     /// message it completes to `deliver`: kept, where the staging can give its buffer away
     /// ([`ChainStaging::keep`]), so a delivery that reads its records after the call holds the
@@ -504,19 +480,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
         self.max_bytes = max_bytes;
     }
 
-    /// The gate of the member that holds `member` dropped a `Frame` or a `Fragment` of
-    /// `priority` on the channel of `reliable`: its partial message there is dropped
-    /// ([`FaceRejoin::clear_channel`]).
-    pub fn clear_channel(
-        &mut self,
-        member: &mut PeerRejoin<S::Chain>,
-        reliable: bool,
-        priority: Priority,
-    ) {
-        member.clear_channel(&mut self.staging, reliable, priority);
-    }
-
-    /// The member that holds `member` left: both its buffers given back, before its row is given
+    /// The member that holds `member` left: every buffer of it given back, before its row is given
     /// again.
     pub fn let_go(&mut self, member: &mut PeerRejoin<S::Chain>) {
         member.clear(&mut self.staging);
@@ -832,8 +796,8 @@ mod tests {
     }
 
     /// Messages of every priority and both reliabilities whose fragments interleave are each handed
-    /// whole, as each channel's fragments are of its own message: a gap or a dropped frame of one
-    /// priority ends that priority's message alone, and a start marker starts its own priority's
+    /// whole, as each channel's fragments are of its own message: a gap of one priority ends that
+    /// priority's message alone, and a start marker starts its own priority's
     /// message and supersedes no other. Turned red by one buffer for a reliability's priorities
     /// (`PeerRejoin::channel_mut`).
     #[cfg(feature = "transport-qos")]
@@ -855,11 +819,7 @@ mod tests {
                 "{channel:?}"
             );
         }
-        let (gap, dropped, marked) = (
-            (true, Priority::RealTime),
-            (false, Priority::RealTime),
-            (true, Priority::DataLow),
-        );
+        let (gap, marked) = ((true, Priority::RealTime), (true, Priority::DataLow));
         assert_eq!(
             read(
                 &mut face,
@@ -870,7 +830,6 @@ mod tests {
             ),
             (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
         );
-        face.clear_channel(dropped.0, dropped.1);
         assert_eq!(
             read(
                 &mut face,
@@ -887,10 +846,10 @@ mod tests {
                 None
             )
         );
-        assert_eq!(cells.in_use(), PEER_CHANNELS - 2);
+        assert_eq!(cells.in_use(), PEER_CHANNELS - 1);
         for channel in channels() {
             let whole = [part(channel, false), part(channel, true)].concat();
-            let ended = channel == gap || channel == dropped;
+            let ended = channel == gap;
             assert_eq!(face.holds(channel.0, channel.1), !ended, "{channel:?}");
             if !ended {
                 assert_eq!(
@@ -1133,31 +1092,6 @@ mod tests {
         assert_eq!(read(&mut face, unread), (HANDED, Some(b"plain".to_vec())));
     }
 
-    /// A drop of the channel's gate gives back the buffer of a message of its priority under way,
-    /// and leaves the other channel's and another priority's. Turned red by a gate's drop that
-    /// leaves the partial message, or clears a channel it did not name.
-    #[test]
-    fn a_frame_the_gate_drops_clears_its_channels_buffer() {
-        let mut table = Table::<3>::new();
-        let cells = table.cells();
-        let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, true, b"r")), (STAGED, None));
-        assert_eq!(read(&mut face, frag(false, true, b"b")), (STAGED, None));
-        assert_eq!(cells.in_use(), 2, "CONTROL: one buffer for each channel");
-        face.clear_channel(true, Priority::DataHigh);
-        assert!(
-            face.holds(true, Priority::DEFAULT),
-            "another priority's drop leaves the message"
-        );
-        face.clear_channel(true, Priority::DEFAULT);
-        assert!(!face.holds(true, Priority::DEFAULT));
-        assert!(
-            face.holds(false, Priority::DEFAULT),
-            "the best-effort message stands"
-        );
-        assert_eq!(cells.in_use(), 1);
-    }
-
     /// A first fragment that finds no buffer free asks for the link to end, on either channel,
     /// and holds nothing. Turned red by such a fragment dropped as if the link could go on.
     #[test]
@@ -1291,7 +1225,7 @@ mod tests {
         assert_eq!(cells.in_use(), 0);
     }
 
-    /// A member that leaves gives both its buffers back, and the next member its row is given to
+    /// A member that leaves gives its buffers back, and the next member its row is given to
     /// starts with none: its fragment is no continuation of the last member's message. The other
     /// rows keep theirs. Turned red by a `let_go` that leaves a channel's buffer.
     #[test]

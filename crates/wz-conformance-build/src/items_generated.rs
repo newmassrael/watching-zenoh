@@ -920,12 +920,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "restart",
     ),
     (
-        "stale-sn-chain",
-        "WZ_POLICY_STALE_SN_CHAIN",
-        &["end", "keep"],
-        "end",
-    ),
-    (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
         &["zid-number", "package"],
@@ -1442,7 +1436,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh-session-rules"),
     ("WZ_POLICY_DROPPABLE", "zenoh-session-rules"),
     ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-session-rules"),
-    ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-session-rules"),
     (
         "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
         "declaration-sync-lose-link",
@@ -1539,8 +1532,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
-    ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-c", "keep"),
-    ("WZ_POLICY_STALE_SN_CHAIN", "zenoh", "keep"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),

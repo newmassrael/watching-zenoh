@@ -306,7 +306,7 @@ where
     }
 }
 
-/// The members' fragments rejoined in each member's own buffers, one for each reliability, which
+/// The members' fragments rejoined in each member's own buffers, one for each channel, which
 /// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
 /// deadline.

@@ -54,6 +54,11 @@ const _: () = assert!(
     "reply-ext-chain is retired: a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
 );
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_STALE_SN_CHAIN").is_none(),
+    "stale-sn-chain is retired: a Frame or a Fragment whose number is behind its channel's is dropped alone, in every build"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -1099,50 +1104,6 @@ impl FragmentFirstAfterGap {
 }
 
 impl Default for FragmentFirstAfterGap {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// `stale-sn-chain`: What a node does with the message it is rejoining from fragments on a
-/// channel when a Frame or a Fragment arrives on that channel whose sequence number does
-/// not follow the channel's last: a duplicate, or one older than the last. The stale Frame
-/// or Fragment is dropped under both values, unicast and in a group. `end` drops the
-/// message being rejoined with it, as zenoh-pico clears its buffer on an out-of-order
-/// message, so the fragments that follow it in order are dropped until the next First.
-/// `keep` leaves the message as it was, as zenoh does, and the next fragment in order goes
-/// on rejoining it. A build without the zenoh-session-rules capability has only end.
-/// Upstream: Drops a Frame or a Fragment whose sequence number does not follow its
-/// channel's last and leaves the message being rejoined on that channel as it was, so the
-/// fragment that follows it in order completes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StaleSnChain {
-    /// `end`.
-    End,
-    /// `keep`.
-    Keep,
-}
-
-impl StaleSnChain {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::End => "end",
-            Self::Keep => "keep",
-        }
-    }
-
-    const CHOICES: [&str; 2] = ["end", "keep"];
-    const ALL: [Self; 2] = [Self::End, Self::Keep];
-
-    const fn stated() -> Option<Self> {
-        let stated = option_env!("WZ_POLICY_STALE_SN_CHAIN");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::End)
-    }
-}
-
-impl Default for StaleSnChain {
     /// The build default; a machine reads the value of the snapshot it is handed instead.
     fn default() -> Self {
         Self::DEFAULT
@@ -3421,8 +3382,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("link-lease", Original::Zenoh, "peers"),
     ("droppable", Original::ZenohC, "best-effort-or-drop"),
     ("droppable", Original::Zenoh, "best-effort-or-drop"),
-    ("stale-sn-chain", Original::ZenohC, "keep"),
-    ("stale-sn-chain", Original::Zenoh, "keep"),
     ("crossing-links", Original::ZenohC, "tie-by-zid"),
     ("crossing-links", Original::Zenoh, "tie-by-zid"),
     ("handshake-cookie", Original::ZenohC, "stateless"),
@@ -3700,10 +3659,6 @@ pub struct SessionPolicy {
     /// dropped, whatever sequence number the fragment carries after the open message's
     /// last.
     fragment_first_after_gap: FragmentFirstAfterGapBound,
-    /// `stale-sn-chain`. Upstream: Drops a Frame or a Fragment whose sequence number does
-    /// not follow its channel's last and leaves the message being rejoined on that channel
-    /// as it was, so the fragment that follows it in order completes it.
-    stale_sn_chain: StaleSnChainBound,
     /// `link-tie-order`. Upstream: Two nodes that dial each other at once keep one
     /// transport; zenoh orders the two zids as the 128-bit numbers they are, the wire
     /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule.
@@ -4211,7 +4166,6 @@ impl SessionPolicy {
             routing_table_sharing: Bound::build_default(),
             reassembly_pool_overflow: Bound::build_default(),
             fragment_first_after_gap: Bound::build_default(),
-            stale_sn_chain: Bound::build_default(),
             link_tie_order: Bound::build_default(),
             crossing_links: Bound::build_default(),
             query_unanswerable_final: Bound::build_default(),
@@ -4321,7 +4275,6 @@ impl SessionPolicy {
             open_initial_sn: Bound::inside(OpenInitialSn::of_original(original)),
             link_lease: Bound::inside(LinkLease::of_original(original)),
             droppable: Bound::inside(Droppable::of_original(original)),
-            stale_sn_chain: Bound::inside(StaleSnChain::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             key_declaration_demand: Bound::inside(KeyDeclarationDemand::of_original(original)),
@@ -4419,7 +4372,6 @@ impl SessionPolicy {
         pick.select(self, Self::select_open_initial_sn, OpenInitialSn::STATED)?;
         pick.select(self, Self::select_link_lease, LinkLease::STATED)?;
         pick.select(self, Self::select_droppable, Droppable::STATED)?;
-        pick.select(self, Self::select_stale_sn_chain, StaleSnChain::STATED)?;
         pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
         pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
         pick.select(
@@ -5088,20 +5040,6 @@ impl SessionPolicy {
         value: FragmentFirstAfterGap,
     ) -> Result<(), OutsideDomain<FragmentFirstAfterGap>> {
         self.fragment_first_after_gap = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `stale-sn-chain` as this snapshot holds it.
-    pub const fn stale_sn_chain(&self) -> StaleSnChain {
-        self.stale_sn_chain.get()
-    }
-
-    /// Selects `stale-sn-chain`, when the build's domain holds `value`.
-    pub fn select_stale_sn_chain(
-        &mut self,
-        value: StaleSnChain,
-    ) -> Result<(), OutsideDomain<StaleSnChain>> {
-        self.stale_sn_chain = Bound::select(value)?;
         Ok(())
     }
 
@@ -9650,122 +9588,6 @@ impl PolicyField for FragmentFirstAfterGap {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.fragment_first_after_gap.get()
-    }
-}
-
-/// How `stale-sn-chain` is held: in no byte when its domain is one value.
-type StaleSnChainBound = Bound<StaleSnChain, { StaleSnChain::HELD }>;
-
-impl PolicyValue for StaleSnChain {
-    const POLICY: &'static str = "stale-sn-chain";
-    const ALL: &'static [Self] = &[Self::End, Self::Keep];
-    const IDS: &'static [&'static str] = &["end", "keep"];
-    const NAMES: &'static str = "stale-sn-chain\0end\0keep";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END"),
-            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-        Self::Keep as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-        Self::Keep as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(value) => value,
-        None => Self::End,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl StaleSnChain {
-    /// The domain the build states of `stale-sn-chain`, read as though it carried
-    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END"),
-            option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-impl StaleSnChain {
-    /// Whether the build's environment states `stale-sn-chain` (`WZ_POLICY_STALE_SN_CHAIN`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_STALE_SN_CHAIN").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::Keep,
-            Original::Zenoh => Self::Keep,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-            Original::Zenoh => option_env!("WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-}
-
-const _: () = assert!(
-    StaleSnChain::stated().is_some(),
-    "a WZ_POLICY_* value is not one of its policy's choices"
-);
-
-const _: () = assert!(
-    default_is_allowed::<StaleSnChain>(StaleSnChain::DEFAULT as usize),
-    "the default of stale-sn-chain is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-#[cfg(feature = "carries-zenoh-session-rules")]
-impl PolicyField for StaleSnChain {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::StaleSnChain);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_stale_sn_chain(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.stale_sn_chain.get()
     }
 }
 
@@ -19311,10 +19133,9 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 53] = [
+const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
-    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19429,8 +19250,6 @@ pub enum SnapshotField {
     ReassemblyPoolOverflow,
     #[cfg(feature = "carries-zenoh-session-rules")]
     FragmentFirstAfterGap,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    StaleSnChain,
     LinkTieOrder,
     CrossingLinks,
     QueryUnanswerableFinal,
@@ -19625,8 +19444,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(ReassemblyPoolOverflow, reassembly_pool_overflow),
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(FragmentFirstAfterGap, fragment_first_after_gap),
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    field_held!(StaleSnChain, stale_sn_chain),
     field_held!(LinkTieOrder, link_tie_order),
     field_held!(CrossingLinks, crossing_links),
     field_held!(QueryUnanswerableFinal, query_unanswerable_final),
@@ -19804,8 +19621,6 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b111,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    0b11,
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
     0b11,
@@ -19991,8 +19806,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     ReassemblyPoolOverflow::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
     FragmentFirstAfterGap::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    StaleSnChain::NAMES,
     LinkTieOrder::NAMES,
     CrossingLinks::NAMES,
     QueryUnanswerableFinal::NAMES,
@@ -20185,8 +19998,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ReassemblyPoolOverflow>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<FragmentFirstAfterGap>(),
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    PolicyEntry::of::<StaleSnChain>(),
     PolicyEntry::of::<LinkTieOrder>(),
     PolicyEntry::of::<CrossingLinks>(),
     PolicyEntry::of::<QueryUnanswerableFinal>(),
@@ -20321,7 +20132,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 115] = [
+pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20359,7 +20170,6 @@ pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     RoutingTableSharing::NAMES,
     ReassemblyPoolOverflow::NAMES,
     FragmentFirstAfterGap::NAMES,
-    StaleSnChain::NAMES,
     LinkTieOrder::NAMES,
     CrossingLinks::NAMES,
     QueryUnanswerableFinal::NAMES,
@@ -20490,8 +20300,6 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("reassembly-pool-overflow", "reject"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("fragment-first-after-gap", "restart"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
@@ -20670,8 +20478,6 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("reassembly-pool-overflow", "reject"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("fragment-first-after-gap", "restart"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
@@ -20805,7 +20611,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 121] = [
+const OWN_ZENOH_PICO: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20986,11 +20792,6 @@ const OWN_ZENOH_PICO: [OwnValue; 121] = [
         "fragment-first-after-gap",
         "restart",
         <FragmentFirstAfterGap as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "stale-sn-chain",
-        "end",
-        <StaleSnChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "link-tie-order",
@@ -21451,7 +21252,6 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("fragment-first-after-gap", "restart"),
-        Statement::new("stale-sn-chain", "end"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
         Statement::new("query-unanswerable-final", "none"),
@@ -21534,7 +21334,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 121] = [
+const OWN_ZENOH_C: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21715,11 +21515,6 @@ const OWN_ZENOH_C: [OwnValue; 121] = [
         "fragment-first-after-gap",
         "restart",
         <FragmentFirstAfterGap as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "stale-sn-chain",
-        "keep",
-        <StaleSnChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "link-tie-order",
@@ -22180,7 +21975,6 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("fragment-first-after-gap", "restart"),
-        Statement::new("stale-sn-chain", "keep"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
         Statement::new("query-unanswerable-final", "none"),
@@ -22263,7 +22057,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 121] = [
+const OWN_ZENOH: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22444,11 +22238,6 @@ const OWN_ZENOH: [OwnValue; 121] = [
         "fragment-first-after-gap",
         "restart",
         <FragmentFirstAfterGap as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "stale-sn-chain",
-        "keep",
-        <StaleSnChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "link-tie-order",
@@ -22909,7 +22698,6 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("routing-table-sharing", "rwlock"),
         Statement::new("reassembly-pool-overflow", "reject"),
         Statement::new("fragment-first-after-gap", "restart"),
-        Statement::new("stale-sn-chain", "keep"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
         Statement::new("query-unanswerable-final", "none"),

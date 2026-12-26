@@ -147,7 +147,7 @@ The tests that judge the group's kept walk in `multicast_rx.rs` stay and must pa
 red one being this step's defect. That includes
 `a_members_fragments_rejoin_in_its_own_buffers_on_the_kept_walk`,
 `a_members_two_frames_in_one_datagram_are_both_lent`,
-`a_members_stale_frame_and_its_close_end_its_partial_message_on_the_kept_walk` and
+`a_members_close_and_no_stale_frame_ends_its_partial_message_on_the_kept_walk` and
 `a_reliable_jump_lets_the_member_go_from_the_walks_that_reassemble`. So do the link's
 `drive.rs` and `unicast_rx.rs` tests and `group_step.rs`'s. New tests:
 

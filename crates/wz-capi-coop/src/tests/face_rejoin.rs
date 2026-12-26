@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A link's fragmented messages rejoined in the link's own buffers, one for each reliability, as
+//! A link's fragmented messages rejoined in the link's own buffers, one for each channel, as
 //! zenoh-pico rejoins a peer's (`reassembly-router` off): each buffer claimed of the session's
 //! table of chain buffers at a message's first fragment and given back once the message is handed
 //! on, the table holding a pair for every link, so a first fragment always finds its buffer.
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use super::sim::{each_seed, FragmentFault, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
-use wz_session_core::policy::{FragmentFirstAfterGap, SessionPolicy, StaleSnChain};
+use wz_session_core::policy::{FragmentFirstAfterGap, SessionPolicy};
 
 /// The simulation's seed of the tests that read one face, whose session draws nothing it reads.
 const SEED: u64 = 0xd1;
@@ -235,42 +235,36 @@ fn two_sessions_answer_one_message_each_by_its_own_receive_bound() {
     });
 }
 
-/// A fragment lost, doubled or overtaken by the next takes with it what the session's rules say
-/// and nothing more: the link stays up, no message is handed on torn, and the message after the
-/// next is always whole. Under zenoh-pico's rules (`drop`, `end`) the message it befell goes, but
-/// for its last fragment doubled, and so does the next one where that last fragment did not
-/// arrive in its place: a start marker past a gap goes with the message it ends
+/// A fragment lost or overtaken by the next takes with it what the session's rule says and
+/// nothing more, and a doubled one nothing: the link stays up, no message is handed on torn, and
+/// the message after the next is always whole. The message whose fragment did not arrive in its
+/// place goes. The next one goes too only where that fragment is the last and the rule is
+/// zenoh-pico's (`drop`): a start marker past a gap goes with the message it ends
 /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-/// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`). Under zenoh's (`restart`, `keep`) the next
-/// message is always whole, and a doubled fragment takes nothing
-/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`). Under a
-/// session's own, that states neither (`restart`, `end`), the next message goes only where the
-/// last fragment of the one before arrives in the midst of it. The CONTROL is that the fault
-/// befell a fragment. Turned red by a chain left open past the fragment that
-/// broke it, by a stranded last fragment that opens one, or by either rule read for the other.
+/// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`). Under zenoh's (`restart`) the next message is
+/// always whole (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+/// The CONTROL is that the fault befell a fragment. Turned red by a chain left open past the
+/// fragment that broke it, by a stranded last fragment that opens one, by a doubled fragment that
+/// ends its message, or by either rule read for the other.
 #[test]
 fn a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say() {
-    let pico = (FragmentFirstAfterGap::Drop, StaleSnChain::End);
-    let zenoh = (FragmentFirstAfterGap::Restart, StaleSnChain::Keep);
-    let own = (FragmentFirstAfterGap::Restart, StaleSnChain::End);
+    let pico = FragmentFirstAfterGap::Drop;
+    let zenoh = FragmentFirstAfterGap::Restart;
     each_seed(|seed| {
-        for (rules, fault, before) in [pico, zenoh, own].into_iter().flat_map(|rules| {
+        for (rule, fault, before) in [pico, zenoh].into_iter().flat_map(|rule| {
             [
                 FragmentFault::Lost,
                 FragmentFault::Twice,
                 FragmentFault::AfterTheNext,
             ]
             .into_iter()
-            .flat_map(move |fault| (0..3).map(move |before| (rules, fault, before)))
+            .flat_map(move |fault| (0..3).map(move |before| (rule, fault, before)))
         }) {
             let sim = Sim::new(seed);
             let first = sim.stand_in(CatchAll::None);
             let mut policy = crate::engine::resolve_policy(&sim.config());
             policy
-                .select_fragment_first_after_gap(rules.0)
-                .expect("a test's build carries every value");
-            policy
-                .select_stale_sn_chain(rules.1)
+                .select_fragment_first_after_gap(rule)
                 .expect("a test's build carries every value");
             let (engine, rejoined) = subscribed_under(
                 &sim,
@@ -284,13 +278,11 @@ fn a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say() {
             first.send(Command::Push("demo/in", &FIRST_TWO));
             first.send(Command::Push("demo/in", &FIRST_THREE));
             sim.rest(&engine);
-            let at = format!("seed {seed:#x}, {rules:?}, {fault:?} after {before} fragments");
+            let at = format!("seed {seed:#x}, {rule:?}, {fault:?} after {before} fragments");
             assert!(sim.fragment_faulted(), "CONTROL {at}: no fragment met it");
             let handed: &[u8] = match (fault, before) {
-                (FragmentFault::Twice, 2) => &[0x11, 0x12, 0x13],
-                (FragmentFault::Twice, _) if rules == zenoh => &[0x11, 0x12, 0x13],
-                (FragmentFault::Lost, 2) if rules == pico => &[0x13],
-                (FragmentFault::AfterTheNext, 2) if rules != zenoh => &[0x13],
+                (FragmentFault::Twice, _) => &[0x11, 0x12, 0x13],
+                (_, 2) if rule == pico => &[0x13],
                 _ => &[0x12, 0x13],
             };
             let rejoined = rejoined.lock().unwrap();

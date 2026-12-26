@@ -1552,49 +1552,6 @@ config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-choice WZ_POLICY_STALE_SN_CHAIN
-	prompt "stale-sn-chain"
-	default WZ_POLICY_STALE_SN_CHAIN_END
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  What a node does with the message it is rejoining from fragments on a channel
-	  when a Frame or a Fragment arrives on that channel whose sequence number does
-	  not follow the channel's last: a duplicate, or one older than the last. The
-	  stale Frame or Fragment is dropped under both values, unicast and in a group.
-	  `end` drops the message being rejoined with it, as zenoh-pico clears its
-	  buffer on an out-of-order message, so the fragments that follow it in order are
-	  dropped until the next First. `keep` leaves the message as it was, as zenoh
-	  does, and the next fragment in order goes on rejoining it.
-	  A build without the zenoh-session-rules capability has only end.
-	  Upstream: Drops a Frame or a Fragment whose sequence number does not follow
-	  its channel's last and leaves the message being rejoined on that channel as it
-	  was, so the fragment that follows it in order completes it.
-
-config WZ_POLICY_STALE_SN_CHAIN_END
-	bool "end"
-
-config WZ_POLICY_STALE_SN_CHAIN_KEEP
-	bool "keep"
-
-endchoice
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END
-	bool "stale-sn-chain allows end" if !WZ_POLICY_STALE_SN_CHAIN_END
-	default y
-	help
-	  Whether `end` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP
-	bool "stale-sn-chain allows keep" if !WZ_POLICY_STALE_SN_CHAIN_KEEP
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `keep` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 choice WZ_POLICY_LINK_TIE_ORDER
 	prompt "link-tie-order"
 	default WZ_POLICY_LINK_TIE_ORDER_ZID_NUMBER

@@ -249,15 +249,6 @@ pub struct MulticastConfig {
         crate::policy::LinkLease,
         { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
     >,
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, `MulticastDispatcher::stale_ends_chain`):
-    /// the group's session's where the config is a group session's (`Self::of_group`), the
-    /// build's for one built of the lease alone. Held in no byte where the build's domain is one
-    /// value.
-    pub stale_sn_chain: crate::policy_binding::Bound<
-        crate::policy::StaleSnChain,
-        { <crate::policy::StaleSnChain as crate::policy_binding::PolicyValue>::HELD },
-    >,
     /// What a start marker on a member's fragment past a gap does to the message under way in the
     /// member's own buffers (`fragment-first-after-gap`, `MulticastDispatcher::first_after_gap`):
     /// the group's session's where the config is a group session's (`Self::of_group`), the
@@ -296,7 +287,6 @@ impl MulticastConfig {
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
             link_lease: crate::policy_binding::Bound::build_default(),
-            stale_sn_chain: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
         }
     }
@@ -366,7 +356,6 @@ impl MulticastConfig {
                 params.policy.known_peer_mismatch(),
             ),
             link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
-            stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),
             first_after_gap: crate::policy_binding::Bound::inside(
                 params.policy.fragment_first_after_gap(),
             ),
@@ -468,8 +457,7 @@ pub struct JoinBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadIngest {
     /// The member keyed at the address was heard and its gates judged the head.
-    /// [`sn::RxAdmit::Stale`] drops it, and a fragment's channel chain with it, as pico clears
-    /// the channel's buffer; any other verdict admits it, a gap included, as pico's multicast
+    /// [`sn::RxAdmit::Stale`] drops it alone; any other verdict admits it, a gap included, as pico's multicast
     /// receive does. `peer_idx` is the member's row, the key of its reassembly chains
     /// ([`multicast_chain_key`]); `sn_mask` the ring its JOIN gave, which a chain's continuation
     /// is compared on.
@@ -2921,27 +2909,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         crate::reassembly_dispatch::FirstAfterGap::of_policy(self.config.first_after_gap.get())
     }
 
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of that channel, as the session's `stale-sn-chain` says: zenoh-pico
-    /// clears the member's buffer where its gate drops a `Frame` or a `Fragment`
-    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
-    /// `static z_result_t _z_multicast_handle_frame(_z_transport_multicast_t *ztm, uint8_t header, _z_t_msg_frame_t *msg,`),
-    /// zenoh leaves it
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
-    #[cfg(all(
-        feature = "reassembly",
-        feature = "storage-profile",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close"
-    ))]
-    pub(crate) fn stale_ends_chain(&self) -> bool {
-        matches!(
-            self.config.stale_sn_chain.get(),
-            crate::policy::StaleSnChain::End
-        )
-    }
-
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
     /// rows of one that does not.
     // One body: the scan compares an address of either family against every row, and each of the
@@ -3125,19 +3092,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get(on_event.hold())
         .admit_member_head(src, head, now_ms);
     let (peer_idx, sn_mask, follows) = match judged {
+        // Dropped alone: the message under way on its channel is as it was.
         HeadIngest::Judged {
-            peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
             ..
-        } => {
-            let table = dispatcher.exclusive(on_event.hold());
-            if table.stale_ends_chain() {
-                if let Some(chains) = table.member_chains_mut(peer_idx) {
-                    reasm.clear_channel(peer_idx, chains, priority, reliable);
-                }
-            }
-            return;
-        }
+        } => return,
         HeadIngest::Judged {
             peer_idx,
             sn_mask,
@@ -3323,7 +3282,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 
 /// Where a group's members' fragments rejoin, keyed by each member's row of the member table: the
 /// face's reassembly Router (`ReassemblyDispatcher`), its chains keyed by
-/// [`multicast_chain_key`], or a member's own buffers, one for each reliability, which lie in its
+/// [`multicast_chain_key`], or a member's own buffers, one for each channel, which lie in its
 /// row of that table (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs. `X` is what the table's rows keep ([`MemberRow::Chains`]): each call that reads or
 /// changes a member's chains is handed its row's. A row's chains are let go of before the row is
@@ -3338,15 +3297,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 pub(crate) trait MemberChains<X> {
     /// A fragment read into its member's chains ([`Self::stage`]), for [`Self::hand`].
     type Staged<'f>;
-    /// The gate of the member at `member` dropped a message of `priority` on the channel of
-    /// `reliable`: the partial message under way there is dropped.
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    );
     /// The member at `member` leaves: every chain of its row is let go of.
     fn let_go(&mut self, member: usize, chains: &mut X);
     /// End the chains past their deadline at `now_ms`, each told `on_event`; nothing where a
@@ -3386,16 +3336,6 @@ where
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
     type Staged<'f> = MemberFragment<'f>;
-
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        _: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        self.abort_channel(&multicast_chain_key(member), priority, reliable);
-    }
 
     fn let_go(&mut self, member: usize, _: &mut X) {
         abort_peer_chains(self, member);
@@ -3482,19 +3422,6 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
 {
     type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
 
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        match self {
-            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
-            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
-        }
-    }
-
     fn let_go(&mut self, member: usize, chains: &mut X) {
         match self {
             Self::Router(router) => router.let_go(member, chains),
@@ -3560,16 +3487,6 @@ where
         (bool, u64, crate::qos::Priority),
         crate::face_rejoin::FragmentRead<S::Chain>,
     );
-
-    fn clear_channel(
-        &mut self,
-        _member: usize,
-        chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        crate::face_rejoin::MemberRejoin::clear_channel(self, chains, reliable, priority);
-    }
 
     fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>) {
         crate::face_rejoin::MemberRejoin::let_go(self, chains);

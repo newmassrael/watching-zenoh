@@ -1368,7 +1368,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -10666,44 +10666,6 @@ zenoh-pico = "drop"
 restart = "upstream: zenoh clears what it was rejoining when a fragment carries the First marker, before it asks whether the fragment follows it (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`)."
 
 [[policy]]
-id = "stale-sn-chain"
-kind = "choice"
-kconfig = "WZ_POLICY_STALE_SN_CHAIN"
-choices = ["end", "keep"]
-default = "end"
-capability = "zenoh-session-rules"
-upstream = "Drops a Frame or a Fragment whose sequence number does not follow its channel's last and leaves the message being rejoined on that channel as it was, so the fragment that follows it in order completes it."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "none"
-on_node = "session"
-since = 2
-help = '''
-What a node does with the message it is rejoining from fragments on a channel
-when a Frame or a Fragment arrives on that channel whose sequence number does
-not follow the channel's last: a duplicate, or one older than the last. The
-stale Frame or Fragment is dropped under both values, unicast and in a group.
-`end` drops the message being rejoined with it, as zenoh-pico clears its
-buffer on an out-of-order message, so the fragments that follow it in order are
-dropped until the next First. `keep` leaves the message as it was, as zenoh
-does, and the next fragment in order goes on rejoining it.
-A build without the zenoh-session-rules capability has only end.
-'''
-
-[policy.original_default]
-# zenoh-pico clears the channel's defragmentation buffer where its gate drops a Frame
-# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`)
-# and a Fragment, and its group receive does the same.
-zenoh-pico = "end"
-# zenoh drops either and touches no buffer
-# (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`,
-# `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
-zenoh-c = "keep"
-zenoh = "keep"
-
-[[policy]]
 id = "link-tie-order"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TIE_ORDER"
@@ -12584,6 +12546,11 @@ id = "reply-ext-chain"
 kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
 reason = "a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
 
+[[retired_policy]]
+id = "stale-sn-chain"
+kconfig = "WZ_POLICY_STALE_SN_CHAIN"
+reason = "a Frame or a Fragment whose number is behind its channel's is dropped alone, in every build"
+
 [[policy]]
 id = "keyexpr-canonical-only"
 kind = "bool"
@@ -13667,7 +13634,6 @@ routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
-stale-sn-chain = "end"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -13794,7 +13760,6 @@ routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
-stale-sn-chain = "end"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"

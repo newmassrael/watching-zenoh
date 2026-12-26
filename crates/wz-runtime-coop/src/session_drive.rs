@@ -5568,7 +5568,7 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
     }
 }
 
-/// A link's own buffers, one for each reliability (`wz_session_core::face_rejoin`), are their own
+/// A link's own buffers, one for each channel (`wz_session_core::face_rejoin`), are their own
 /// maker: the pump holds them as the receive's stage, and nothing is lent to it.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
 impl<const SLOTS: usize, const CAP: usize, S>
