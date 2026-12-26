@@ -8247,14 +8247,17 @@ pub struct BlockedOwner {
 }
 
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
-/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations a verdict
-/// reads, which moves at every subscriber, queryable and filter declared or undeclared; whether the session holds a
+/// the count of the links' changes, which moves as a link comes up or goes and as one names a key its
+/// own way; the count of the faces' writes, which moves at every change of what a peer declared; the
+/// count of the session's own declarations a verdict reads, which moves at every filter declared or
+/// undeclared, and while one stands at every subscriber and queryable; whether the session holds a
 /// group the filters do not ask; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
 /// holds, the verdicts published at the first are the verdicts at the second.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerdictInputs {
-    plans: PlanInputs,
+    links: u64,
+    written: u64,
     declared: u64,
     unasked: bool,
     #[cfg(feature = "router")]
@@ -8266,20 +8269,19 @@ impl VerdictInputs {
     /// between the two, so what the session's own rows answered at the one they answer at the other.
     fn with_written_of(self, now: Self) -> Self {
         Self {
-            plans: PlanInputs {
-                written: now.plans.written,
-                ..self.plans
-            },
+            written: now.written,
             ..self
         }
     }
 }
 
 /// What a write filter's plan stands on (`WriteFilterRow::keep_plan`), as one hold leaves it: the
-/// count of the links' changes, which moves as a link comes up or goes and as one names a key its
-/// own way; the count of the faces' writes, which moves at every change of what a peer declared;
-/// and the session's own subscribers' epoch. Each moves by one at a time and never back, so a hold
-/// that leaves them equal moved none, and every plan kept at them stands.
+/// counts of the links' changes and of the faces' writes, as [`VerdictInputs`] holds them, and the
+/// session's own subscribers' epoch. Each moves by one at a time and never back, so a hold that
+/// leaves them equal moved none, and every plan kept at them stands. None of them moves while a
+/// filter stands without moving what the verdicts are read off, so they are compared where those
+/// moved alone.
+#[cfg(all(feature = "push", not(wz_prepared_puts)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlanInputs {
     links: u64,
@@ -8348,9 +8350,8 @@ impl LetGoInputs {
     /// Each part of the inputs this build reads, moved alone: what a test moves in the memo one at
     /// a time, so a part the comparison leaves out is found (`Session::let_goes_written`).
     const PARTS: &'static [fn(&mut Self)] = &[
-        |at| at.verdicts.plans.links ^= 1,
-        |at| at.verdicts.plans.written ^= 1,
-        |at| at.verdicts.plans.subscribers ^= 1,
+        |at| at.verdicts.links ^= 1,
+        |at| at.verdicts.written ^= 1,
         |at| at.verdicts.declared ^= 1,
         |at| at.verdicts.unasked ^= true,
         #[cfg(feature = "router")]
@@ -8462,7 +8463,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// What the write filters' plans stand on as the last hold left it
     /// ([`Self::publish_verdicts`]): a hold that moved it forgets every plan. A build that keeps
     /// the puts themselves forgets them with the verdicts (`HeldPuts::forget_all`).
-    #[cfg(not(wz_prepared_puts))]
+    #[cfg(all(feature = "push", not(wz_prepared_puts)))]
     plans_at: core::cell::Cell<Option<PlanInputs>>,
     /// What the write filters' verdicts were read off as they were last written, by a let-go or
     /// under a hold ([`Declarations::write_verdicts_at`]): a let-go that reads it equal writes them
@@ -13620,11 +13621,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     fn verdict_inputs(&self) -> VerdictInputs {
         let tables = tables(&self.app);
         VerdictInputs {
-            plans: PlanInputs {
-                links: self.engine.transport.links.generation(),
-                written: self.matching.written(),
-                subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
-            },
+            links: self.engine.transport.links.generation(),
+            written: self.matching.written(),
             declared: tables.declared_epoch(),
             unasked: self.filters_left_unasked(),
             #[cfg(feature = "router")]
@@ -13637,22 +13635,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Taken apart whole: a part added to the inputs is compared here, or is left unused,
         // which the build refuses.
         let VerdictInputs {
-            plans:
-                PlanInputs {
-                    links,
-                    written,
-                    subscribers,
-                },
+            links,
+            written,
             declared,
             unasked,
             #[cfg(feature = "router")]
             speaks,
         } = *at;
-        let tables = tables(&self.app);
         let unmoved = links == self.engine.transport.links.generation()
             && written == self.matching.written()
-            && subscribers == wz_session_core::pubsub::LocalSubscribers::epoch(tables)
-            && declared == tables.declared_epoch();
+            && declared == tables(&self.app).declared_epoch();
         #[cfg(feature = "router")]
         let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
         // Last: with groups it walks them, where every other part is one load.
@@ -13674,7 +13666,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // hold go, as a matching listener is. Only a peer's write can give one its match: a key's
         // own declaration asks the peers itself.
         if tables.holds_for_match()
-            && before.is_none_or(|before| before.plans.written != inputs.plans.written)
+            && before.is_none_or(|before| before.written != inputs.written)
             && self.key_awaits_telling()
         {
             self.matching.owe();
@@ -13696,7 +13688,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // before any put of a later hold reads it: a put decides at the start of its take, where
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
-        let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
+        let forget = {
+            let plans = Some(PlanInputs {
+                links: inputs.links,
+                written: inputs.written,
+                subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
+            });
+            self.engine.plans_at.replace(plans) != plans
+        };
         // None is judged where none is kept: the word of each that went is cleared.
         if keeps_none {
             published.verdicts.clear();
@@ -16956,7 +16955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // No face is up at the open, whose links' generation is the first.
             #[cfg(wz_reached_faces)]
             addr_of_mut!((*at).engine.faces_up).write(wz_session_core::handed::FacesUp::new());
-            #[cfg(not(wz_prepared_puts))]
+            #[cfg(all(feature = "push", not(wz_prepared_puts)))]
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -17105,7 +17104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             history_gates: _,
                         #[cfg(wz_reached_faces)]
                             faces_up: _,
-                        #[cfg(not(wz_prepared_puts))]
+                        #[cfg(all(feature = "push", not(wz_prepared_puts)))]
                             plans_at: _,
                         verdicts_at: _,
                         #[cfg(any(feature = "listen", feature = "group"))]

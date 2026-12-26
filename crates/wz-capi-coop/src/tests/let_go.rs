@@ -27,7 +27,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let parts = BetweenLetGoes::parts();
-    assert!(parts >= 5, "the verdicts' five parts at least: {parts}");
+    assert!(parts >= 4, "the verdicts' four parts at least: {parts}");
     for part in 0..parts {
         assert_eq!(
             engine.let_goes_written(BetweenLetGoes::PartMoved(part)),
@@ -69,12 +69,14 @@ fn a_let_go_asked_to_publish_writes_again() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::Republished), 1);
 }
 
-/// An entity declared before the session's links come up moves what the verdicts are read off and
-/// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
-/// reads no due, and so does that of a write of the faces' tables. The CONTROL is a matching
+/// A subscriber declared before the session's links come up, while no write filter stands, moves
+/// neither what the verdicts are read off nor the session's own due: the let-go of its declaration
+/// writes neither. A filter declared after it moves the verdicts' alone, whose let-go writes them
+/// once and reads no due, and so does a write of the faces' tables. The CONTROL is a matching
 /// listener left owed its telling, which is the session's due and no part of the verdicts. Turned
-/// red by a let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`), or
-/// by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
+/// red by a declaration no filter is judged by that writes the verdicts
+/// (`SessionTables::count_declared`), by a let-go that writes the due where the verdicts alone moved
+/// (`CoreGuard::letting_go`), or by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
@@ -98,7 +100,20 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
         )
         .expect("a row is free");
     let after = written();
-    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            FIRST,
+            &WireKey::literal(),
+            None,
+            Locality::Any,
+            None,
+        )
+        .expect("a row is free");
+    let filtered = written();
+    assert_eq!((filtered.0 - after.0, filtered.1 - after.1), (1, 0));
+    let after = filtered;
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
     let faces = written();
     assert_eq!((faces.0 - after.0, faces.1 - after.1), (1, 0));
