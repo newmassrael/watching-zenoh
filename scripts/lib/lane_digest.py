@@ -9084,9 +9084,10 @@ def _store_parts(tree: GitTree, argv: list[str], parts: list[str]) -> None:
 #: Where what a program of the tree printed is kept by `program_digest`; None keeps none. In
 #: the clone's plan store (`plan_store.py`).
 PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
-#: The variables of this process's environment a program's run is keyed by: the tree's own and
-#: the toolchain's. A run gets the whole environment; any other variable it reads is not keyed.
-_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST)")
+#: The variables of this process's environment a program's run is keyed by: the tree's own, the
+#: toolchain's, and the action of bx it runs in, which every tool held to a budget looks at. A run
+#: gets the whole environment; any other variable it reads is not keyed.
+_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST|BX_ACTION$)")
 #: The variables that say what of its machine a run may take: what bx granted it, and what holds it
 #: to its memory (`tool_memory.py`, whose HELD_ENV is the id of the process that asks). They bound
 #: how a program runs and not what it prints, so they are in no key and a read of one costs none.
@@ -13550,7 +13551,7 @@ def selftest() -> int:
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
                 'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\nh = os.environ.get("BX_GRANT_MEM_MB")\n'
-                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\n')
+                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\nj = os.environ.get("BX_ACTION")\n')
     got_env = sorted(read.rsplit(" (", 1)[0] for read in (python_refs(env_text) or PyRefs([], [], [], False, {})).environ)
     # Red if a variable the key does not hold, or the whole environment, is read and not said, or
     # a variable the key holds, one that bounds the run or a write of the environment is said.
@@ -13566,6 +13567,14 @@ def selftest() -> int:
                 for text in (jobs_text, jobs_text + '\n_ANY = sys.modules.get("tool_memory")\n')]
     expect("jobs.py reads each variable of the environment by a constant's name, and a computed name unnames them",
            jobs_env[0] == () and any("a variable no constant names" in read for read in jobs_env[1]), jobs_env)
+    # Red if a module most programs a lane captures import reads a variable their key does not hold, or
+    # by a name that is computed or that a computed name elsewhere in it unnames: none of them then
+    # has a key, and a plan runs each every time.
+    for shared in ("tool_memory.py", "wz_config.py"):
+        shared_env = (python_refs((Path(__file__).resolve().parent / shared).read_text(encoding="utf-8"))
+                      or PyRefs([], [], [], False, {})).environ
+        expect(f"{shared} names every variable of the environment it reads",
+               not any("no constant names" in read or "BX_ACTION" in read for read in shared_env), shared_env)
     # Red if the packaging rule, run by every package build (wz_package, pico_windows_package),
     # reads its caller's whole environment where it reads a few variables of it: its reads are said
     # by line, and none of them may fall in the functions that resolve its prefixes.
