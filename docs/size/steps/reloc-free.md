@@ -1411,6 +1411,7 @@ the whole line is gone.
   places counted from the document's start, and past it one copied record of what it states and the
   numbers of the limits stated. The process looks for a dictionary once and names one once. Only a
   dictionary in the pool's place keeps its document: one of the heap would take more memory for it.
+  The pool has one place, so while one document is kept, a second, other one is read each time.
   The open judges the key forms by the statements themselves, and asks for group rows only of a
   config that states one. At least 1,250 instructions and 72 lines of LL of a first session, and
   about 500 instructions of a second, are what it owes (E).
