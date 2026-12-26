@@ -14,7 +14,7 @@ libraries = ["zenoh-pico"]
 text = '''
 zenoh reads past an extension of a Reply that is not mandatory, as past one of any other message.
 zenoh-pico refuses a Reply that has any extension, and closes the session. wz's library follows
-zenoh, by the default of its policy `reply-ext-chain`.
+zenoh.
 '''
 sources = [
     '`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`',
