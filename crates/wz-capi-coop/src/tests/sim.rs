@@ -2764,6 +2764,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
+    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
         feature = "group",
@@ -2892,6 +2894,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
+        if self.net.state().writes_lost.contains(&to) {
+            return Err(SocketRefused::WriterGone);
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2909,7 +2914,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
         match error {
-            SocketRefused::Address(AddressHeld) => None,
+            SocketRefused::Address(AddressHeld) | SocketRefused::WriterGone => None,
             #[cfg(any(
                 feature = "group",
                 all(
@@ -5400,10 +5405,10 @@ impl Sim {
         queue.insert(at, last);
     }
 
-    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
-    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
-    /// good: a session learns of it only from the drop of its first write after, which closes its
-    /// link's gate to the sends that follow.
+    /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
+    /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
+    /// fail for good: a session learns of it only from the drop of its first write after, which
+    /// closes its link's gate to the sends that follow.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
