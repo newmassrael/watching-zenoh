@@ -3,7 +3,7 @@ format_version = 1
 
 [libraries]
 zenoh-pico = "inconc"
-wz-pico = "pass"
+wz-pico = "inconc"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
@@ -18,6 +18,17 @@ of a put is given up while its link stands, and there is none to judge.
 '''
 sources = [
     '`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`',
+]
+
+[[why]]
+libraries = ["wz-pico"]
+text = '''
+wz's library for zenoh-pico writes a put in its call as zenoh-pico does, and waits no longer than
+wait_before_close, 5 s, for a link that takes nothing. A frame the link took in part ends the link
+then: the put is refused and so is the next, and no message follows the one cut.
+'''
+sources = [
+    '`crates/wz-runtime-coop/src/stream_link/in_call.rs` @ `One the stream took in part ends the link`',
 ]
 
 [faults]
