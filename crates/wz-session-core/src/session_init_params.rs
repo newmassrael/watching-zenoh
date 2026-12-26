@@ -185,28 +185,52 @@ pub fn cookie_bytes<const N: usize>(src: [u8; N]) -> SessionBytes<COOKIE_MAX> {
 /// The policies and the limits are values where a caller makes the bundle, and what the session's
 /// runtime holds them by where a link's kernel keeps it ([`KernelInit`]): a link lent its
 /// session's reads them where the session has them.
+/// Laid out as declared (`repr(C)`), what a send reads of a session that is up first (`peer_row`, "Lines").
 #[derive(Debug, Clone)]
+#[repr(C)]
 pub struct SessionInitParams<P = SessionPolicy, M = SessionLimits> {
+    /// The value of every policy this session's machines read: the snapshot its creator resolved
+    /// for it, starting from [`SessionPolicy::defaults`]. A machine of the session reads a policy
+    /// here and never from the build. It rides here for the reason [`Self::tx_queue`] does; the
+    /// queue's own policy values ([`TxQueueConf::of_snapshot`]) are derived from the same
+    /// snapshot by the creator.
+    pub policy: P,
+    /// The value of every limit this session's tables are held to: the snapshot its creator
+    /// resolved for it, starting from [`SessionLimits::defaults`]. A table of the session reads its
+    /// bound here and never from the build. It rides here for the reason [`Self::tx_queue`] does.
+    /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
+    /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
+    pub limits: M,
+    /// Per-link batch size (bytes). Transport.h documents 1..=65535.
+    /// `0` is wz's INTERNAL "unset" sentinel — it must never reach the
+    /// wire; every advertisement / comparison reads
+    /// [`Self::effective_batch_size`] (R311kj).
+    pub batch_size: u16,
     /// This node's role (Router / Peer / Client). The handshake encoder
     /// projects it to the 2-bit INIT / OPEN cbyte wire form via
     /// [`WhatAmI::to_wire`] (`_z_whatami_to_uint8`, transport.c:31-37) at
     /// the codec edge — the typed role is stored, not a pre-encoded byte,
     /// so the API-vs-wire form is no longer ambiguous across call sites.
     pub whatami: WhatAmI,
-    /// ZenohID, one to sixteen bytes by its type, so a session is refused an
-    /// invalid zid where its parameters are made and never later. The codec
-    /// encodes the length in the high 4 bits of `cbyte` as `zid_len - 1`.
-    pub zid: SessionZid,
     /// The width of the sequence numbers the session offers in its Init, a value of the
     /// `sn-resolution` policy; the Init carries its two-bit code ([`SnResolution::wire_code`]).
     pub seq_num_res: SnResolution,
     /// Request-id resolution (0..=3).
     pub req_id_res: u8,
-    /// Per-link batch size (bytes). Transport.h documents 1..=65535.
-    /// `0` is wz's INTERNAL "unset" sentinel — it must never reach the
-    /// wire; every advertisement / comparison reads
-    /// [`Self::effective_batch_size`] (R311kj).
-    pub batch_size: u16,
+    /// R2924 — the session's outbound queue configuration: upstream's
+    /// `transport/link/tx/queue` sizes and congestion waits. Not a codec
+    /// value, unlike the Init's fields; it rides here because this bundle is
+    /// the one per-session carrier every open path — dial, accept, reconnect,
+    /// the C ABI and the MCU acceptor — already hands to the session.
+    pub tx_queue: TxQueueConf,
+    /// How often the session's keepalive speaks for it on an idle link: a
+    /// share of a lease, upstream's `transport/link/tx/keep_alive` and
+    /// zenoh-pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`. See [`KeepAliveConf`].
+    pub keep_alive: KeepAliveConf,
+    /// The session's inbound link configuration: upstream's
+    /// `transport/link/rx` block as far as a session acts on it. It rides here
+    /// for the reason [`Self::tx_queue`] does.
+    pub link_rx: LinkRxConf,
     /// Lease duration in milliseconds — ALWAYS milliseconds on both
     /// sides (R311ku; the pre-ku shape was a raw wire value plus a
     /// `lease_in_seconds` unit flag every consumer had to project).
@@ -215,13 +239,16 @@ pub struct SessionInitParams<P = SessionPolicy, M = SessionLimits> {
     /// wire compacted to seconds under T=1, exactly like zenoh-pico's
     /// `_z_t_msg_make_open_syn/_ack` (definitions/transport.c:196-214).
     pub lease_ms: u64,
-    /// How often the session's keepalive speaks for it on an idle link: a
-    /// share of a lease, upstream's `transport/link/tx/keep_alive` and
-    /// zenoh-pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`. See [`KeepAliveConf`].
-    pub keep_alive: KeepAliveConf,
     /// Initial sequence number for the reliable channel (VLE-encoded
     /// inside the open body).
     pub initial_sn: u64,
+    /// The region this node names itself, announced by every Init the session sends as its
+    /// last extension (`0x8`, the largest id an Init carries), and by none when `None`. Part of
+    /// what the session is opened with and never changed after: upstream builds its
+    /// `RegionNameFsm` once from the configuration and returns the name from both
+    /// `send_init_syn` and `send_init_ack`
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs` @ `fn send_init_syn`).
+    pub region: Option<crate::extregion::RegionName>,
     /// Cookie material exchanged on the InitAck → OpenSyn echo path.
     ///
     /// On the Initiator side this is the bytes received in the
@@ -240,7 +267,10 @@ pub struct SessionInitParams<P = SessionPolicy, M = SessionLimits> {
     /// field reaches the wire only where no peer zid or no nonce is known,
     /// and in that state `cookie_valid` admits nothing.
     pub cookie: SessionBytes<COOKIE_MAX>,
-
+    /// ZenohID, one to sixteen bytes by its type, so a session is refused an
+    /// invalid zid where its parameters are made and never later. The codec
+    /// encodes the length in the high 4 bits of `cbyte` as `zid_len - 1`.
+    pub zid: SessionZid,
     /// Per-process secret key used by the Accepting side to MAC the
     /// outbound cookie, held only where the session machine has that role
     /// ([`CookieKey`]). Made from a [`SigningKey`], so length validation
@@ -248,37 +278,6 @@ pub struct SessionInitParams<P = SessionPolicy, M = SessionLimits> {
     /// type. Initiator side does not consume this field; the cookie value
     /// flows inbound from the peer's InitAck instead.
     pub cookie_signing_key: CookieKey,
-
-    /// The region this node names itself, announced by every Init the session sends as its
-    /// last extension (`0x8`, the largest id an Init carries), and by none when `None`. Part of
-    /// what the session is opened with and never changed after: upstream builds its
-    /// `RegionNameFsm` once from the configuration and returns the name from both
-    /// `send_init_syn` and `send_init_ack`
-    /// (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs` @ `fn send_init_syn`).
-    pub region: Option<crate::extregion::RegionName>,
-
-    /// R2924 — the session's outbound queue configuration: upstream's
-    /// `transport/link/tx/queue` sizes and congestion waits. Not a codec
-    /// value, unlike the fields above; it rides here because this bundle is
-    /// the one per-session carrier every open path — dial, accept, reconnect,
-    /// the C ABI and the MCU acceptor — already hands to the session.
-    pub tx_queue: TxQueueConf,
-    /// The session's inbound link configuration: upstream's
-    /// `transport/link/rx` block as far as a session acts on it. It rides here
-    /// for the reason [`Self::tx_queue`] does.
-    pub link_rx: LinkRxConf,
-    /// The value of every policy this session's machines read: the snapshot its creator resolved
-    /// for it, starting from [`SessionPolicy::defaults`]. A machine of the session reads a policy
-    /// here and never from the build. It rides here for the reason [`Self::tx_queue`] does; the
-    /// queue's own policy values ([`TxQueueConf::of_snapshot`]) are derived from the same
-    /// snapshot by the creator.
-    pub policy: P,
-    /// The value of every limit this session's tables are held to: the snapshot its creator
-    /// resolved for it, starting from [`SessionLimits::defaults`]. A table of the session reads its
-    /// bound here and never from the build. It rides here for the reason [`Self::tx_queue`] does.
-    /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
-    /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
-    pub limits: M,
 }
 
 /// The bundle as the kernel of a link of a runtime `R` keeps it, its settings held as `R` holds
@@ -610,10 +609,18 @@ pub const WAIT_BEFORE_CLOSE_US: u64 = 5_000_000;
 /// per-priority queue sizes its links' writer queues take at Established
 /// ([`crate::link::TxQueueShape`]), and the two congestion waits its senders
 /// spend before dropping a message or closing the session.
+///
+/// Laid out as declared (`repr(C)`), the waits a send reads first (`peer_row`, "Lines").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct TxQueueConf {
-    /// Batches each priority's queue holds, by `Priority` wire byte.
-    pub sizes: [usize; crate::qos::Priority::NUM],
+    /// The `tx-no-progress-deadline` policy: a second bound on a BLOCKING message, in
+    /// microseconds with no fragment of it going out ([`crate::tx_deadline::PushDeadline`]).
+    /// The total wait, `wait_before_close_us`, still ends the message, and a fragment out
+    /// starts this window again without making the total longer: the message is given up
+    /// on at whichever bound comes first. `None`, upstream's behaviour, is the total wait
+    /// alone. A window past the total wait is refused ([`Self::validate`]).
+    pub no_progress_us: Option<u64>,
     /// `congestion_control/drop/wait_before_drop`, in microseconds.
     pub wait_before_drop_us: u64,
     /// R2926 — `congestion_control/drop/max_wait_before_drop_fragments`, in
@@ -622,13 +629,13 @@ pub struct TxQueueConf {
     pub max_wait_before_drop_fragments_us: u64,
     /// `congestion_control/block/wait_before_close`, in microseconds.
     pub wait_before_close_us: u64,
-    /// The `tx-no-progress-deadline` policy: a second bound on a BLOCKING message, in
-    /// microseconds with no fragment of it going out ([`crate::tx_deadline::PushDeadline`]).
-    /// The total wait, `wait_before_close_us`, still ends the message, and a fragment out
-    /// starts this window again without making the total longer: the message is given up
-    /// on at whichever bound comes first. `None`, upstream's behaviour, is the total wait
-    /// alone. A window past the total wait is refused ([`Self::validate`]).
-    pub no_progress_us: Option<u64>,
+    /// `batching/time_limit`, in microseconds (the key states milliseconds): the longest a link's
+    /// writer holds an open batch back while producers keep adding to it
+    /// ([`crate::link::TxPipeline::batching_time_limit_us`]). The writer's own bound,
+    /// [`crate::link::BATCHING_TIME_LIMIT_US`], when the configuration states none.
+    pub batching_time_limit_us: u64,
+    /// Batches each priority's queue holds, by `Priority` wire byte.
+    pub sizes: [usize; crate::qos::Priority::NUM],
     /// The `tx-expiry-keeps-session` policy: what a blocking message that found no room in
     /// its deadline costs. `false`, upstream's behaviour, closes the session as unresponsive
     /// and tells the sender nothing. `true` drops the message, tells the sender
@@ -643,11 +650,6 @@ pub struct TxQueueConf {
     /// batch out at once (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `if !self.batching || $msg.is_express() {`). Upstream's default is `true`.
     pub batching: bool,
-    /// `batching/time_limit`, in microseconds (the key states milliseconds): the longest a link's
-    /// writer holds an open batch back while producers keep adding to it
-    /// ([`crate::link::TxPipeline::batching_time_limit_us`]). The writer's own bound,
-    /// [`crate::link::BATCHING_TIME_LIMIT_US`], when the configuration states none.
-    pub batching_time_limit_us: u64,
     /// `allocation/mode`: whether a link's queue allocates the batches its lanes may hold when
     /// it is shaped at Established, or the first time each is wanted. Upstream's default is the
     /// second.
@@ -702,6 +704,9 @@ pub struct TxQueueConf {
         { <crate::policy::Droppable as crate::policy_binding::PolicyValue>::HELD },
     >,
 }
+
+// A send reads the waits and nothing past them.
+const _: () = assert!(core::mem::offset_of!(TxQueueConf, batching_time_limit_us) <= 40);
 
 /// What a droppable message does when the conduit it would be staged on is held by another
 /// sender ([`TxQueueConf::held_drop`]).

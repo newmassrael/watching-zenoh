@@ -463,15 +463,18 @@ impl RxPathCounts {
 }
 
 /// The receive half of one unicast session's transport. See the module documentation.
+///
+/// Laid out as declared (`repr(C)`), the reader's place, which each step reads, last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct UnicastRx<Router> {
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
+    paths: RxPathCounts,
     router: Router,
     /// What the receive keeps from one datagram to the next: the one record an inbound record is
     /// decoded into, made once with the receive, and where the dispatch of a datagram its link
     /// keeps stopped.
     #[cfg(feature = "rx-in-place")]
     reader: DatagramReader,
-    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
-    paths: RxPathCounts,
 }
 
 impl<Router> UnicastRx<Router> {
