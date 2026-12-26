@@ -1,8 +1,16 @@
-// SCE-MAP: ext_envelope:56 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: c200ee8f6a51730f9ad3f8027f54718928b974f810bd6e8881fc96782c72902d
+// source: ext_envelope.scxml
+// SCE-MAP: ext_envelope.scxml:56 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xc200ee8f6a51730f;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -168,7 +176,7 @@ unsafe impl<S: ExtEnvelopeStated> ::sce_forge_runtime::table::TableType for ExtE
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc200ee8f6a51730f,
                 codec: "ext_envelope",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -524,7 +532,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEnvelopeParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc200ee8f6a51730f,
                 codec: "ext_envelope",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -633,8 +641,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtEnvelopeWalk {
 
 impl<'f, H: ExtEnvelopeHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtEnvelopeWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtEnvelopeView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ExtEnvelopeView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -744,10 +752,10 @@ impl<'a> ExtEnvelopeView<'a> {
         {
             let _rest = cursor.rest();
             let mut _first = None;
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).heading(&mut _first);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).heading(&mut _first);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, EXT_ENVELOPE_EXTENSIONS_SITE_RULE, &mut _keep);
             let _first_end = _keep.first_end();
-            extensions = cursor.settle(::sce_forge_runtime::codec::NonEmptyListView::scanned(ListView::new(_rest, _count, []), _first, _first_end).ok_or(CodecError::NeedMoreBytes).and_then(|_l| Bounded::new(_l).ok_or(CodecError::TooManyElements)));
+            extensions = cursor.require(::sce_forge_runtime::codec::NonEmptyListView::scanned(ListView::new(_rest, _count, []), _first, _first_end), CodecError::NeedMoreBytes).and_then(|_l| cursor.require(Bounded::new(_l), CodecError::TooManyElements)).unwrap_or_default();
         }
         Self {
             header_flags,
@@ -855,7 +863,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEnvelopeView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc200ee8f6a51730f,
                 codec: "ext_envelope",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

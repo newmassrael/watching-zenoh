@@ -1,0 +1,13 @@
+title = "a token read where its news is written"
+design = "docs/size/steps/decl-receive.md"
+section = "25"
+status = "branch"
+branch = "drx-token-one-1226"
+change = "Ida54af4af18c4bd1c20c09f1ad2b7f7e13dd2d2d"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-26"]
+# A step for instructions.
+estimate = [-128, 96]
+deletes = ["the reading of a token apart from the one body that takes it"]

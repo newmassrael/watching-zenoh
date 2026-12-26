@@ -1,8 +1,16 @@
-// SCE-MAP: transport_keep_alive:21 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 08b46b9e64a1b4eafc77db57dc22a65ccc1d3b566dc71ec0cbf496bea868aefe
+// source: transport_keep_alive.scxml
+// SCE-MAP: transport_keep_alive.scxml:21 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x08b46b9e64a1b4ea;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -168,7 +176,7 @@ unsafe impl<S: TransportKeepAliveStated> ::sce_forge_runtime::table::TableType f
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x08b46b9e64a1b4ea,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -577,7 +585,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportKeepAlivePart
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x08b46b9e64a1b4ea,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -709,8 +717,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportKeepAliveWalk {
 
 impl<'f, H: TransportKeepAliveHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportKeepAliveWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportKeepAliveView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportKeepAliveView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -831,9 +839,9 @@ impl<'a> TransportKeepAliveView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_KEEP_ALIVE_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -955,7 +963,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportKeepAliveView
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x08b46b9e64a1b4ea,
                 codec: "transport_keep_alive",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

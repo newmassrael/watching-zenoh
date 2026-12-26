@@ -209,6 +209,14 @@ impl ScoutingExtRule {
         Self::Refuse
     };
 
+    /// The rules a read of this build can follow: without `scouting-ext-read-past` a Hello is read
+    /// by [`Self::Refuse`] whatever its window asks, by the one walk every other message is read by.
+    pub const HELD: &'static [Self] = if cfg!(feature = "scouting-ext-read-past") {
+        &[Self::ReadPast, Self::Refuse]
+    } else {
+        &[Self::Refuse]
+    };
+
     /// The rule a session reads its scouting chains by: [`Self::ReadPast`] only where its
     /// `scouting-ext-read-past` policy is on, which a build without the capability cannot turn on;
     /// [`Self::Refuse`], zenoh-pico's, by default.
@@ -910,6 +918,30 @@ mod chain;
     )
 ))]
 pub(crate) use chain::ChainAdmission;
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "session-unicast",
+        all(
+            any(
+                all(feature = "codec-response-final", feature = "rx-response"),
+                feature = "rx-control"
+            ),
+            any(
+                all(
+                    test,
+                    feature = "alloc",
+                    any(
+                        all(feature = "codec-push", feature = "rx-push"),
+                        feature = "rx-control"
+                    )
+                ),
+                wz_group_frames
+            )
+        )
+    )
+))]
+pub(crate) use chain::ReadHook;
 
 /// The hook a participant's read of the transport message `mid` shows its chain to where the read
 /// takes nothing of the chain: a JOIN, whose terms the group's own rule judges, or a transport OAM.

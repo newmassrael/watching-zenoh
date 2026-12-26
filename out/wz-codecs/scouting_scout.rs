@@ -1,8 +1,16 @@
-// SCE-MAP: scouting_scout:30 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: c23b6d0bc4e9ea1ec6c71b42bdaecffc4a65bed44d1bf70337ee34765628e988
+// source: scouting_scout.scxml
+// SCE-MAP: scouting_scout.scxml:30 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xc23b6d0bc4e9ea1e;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -174,7 +182,7 @@ unsafe impl<S: ScoutingScoutStated> ::sce_forge_runtime::table::TableType for Sc
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc23b6d0bc4e9ea1e,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -605,7 +613,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutingScoutParts<'a>
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc23b6d0bc4e9ea1e,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -763,8 +771,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ScoutingScoutWalk {
 
 impl<'f, H: ScoutingScoutHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ScoutingScoutWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ScoutingScoutView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ScoutingScoutView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -913,9 +921,9 @@ impl<'a> ScoutingScoutView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, SCOUTING_SCOUT_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1019,7 +1027,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ScoutingScoutView<'a> 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xc23b6d0bc4e9ea1e,
                 codec: "scouting_scout",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },
