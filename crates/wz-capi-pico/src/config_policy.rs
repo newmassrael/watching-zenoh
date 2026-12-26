@@ -157,6 +157,17 @@ impl PolicyStatements {
         Ok(Default::default())
     }
 
+    /// No table: a config handed no document states none.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[inline(always)]
+    pub(crate) fn document_states_tables(&self) -> bool {
+        false
+    }
+
     /// No address of the node's own: a config handed no document states none, and only
     /// `config-document`, which brings the doors, hands one.
     #[inline(always)]
@@ -427,6 +438,29 @@ impl PolicyStatements {
     #[cfg(all(feature = "gossip", not(feature = "config-document")))]
     pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
         Default::default()
+    }
+
+    /// Whether a member of the document `zext_config_apply_document` was handed made its tables
+    /// ([`DocumentRows::tables`]).
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[inline]
+    pub(crate) fn document_states_tables(&self) -> bool {
+        #[cfg(all(
+            feature = "config-document",
+            any(feature = "key-wire-forms", feature = "session-groups")
+        ))]
+        return self.document.tables.is_some();
+        // Without a document, or with one that states neither key ids nor groups, no table of it is
+        // the open's to admit.
+        #[cfg(not(all(
+            feature = "config-document",
+            any(feature = "key-wire-forms", feature = "session-groups")
+        )))]
+        false
     }
 
     /// What the `zext/transport` of the document `zext_config_apply_document` was handed states the
@@ -3250,6 +3284,12 @@ mod tests {
         ] {
             assert_eq!(config.document(text), Z_OK, "{text}");
             assert_eq!(held(&config), tables, "{text}");
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            assert_eq!(config.state().states_tables(), tables, "{text}");
             let sets = config.state().policies.document_link_sets();
             assert_eq!(sets.len(), usize::from(tables), "{text}");
         }

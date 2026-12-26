@@ -405,6 +405,7 @@ fn composed<'c>(
 /// twice, and a batch past the session's multicast batch; `ZEXT_ERR_UNSUPPORTED` for a loopback
 /// stated for a group that rides the program's transport (`rides_program`), whose sockets are the
 /// program's; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy.
+#[inline(never)]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     listened: Option<&str>,
