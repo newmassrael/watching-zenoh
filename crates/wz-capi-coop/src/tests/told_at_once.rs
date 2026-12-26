@@ -14,10 +14,11 @@ use wz_capi_port::{
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::KeepAlivePace;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::replay_pacing::ReplayPacing;
-use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::session_init_params::{KeepAliveConf, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
@@ -74,19 +75,24 @@ fn fill(sim: &Sim, client: &EngineHold<IpEngine>) {
     sim.withhold_room(STAND_IN_AT);
     let filled = waits(sim);
     for _ in 0..FILL_AT_MOST {
-        let _ = client.publish_on_wire_all(
-            "demo/stall",
-            &WireKey::literal(),
-            b"blocking",
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block),
-        );
+        let _ = put(client);
         if filled.get() {
             return;
         }
     }
     panic!("CONTROL: a blocking publish waited for room within {FILL_AT_MOST}");
+}
+
+/// A put that may not be dropped, to the link's peer.
+fn put(client: &IpEngine) -> Result<usize, FanoutError> {
+    client.publish_on_wire_all(
+        "demo/stall",
+        &WireKey::literal(),
+        b"blocking",
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block),
+    )
 }
 
 /// The next wait for room is given it for one write: set once that wait ran.
@@ -223,6 +229,162 @@ fn a_declaration_whose_link_makes_no_room_is_refused_and_its_link_stands() {
             "the link carries the next declaration (seed {seed:#x})"
         );
     });
+}
+
+/// What a session holds its links by, and how long its messages wait for room then.
+struct Held {
+    lease_ms: u64,
+    /// The keep-alives in one lease.
+    per_lease: u32,
+    pace: KeepAlivePace,
+    /// The session's `wait_before_close`, in microseconds.
+    wait_before_close_us: u64,
+    /// How long a message that may not be dropped waits for a link that makes no room.
+    waits_us: u64,
+}
+
+/// One send that may not be dropped, on a link that is full.
+#[derive(Clone, Copy, Debug)]
+enum Blocking {
+    Put,
+    Declaration,
+    #[cfg(feature = "query")]
+    Query,
+    /// The reply its queryable makes in the read that hands it the query.
+    #[cfg(all(feature = "queryable", wz_in_place))]
+    Reply,
+}
+
+const BLOCKING: &[Blocking] = &[
+    Blocking::Put,
+    Blocking::Declaration,
+    #[cfg(feature = "query")]
+    Blocking::Query,
+    #[cfg(all(feature = "queryable", wz_in_place))]
+    Blocking::Reply,
+];
+
+/// How long `send` held its caller, in microseconds.
+fn held_for(
+    sim: &Sim,
+    peer: &StandIn,
+    client: &EngineHold<IpEngine>,
+    send: Blocking,
+    waited: &std::sync::Arc<std::sync::Mutex<Option<u64>>>,
+) -> u64 {
+    let since = sim.clock().now_us();
+    match send {
+        Blocking::Put => {
+            let _ = put(client);
+        }
+        Blocking::Declaration => {
+            let _ = subscribe(client, "demo/stall/s");
+        }
+        #[cfg(feature = "query")]
+        Blocking::Query => {
+            let opts = super::get::remote_get().with_congestion_control(CongestionControl::Block);
+            let _ = super::get::ask(client, "demo/stall/q", &opts, None);
+        }
+        #[cfg(all(feature = "queryable", wz_in_place))]
+        Blocking::Reply => {
+            let blocking = wz_session_core::sample::QosLevel::from_parts(
+                wz_session_core::qos::Priority::Data,
+                CongestionControl::Block,
+                false,
+            );
+            peer.send(super::Command::QueryOf(41, "demo/full/a", blocking));
+            sim.steps_until(client, 0, "the query to be answered", || {
+                waited.lock().unwrap().is_some()
+            });
+            return waited.lock().unwrap().expect("the answered query's wait");
+        }
+    }
+    let _ = (peer, waited);
+    sim.clock().now_us() - since
+}
+
+/// A put, a declaration, a get and a reply that may not be dropped each wait for a full link's room
+/// as long as the lease leaves past the longest the link's keep-alive pace may leave it silent: two
+/// intervals under `tick`, one under `after-last-send`. Where the pace alone uses the lease up, a
+/// wait of nothing keeps no lease, and the message waits one interval, never nothing. A shorter
+/// `wait_before_close` is the end of each. Turned red by a wait that reads the interval and not
+/// the pace, or one of nothing where the intervals fill the lease (`lease::lease_left_us`).
+#[test]
+fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease() {
+    use std::sync::{Arc, Mutex};
+    use KeepAlivePace::{AfterLastSend, Tick};
+    /// Past every lease below, so what the lease leaves is what ends the wait.
+    const PAST_EVERY_LEASE_US: u64 = 60_000_000;
+    /// The most the clock's looks beside the wait add to it, in microseconds.
+    const LOOKS_US: u64 = 10_000;
+    let held = |lease_ms, per_lease, pace, wait_before_close_us, waits_us| Held {
+        lease_ms,
+        per_lease,
+        pace,
+        wait_before_close_us,
+        waits_us,
+    };
+    for held in [
+        held(10_000, 3, Tick, PAST_EVERY_LEASE_US, 3_334_000),
+        held(10_000, 3, AfterLastSend, PAST_EVERY_LEASE_US, 6_667_000),
+        held(1_000, 2, Tick, PAST_EVERY_LEASE_US, 500_000),
+        held(1_000, 2, AfterLastSend, PAST_EVERY_LEASE_US, 500_000),
+        held(1_000, 1, Tick, PAST_EVERY_LEASE_US, 1_000_000),
+        held(1_000, 1, AfterLastSend, PAST_EVERY_LEASE_US, 1_000_000),
+        held(1_000, 2, Tick, 100_000, 100_000),
+        held(1_000, 2, AfterLastSend, 100_000, 100_000),
+    ] {
+        if held.pace == AfterLastSend && !cfg!(feature = "keep-alive-after-send") {
+            continue;
+        }
+        for &send in BLOCKING {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (peer, config) = dialling(&sim, true);
+                let config = config.with(|base| CoopConfig {
+                    lease_ms: held.lease_ms,
+                    keep_alive: KeepAliveConf::pico(held.per_lease),
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: held.wait_before_close_us,
+                        ..base.tx_queue
+                    },
+                    ..base
+                });
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_keep_alive_pace(held.pace)
+                    .expect("a pace this build holds");
+                let client = sim.open_ip_under(config, policy);
+                let waited = Arc::new(Mutex::new(None));
+                #[cfg(all(feature = "queryable", wz_in_place))]
+                {
+                    let (waited, clock) = (waited.clone(), sim.clock());
+                    super::queryable::declare(
+                        &client,
+                        "demo/full/**",
+                        move |engine, query, row| {
+                            let since = clock.now_us();
+                            let _ = super::queryable::reply_own(engine, query, row, b"one");
+                            *waited.lock().unwrap() = Some(clock.now_us() - since);
+                        },
+                    );
+                }
+                sim.rest(&client);
+                fill(&sim, &client);
+                let waited_us = held_for(&sim, &peer, &client, send, &waited);
+                assert!(
+                    (held.waits_us..=held.waits_us + LOOKS_US).contains(&waited_us),
+                    "{send:?} under {:?}, {} to a lease of {} ms, a wait of {} us at most: waited \
+                     {waited_us} us and not {} (seed {seed:#x})",
+                    held.pace,
+                    held.per_lease,
+                    held.lease_ms,
+                    held.wait_before_close_us,
+                    held.waits_us
+                );
+            });
+        }
+    }
 }
 
 /// A client of `config` that tells its peer a key it declares at the first declaration of the

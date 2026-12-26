@@ -4415,6 +4415,7 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d" = "wz-capi-coop|hook|tests::told_at_once::|"
 "wz-capi-coop:tests::told_at_once:::34d2097d -default" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d connectivity" = ""
+"wz-capi-coop:tests::told_at_once:::34d2097d keep-alive-after-send" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d listen" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d push" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d query" = ""
