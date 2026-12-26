@@ -250,9 +250,9 @@ emit() {
 
     # NAME THE WORKSPACE ROOT AND ITS RESOURCES; do not let them be discovered.
     #
-    # sce-codegen resolves the root as `--workspace-root` -> `$SCE_WORKSPACE_ROOT`
-    # -> `CARGO_MANIFEST_DIR/..` (baked in when the binary was compiled) -> a walk
-    # up from the cwd, and its templates and schemas on paths of their own. Each
+    # sce-codegen resolves the root as `--workspace-root` -> an environment variable
+    # of its own -> `CARGO_MANIFEST_DIR/..` (baked in when the binary was compiled)
+    # -> a walk up from the cwd, and its templates and schemas on paths of their own. Each
     # of those is a fact about the MACHINE rather than about this repository. The
     # door names all three from the vendored checkout this script already runs
     # the binary out of, and refuses a run that did not validate against the XSD
