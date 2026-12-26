@@ -203,6 +203,7 @@ use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
 use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
+use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
@@ -7018,8 +7019,18 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
         router_among(self.faces)
     }
 
-    fn peer_reaches(&self, key: &str) -> bool {
-        peer_reaches(self.faces, key)
+    fn peer_declares(&self, plane: Plane, key: &str) -> bool {
+        // Whatever a get asks of the queryables, one that answers part of it reads its key.
+        let plane = match plane {
+            Plane::Subscribers => Plane::Subscribers,
+            Plane::Queryables { .. } => ANY_QUERYABLE,
+        };
+        registry::FaceSets::any_declares(self.faces, plane, key, KeyRule::Beneath)
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    fn asks_each_link(&self) -> bool {
+        !replay::joins_a_group(self.faces)
     }
 
     #[cfg(feature = "open-plan")]
@@ -7045,14 +7056,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
 // body.
 #[inline(never)]
 fn peer_reaches(faces: &impl registry::FaceSets, key: &str) -> bool {
-    use wz_session_core::declare::remote::KeyRule;
-    let queryables = Plane::Queryables {
-        complete_required: false,
-    };
-    [Plane::Subscribers, queryables]
+    [Plane::Subscribers, ANY_QUERYABLE]
         .into_iter()
         .any(|plane| registry::FaceSets::any_declares(faces, plane, key, KeyRule::Beneath))
 }
+
+/// Every queryable, one that answers part of its key alone among them.
+const ANY_QUERYABLE: Plane = Plane::Queryables {
+    complete_required: false,
+};
 
 /// Whether some peer of the session is a router, as the facts of the faces in `faces` name it.
 // Out of line: the session's answer and a write filter's rule under a declaration's take share
@@ -13402,8 +13414,20 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// (`Session::tell_matching`). Always `false` where the session holds back none so.
     fn key_awaits_telling(&self) -> bool;
 
-    /// Tell every link, through `legs`, each key held back for a peer's match that has one. A key a
-    /// client's one link refused is held back again.
+    /// The next key at or after place `from` of the tables that a peer's declaration has told
+    /// (`SessionTables::held_back_for`), `from` moved past it: one held back which some peer
+    /// declared, and one told by match which a face whose peer declared it was not told
+    /// ([`Self::owes_match`]).
+    fn next_matched_key(&self, from: &mut usize) -> Option<KeyexprHandle>;
+
+    /// Whether some face that takes changes was not told the key expression `handle` names, told by
+    /// match, whose key is `key`, though its peer declared what it names now
+    /// ([`registry::face_reaches`]).
+    fn owes_match(&self, handle: KeyexprHandle, key: &str) -> bool;
+
+    /// Tell every link, through `legs`, each key held back for a peer's match that has one, or each
+    /// link whose peer has the match where the session tells a key so
+    /// (`SessionTables::tells_by_match`). A key a client's one link refused is held back again.
     fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
     where
         C: Clone;
@@ -13906,9 +13930,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(always)]
     fn key_awaits_telling(&self) -> bool {
-        tables(&self.app)
-            .held_back_for(|key| peer_reaches(&self.faces, key))
-            .is_some()
+        self.next_matched_key(&mut 0).is_some()
+    }
+
+    fn owes_match(&self, handle: KeyexprHandle, key: &str) -> bool {
+        #[cfg(not(wz_told_at_once))]
+        {
+            // The router tells the faces' peers for the session, so the session owes them nothing.
+            #[cfg(feature = "router")]
+            if !self.engine.tells_faces() {
+                return false;
+            }
+            let tables = tables(&self.app);
+            let row = DeclaredRow::of(handle);
+            self.faces.placed().any(|(at, place)| {
+                !tables.is_told(row, at)
+                    && FaceRec::up(place).is_some()
+                    && place.replay.admits_changes()
+                    && tables.tells(row, FaceRec::told_face(place))
+                    && registry::face_reaches(&place.row, key)
+            })
+        }
+        // The tables keep nothing of what a face was told, so no key is told by match.
+        #[cfg(wz_told_at_once)]
+        {
+            let _ = (handle, key);
+            false
+        }
+    }
+
+    fn next_matched_key(&self, from: &mut usize) -> Option<KeyexprHandle> {
+        let tables = tables(&self.app);
+        tables.held_back_for(from, |handle, key| {
+            if tables.told_by_match(handle) {
+                self.owes_match(handle, key)
+            } else {
+                peer_reaches(&self.faces, key)
+            }
+        })
     }
 
     fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
@@ -13918,10 +13977,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Where the tables keep nothing of what a face was told, a key a client's link refused is
         // told by no later write, so its refusal is answered here.
         let whole = !CoopTables::<Abi>::TOLD_KEPT;
-        while let Some(key) = tables(&self.app).held_back_for(|key| peer_reaches(&self.faces, key))
-        {
-            if tables_mut(&mut self.app).tell_keyexpr(key).is_none() {
-                return;
+        let mut from = 0;
+        while let Some(key) = self.next_matched_key(&mut from) {
+            if tables_mut(&mut self.app)
+                .tell_matched_keyexpr(key)
+                .is_none()
+            {
+                // Told already, by match: the links that hold it are told nothing again.
+                #[cfg(not(wz_told_at_once))]
+                self.hand_declared(DeclaredRow::of(key), legs);
+                continue;
             }
             if self.announce(DeclaredRow::of(key), whole, legs) {
                 tables_mut(&mut self.app).untell_keyexprs(&[Some(key)]);
@@ -13932,11 +13997,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(always)]
     fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool {
+        // Told by match, each link is asked as it is told.
+        #[cfg(not(wz_told_at_once))]
+        let each = tables(&self.app).tells_by_match() && !replay::joins_a_group(&self.faces);
+        #[cfg(wz_told_at_once)]
+        let each = false;
         tables(&self.app).holds_for_match()
             && !declared.told
-            && peer_reaches(&self.faces, key)
+            && (each || peer_reaches(&self.faces, key))
             && tables_mut(&mut self.app)
-                .tell_keyexpr(declared.handle)
+                .tell_matched_keyexpr(declared.handle)
                 .is_some()
     }
 

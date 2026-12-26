@@ -3090,7 +3090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         // An empty key names nothing a link carries.
-        let Some(leg) = Self::leg_of(&core.0, publication) else {
+        let Some(leg) = Self::leg_of(&core.0, publication, &reach) else {
             return (
                 Some(Answer::Through(keyexpr)),
                 Err(FanoutError::ExceedsCapacity),
@@ -5004,6 +5004,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return;
         };
+        // A key sent whole because a link was not told its declaration yet is planned once every
+        // link the put goes to was: the links name it by no two ids.
+        #[cfg(wz_prepared_puts)]
+        if record.wire.get().declared().id != 0 && named.wire().id() == 0 {
+            return;
+        }
         #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
         if core
             .engine
@@ -5368,13 +5374,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn leg_of<'p>(
         core: &EngineState<L, C, Abi>,
         put: &'p Publication<'p>,
+        #[cfg(wz_face_places)] reach: &Reach<'_>,
     ) -> Option<LinkLeg<'p>> {
+        #[cfg(not(wz_face_places))]
+        let reach = &put.body.reach;
         // The key as the session's tables name it, by the declaration the ABI named it by while
         // that declaration stands, and whole otherwise.
         // One leg goes to every face, so the key goes whole while a face was not told the
-        // declaration (`Replays::names_everywhere`), and the put waits for no replay.
+        // declaration (`Replays::names_everywhere`, `Replays::names_to`), and the put waits for no
+        // replay.
         let declared = put.wire.get().declared();
-        let declared = if core.names_everywhere(declared.id) {
+        let declared = if core.names_everywhere(declared.id) && core.names_to(declared, reach) {
             declared
         } else {
             wz_session_core::session_tables::KeyexprRef::by_id(0)

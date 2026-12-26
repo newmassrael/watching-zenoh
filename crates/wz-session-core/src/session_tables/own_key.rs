@@ -96,6 +96,12 @@ impl DeclareRules {
         self.filter_scope.get() == WriteFilterScope::Off
     }
 
+    /// Whether a write filter sends its entity's writes to the links whose peer declared what it
+    /// counts alone.
+    pub(super) fn filters_by_link(self) -> bool {
+        self.filter_scope.get() == WriteFilterScope::Link
+    }
+
     /// Whether a write filter counts the session's own entities of `plane`.
     fn counts_own(self, plane: Plane) -> bool {
         match plane {
@@ -400,11 +406,18 @@ pub trait DeclareSide {
         false
     }
 
-    /// Whether a peer of the session declared a subscriber or a queryable whose key meets `key` or
+    /// Whether a peer of the session declared what `plane` counts on a key that meets `key` or
     /// one beneath it: what tells a write filter's key as the filter is declared, where the session
     /// holds it back for a peer's match ([`SessionTables::holds_for_match`]). None where the
     /// caller reads no peer.
-    fn peer_reaches(&self, _key: &str) -> bool {
+    fn peer_declares(&self, _plane: Plane, _key: &str) -> bool {
+        false
+    }
+
+    /// Whether the caller asks each link whether its peer declared a key told by match
+    /// ([`SessionTables::tells_by_match`]) as it tells it, so the peers are asked nothing before:
+    /// not where one that keeps no such answer, a group, is told it too.
+    fn asks_each_link(&self) -> bool {
         false
     }
 }
@@ -497,6 +510,14 @@ pub struct Made {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// Whether the entity declared finds the declaration `handle`, of which `told` says whether the
+    /// peers were told it, told as it needs it: a write filter (`filters`) on whichever links, any
+    /// other entity, whose own declaration names it, on every one
+    /// ([`Self::told_by_match`]).
+    fn told_for(&self, handle: KeyexprHandle, told: bool, filters: bool) -> bool {
+        told && (filters || !self.told_by_match(handle))
+    }
+
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
     /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
     /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
@@ -539,7 +560,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let refused = |why| stated.refused(key, longest, why);
         let table = |why| RefusedAt::Entity(Unnamed::Table(why));
         let retract = entity.retract().map_err(refused)?;
-        let filters = matches!(entity, RowAsk::WriteFilter { .. });
+        let filters = match entity {
+            RowAsk::WriteFilter { plane, .. } => Some(*plane),
+            _ => None,
+        };
         let cut = stated
             .cut(key, longest)
             .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
@@ -563,7 +587,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted))
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
-                taken = Some((declared.handle, declared.at, declared.told));
+                let told = self.told_for(declared.handle, declared.told, filters.is_some());
+                taken = Some((declared.handle, declared.at, told));
                 KeyexprRef {
                     id: declared.id,
                     row: Some(declared.handle),
@@ -573,16 +598,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
-            let told = !self.holds_local() || row.told();
+            let told = self.told_for(handle, !self.holds_local() || row.told(), filters.is_some());
             Some((handle, row.held_at(), told))
         });
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
         let given = match named == own {
             true => own_row.map(|(handle, _, told)| (handle, told)),
-            false => self
-                .keyexpr_row_at(named)
-                .map(|(handle, row)| (handle, !self.holds_local() || row.told())),
+            false => self.keyexpr_row_at(named).map(|(handle, row)| {
+                let told = !self.holds_local() || row.told();
+                (handle, self.told_for(handle, told, filters.is_some()))
+            }),
         };
         let form = KeyForm {
             prefix: match stated.announced {
@@ -714,11 +740,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // session holds one for a peer's match and none stands yet.
         let untold =
             || own_row.is_some_and(|(.., told)| !told) || given.is_some_and(|(_, told)| !told);
-        let held_back = filters && self.holds_for_match() && untold() && !side.peer_reaches(key);
+        let held_back = self.holds_for_match()
+            && filters.is_some_and(|plane| {
+                untold()
+                    && !(self.tells_by_match() && side.asks_each_link())
+                    && !side.peer_declares(plane, key)
+            });
+        // Told for a filter alone, a key goes to the links whose peer declared it alone where the
+        // session tells it so.
+        let tell = |tables: &mut Self, key| match filters {
+            Some(_) => tables.tell_matched_keyexpr(key),
+            None => tables.tell_keyexpr(key),
+        };
         let own_told = own_row.and_then(|(own, _, told)| match told {
             true => made.then_some(own),
             false if held_back => None,
-            false => self.tell_keyexpr(own),
+            false => tell(self, own),
         });
         let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
@@ -726,7 +763,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(|_| own_told.is_none() && !held_back && self.tells_again());
         let given_told = given
             .filter(|&(given, told)| !told && !held_back && Some(given) != own_row)
-            .and_then(|(given, _)| self.tell_keyexpr(given));
+            .and_then(|(given, _)| tell(self, given));
         Ok(Made {
             entity,
             made,

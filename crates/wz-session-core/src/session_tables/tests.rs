@@ -16207,7 +16207,8 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
         fn router_peer(&self) -> bool {
             false
         }
-        fn peer_reaches(&self, _key: &str) -> bool {
+        fn peer_declares(&self, plane: Plane, _key: &str) -> bool {
+            assert_eq!(plane, Plane::Subscribers, "what the filter counts");
             self.0
         }
     }
@@ -16332,16 +16333,25 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
         assert_eq!(watched(&tables, kind, key), reached, "{kind:?} on {key}");
     }
     assert!(!tables.held_back_reached(DeclKind::Token, "demo/k"));
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|key| key != "demo/k"), None);
+    let found = |tables: &SessionTables<Calls, _>| tables.held_back_for(&mut 0, |_, _| true);
+    assert_eq!(found(&tables), Some(declared.handle));
+    assert_eq!(tables.held_back_for(&mut 0, |_, key| key != "demo/k"), None);
+    let mut from = 0;
+    let walked = |from: &mut usize| tables.held_back_for(from, |_, _| true);
+    assert_eq!(walked(&mut from), Some(declared.handle));
+    assert_eq!(
+        walked(&mut from),
+        None,
+        "a walk goes on past the one it found"
+    );
 
     assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|_| true), None, "told already");
+    assert_eq!(found(&tables), None, "told already");
     assert!(!watched(&tables, DeclKind::Subscriber, "demo/k"));
     tables.untell_keyexprs(&[Some(declared.handle)]);
     moves.moved();
     assert_eq!(tables.filter_moves(), moves, "held back again");
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+    assert_eq!(found(&tables), Some(declared.handle));
 
     let mut other = ruled(
         DeclaredKeyAnnounce::AtFirstEntity,
@@ -16350,7 +16360,7 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     let before = other.filter_moves();
     other.declare_keyexpr("demo/k").unwrap();
     assert_eq!(other.filter_moves(), before, "CONTROL: no peer is read");
-    assert_eq!(other.held_back_for(|_| true), None);
+    assert_eq!(found(&other), None);
     assert!(!watched(&other, DeclKind::Subscriber, "demo/k"));
 }
 

@@ -192,6 +192,36 @@ fn a_face_with_no_room_is_written_the_rest_once_it_has_room() {
     assert_eq!(link.written.len(), 2, "nothing written twice");
 }
 
+/// A change its link says the face waits for is passed over: the walk writes what comes after it, ends
+/// owing the face nothing, and leaves the change untold. Turned red by a walk that ends at it, or one
+/// that counts it as told.
+#[test]
+fn a_change_the_face_waits_for_is_passed_over_and_left_untold() {
+    let (mut tables, row) = tables();
+    let mut written = 0;
+    let end = write_owed(
+        &mut tables,
+        0,
+        FACE,
+        Telling::AsMade,
+        usize::MAX,
+        None,
+        &mut |_, _, change, beside| match (change, beside) {
+            (_, Some(_)) => Wrote::Apart,
+            (Change::Keyexpr(..), None) => Wrote::Held,
+            _ => {
+                written += 1;
+                Wrote::Took
+            }
+        },
+    );
+    assert_eq!((end, written), (WriteEnd::Done, 1));
+    assert!(tables.is_told(row, 0), "what comes after it");
+    assert!(!tables.owes_face(0));
+    let key = tables.keyexpr_by_id(1).expect("the first key");
+    assert!(!tables.is_told(DeclaredRow::of(key), 0), "left untold");
+}
+
 /// A walk given a budget writes that many changes and says the face may be owed more; a refusal
 /// ends the walk with the change still owed. The CONTROL is the budget's one change. Turned red by
 /// a walk past its budget, or a refused change told to the face.

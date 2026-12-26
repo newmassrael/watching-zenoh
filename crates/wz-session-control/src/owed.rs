@@ -31,6 +31,9 @@ pub enum Wrote {
     NoRoom,
     /// Its link refused it: it stays owed, and the walk ends, the face's to answer.
     Refused,
+    /// The face is told nothing of it until its peer declares what the key expression it declares
+    /// names: it stays untold, and the walk goes on past it.
+    Held,
     /// The key expression's message handed beside it does not go in its frame: nothing was
     /// written, and the walk hands the two one at a time.
     Apart,
@@ -300,6 +303,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
                     }
                 }
             }
+            Wrote::Held => {}
             Wrote::NoRoom => return WriteEnd::NoRoom,
             // A change handed alone is written or not.
             Wrote::Refused | Wrote::Apart => return WriteEnd::Refused,

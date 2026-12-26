@@ -2245,6 +2245,19 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
     }
 }
 
+/// Whether the peer of the face whose row is `face` declared a subscriber or a queryable whose key
+/// meets `key` or one beneath it: what a key told for a peer's match is told the face for
+/// (`SessionTables::tells_by_match`).
+#[cfg(not(wz_told_at_once))]
+pub(super) fn face_reaches(face: &FaceRow, key: &str) -> bool {
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    [Plane::Subscribers, queryables]
+        .into_iter()
+        .any(|plane| face_declares(face, plane, key, KeyRule::Beneath))
+}
+
 /// Whether `links` admits the face whose row is `face` and its peer holds a token, as
 /// [`FaceSets::any_tokens`] asks each face.
 #[cfg(feature = "liveliness")]

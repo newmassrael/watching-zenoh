@@ -1241,6 +1241,17 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(feature = "push")]
     fn names_everywhere(&self, id: ExprId) -> bool;
 
+    /// Whether every face that is up and that `reach` takes a put to was told the key expression
+    /// declaration `declared` names, where it is told by match (`SessionTables::matched_at`): what
+    /// a put reads beside [`Self::names_everywhere`], as a face owes nothing of such a declaration
+    /// its peer declared nothing for. Always where it is told on every link.
+    #[cfg(feature = "push")]
+    fn names_to(
+        &self,
+        declared: wz_session_core::session_tables::KeyexprRef,
+        reach: &super::Reach<'_>,
+    ) -> bool;
+
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
     /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
     /// its link comes up, and while its replay owes a turn or its end, so no other face can owe.
@@ -1274,12 +1285,24 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 }
 
 /// Whether the session whose table `faces` is joined a group.
-#[cfg(all(feature = "group", not(wz_told_at_once)))]
+#[cfg(not(wz_told_at_once))]
 #[inline(always)]
-fn joins_a_group<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
+pub(super) fn joins_a_group<
+    C: ClockSource + 'static,
+    L: CoopLinks + 'static,
+    Abi: EngineCallbacks,
+>(
     faces: &super::FaceTable<super::FaceRec<C, L, Abi>>,
 ) -> bool {
-    crate::engine::groups_of(faces).joins().next().is_some()
+    #[cfg(feature = "group")]
+    {
+        crate::engine::groups_of(faces).joins().next().is_some()
+    }
+    #[cfg(not(feature = "group"))]
+    {
+        let _ = faces;
+        false
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -1347,6 +1370,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
+        // The groups were told a key told by match with the first link that was.
+        #[cfg(feature = "group")]
+        let groups_know = {
+            let tables = super::tables(&self.app);
+            tables.tells_by_match()
+                && declared.table == DeclaredTable::Keyexprs
+                && !tables.told_to(declared).is_empty()
+        };
+        #[cfg(not(feature = "group"))]
+        let groups_know = false;
         let handed = self.hand_declared(declared, legs);
         // One no face is told is refused by none, and what the operation declared before it is
         // written before the operation ends.
@@ -1360,7 +1393,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
         }
-        self.tell_groups_declared(declared, legs);
+        if !groups_know {
+            self.tell_groups_declared(declared, legs);
+        }
         false
     }
 
@@ -1462,7 +1497,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire: &wire,
             push_id: PushId::NONE,
             #[cfg(feature = "interest-answer")]
-            asked: asked_by(asks, face.facts.get(), &mut face.row),
+            asks: told_as_asked(asks, face.facts.get()),
+            at,
+            row: &mut face.row,
             sends_ended: false,
         };
         let mut from = 0_usize;
@@ -1490,6 +1527,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             };
+            if !paired && offer.passes_over(read, told, &change) {
+                from = next;
+                continue;
+            }
             if let (false, true, Delta::Keyexpr(id, text), Some(_)) =
                 (paired, pairs, &change, made.row(next))
             {
@@ -1500,7 +1541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ if paired && !change.goes_with_its_key() => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
                 (Delta::Unnamed, _) | (_, false) => Wrote::Took,
-                _ => offer.change(read, &change, key.as_ref()),
+                _ => offer.change(read, told, &change, key.as_ref()),
             };
             key = None;
             match wrote {
@@ -1960,7 +2001,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire: &wire,
             push_id,
             #[cfg(feature = "interest-answer")]
-            asked: asked_by(asks, face.facts.get(), &mut face.row),
+            asks: told_as_asked(asks, face.facts.get()),
+            at,
+            row: &mut face.row,
             sends_ended,
         };
         let mut told = false;
@@ -1985,7 +2028,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Wrote::Took
                     };
                 }
-                let wrote = offer.change(read, change, key);
+                if offer.passes_over(read, row, change) {
+                    return Wrote::Held;
+                }
+                let wrote = offer.change(read, row, change, key);
                 #[cfg(feature = "replay-cache")]
                 if ahead.get() {
                     return wrote;
@@ -2000,7 +2046,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         return wrote;
                     }
-                    Wrote::NoRoom | Wrote::Apart => return wrote,
+                    Wrote::NoRoom | Wrote::Apart | Wrote::Held => return wrote,
                     Wrote::Refused => {}
                 }
                 out.whole_refused = whole.map(Owed::Declared) == Some(owed);
@@ -2208,19 +2254,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let stands_still = self.engine.hushed;
         #[cfg(not(feature = "router"))]
         let stands_still = false;
-        if id == 0 || !(stands_still || self.owes_changes(at)) {
+        let tables = super::tables(&self.app);
+        // A face owes nothing of a key told by match its peer declared nothing for.
+        if id == 0 || !(stands_still || tables.tells_by_match() || self.owes_changes(at)) {
             return true;
         }
         let Some(place) = self.faces.face(at) else {
             return true;
         };
-        let tables = super::tables(&self.app);
         // An id no declaration of the session holds is no declaration a link is owed.
         let Some(handle) = tables.keyexpr_by_id(id) else {
             return true;
         };
         let row = DeclaredRow::of(handle);
         !tables.tells(row, super::FaceRec::told_face(place)) || tables.told_to(row).has(at)
+    }
+
+    #[cfg(feature = "push")]
+    fn names_to(
+        &self,
+        declared: wz_session_core::session_tables::KeyexprRef,
+        reach: &super::Reach<'_>,
+    ) -> bool {
+        let tables = super::tables(&self.app);
+        let Some(row) = tables.matched_at(declared).map(DeclaredRow::of) else {
+            return true;
+        };
+        self.faces.placed().all(|(at, place)| {
+            tables.is_told(row, at)
+                || !tables.tells(row, super::FaceRec::told_face(place))
+                || !super::FaceWires::reaches_face(self, reach, place)
+                || super::FaceRec::up_wire(place).is_none()
+        })
     }
 
     // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
@@ -2338,7 +2403,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     EngineHalf<L, C, Abi>
 {
     /// Whether a face whose peer is a client south of the session is told a subscriber only where
-    /// one of the FUTURE Interests its row keeps asks for it ([`asked_by`]): in a session that answers its links'
+    /// one of the FUTURE Interests its row keeps asks for it ([`told_as_asked`]): in a session that answers its links'
     /// Interests (its policy `interest-answer`) and is no client itself, as a router or a peer
     /// tells the clients south of it only what they asked for. Every other face is told every
     /// change.
@@ -3599,21 +3664,10 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
     }
 }
 
-/// The FUTURE Interests the row `row` of a face keeps, where the face's peer is told a subscriber
-/// only where one of them asks for it: a client's held south of the session (`facts`, what its link
-/// said as it came up), of a session that asks its faces (`asks`, [`EngineHalf::asks_faces`]). `None` for every other face,
-/// told every change.
-#[cfg(feature = "interest-answer")]
-fn asked_by<'r>(
-    asks: bool,
-    facts: Option<&super::UpFacts>,
-    row: &'r mut super::registry::FaceRow,
-) -> Option<wz_session_core::table_view::TableViewMut<'r, SubscriberPeer<crate::FacePolicy>>> {
-    told_as_asked(asks, facts).then(|| row.peer.subscribers_mut())
-}
-
 /// Whether the peer of a face is told a subscriber only where a FUTURE Interest its row keeps asks
-/// for it ([`asked_by`]). What it is not told counts as told in the tables, which owe it nothing
+/// for it: a client's held south of the session (`facts`, what its link
+/// said as it came up), of a session that asks its faces (`asks`, [`EngineHalf::asks_faces`]); any
+/// other face is told every change. What it is not told counts as told in the tables, which owe it nothing
 /// of it, so what its peer holds is read through its Interests ([`Replays::held_by_peer`]).
 #[cfg(feature = "interest-answer")]
 fn told_as_asked(asks: bool, facts: Option<&super::UpFacts>) -> bool {
@@ -3628,9 +3682,14 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
     wire: &'f super::FaceLink<'f, C, L, Abi>,
     /// The interest id a declaration's envelope carries (`Replay::push_id`).
     push_id: PushId,
-    /// The Interests a peer told what it asked for alone is asked by ([`asked_by`]).
+    /// Whether the peer is told a subscriber only where one of the Interests `row` keeps asks for it
+    /// ([`told_as_asked`]).
     #[cfg(feature = "interest-answer")]
-    asked: Option<wz_session_core::table_view::TableViewMut<'f, SubscriberPeer<crate::FacePolicy>>>,
+    asks: bool,
+    /// The face's place, by which the tables say what it was told.
+    at: usize,
+    /// What the face's peer declared and asked.
+    row: &'f mut super::registry::FaceRow,
     /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
     sends_ended: bool,
 }
@@ -3639,17 +3698,50 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     Offer<'_, '_, C, L, Abi>
 {
-    /// Send `change`, read off `read`, with the key expression's message `key` in its frame: what
+    /// Whether the face is told nothing of `change`, the declaration of the row `row` names: of a key expression told by match (`SessionTables::tells_by_match`), one the face was told
+    /// already, or one its peer declared nothing for.
+    #[inline(always)]
+    fn passes_over(
+        &self,
+        read: &super::CoopTables<Abi>,
+        row: DeclaredRow,
+        change: &Delta<'_>,
+    ) -> bool {
+        let Delta::Keyexpr(_, key) = change else {
+            return false;
+        };
+        read.tells_by_match()
+            && (read.is_told(row, self.at)
+                || row
+                    .handle()
+                    .is_some_and(|handle| read.told_by_match(handle))
+                    && !super::registry::face_reaches(self.row, key))
+    }
+
+    /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
+    /// `key` in its frame: what
     /// the link did with it, [`Wrote::Apart`] where one frame does not hold the two.
     fn change(
         &mut self,
         read: &super::CoopTables<Abi>,
+        row: DeclaredRow,
         change: &Delta<'_>,
         key: Option<&KeyMessage<'_>>,
     ) -> Wrote {
+        // An Interest names its key by the declaration told ahead of it, or in its frame.
+        let whole;
+        let change = if key.is_none()
+            && row.table == DeclaredTable::Interests
+            && !read.names_filter_on(row, self.at)
+        {
+            whole = change.asking_whole();
+            &whole
+        } else {
+            change
+        };
         // A peer told of its own Interests' keys is told each by the change's own walk.
         #[cfg(feature = "interest-answer")]
-        if key.is_some() && self.asked.is_some() {
+        if key.is_some() && self.asks {
             return Wrote::Apart;
         }
         let apart = core::cell::Cell::new(false);
@@ -3668,7 +3760,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let took = tell_face_by(
             &mut tell,
             change,
-            self.asked.as_mut().map(|peer| (peer.reborrow(), read)),
+            self.asks.then(|| (self.row.peer.subscribers_mut(), read)),
         );
         #[cfg(not(feature = "interest-answer"))]
         let took = {
@@ -3701,7 +3793,7 @@ type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 /// Tell a face the change `delta` through `tell`, which sends one message to the face as [`Legs::tell`] answers, as the face's peer is told it:
 /// the one body of the writer of what a face is owed (`Replays::tell_owed`). A peer whose own
 /// Interests are asked, those the face's row keeps and the session's tables in `asked`
-/// ([`asked_by`]), is told what they ask for ([`tell_asked`]), any other every change.
+/// ([`told_as_asked`]), is told what they ask for ([`tell_asked`]), any other every change.
 #[cfg(feature = "interest-answer")]
 #[inline(always)]
 fn tell_face_by<Abi: EngineCallbacks>(

@@ -1679,7 +1679,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None => found.key.told_by(telling),
         }?;
         self.keyexpr(declared)
-            .is_some_and(|key| key.told())
+            .is_some_and(|key| key.told() && !key.by_match())
             .then(|| DeclaredRow::of(declared))
     }
 
