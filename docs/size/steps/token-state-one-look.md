@@ -39,3 +39,45 @@ the faces the row is told to. So one look at the slot answers the id, the links 
 The third is taken, by both readers that answer link by link: the token's and the write filter's.
 
 Deleted: `Session::each_link_in`, `link_sets::LinkUp` and `link_sets::LinkVisit`.
+
+## 3. TKS-2: the answer kept in the token's row
+
+Read off `94befa2e78f`, on one thread, a state costs 251 instructions, and the reference reads 183. The
+walk of the faces and what it asks of each is what is left, and it finds the same answer at every ask
+until a link moves or the token is told to one more.
+
+So the token's row keeps the answer beside what it was read at: the set of faces the token is told to
+and the count of the links' changes. An ask compares the two and answers.
+
+| what may change an answer | how an ask sees it |
+|---|---|
+| the token is told to a face, or a replay reaches it | the told set in the row is another |
+| a link is lost, or one comes up | the count of the links' changes is another; a face is given its peer's facts and its name, and loses them, in the hold that moves the count |
+| a link owes the token | nothing is kept: only an answer told on every link is |
+| a group is joined | nothing is kept and nothing kept is read: a group's peers move no such count |
+| a router's faces come to be spoken to by the router | an answer kept before stands, since such a face counts as told |
+
+Nothing is written where any of these happens, so no such place can be forgotten: a comparison is made
+at the ask instead.
+
+| part of an ask, on one thread | before | after, expected |
+|---|---:|---:|
+| what the bench runs around the door | 49 | 49 |
+| the door and the answer's making | about 67 | about 67 |
+| the look at the slot | about 40 | about 40 |
+| the faces walked | about 90 | 0 |
+| the comparison | 0 | about 12 |
+| the lock's own body | 5 | 4, in line |
+| in all | 251 | 166 to 176 |
+
+The 251, the 49 and the 5 are readings; the rest are estimates. The first ask after a change walks the faces and keeps what it
+found, about ten more than before.
+
+Where it lies: a token has no callback, so its row has 24 bytes a callback's row uses, and the row is no
+wider. The room holds a told set of one word. A library whose sessions hold more than 63 faces, and one
+whose pointers are 4 bytes, keeps nothing and walks at each ask.
+
+A debug build reads the faces at every ask the row answers and fails where the two differ.
+
+Nothing is deleted by this step beside the row's old empty form: the walk stays, as the one body that
+reads an answer to keep.
