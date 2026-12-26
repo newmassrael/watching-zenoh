@@ -12719,6 +12719,27 @@
         "The official cells decl/tok and decl/wtk were not measured.",
         "Upstream states no order between a get's own tokens and the request: `zenoh/src/api/session.rs` @ `pub(crate) fn liveliness_query(` says none, nor does the liveliness documentation."
       ]
+    },
+    "Round 7880": {
+      "decision_summary": "Every landing ran every static gate again, about 1,058 core-seconds, though most of them read little that a landing moves. Six dear legs of Layer C0, 256 of those core-seconds, are now a unit each whose plan line carries a stamp: the content of the module, of every module it imports and of the files a table says it reads, and the day. A turn leaves out a unit whose last answer, a pass or a red, was made at the stamp it has now. The leg runs under the audit of changed_gate_selftests.py, and a tracked file it reads that neither its row nor an import names is red by that file's name; a program it starts is not seen into, which is what the day in the stamp is for. Of the 245 landings before this one, 55 to 62 moved something one of the six reads.",
+      "changes_bullets": [
+        "scripts/lib/gate_turn.py: APART, a unit a leg, its stamp, and the leg run under the audit",
+        "scripts/lib/changed_gate_selftests.py: a pass is named for any arm another table says the reads of; an audited arm takes more than one flag",
+        "scripts/lib/postsubmit_forms.py: the plan of the static gates leaves out a unit answered at its stamp",
+        "docs/agent-reference.md: the set's description"
+      ],
+      "verification_bullets": [
+        "gate_turn.py --selftest: 76 cases; --check: 6 stamps made in 0.5 s",
+        "postsubmit_forms.py --selftest: 268 cases; changed_gate_selftests.py --selftest and --check: 21 declared arms read what they declare",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: the six units themselves (gate_turn.py --run); the first turn after the landing says a read a row leaves out"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
