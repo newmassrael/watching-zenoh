@@ -328,6 +328,22 @@ pub enum KeyRule {
     /// under the `equals` value of `aggregate-filter-match`; resolved by the peer's tables,
     /// which know which kind of peer declared their rows ([`Self::for_peer`]).
     Aggregated,
+    /// The row's key meets the entity's or a key beneath it ([`reaches_from`]): what tells a key
+    /// expression held back under the `at-first-match` value of `declared-key-announce`, which
+    /// names every key it begins.
+    Beneath,
+}
+
+/// Whether a peer's declaration on `declared` meets `key` or a key beneath it: whether `declared`,
+/// cut at the end of one of its chunks, intersects `key`. What is left past the cut is matched by
+/// what a key beneath `key` holds past it.
+pub fn reaches_from(declared: &str, key: &str) -> bool {
+    declared
+        .match_indices('/')
+        .map(|(at, _)| at)
+        .chain([declared.len()])
+        .filter_map(|end| declared.get(..end))
+        .any(|head| crate::keyexpr_match::keyexpr_intersects(head, key))
 }
 
 impl KeyRule {
@@ -408,6 +424,7 @@ where
         KeyRule::Includes => crate::keyexpr_match::keyexpr_includes,
         #[cfg(feature = "keyexpr-includes")]
         KeyRule::Meets if complete_required => crate::keyexpr_match::keyexpr_includes,
+        KeyRule::Beneath if crate::session_tables::HOLDS_FOR_MATCH => reaches_from,
         _ => crate::keyexpr_match::keyexpr_intersects,
     };
     IdRead::into_entries(*declared).any(|(_, candidate)| {
@@ -2048,6 +2065,35 @@ mod tests {
     use wz_session_core_test_support::*;
 
     type Table = RemoteDeclTable<BoxedDeclSink, BoxedUndeclSink>;
+
+    /// A declaration reaches a key it meets and one it lies beneath, chunk by chunk, and none it only
+    /// begins or shares letters with. Turned red by a cut inside a chunk, or a declaration read whole
+    /// alone (`reaches_from`).
+    #[test]
+    fn a_declaration_reaches_the_keys_it_meets_and_those_it_lies_beneath() {
+        for (declared, key, reaches) in [
+            ("demo/a", "demo/a", true),
+            ("demo/a/b", "demo", true),
+            ("demo/@v/b", "demo", true),
+            ("demo", "demo/a", false),
+            ("demos/a", "demo", false),
+            ("other/demo", "demo", false),
+        ] {
+            assert_eq!(reaches_from(declared, key), reaches, "{declared} on {key}");
+        }
+        #[cfg(all(
+            feature = "keyexpr-wildcard-single",
+            feature = "keyexpr-wildcard-double"
+        ))]
+        for (declared, key, reaches) in [
+            ("*/a", "demo", true),
+            ("**/a", "demo/b", true),
+            ("demo/**", "demo/a/b", true),
+            ("other/**", "demo", false),
+        ] {
+            assert_eq!(reaches_from(declared, key), reaches, "{declared} on {key}");
+        }
+    }
 
     /// The holder's own observer is told each declaration the rows hold ahead of the installed
     /// observers, and takes no row of theirs: a list of its whole bound installs beside it and

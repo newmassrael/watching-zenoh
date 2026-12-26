@@ -1,0 +1,18 @@
+title = "one thread keeps a declared id's name by its place too, and a turn of declared ids reads no plan again"
+design = "docs/size/steps/turn-work.md"
+section = "9.10"
+status = "branch"
+branch = "st-rx3-17c-1226"
+change = "I49c2e6fae2bed9bc7945031675952599f42ea7be"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# For the eight gathered cells of several keys the default form of one thread loses on L1 lines, by 29 to 40 of them, and for
+# the instructions of the same. No image named here names push-runs. RAM +0: the name of 17b holds both kinds.
+# Estimated: 18,488 instructions a turn of sixteen to 16,500, and 10 lines less. It does not win the lines alone: 6 to 18 are
+# then still to come off the bodies a received message passes, beside what the insert path's steps take.
+estimate = [0, 0]
+deletes = [
+    "the read of a declared id's plan, class, link and row's hearing, once for each message on another key",
+]
+after = ["ST-RX3-17b"]

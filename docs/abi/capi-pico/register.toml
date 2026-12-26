@@ -2593,6 +2593,22 @@ of `fragment-first-after-gap` as before.
 A change of meaning, approved by the owner, 2026-12-26: the owner approved that a build without the session rules refuses drop and refuse, and that alone. Such a build holds one value of each rule, which is its default, and the default left zenoh-pico's own.
 '''
 
+[[revision]]
+revision = 145
+major = 1
+records = ["timed-put"]
+summary = '''
+On a session whose policy `entity-timestamp-opt-in` is `on`, z_publisher_put and z_publisher_delete
+whose options state a timestamp are refused with ZEXT_ERR_UNSUPPORTED, and nothing is sent, for a
+publisher that is_timestamped does not set. Until now such a write was sent with its timestamp. A
+publisher that is_timestamped sets, z_put, z_delete, and every session whose policy is `off`, its
+value where a program states none, are as they were.
+A change of meaning, approved by the owner, 2026-12-26: the policy states that a publisher that did not ask to stamp sends no time, and the door sent it:
+the refusal is what the policy already promised a program that turns it on. The approval is of
+correcting an existing public function to the right behaviour although a released library did
+otherwise, with this refusal named; it adds no function.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

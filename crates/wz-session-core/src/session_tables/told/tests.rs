@@ -1222,12 +1222,14 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         plain: false,
     };
     let quiet = tables
-        .put_entity_filter(
-            quiet,
+        .put_filter(
+            &quiet,
             FilterNumber::Names,
             KeyForm::default(),
+            crate::session_tables::FilterOwner::Entity,
             RowLinks::ANY,
         )
+        .map(Declared::entity)
         .expect("a filter that asks the groups alone")
         .row;
     {
@@ -2175,6 +2177,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let mut tables: Tables = of_build();
         tables.rule(&ruled(announce));

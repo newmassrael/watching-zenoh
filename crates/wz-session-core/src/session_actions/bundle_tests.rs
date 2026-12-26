@@ -4120,10 +4120,11 @@ mod egress_gate {
 
     /// A put sent under a group's promised room is kept by its sender while the link has no room for
     /// the rest of its chain, and cut by the send its sender makes as it comes back no more: both
-    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go of
-    /// what they hold of it, and the group stays open for the next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
-    /// that keeps the chain, or by a group's put answered as a peer's, whose blocking expiry closes
-    /// the link (`DispatchStage::past_group`).
+    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go
+    /// of what they hold of it, and the group stays open for the next sender. CONTROL: a sender
+    /// behind the kept chain is promised nothing. Turned red by a cut that keeps the chain
+    /// (`FramesRoom::on_group`), or by a cut made as a peer's promised send, which answers that the
+    /// put was sent (`DispatchStage::OfGroupOver`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
     #[test]
     fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {

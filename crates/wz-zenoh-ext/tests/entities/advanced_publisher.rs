@@ -167,6 +167,53 @@ fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
     });
 }
 
+/// An advanced publisher is declared to stamp, so on a session whose `entity-timestamp-opt-in` is
+/// `on` its put and its delete go out with the publisher's time and a time given to a put goes out
+/// as given. The CONTROL is a plain publisher of the same session, whose put that states a time is
+/// refused and reaches nobody. Turned red by an advanced publisher whose plain one is declared as
+/// any other.
+#[test]
+fn an_advanced_publisher_stamps_where_a_plain_ones_time_is_refused() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [writer, reader] = world.two_peers([
+            r#"timestamping: { enabled: true },
+               zext: { policies: { "entity-timestamp-opt-in": "on" } }"#,
+            "timestamping: { enabled: false }",
+        ]);
+        let key = "zext/opted";
+        let subscriber = reader.declare_subscriber(key).wait().expect("subscribe");
+        world.turns_to_rest();
+        let publisher = writer
+            .declare_publisher(key)
+            .cache(CacheConfig::default().max_samples(3))
+            .wait()
+            .expect("a cache on a node that stamps is declared");
+        let id = TimestampId::try_from(&[0x07u8][..]).expect("an id");
+        let given = Timestamp::new(NTP64(42 << 32), id);
+        publisher.put("own").wait().expect("put");
+        publisher.put("given").timestamp(given).wait().expect("put");
+        publisher.delete().wait().expect("delete");
+        let plain = writer.declare_publisher(key).wait().expect("declare");
+        let refused = plain
+            .put("refused")
+            .timestamp(given)
+            .wait()
+            .expect_err("a publisher that is not declared to stamp");
+        assert!(
+            refused.to_string().contains("entity-timestamp-opt-in"),
+            "{refused}"
+        );
+        let arrived = handed(&world, &subscriber);
+        assert_eq!(texts(&arrived), ["own", "given", ""]);
+        assert_eq!(arrived[1].timestamp(), Some(&given));
+        for sample in [&arrived[0], &arrived[2]] {
+            let stamp = sample.timestamp().expect("the publisher's stamp");
+            assert_eq!(stamp.get_id().to_le_bytes(), writer.zid().to_le_bytes());
+        }
+    });
+}
+
 /// A timestamp set on a delete's builder is the one the cache keeps the delete with, and one that
 /// sets none is kept with the publisher's stamp. Turned red by a cache told of no given stamp.
 #[test]

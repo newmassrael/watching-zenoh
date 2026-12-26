@@ -1233,7 +1233,7 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
         key: &str,
         opens: Option<core::num::NonZeroU64>,
     ) -> bool {
-        self.write_filters_meet(kind, key, opens)
+        self.write_filters_meet(kind, key, opens) || self.held_back_reached(kind, key)
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
