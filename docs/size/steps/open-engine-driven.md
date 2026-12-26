@@ -616,6 +616,23 @@ Built. The frames after it **M** (780385d6d56 to 191c265b6c1, single-threaded): 
 fell from 4,224 to 3,712 for s2 and from 3,840 to 3,328 for s1; the prepare's was not touched. Images:
 nostd +64, pdef -80, api -48, ship +164 (its text +0), static RAM 0 **M**.
 
+### 8.7 OE-5b: what a look does under the session's lock has returned before its replay
+
+The peak of both sessions is now the first turn of a new link's replay, which a look makes at its end
+over everything the look held to judge the link's life **M** (single-threaded, 191c265b6c1): `look` 384
+of the 3,712.
+
+| what | how |
+|---|---|
+| the look (`Session::look`) | `look_held` takes the places and the session's lock, tells the life what the link brings, lets go of both, and returns what is left to carry out; the look carries it out after |
+| the settings of a new link (`TransportState::life_times`) and the face of one taken off a port (`take_face`) | a frame of their own, which no accepted link's turn is over |
+| what does not move | what is taken, in which order, and what is told before the replay: the lost tokens, the ended gets, the faces |
+
+About 290 of the look's 384 and of `session_turn`'s 704 are to leave the deepest call **E**.
+
+Built: nostd +144, pdef +224, api +176, ship +284 (text +272), static RAM 0 **M** (b3f90f8fcee on
+dbbe7bbae9b): the calls and the value handed back. The peaks are not measured.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);
