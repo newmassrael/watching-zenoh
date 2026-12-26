@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The two test doors of a session held at its start are built where the tests that use them are
+
+A clippy of the engine's queryable form alone was red on main: the doors stood under `cfg(test)`, and the test module stands under `std` besides.
+'''
+changes = '''
+- The two doors of the engine that hold a session's links to its first step or to its start take the condition of the test module that calls them.
+'''
+verification = '''
+- Read against the test module's own condition; two lines of conditions and no product code.
+- Not run apart by this landing: the clippy of the queryable form, which the forms judged after a landing ask.
+'''
+carry = '''
+- None.
+'''

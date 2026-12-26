@@ -24665,7 +24665,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hold the links of this engine, which [`Self::assemble`] built, back as
     /// [`Prepared::hold_links_to_first_step`] does: the shape a test makes of an engine it holds.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn hold_links_to_first_step(&self) {
         self.links_held.store(held::FIRST_STEP, Ordering::Release);
     }
@@ -24694,7 +24694,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hold the links of this engine, which [`Self::assemble`] built, back as
     /// [`Prepared::hold_links_to_start`] does: the shape a test makes of an engine it holds.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn hold_links_to_start(&self, after: AfterStart) {
         self.links_held
             .store(held::of_start(after), Ordering::Release);
