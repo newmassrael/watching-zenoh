@@ -277,6 +277,7 @@ from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling tabl
     row_findings, table_findings,
 )
 
+# lane-digest: builds in . -- each image is a library of crates/
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
 PICO_SOURCE = ROOT / "vendor" / "zenoh-pico"

@@ -373,7 +373,7 @@ fn a_snapshot_addressed_to_the_session_itself_is_handed_its_own_tokens_alone() {
     each_seed(|seed| {
         for to_self in [true, false] {
             let sim = Sim::new(seed);
-            let told = to_self.then_some(crate::LivelinessToSelf);
+            let told = to_self.then_some(crate::LivelinessToSelf::EachToken);
             let (listener, clients) = dialled_by_told(&sim, &[CLIENT], told);
             clients[0].send(Command::DeclareToken(1, "lab/alive/peer"));
             listener
@@ -407,15 +407,16 @@ fn a_snapshot_addressed_to_the_session_itself_is_handed_its_own_tokens_alone() {
     });
 }
 
-/// A session told of keys (`CoopConfig::liveliness_to_self`) hands a snapshot each key its tables
-/// hold once, whichever of its clients and itself hold a token on it, as upstream's peer answers
-/// from the set of the keys its tables hold (`zenoh/src/net/routing/dispatcher/interests.rs` @
-/// `.collect::<HashSet<_>>();`). The CONTROL is a session told of each token, zenoh-pico's, which
-/// is handed each client's and none of its own. Turned red by a walk that hands every token
-/// (`registry::first_on_its_key` answering `true`), or one that passes over a key's first.
+/// A session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot each key its
+/// tables hold once, whichever of its clients and itself hold a token on it, as upstream's peer
+/// answers from the set of the keys its tables hold
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). The CONTROL is
+/// a session told none of its own, which is handed each client's. Turned red by a walk that hands
+/// every token (`registry::first_on_its_key` answering `true`), or one that passes over a key's
+/// first.
 #[cfg(all(feature = "liveliness-get", feature = "liveliness-to-self"))]
 #[test]
-fn a_session_told_of_keys_hands_a_snapshot_each_key_its_tables_hold_once() {
+fn a_session_told_its_own_tokens_hands_a_snapshot_each_key_its_tables_hold_once() {
     use super::snapshot::{ask, keys};
     use super::Command;
 
@@ -432,7 +433,7 @@ fn a_session_told_of_keys_hands_a_snapshot_each_key_its_tables_hold_once() {
             (false, vec!["lab/alive/both", "lab/alive/both"]),
         ] {
             let sim = Sim::new(seed);
-            let told = to_self.then_some(crate::LivelinessToSelf);
+            let told = to_self.then_some(crate::LivelinessToSelf::EachToken);
             let (listener, clients) = dialled_by_told(&sim, &[CLIENT, BESIDE], told);
             for client in &clients {
                 client.send(Command::DeclareToken(1, "lab/alive/both"));

@@ -26,206 +26,22 @@ fn build_session() -> (TokioSession, Arc<RecordingLinkDriver>) {
     session_under(fixture_session_init_params())
 }
 
-/// `entity-timestamp-opt-in` and `reply-auto-timestamp`, the sending side.
+/// `reply-auto-timestamp`: whether the node stamps a reply its queryable left bare.
 #[cfg(feature = "pubsub-timestamp")]
 mod stamping {
     use super::*;
-    #[cfg(feature = "pubsub-allow-loop")]
-    use crate::sample::Sample;
-
-    /// Every sample a publish of `session` hands its own subscriber of `pattern`.
-    #[cfg(feature = "pubsub-allow-loop")]
-    fn record_loopback_samples(
-        session: &TokioSession,
-        pattern: &str,
-    ) -> Arc<std::sync::Mutex<Vec<Sample>>> {
-        let captured = Arc::new(std::sync::Mutex::new(Vec::<Sample>::new()));
-        let captured_clone = captured.clone();
-        session
-            .observer()
-            .lock()
-            .unwrap()
-            .subscribe(pattern, move |s| {
-                captured_clone.lock().unwrap().push(Sample::from_record(s));
-            })
-            .expect("no quota is stated on this table");
-        captured
-    }
-
-    /// `entity-timestamp-opt-in`, the sending side: a publisher declared to stamp takes one time value
-    /// and supplies this node's identity itself.
-    #[cfg(feature = "pubsub-allow-loop")]
-    #[test]
-    fn a_stamping_publisher_stamps_the_given_time_with_its_own_nodes_identity() {
-        let (session, _driver) = build_session();
-        let captured = record_loopback_samples(&session, "home/temp");
-        let publisher = session.declare_publisher(
-            "home/temp",
-            PublishOptions::put()
-                .with_locality(Locality::SessionLocal)
-                .with_stamp_timestamp(true),
-        );
-        publisher.put_at(0xABCD, b"22.5").unwrap();
-        let samples = captured.lock().unwrap();
-        let stamp = samples[0].timestamp.as_ref().expect("the put is stamped");
-        assert_eq!(stamp.time, 0xABCD);
-        assert_eq!(
-            stamp.zid,
-            session.zid().as_slice(),
-            "the identity is the session's, which the caller had no way to name"
-        );
-    }
-
-    #[cfg(feature = "pubsub-allow-loop")]
-    #[test]
-    fn a_stamping_publisher_stamps_a_delete_too() {
-        let (session, _driver) = build_session();
-        let captured = record_loopback_samples(&session, "home/temp");
-        let publisher = session.declare_publisher(
-            "home/temp",
-            PublishOptions::put()
-                .with_locality(Locality::SessionLocal)
-                .with_stamp_timestamp(true),
-        );
-        publisher.delete_at(7).unwrap();
-        let samples = captured.lock().unwrap();
-        assert_eq!(samples[0].kind, SampleKind::Del);
-        assert_eq!(samples[0].timestamp.as_ref().map(|t| t.time), Some(7));
-    }
-
-    /// The pair: a publisher declared not to stamp refuses the timestamped put and sends nothing,
-    /// where a plain `put` on it still works.
-    #[cfg(feature = "pubsub-allow-loop")]
-    #[test]
-    fn a_publisher_declared_not_to_stamp_refuses_a_timestamped_put_and_sends_nothing() {
-        let (session, _driver) = build_session();
-        let captured = record_loopback_samples(&session, "home/temp");
-        let publisher = session.declare_publisher(
-            "home/temp",
-            PublishOptions::put()
-                .with_locality(Locality::SessionLocal)
-                .with_stamp_timestamp(false),
-        );
-        assert_eq!(publisher.put_at(1, b"x"), Err(StampedPutError::NotStamping));
-        assert_eq!(publisher.delete_at(1), Err(StampedPutError::NotStamping));
-        assert!(captured.lock().unwrap().is_empty(), "nothing was sent");
-        publisher.put(b"plain").expect("a plain put is untouched");
-        let samples = captured.lock().unwrap();
-        assert_eq!(samples.len(), 1);
-        assert!(samples[0].timestamp.is_none());
-    }
-
-    #[test]
-    fn a_publisher_that_says_nothing_leaves_stamping_to_its_session() {
-        assert_eq!(PublishOptions::put().stamp_timestamp(), None);
-        assert_eq!(
-            PublishOptions::put()
-                .with_stamp_timestamp(false)
-                .stamp_timestamp(),
-            Some(false)
-        );
-    }
-
-    /// A publisher that says nothing is given the `entity-timestamp-opt-in` value of the session it
-    /// is declared on, not the build's: each value the domain allows is selected in the params the
-    /// session opens with, and the publisher stamps a given time exactly when that value is off.
-    #[cfg(feature = "pubsub-allow-loop")]
-    #[test]
-    fn a_publisher_that_says_nothing_stamps_as_its_sessions_snapshot_says() {
-        use wz_session_core::policy::EntityTimestampOptIn;
-        for (value, stamps) in [
-            (EntityTimestampOptIn::On, false),
-            (EntityTimestampOptIn::Off, true),
-        ] {
-            let mut params = fixture_session_init_params();
-            if params.policy.select_entity_timestamp_opt_in(value).is_err() {
-                continue;
-            }
-            let (session, _driver) = session_under(params);
-            let publisher = session.declare_publisher(
-                "home/temp",
-                PublishOptions::put().with_locality(Locality::SessionLocal),
-            );
-            let stamped = publisher.put_at(1, b"x");
-            assert_eq!(
-                stamped.is_ok(),
-                stamps,
-                "{value:?}: {stamped:?} from a publisher that stated nothing"
-            );
-            if !stamps {
-                assert_eq!(stamped, Err(StampedPutError::NotStamping));
-            }
-        }
-    }
 
     /// A get that is handed each reply as it lands, with its timestamp: nothing is consolidated.
-    #[cfg(all(feature = "query-get", feature = "query-queryable"))]
+    #[cfg(all(
+        feature = "query-get",
+        feature = "query-queryable",
+        feature = "time-hlc"
+    ))]
     fn plain_get() -> QueryOptions {
         let mut opts = QueryOptions::get();
         opts.consolidation = Some(wz_session_core::query_mode::ConsolidationMode::None);
         opts.with_expose_timestamp(true)
             .with_allowed_destination(Locality::SessionLocal)
-    }
-
-    /// What [`stamped_reply_outcome`] reports: the (time, identity) of each reply's stamp, what the
-    /// callback was told when it replied, and the session's own identity.
-    #[cfg(all(feature = "query-get", feature = "query-queryable"))]
-    type StampedReplyOutcome = (
-        Vec<Option<(u64, Vec<u8>)>>,
-        Option<Result<(), StampedReplyError>>,
-        Vec<u8>,
-    );
-
-    /// What a local query sees of the replies of a queryable declared with `options` whose callback
-    /// replies once through the session's [`NodeStamp`] at `time`.
-    #[cfg(all(feature = "query-get", feature = "query-queryable"))]
-    fn stamped_reply_outcome(options: QueryableOptions, time: u64) -> StampedReplyOutcome {
-        let (session, _driver) = build_session();
-        let stamp = session.queryable_stamp(&options);
-        let told = Arc::new(std::sync::Mutex::new(None));
-        let told_in = told.clone();
-        let _queryable = session.declare_queryable("home/temp", options, move |query, out| {
-            *told_in.lock().unwrap() = Some(stamp.reply_at(query, out, time, b"v"));
-        });
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let writer = seen.clone();
-        session
-            .query(
-                "home/temp",
-                plain_get(),
-                move |reply| {
-                    writer
-                        .lock()
-                        .unwrap()
-                        .push(reply.timestamp.map(|t| (t.time, t.zid.to_vec())));
-                },
-                |_| {},
-            )
-            .expect("query-get is on");
-        let seen = seen.lock().unwrap().clone();
-        let told = *told.lock().unwrap();
-        (seen, told, session.zid().to_vec())
-    }
-
-    /// `entity-timestamp-opt-in`, the answering side: a queryable declared to stamp takes one time
-    /// value and the reply carries this node's identity, which the callback had no way to name.
-    #[cfg(all(feature = "query-get", feature = "query-queryable"))]
-    #[test]
-    fn a_stamping_queryable_stamps_the_given_time_with_its_own_nodes_identity() {
-        let (seen, told, zid) =
-            stamped_reply_outcome(QueryableOptions::new().with_stamp_timestamp(true), 0xBEEF);
-        assert_eq!(told, Some(Ok(())));
-        assert_eq!(seen, [Some((0xBEEF, zid))]);
-    }
-
-    /// The pair: a queryable declared not to stamp refuses the stamped reply and stages nothing.
-    #[cfg(all(feature = "query-get", feature = "query-queryable"))]
-    #[test]
-    fn a_queryable_declared_not_to_stamp_refuses_a_stamped_reply_and_stages_nothing() {
-        let (seen, told, _zid) =
-            stamped_reply_outcome(QueryableOptions::new().with_stamp_timestamp(false), 0xBEEF);
-        assert_eq!(told, Some(Err(StampedReplyError::NotStamping)));
-        assert!(seen.is_empty(), "no reply reached the querier");
     }
 
     /// What a local query sees of a plain reply, `out.reply(..)` with no time given, from a queryable
@@ -307,34 +123,6 @@ mod stamping {
                 .stamp_timestamp(),
             Some(true)
         );
-    }
-
-    /// A queryable that says nothing is given the `entity-timestamp-opt-in` value of the session it
-    /// is declared on, not the build's: the stamp the session makes for it stamps exactly when that
-    /// value is off, and a stated choice is the queryable's under either value.
-    #[cfg(feature = "query-queryable")]
-    #[test]
-    fn a_queryable_that_says_nothing_stamps_as_its_sessions_snapshot_says() {
-        use wz_session_core::policy::EntityTimestampOptIn;
-        for (value, stamps) in [
-            (EntityTimestampOptIn::On, false),
-            (EntityTimestampOptIn::Off, true),
-        ] {
-            let mut params = fixture_session_init_params();
-            if params.policy.select_entity_timestamp_opt_in(value).is_err() {
-                continue;
-            }
-            let (session, _driver) = session_under(params);
-            assert_eq!(
-                session.queryable_stamp(&QueryableOptions::new()).stamps(),
-                stamps,
-                "{value:?}"
-            );
-            for chosen in [true, false] {
-                let options = QueryableOptions::new().with_stamp_timestamp(chosen);
-                assert_eq!(session.queryable_stamp(&options).stamps(), chosen);
-            }
-        }
     }
 }
 

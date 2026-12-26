@@ -12,13 +12,18 @@ use core::ffi::c_void;
 
 use wz_capi_port::{CCall, CDrop, LetGo};
 use wz_session_core::callbacks::{AbiCallbacks, MatchingCallback, SampleCallback, SampleStretch};
+#[cfg(all(
+    feature = "queryable",
+    any(feature = "advanced", feature = "admin-space")
+))]
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::sink::SampleRef;
 #[cfg(any(feature = "query", feature = "advanced"))]
 use {wz_capi_port::GetOutcome, wz_session_core::reply_sink::ReplyRef};
 #[cfg(feature = "queryable")]
 use {
     wz_capi_port::QueryRow, wz_session_core::callbacks::QueryableCallback,
-    wz_session_core::query_sink::QueryRef,
+    wz_session_core::query_sink::ShownQuery,
 };
 #[cfg(feature = "liveliness")]
 use {
@@ -532,7 +537,7 @@ impl QueryableCallback for PicoQueryable {
     #[inline]
     fn ask(
         &self,
-        query: &QueryRef<'_>,
+        query: &impl ShownQuery,
         row: QueryRow,
         queryable: wz_session_core::wire_id::EntityId,
     ) {
@@ -555,6 +560,33 @@ impl QueryableCallback for PicoQueryable {
                     }
                 }
             }
+            #[cfg(any(feature = "advanced", feature = "admin-space"))]
+            _ => self.ask_library(query, row, queryable),
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "queryable",
+    any(feature = "advanced", feature = "admin-space")
+))]
+impl PicoQueryable {
+    /// Hand `query` to a callback of the library's own, which reads the query's record: none for a
+    /// C program's closure, which reads its marshal.
+    // Out of line: the record lies in this frame, and the frame a C program's callback runs over
+    // holds none.
+    #[inline(never)]
+    fn ask_library(
+        &self,
+        query: &impl ShownQuery,
+        row: QueryRow,
+        queryable: wz_session_core::wire_id::EntityId,
+    ) {
+        #[cfg(not(feature = "admin-space"))]
+        let _ = queryable;
+        let query: &QueryRef<'_> = &query.shown();
+        match self {
+            Self::C(_) => {}
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },

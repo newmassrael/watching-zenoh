@@ -1483,3 +1483,112 @@ What goes: the answer's own test of the kind it was handed, the group's (`Member
 for key expressions. Memory: none.
 
 Not measured.
+
+## 18. A row taken in one body: DRX-17
+
+A row a peer's declaration takes is a slot of a chain table, which no handle names and whose cell its
+owner writes. It was taken by the body that takes a slot of a table with handles, so each take made a
+handle of the slot, a description of the cell and a place in it, and read none of them. Instructions of
+one row, counted along the path of a free slot in the `api` image of main `fa15374d30a`:
+
+| | before (M) | after (E) |
+|---|---:|---:|
+| `ChainSlots::take` | 24 | 28 |
+| `take_span_slot`, with the description | 36 | 0 |
+| `SpanCols::place` | 12 | 0 |
+| `RawSlots::take`, with the handle's word | 36 | 0 |
+| a row | 108 | 28 |
+
+The two steps the bodies share stay one each: a free slot off the list (`Core::take_free`), and a slot
+added after the last (`add_slot`), which the tables with handles wrap in theirs (`add_span_slot`).
+What goes: the cell's writer that writes nothing, and the stride a taker handed in, which the head
+already keeps. Memory: none.
+
+## 19. A declaration handed on in one frame: DRX-18
+
+- **The observer's entry.** An engine hands a Declare to the observer at one place, and the frame
+  between the two was a call, the registers it kept and the arguments again: about 50 of the 246 the
+  two bodies ran for a watcher's own key (E, counted there). It is written into its caller.
+- **A kept key's block.** The walk of the key arena asked each block of its kind and of its length. Both
+  lie in one word, one over the other, so one compare asks both: about 5 of the 22 a block (E).
+
+Not measured. A stack bound reads the two frames as one: what runs beside the observer in the caller,
+the lending of a token, now stands on both.
+
+## 20. A refusal said by the dispatch: DRX-19
+
+A build that writes a log tells of a declaration its peer's rows refused. The engine learnt it by reading the rows' count
+of refusals before the dispatch and again after it, finding the face, the kind and the table each time; the lending of a
+token read it twice more. The rows know as they refuse, so the dispatch now answers it, beside whether the declaration
+moved what the write filters read: two bits of one byte (`DeclareCame`), handed up the calls that handed up the one.
+
+| a declaration received | before (M, fa15374d30a) | after (E) |
+|---|---:|---:|
+| of a key, a subscriber or a queryable | 24 | 4 |
+| of a token | 106 | 16 |
+
+What goes: `dropped::refusals`, both readings of `DirectSink::declare` and both of `lend_token`. A build that writes no log
+read no count in the engine and holds what it held. Memory: none.
+
+## 21. A whole key answered, and a row bound, in one call: DRX-20
+
+Three calls that a received declaration made for an answer its caller held (instructions counted along the path in the
+`pdef` image of main `fa15374d30a`):
+
+| | before (M) | what it did | after (E) |
+|---|---:|---|---:|
+| `resolve_rows` of a key the frame holds whole | 30 | kept its registers to find the id 0 | 0 |
+| `bind_place` behind `bind_lent_place`, its one caller there | 17 | handed the same arguments on | 0 |
+| `walk_past` of a table whose rows are one run | 24 | found no row after the run | 0 |
+
+The first is a step of every declaration on a whole key, the other two of every row bound; an unbind of an id past the
+run saves the last. The whole key is answered at the seven places the resolver is written into, which each hold the test
+once. A table of rows whose ids do not follow one another walks as before.
+
+Not taken: the walk of the key arena beside a new key (`KeySpace::kept`), which two bodies call. Memory: none.
+
+## 22. A told row read once as it is written: DRX-24
+
+What each peer was told of a row lies in the row since the told slots went. Its writers mark a face in it and then let a
+second body read the row again, to learn whether any face is still told it: the slot found anew in its table, twice where no
+face is. The writer holds the row, so it says what its write left (`Left`), and only a row that went and is told to none any
+more is looked for again, to let its slot go.
+
+| in one declaration of the session's own | before (M, dbbe7bbae9b) | after (E) |
+|---|---:|---:|
+| `told_row` in a declaration that writes four told sets | 9 calls | 5 calls |
+| `told_moved` | 186 | 60 |
+
+Two more lookups of an answer the caller held:
+
+- **The id a key is named by.** A key of the dictionary is declared under the dictionary's own id for it. Its name on a link
+  was found by its text all the same, a search that compares whole keys. The entry of the id it is held under is looked at
+  first, and the text searched only where that entry is another key's. A search by text no longer asks the last key first,
+  which only the making of a dictionary gains by, nor whether a key ends where a character does.
+- **Whom a key is told to.** What asks, before a key is told, whether any face hears of it finds the key's row. A
+  session that holds no dictionary has no key every peer holds, so it is not asked there.
+
+What goes: the second lookup in `told_moved`, and the settling of a debt asked of every row told to no face. Memory: none.
+
+Not measured.
+
+## 23. An Interest no one reads, lent to no one: DRX-25
+
+A link whose session answers no peer's Interest (`interest-answer` off, the default) dropped each one it was handed. The walk
+had read it into its view, laid the view out in the place it is lent from, made the record and handed it to the sink, which
+matched its kind and let it go. zenoh-pico's unicast session reads one and drops it too
+(`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so its read is a cost both pay.
+
+The walk now asks its host before the read whether it does anything with an Interest (`EventSink::passes_interests`). One
+it passes is read by the same body and judged by the same hook, with the same refusals, and the walk goes on past it.
+
+| in the read of one Interest | before (M, the `pdef` image of tree 0f20eae3937b) | after (E) |
+|---|---:|---:|
+| the body's bytes past the read and before the frame's end | 631 | 0 |
+| instructions | 151 | 60 to 90 |
+
+Still handed: one of a group, one the session's ingress rules judge, one whose key interests the link keeps
+(`south-on-interest`), and one a build counts or strips a namespace of. What goes: the dispatch's drop of an Interest nobody
+reads, which is now met only behind those. Memory: none.
+
+Not measured.

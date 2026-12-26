@@ -358,7 +358,7 @@ mod tests {
         };
         // SAFETY: the run is held for this reader until it lets go of it.
         let bytes = unsafe { core::slice::from_raw_parts(at.as_ptr(), len) }.to_vec();
-        let effects = session.with(|table| table.let_go_stream(link, len));
+        let effects = session.with(|table| table.let_go_stream(link, len).0);
         session.perform(effects);
         (at.as_ptr(), bytes)
     }

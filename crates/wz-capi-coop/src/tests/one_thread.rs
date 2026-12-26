@@ -627,8 +627,6 @@ mod listen {
 
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
 mod shared_key_ids {
-    use std::sync::Arc;
-
     use crate::tests::host_links;
     use wz_capi_port::WireKey;
     use wz_runtime_posix::host;
@@ -646,9 +644,8 @@ mod shared_key_ids {
     /// A session of `config` holding a dictionary of a key and a key below it, which names keys
     /// by their ids on the wire.
     fn keyed(config: crate::tests::Stated) -> EngineHold<Engine> {
-        let ids = Arc::new(
-            KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"),
-        );
+        let ids =
+            KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary");
         let mut policy = SessionPolicy::defaults();
         policy
             .select_key_wire_form(KeyWireForm::Shared)

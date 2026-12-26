@@ -1,5 +1,5 @@
 # The feature lists of the builds a lane makes in turn, one form a row: what the lane builds
-# (`_runci_forms_into` in scripts/run-ci.sh, through `row_table.py --forms`) and what reads
+# (`_runci_forms_into` in scripts/run-ci.sh, through `lane_forms.py --forms`) and what reads
 # its builds' forms (`lane_digest.py`, `form_coverage_gate.py`) read this one table, so a
 # lane's forms are read without running it and cannot drift from what it builds.
 #

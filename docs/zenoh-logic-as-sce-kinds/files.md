@@ -1770,6 +1770,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |
 | `crates/wz-session-core/src/shared_key_ids.rs` | S12 | |
+| `crates/wz-session-core/src/shared_key_ids/block.rs` | S12 | |
 | `crates/wz-session-core/src/signing_key.rs` | S1 | |
 | `crates/wz-session-core/src/sink.rs` | S3 | |
 | `crates/wz-session-core/src/frame_verdict.rs` | S3 | |

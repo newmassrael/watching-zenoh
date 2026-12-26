@@ -1430,6 +1430,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// Whether this record is a Request its host takes as what it asks, on a key that lies whole
+    /// where its frame or the peer's table keeps it: its query is pinned with no buffer to compose
+    /// the key in (`QueryPeer::pin_request_in_place`). False for every other record.
+    #[cfg(feature = "codec-request")]
+    #[inline]
+    pub fn asks_by_whole_key(&self) -> bool {
+        #[cfg(wz_asked_requests)]
+        {
+            self.asked()
+                .is_some_and(crate::query::RequestAsk::key_lies_whole)
+        }
+        #[cfg(not(wz_asked_requests))]
+        {
+            false
+        }
+    }
+
     /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked
     /// out of its chains as the reader decoded them, so the dispatch walks no chain again. `None`
     /// when the record is of another kind.
@@ -1911,6 +1928,14 @@ pub trait EventSink {
     /// `true`.
     fn takes_another(&mut self) -> bool {
         true
+    }
+
+    /// Whether the host does nothing with an Interest: the walk reads and judges the next one as any
+    /// other and lends it to nobody ([`Self::record`]). Asked before each Interest is read. A host
+    /// with a reader of one anywhere, a judge of records among them, answers `false`, as this
+    /// defaults to. A sink around another asks that one.
+    fn passes_interests(&self) -> bool {
+        false
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
@@ -3084,6 +3109,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         }
         self.ended = false;
         true
+    }
+
+    // A record all the same: the frame that brought it is none of no records.
+    #[cfg(feature = "rx-control")]
+    #[inline(always)]
+    fn passes_interest(&mut self) -> bool {
+        let passes = self.lends && self.on_event.passes_interests();
+        self.dispatched |= passes;
+        passes
     }
 
     // No record of the frame is read between one left and its hand, so the aliases and the
@@ -5462,11 +5496,12 @@ mod lending_walk_tests {
     use alloc::vec::Vec;
 
     /// A host that notes the records it is handed, the events beside them and how often its
-    /// records were ended, takes another record while `room` is not run out, and leaves a Request
-    /// while `leaves`.
+    /// records were ended, takes another record while `room` is not run out, leaves a Request while
+    /// `leaves`, and does nothing with an Interest while `passes`.
     struct Host {
         room: usize,
         leaves: bool,
+        passes: bool,
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
@@ -5477,6 +5512,7 @@ mod lending_walk_tests {
             Self {
                 room,
                 leaves,
+                passes: false,
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
@@ -5501,6 +5537,10 @@ mod lending_walk_tests {
 
         fn leaves_request(&mut self) -> bool {
             self.leaves
+        }
+
+        fn passes_interests(&self) -> bool {
+            self.passes
         }
 
         fn end_records(&mut self) {
@@ -5597,6 +5637,33 @@ mod lending_walk_tests {
         let (answer, host) = walked(&payload, false);
         assert_eq!(answer, (payload.len(), false), "stepped over to its end");
         assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+    }
+
+    /// A payload of one Interest its host passes is read to its end with nothing handed, and is no
+    /// empty frame: its records end once, as they do where the Interest is handed, the CONTROL.
+    /// Turned red by a host asked nothing before it is handed one, or by a frame of an Interest
+    /// passed told as one of no record (`LentRecords::passes_interest`). A build that counts its
+    /// records hands each, so it has none passed.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
+    #[test]
+    fn a_frame_of_an_interest_passed_is_no_empty_frame() {
+        let payload =
+            crate::interest_build::build_interest_subscribers(3, true, true, 0, Some("demo/**"))
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+        for (passes, handed) in [(false, &[RecordKind::Interest][..]), (true, &[])] {
+            let mut host = Host::new(usize::MAX, false);
+            host.passes = passes;
+            let answer = walk(&payload, true, false, &mut host);
+            assert_eq!(answer, (payload.len(), false), "passes: {passes}");
+            assert_eq!(host.handed, handed, "passes: {passes}");
+            assert_eq!((host.events, host.ended), (0, 1), "passes: {passes}");
+        }
     }
 
     /// The records end at the transport message that follows a Request in the same batch: none is

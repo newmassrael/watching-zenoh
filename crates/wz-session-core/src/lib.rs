@@ -457,10 +457,9 @@ pub mod link_settings;
 pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
-// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
-// no_alloc.
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), and
+// the entity's own option ([`timestamp_visibility::ExposeTimestamp`]). Unconditional, no_std
+// and no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]

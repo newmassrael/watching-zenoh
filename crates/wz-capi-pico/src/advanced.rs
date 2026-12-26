@@ -3099,7 +3099,6 @@ mod tests {
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
-        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",

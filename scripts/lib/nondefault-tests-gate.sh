@@ -166,6 +166,8 @@ starts an io_uring ring, run by lane C1br uring, which probes the machine for on
 starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
     "wz-runtime-tokio|udp_pipeline::ring_selection::an_unconnected_socket_stays_on_the_tokio_read|\
 starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|the_window_counts_an_allocation_on_the_ring_worker|\
+counts what an io_uring ring's worker allocates, run by lane C1br datagram receive allocation"
     "wz-runtime-tokio|uring::tests::a_frame_split_across_two_completions_is_assembled_on_the_second|\
 starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
     "wz-runtime-tokio|uring::tests::a_short_read_narrows_the_frame_to_what_the_kernel_wrote|\

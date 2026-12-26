@@ -161,9 +161,11 @@ pub const RECEIVE: Answers = Answers(&[
 ]);
 
 /// The share of the rows kept for history caches (`session.h`): how many the build keeps is not
-/// the program's to know, so a share past them may be refused and one of no row may not.
+/// the program's to know, so a share past them may be refused and one of no row may not, unless
+/// the build keeps none and refuses every share.
 pub const HISTORY_SHARE: Answers = Answers(&[
     (Z_OK, Always),
+    (ZEXT_ERR_UNSUPPORTED, Always),
     (Z_EINVAL, Stated),
     (Z_ERR_SESSION_CLOSED, LinkEnded),
 ]);

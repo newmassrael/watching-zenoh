@@ -502,8 +502,9 @@ pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
-/// given, before any session holds it. The dictionary lives on the heap and is shared by every
-/// link of the session, so this bounds what an open may be handed rather than sizing a table.
+/// given, before any session holds it. The dictionary is one block every link of the session
+/// shares, so this bounds what an open may be handed; it sizes the place a program that lays its
+/// places out ahead keeps for one (`shared_key_ids::PLACE_BYTES`).
 pub const MAX_SHARED_KEY_IDS: usize = generated::MAX_SHARED_KEY_IDS;
 
 /// The per-key payload series ONE `stats/filters` key of a session holds in each direction

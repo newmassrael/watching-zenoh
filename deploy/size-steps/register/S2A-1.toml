@@ -1,0 +1,21 @@
+title = "a query is answered under the frames it needs"
+design = "docs/size/steps/session2-stack.md"
+section = "9.18"
+status = "branch"
+branch = "s2a1-1226"
+change = "Ic6ca6d347f2f816b99be11d95ec6984f63cc7d20"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The answering side of the stack. In the api image run_peer_queryable is 672 to 320 B and a Request's
+# hand 656 to 464, so a query's callback stands over 544 B less; a key that has to be composed takes 272
+# of its own. The images are read over f1819ba6b45, static RAM 0 in each. The pdef's 144 are bodies that
+# now stand apart, and S2R-8 is to pay them. The session's peak is the measuring lane's to read.
+measured = ["nostd=-48", "pdef=+144", "api=-32"]
+deletes = [
+    "the room of a composed key under every Request",
+    "run_peer_queryable's record of the query",
+    "QueryMarshal's second view of each part and its fields for a kept query alone",
+]
+adds = ["request_composed, for a key that has to be composed", "PeerQuery and its shown, which return before the callback"]
+after = ["S2Q-17"]

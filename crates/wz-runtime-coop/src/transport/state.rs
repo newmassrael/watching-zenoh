@@ -920,7 +920,10 @@ impl<T: TransportFaces> TransportState<T> {
     /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
     /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.
+    // Out of line: the statement is read into this frame alone, and has gone when the caller goes
+    // on to open a port, make a link or tell a face what the session holds.
     #[cfg(feature = "link-settings")]
+    #[inline(never)]
     pub fn life_times(
         &self,
         endpoint: &str,

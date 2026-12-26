@@ -1637,13 +1637,14 @@ impl StreamSocket for AppStreamSocket {
         Ok(Some(unsafe { HeldInput::over(run) }))
     }
 
-    fn let_go_input(&self, read: usize) {
+    fn let_go_input(&self, read: usize) -> bool {
         let handle = self.held.handle;
-        let due = self
+        let (due, more) = self
             .held
             .transport
             .with(|table| table.let_go_stream(handle, read));
         self.held.transport.perform(due);
+        more
     }
 
     fn shutdown(&self) {
@@ -5459,6 +5460,36 @@ mod tests {
         assert_eq!(places[5], first, "nine bytes behind are no quarter of 64");
     }
 
+    /// A session done with a batch is told what its stack handed in while it read it, and hands on;
+    /// what comes in once none was left is the next receive's to find. Turned red by a table that
+    /// answers the let go of a link as it stood before the hold (`HeldTable::let_go_stream`), by a
+    /// socket that drops the answer (`AppStreamSocket::let_go_input`), and by a let go that leaves
+    /// the mark down over what came in behind it.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_session_done_with_a_batch_is_told_what_came_in_meanwhile() {
+        use crate::session_drive::SessionDatagramLink as _;
+        let (script, transport) = bindable();
+        let links = AppLinks::new(session(&transport, 256));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        let mut stack = Stack::of(&script, &transport);
+        stack.receive(&framed(&[1; 9]));
+        let first = link.pump().next_unit().expect("a batch came in");
+        stack.receive(&framed(&[2; 9]));
+        let second = link.pump().unit_after(first).expect("the second is held");
+        // SAFETY: the link stands, and the unit is over below.
+        assert_eq!(unsafe { second.bytes() }, [2; 9]);
+        assert_eq!(link.pump().unit_after(second).err(), Some(false));
+        assert!(!link.pump().holds_input());
+        stack.receive(&framed(&[3; 9]));
+        assert!(link.pump().holds_input(), "marked behind the let go");
+        let third = link.pump().next_unit().expect("the third came in");
+        // SAFETY: as above.
+        assert_eq!(unsafe { third.bytes() }, [3; 9]);
+        link.pump()
+            .unit_over(third, crate::session_drive::AfterUnit::Passed);
+    }
+
     /// Receives that fill the queue to its storage's end, as a peer that never pauses makes them,
     /// are read in order, each batch whole, and the only batches copied are those cut at that end.
     /// Turned red by a batch lost or read twice at a cut, by a buffer that reads on past the batch
@@ -5493,7 +5524,13 @@ mod tests {
                     copied += 1;
                 }
                 read += 1;
-                next = link.pump().unit_after(unit);
+                next = match link.pump().unit_after(unit) {
+                    Ok(unit) => Some(unit),
+                    Err(more) => {
+                        assert_eq!(more, link.pump().holds_input(), "after {read}");
+                        None
+                    }
+                };
             }
         }
         assert_eq!(sent, wire.len());

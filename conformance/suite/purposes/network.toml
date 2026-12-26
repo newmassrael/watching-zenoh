@@ -84,7 +84,7 @@ then = "The LT reads a Declare holding one subscriber declaration whose wire exp
 [[purpose]]
 id = "TP-DECL-2"
 asks = [
-    { of = "B-DECL-3", words = ["A key expression declaration: ... a key suffix"] },
+    { of = "B-DECL-3", words = ["A key expression declaration: ... a key suffix (B-NET-2, without the flag M)"] },
     { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
     { of = "B-NET-2", words = ["The flag M says ... set, the sender's;"] },
     { of = "B-DECL-2", words = ["key expression 0x00"] },
@@ -158,6 +158,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "QUE
 with = "The UT has opened a peer session that listens, declared a subscriber on a/b and a queryable on c/d, and the LT has established a session with it and asked nothing."
 when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 5."
 then = "Each subscriber or queryable undeclaration the LT reads before the ResponseFinal of request id 5 is of an id that a declaration of the same kind on the link gave before it and that no undeclaration has ended since."
+
+[[purpose]]
+id = "TP-DECL-8"
+asks = [
+    { of = "B-DECL-2", words = ["and its undeclaration 0x01"] },
+    { of = "B-DECL-3", words = ["Its undeclaration carries the expression id alone."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression c/d under the expression id 7, undeclares it, declares a under the same id, and sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."
 
 [[purpose]]
 id = "TP-REQ-1"

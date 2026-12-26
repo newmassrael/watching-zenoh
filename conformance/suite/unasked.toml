@@ -198,12 +198,6 @@ because = "unwritten"
 why = "No case agrees on what these extensions carry on."
 
 [[unasked]]
-requirement = "B-CLOSE-1"
-text = "then the extensions when Z is set."
-because = "unwritten"
-why = "No case sends a Close with an extension, or judges one it reads."
-
-[[unasked]]
 requirement = "B-CLOSE-2"
 text = "unsupported 0x01"
 because = "unwritten"
@@ -450,24 +444,6 @@ requirement = "B-DECL-1"
 text = "(QoS 0x1, timestamp 0x2, node id 0x3)"
 because = "unwritten"
 why = "No case sends or judges one of them."
-
-[[unasked]]
-requirement = "B-DECL-2"
-text = "and its undeclaration 0x01"
-because = "unwritten"
-why = "No case sends or reads one."
-
-[[unasked]]
-requirement = "B-DECL-3"
-text = "(B-NET-2, without the flag M: the scope is always the sender's own)"
-because = "unwritten"
-why = "No case declares a key expression after the id of another."
-
-[[unasked]]
-requirement = "B-DECL-3"
-text = "Its undeclaration carries the expression id alone."
-because = "unwritten"
-why = "No case undeclares a key expression."
 
 [[unasked]]
 requirement = "B-DECL-4"
