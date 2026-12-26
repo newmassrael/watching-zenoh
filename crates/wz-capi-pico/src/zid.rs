@@ -279,9 +279,8 @@ unsafe fn enumerate_peers(
             let engine = crate::session::engine_ref(state);
             // Each identity is copied out of the session before the callback runs, so no C
             // callback runs under the session's lock and the list is never held whole. The
-            // established peers come first, then the members of the groups the session joined,
-            // each of them a peer, so the routers' list asks for none.
-            wz_capi_port::each_known_node(engine, list == Listed::Peers, |node| {
+            // established peers come first, then the members of the groups the session joined.
+            wz_capi_port::each_known_node(engine, |node| {
                 if let Some(zid) = named_zid(list, node) {
                     let id = z_id_t::from_wire(&zid);
                     call(&id, taken.context);

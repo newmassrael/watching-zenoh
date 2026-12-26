@@ -77,16 +77,11 @@ pub enum KnownNode {
     GroupMember(SessionZid),
 }
 
-/// Hand `each` every established peer of `engine`'s session, then, for a caller that asks for the
-/// `members`, every member of the groups it joined, with nothing of the session held while it runs:
-/// one walk, so a door that lists both hands each to its callback from one place.
-pub fn each_known_node<E: SessionApi + ?Sized>(
-    engine: &E,
-    members: bool,
-    each: impl FnMut(KnownNode),
-) {
+/// Hand `each` every established peer of `engine`'s session, then every member of the groups it
+/// joined, with nothing of the session held while it runs: one walk, so a door that lists both
+/// hands each to its callback from one place.
+pub fn each_known_node<E: SessionApi + ?Sized>(engine: &E, each: impl FnMut(KnownNode)) {
     walk_peers_then_members(
-        members,
         |peers, from| {
             if peers {
                 engine
@@ -102,11 +97,10 @@ pub fn each_known_node<E: SessionApi + ?Sized>(
     );
 }
 
-/// The walk of [`each_known_node`]: every item `next(true, ..)` answers, then, for `members`, every
-/// item `next(false, ..)` does, each run of keys from `0`. One loop over both runs and not a
-/// [`walk`] of each, which laid `each` out twice.
+/// The walk of [`each_known_node`]: every item `next(true, ..)` answers, then every item
+/// `next(false, ..)` does, each run of keys from `0`. One loop over both runs and not a [`walk`] of
+/// each, which laid `each` out twice.
 fn walk_peers_then_members<T>(
-    members: bool,
     mut next: impl FnMut(bool, u64) -> Option<(u64, T)>,
     mut each: impl FnMut(T),
 ) {
@@ -118,7 +112,7 @@ fn walk_peers_then_members<T>(
         });
         from = match after {
             Some(after) => after,
-            None if peers && members => {
+            None if peers => {
                 peers = false;
                 0
             }
@@ -166,7 +160,6 @@ mod tests {
             let peers = [(0u64, 'p'), (last, 'q')];
             let mut read = Vec::new();
             walk_peers_then_members(
-                true,
                 |are_peers, from| {
                     let items: &[(u64, char)] = if are_peers { &peers } else { &members };
                     items.iter().copied().find(|(key, _)| *key >= from)
@@ -175,21 +168,6 @@ mod tests {
             );
             assert_eq!(read, ['p', 'q', 'm'], "the peers' last key {last}");
         }
-    }
-
-    /// A walk of the peers alone asks for no member. Turned red by a walk that goes on to them.
-    #[test]
-    fn a_walk_of_the_peers_alone_asks_for_no_member() {
-        let mut read = Vec::new();
-        walk_peers_then_members(
-            false,
-            |are_peers, from| {
-                assert!(are_peers, "a member was asked for");
-                (from == 0).then_some((0, 'p'))
-            },
-            |item| read.push(item),
-        );
-        assert_eq!(read, ['p']);
     }
 
     /// A walk asks from 0 and then past each key answered, so it reads every item once in key
