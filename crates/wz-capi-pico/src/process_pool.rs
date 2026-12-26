@@ -2690,6 +2690,16 @@ pub(crate) fn payload_room() -> usize {
         .map_or(0, |area| area.saturating_sub(crate::bytes::HEAD))
 }
 
+/// The slots of the pool of `kind` in the region reserved now, 0 with none.
+#[cfg(test)]
+pub(crate) fn slots_reserved(kind: Kind) -> usize {
+    RESERVED.with(|reserved| {
+        reserved
+            .region()
+            .map_or(0, |pools| pools.slots_of(kind as usize))
+    })
+}
+
 /// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has, from the payload
 /// arena; `None`, counted, exactly when no free block holds them. Its head's second word is its
 /// bytes less the head and `holder`'s bits, the arena's (`wz_heap::tlsf`), written while the

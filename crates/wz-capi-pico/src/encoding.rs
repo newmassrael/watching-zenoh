@@ -541,37 +541,44 @@ impl_owned_family!(
 pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     crate::abi::owned_row!(drop z_owned_encoding_t, z_encoding_drop, live live_for_rows);
     let owned = this_.cast::<z_owned_encoding_t>();
-    // SAFETY: the caller's: null or an owned encoding.
-    let Some(owned) = (unsafe { owned.as_mut() }) else {
+    if owned.is_null() {
         return;
-    };
-    let handle = owned.handle;
-    let packed_id = if is_mark(handle) {
-        (handle.addr() & ID_BITS) as u32
-    } else if handle.is_null() {
-        return;
-    } else {
-        // SAFETY: the address of a live state, whose id is read before its slot is given back.
-        let packed_id = unsafe { (*handle.cast::<EncodingState>()).packed_id };
-        free_encoding(handle);
-        packed_id
-    };
-    *owned = z_owned_encoding_t {
-        handle: handle_after_drop(packed_id),
-        ..z_owned_encoding_t::null_value()
-    };
+    }
+    // SAFETY: the caller's: an owned encoding, null or live, and nothing else reads it here.
+    unsafe {
+        let handle = (*owned).handle;
+        let packed_id = if is_mark(handle) {
+            *owned = z_owned_encoding_t::null_value();
+            (handle.addr() & ID_BITS) as u32
+        } else if handle.is_null() {
+            return;
+        } else {
+            // The id is read before the slot that holds it is given back.
+            let packed_id = (*handle.cast::<EncodingState>()).packed_id;
+            let_go(owned);
+            packed_id
+        };
+        (*owned).handle = handle_after_drop(packed_id);
+    }
 }
 
 /// Write a live encoding into the zeroed block at `block`, for the test of the one rule after a
-/// move (`crate::owned_rows`): a well-known constant, whose id the drop reads before it lets the
-/// encoding go, and which no drop gives back to a pool.
+/// move (`crate::owned_rows`): one held at the address of a state, whose id the drop reads before it
+/// lets the encoding go. An encoding held in its own words has nothing to let go of. The state is the
+/// program's: that test counts a release in place of running it, so none gives it back to a pool.
 ///
 /// # Safety
-/// `block` is a zeroed owned encoding.
+/// `block` is a zeroed owned encoding, dropped only where a release is counted.
 #[cfg(test)]
 unsafe fn live_for_rows(block: *mut u8) {
-    let last = u32::try_from(ENCODING_ID_TO_STR.len() - 1).expect("the table's ids fit");
-    (*block.cast::<z_owned_encoding_t>()).handle = handle_after_drop(last << 1);
+    static HELD: EncodingState = EncodingState {
+        packed_id: (ENCODING_ID_TO_STR.len() as u32 - 1) << 1,
+        _fill: [0; STATE_FILL],
+        schema_start: core::ptr::null(),
+        schema_len: 0,
+        split: cell_of(Split::UNKNOWN),
+    };
+    (*block.cast::<z_owned_encoding_t>()).handle = core::ptr::from_ref(&HELD).cast_mut().cast();
 }
 
 /// The handle word a dropped encoding of wire word `packed_id` is left with: its id's, with no schema;
@@ -1353,12 +1360,36 @@ mod tests {
         owned
     }
 
-    /// The schema's slot is given back by the drop that keeps the id: more encodings with a schema
-    /// that takes one are made and dropped than the pool holds at once. Turned red by a drop that leaves
+    /// A drop lets go of what the encoding holds, by the rule's one body: once for a schema in a slot,
+    /// and nothing for a name or a schema in the encoding's own words. Turned red by a drop that gives
+    /// the slot back past that body, or one that releases an encoding which holds no slot.
+    #[test]
+    fn a_drop_lets_go_of_a_slot_alone() {
+        for (schema, held) in [(&b""[..], 0), (&b"utf8"[..], 0), (&PAST_WORDS[..], 1)] {
+            let mut owned = plain_with(schema);
+            // A counted release is not run, so what is dropped here is a copy of the words.
+            let mut copy = z_owned_encoding_t {
+                handle: owned.handle,
+                _pad: owned._pad,
+            };
+            // SAFETY: a live local, and a copy of it whose drop gives nothing back.
+            unsafe {
+                let freed =
+                    crate::owned_rows::releases(|| z_encoding_drop(z_encoding_move(&mut copy)));
+                assert_eq!(freed, held, "a schema of {} bytes", schema.len());
+                assert_eq!(copy.handle, (*z_encoding_text_plain()).handle);
+                assert!(copy._pad.iter().all(|p| p.is_null()));
+                z_encoding_drop(z_encoding_move(&mut owned));
+            }
+        }
+    }
+
+    /// The schema's slot is given back by the drop that keeps the id: one more encoding with a schema
+    /// that takes one is made and dropped than the pool has slots. Turned red by a drop that leaves
     /// the slot held.
     #[test]
     fn a_drop_that_keeps_the_id_gives_back_the_slot() {
-        for _ in 0..1000 {
+        for _ in 0..=crate::process_pool::slots_reserved(Kind::Encoding) {
             let mut owned = plain_with(&PAST_WORDS);
             assert!(!is_mark(owned.handle));
             // SAFETY: a live local.
