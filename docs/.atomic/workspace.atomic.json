@@ -12082,6 +12082,29 @@
         "gate scopes is the longest gate now, then the selftest of pico_windows_package.py, which reads 33 s of the tree whenever one of its wide globs moves",
         "read the seconds of gate arms in the submissions after this one against the 20.7 s median before it"
       ]
+    },
+    "Round 7850": {
+      "decision_summary": "The puts the write filters prepared lay in the engine, a slot for each row of the filters: 8,006 bytes that no open writes, between two parts of the state that every open writes. The pages of that hole were not touched, but the state after it began on a page of its own. Where the rows lie apart from the engine, on the system's pages, the slots are a row of the engine's late rows now, and the engine keeps a handle of eight bytes. The images whose tables hold their rows keep the array in the engine as it was. This is the step W1 of the structural replacement AO-one-place. It moves pages, not lines: no gain in cache misses is claimed for it.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/filter_verdicts/held.rs: the prepared puts are over the place their slots lie in, the engine's own or one apart (HeldPuts, PutSlots)",
+        "crates/wz-capi-coop/src/engine.rs: the engine holds a handle on the slots where its rows lie apart; the open writes that handle",
+        "crates/wz-capi-coop/src/engine/table_rows.rs: the slots are a late row of the engine's",
+        "crates/wz-capi-coop/src/engine/image_layout.rs, crates/wz-capi-coop/build.rs: the layout's reading and the condition of the form",
+        "deploy/size-steps/register/AO-prepared-apart.toml: the step, and its measured bytes"
+      ],
+      "verification_bullets": [
+        "wz-session-core library tests filtered by filter_verdicts at f099a41c367, the crate unchanged since: 14 ran and passed",
+        "wz-capi-coop library tests filtered by table_rows, image_layout and plain_put, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 3dd3ce0e00d: 48 passed, one measurement ignored",
+        "clippy with warnings denied, exit 0: wz-session-core default and with every feature and wz-capi-coop with host-pages at f099a41c367; wz-capi-coop default, with every feature and the tx_expiry leg at 3dd3ce0e00d",
+        "Images at 3dd3ce0e00d against 434d67f09c: nostd +0, pdef +16 bytes, RAM +0 in each; api not judged, as its base does not build; ship not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef owes the 16 bytes this step added, beside the 60 nostd owes, at the finished replacement",
+        "The pages this step moves are read off the layout and are not measured"
+      ]
     }
   },
   "inventory_entries": {
