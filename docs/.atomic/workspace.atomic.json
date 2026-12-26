@@ -12425,6 +12425,58 @@
         "The pages the place touches were not read on a machine; by its layout a dictionary of the profile writes 1,114 of its 12,352 bytes. Windows commits the whole place with the region.",
         "A dictionary still costs its row's reading at the open; the rows' order and the text between two rows are the next step."
       ]
+    },
+    "Round 7866": {
+      "decision_summary": "Defect fix with its records. The owner ruled on 2026-12-26 that the public ABI already there is always made right without being asked, and named the five policy names and values gone since 0.1.0 and the share of a history cache's rows among what the ruling covers. zext_session_set_history_queryables answers ZEXT_ERR_UNSUPPORTED for every share in a build that keeps no row for caches, as its header says; it answered Z_OK for 0 and Z_EINVAL for the rest. The five names and values, and the default of establishment-failure, are recorded as changes of meaning; the last cites the ruling of 2026-12-24 that no defect of zenoh-pico is followed.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/history_queryables.rs: a build of no kept row refuses every share after the NULL check",
+        "crates/wz-fuzz/pico-ext/src/contract.rs: the answer beside the others the header states",
+        "docs/abi/pending: seven records of change meaning"
+      ],
+      "verification_bullets": [
+        "the door's test over a real session passed in a build of no row and in one of two rows (1 of 1 each)",
+        "clippy of wz-capi-pico in the default form and in the test's form, and of the fuzz crate, exit 0",
+        "forms not run: wz-capi-pico in its other feature sets",
+        "the test was not run against the code before the fix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7867": {
+      "decision_summary": "Red of the postsubmit unit E repaid. The test of a scout's config numbers states a locator no scout can ask on, so that no window opens, and held wz's z_scout to zenoh-pico's Z_OK there. Since wz refuses such a scout with Z_ERR_CONFIG_LOCATOR_INVALID (cda474f33e6) the two answers are apart, which the cell z_scout 0 scene-locator-it-cannot-ask-on says; the test holds each library to its own answer in that cell. The library is unchanged.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs: the scouts whose numbers are taken are judged by the locator's cell, the opens as one"
+      ],
+      "verification_bullets": [
+        "the test passed against both libraries, 1 of 1",
+        "clippy of wz-integration-tests, default form, all targets, exit 0",
+        "forms not run: the crate's other feature sets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7868": {
+      "decision_summary": "The byte ceiling of a dissection now holds every byte a message is read from. Before, it held the bodies alone: a row whose body went kept its headers, its keys and its declarations under no ceiling and in no figure, so a capture of declarations grew without end. What stays of a message is now counted with the rest, may come to half the ceiling, and past that the oldest messages that hold any go whole, each counted in dropped_by_limits.frames; the key ids they declared go on naming what follows. This changes the plan the round before named as its next item: declarations are counted where they are and the row is not emptied again. The promise to a reader is now that what arrives between two calls is readable while it comes to less than half the ceiling, where it was the whole; doubling the ceiling keeps what a caller had. The retention document goes to revision 10: no key moves, body_bytes counts more. A serial row and its envelope are discarded in one body, which the ceiling and a release of containers both call.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/passive.rs and passive_messages.rs: a list counts what its rows hold beside bodies. crates/wz-capture/src/lib.rs: discard_oldest_of is the one discard of the row ceilings and the byte ceiling, discard_oldest_serial the one of the serial line. crates/wz-capture/src/retention_json.rs and doc_revision.rs: retention revision 10. crates/wz-capi-dissect/include/wz_dissect.h: what the ceiling holds and promises. tools/wz-verify discard_site_lint: its rows name the function that counts now; no row was added."
+      ],
+      "verification_bullets": [
+        "Red first: under a ceiling of 6,192 bytes the lists of a capture of declarations went from 174,335 to 357,069 bytes. On the change: 2,241 tests of wz-capture, 171 passive tests of wz-session-core, 322 of the wz-capi-dissect library and 13 of its handle memory gate passed. Among them: a capture of declarations stays inside the ceiling and what follows is read under the key its id was given last; what a row holds is recounted at every step and equals the count; a step one byte under half the ceiling loses no body after a hundred messages; a serial message left names the wire and the packet it came in. Clippy is clean in the forms run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the history of key ids kept for rows that went is not counted under the ceiling, and a census holds four copies of it. The next item keeps one, counts it, and bounds the ids of a side by the width the wire gives them, past which an id reads as unknown and never as another key. An alias whose base another link declared is still unresolved for a reader that begins after both rows went."
+      ]
     }
   },
   "inventory_entries": {

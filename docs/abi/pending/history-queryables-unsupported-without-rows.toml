@@ -1,9 +1,0 @@
-summary = '''
-zext_session_set_history_queryables answers ZEXT_ERR_UNSUPPORTED for every share in a library that keeps
-no row for the queryables of history caches, as its documentation says: a build that states no
-MAX_HISTORY_QUERYABLES. There it answered Z_OK for a share of 0 and Z_EINVAL for any other. A NULL session
-is still answered ZEXT_ERR_NULL first. A library that keeps such rows answers as before.
-'''
-change = "meaning"
-reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: a library with no such row now says that the call does nothing in it, as its header promised. The ruling adds no public function.'''
-approved_by = "the owner, 2026-12-26"
