@@ -1426,6 +1426,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# judge holds the two trees' files and the lanes it reads the digests of.
+[tool."pin_door.py"]
+mem_mb = 2048
+where = "local"
+
+[tool."pin_door.py --selftest"]
+mem_mb = 256
+where = "local"
+
 [tool."pinned_cc.py"]
 mem_mb = 512
 where = "local"

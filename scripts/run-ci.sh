@@ -4829,6 +4829,10 @@ layer_c0_test_discipline() {
     # or amends, the refusal of a pin off the target's line, and the control that the runtime
     # stop comes from wz's lock file and not from the path alone.
     _runci_leg sce_autoroll.selftest -- python3 scripts/lib/sce_autoroll.py --selftest
+    # Whether the pin may move: the door that reads a candidate's receipts and the tables of its cells and
+    # answers. It judges a candidate and not a tree, so only its selftest runs here, over trees and tables
+    # held in memory.
+    _runci_leg pin_door.selftest -- python3 scripts/lib/pin_door.py --selftest
     # R2283 (open-debt item 621) — and a COMMIT HOOK CHECK must say which
     # artifact it grades. `pre-commit`'s Check 2 picked its files out of the
     # index and then ran `cargo fmt` over the CHECKOUT; R2282 committed an
