@@ -937,6 +937,11 @@ mod tests {
             .came_up("a1", "Client", "127.0.0.1:3")
             .contains(" face 2 UP "));
         assert_eq!(
+            faces.went_down("a1").as_deref(),
+            Some("wz-ap-demo peer: face 2 DOWN (peer 127.0.0.1:3)"),
+            "with the face of b2, up before it, still up"
+        );
+        assert_eq!(
             faces.went_down("b2").as_deref(),
             Some("wz-ap-demo peer: face 1 DOWN (peer 127.0.0.1:2)")
         );
