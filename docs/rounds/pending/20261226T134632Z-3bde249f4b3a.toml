@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The set of the test legs was planned with some units on two lines, and the queue refuses such a plan whole, so no leg was judged after 575d6129ade. A leg that was asked for and never answered goes first, and the same leg stands again among those the landing reaches or that wait longest; the list of what goes ahead joined the two without taking the repeat out. The function that picks a turn's units now reads that list once per unit, as it does the units a landing calls for.
+'''
+changes = '''
+- scripts/lib/postsubmit_forms.py: what waits in front of the others is taken once per unit; the selftest holds each unit once in the plan, over four accounts and four numbers of places.
+'''
+verification = '''
+- postsubmit_forms.py --selftest: 312 cases pass, exit 0. With the one line put back it fails at "a unit is in the plan once".
+- The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.
+- Not run: the plan of a turn against the queue's own account. The next turn of postsubmit-legs is its first reading.
+'''
+carry = '''
+- None.
+'''
