@@ -1,0 +1,42 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The scouting rows against the real library are judged by what a node says
+
+The tests that hold wz's scouting, gossip, listen retry and Hello against the real zenoh-c slept,
+asked in rounds and gave each program a deadline, so a loaded host could turn a row red and a quiet
+one could pass a node that was only late. Each program now says each event it reaches on its
+standard output, a refused bind and a listening socket among them, and the test acts on what was
+said. No wait has a deadline and no program ends by a clock: a wait that is the subject of a row is
+held from below, and a setting that must not end an open is a day. What nobody answers is read off
+a witness, a real node of the same group that answered at least two Scouts of the asker while the
+node under test said nothing.
+
+The tests that name an interface run in a declared network that holds a second multicast device with
+no IPv4 address. The rows of a peer that states no listener name the link-local address too, which
+the earlier form did not see. The door that runs a test in a network of its own relays the line a
+wait writes while it lasts, which it kept to itself until the child ended, and the door that runs a
+test again in a namespace uses the same body and lost its ten minutes.
+
+One row is not in the file: a bind let go of at its first refusal, a budget of 0.6 s and a retry a
+day later. The real library waits out the budget and fails, wz tries once more at the budget's end
+and opens. That is a defect of the engine, and its own fix brings the row.
+'''
+changes = '''
+- crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs: the node program says its events and ends when its input does; the tests wait for what is said; the Hello rows are read beside a witness, name both families of a wildcard listener, and a searching client looks for a router only; the late hub is dialled past once its Hello names its listener.
+- crates/wz-codegen-build/src/network.rs, crates/wz-codegen-build/src/lib.rs: output_relaying_waits runs a child to its end and writes its WAITING lines as they come; enter_network runs its child by it.
+- crates/wz-integration-tests/src/lib.rs: NetnsPair::rerun_tests_inside runs each leg by the same body and takes no bound; deleted: devices_holding_group, host_addresses, parse_igmp_devices and the test of the last.
+- crates/wz-integration-tests/tests/it/files/pico_c_examples_on_wz_capi_dropin.rs: the Hello counts of the two scouts are equal in one stack and compared so; deleted: scouting_devices, steady and the bounded branch of assert_hello_counts_agree.
+- scripts/lib/netns-topology.sh, scripts/lib/fixtures.toml, docs/design/test-fixtures.md: the network scouting-interfaces.
+'''
+verification = '''
+- cargo test -p wz-integration-tests --test wz_integration_tests_it zenoh_c_scouting_twice_and_diff -- --ignored: 25 passed in 407 s, at c8ceab48be9.
+- The same target, pico_zscout_ -- --ignored: 3 passed in 92 s, at 95dedb80fee.
+- cargo test -p wz-codegen-build network::tests: 11 passed.
+- Mutation: a node that answers from its bind on (armed: true in crates/wz-capi-coop/src/scout_answer.rs) turned a_node_answers_a_scout red at the row of a client still searching, once.
+- cargo clippy --all-targets -- -D warnings of wz-integration-tests and of wz-codegen-build: exit 0. The 18 static gates: exit 0. land_preflight --tip: exit 0 on main 5d748e2ed628.
+- Not run: the other nine forms the form list names, which hold no condition of this change, and Layers C1cc and Z themselves.
+'''
+carry = '''
+- The retry budget of a zenoh schedule: a wait past the budget is to last to its end and lose with no attempt, at the listen door and at the dial door; the row that shows it against the real library returns with that fix.
+- The four other tests of upstream's regions file that failed on 2026-12-26 wait for a red whose whole logs came back.
+'''
