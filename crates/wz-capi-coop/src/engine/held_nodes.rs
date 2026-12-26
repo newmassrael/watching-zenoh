@@ -106,7 +106,8 @@ mod by_zid {
             if let Some(row) = self.faces.get_mut(self.next) {
                 *row = Some(face);
             }
-            self.next = (self.next + 1) % MAX_FACE_SETS;
+            let after = self.next.saturating_add(1);
+            self.next = if after < MAX_FACE_SETS { after } else { 0 };
         }
 
         fn holds(&self, face: FaceId) -> bool {
