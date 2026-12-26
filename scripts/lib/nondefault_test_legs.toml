@@ -6986,6 +6986,16 @@
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a app-transport" = ""
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a link-settings" = ""
 
+# What an open asks of a config, beside a document that states tables, sets and groups
+# (`session::read_open_tests::`, its document's test behind `app-transport` and
+# `config-document`).
+"wz-capi-pico:session::read_open_tests:::efb6d059" = "wz-capi-pico|hook|session::read_open_tests::|"
+"wz-capi-pico:session::read_open_tests:::efb6d059 app-transport" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 config-document" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 entity-link-table" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 session-groups" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 shared-key-ids" = ""
+
 # A peer of a build that does not scout (`session::read_open_tests::`, no `scout` and no
 # `scout-mcu` beside `peer`): it listens and dials, and is refused where it names no locator.
 "wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a" = "wz-capi-pico|hook|session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials|"
