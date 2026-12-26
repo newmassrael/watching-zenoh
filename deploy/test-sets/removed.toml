@@ -163,6 +163,7 @@
 "C1as :: wz-session-core|src/lib.rs|timestamp_visibility::tests::a_time_in_milliseconds_becomes_its_ntp64_word" = "its function went with the publisher that took a time and supplied its node, which had no caller"
 "C1as :: wz-session-core|src/lib.rs|tx_ring::tests::a_writer_and_a_reader_on_two_threads_pass_every_record_in_order" = "under the model checker, as tx_ring::tests::schedules"
 "C1as :: wz-session-core|src/lib.rs|wire_dialect::tests::only_zenohs_close_tells_the_peers_of_its_links" = "the wire dialect no longer decides whether a close is told"
+"C1ax :: wz-capi-coop|src/lib.rs|tests::namespace::a_namespace_on_a_session_that_joins_a_group_is_refused" = "a session joins a group under its namespace, as tests::group::namespace proves"
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_e2e::pubsub_cross_namespace_is_isolated" = "its twin over the cooperative engine proves it"
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_e2e::pubsub_no_namespace_delivers_unchanged" = "its twin over the cooperative engine proves it"
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_e2e::pubsub_same_namespace_delivers" = "its twin over the cooperative engine proves it"
