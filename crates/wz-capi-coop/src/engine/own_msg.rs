@@ -171,10 +171,11 @@ where
     /// (`Session::reply_behind_owed`).
     #[cfg(wz_owes_answers)]
     pub(super) reads: bool,
-    /// Whether no write of it was made yet. A reply after one its program was told went and that
-    /// was lost is refused: the first write reads the loss as the reply read its row
-    /// (`RowAnswer::short`), and a write again, on a later pass, reads it again.
-    #[cfg(wz_owes_answers)]
+    /// Whether no write of it was made yet: so still once its place was written where neither the
+    /// link nor the group was lent to it, which its caller is told (`Session::send_reply`). A reply
+    /// after one its program was told went and that was lost is refused: the first write reads the
+    /// loss as the reply read its row (`RowAnswer::short`), and a write again, on a later pass,
+    /// reads it again.
     pub(super) first: Cell<bool>,
 }
 
@@ -220,6 +221,8 @@ where
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
         let whole = true;
         #[cfg(not(wz_owes_answers))]
+        self.first.set(false);
+        #[cfg(not(wz_owes_answers))]
         let went = if whole {
             actions.send_reply_or_err(self.parts).map(|_| ())
         } else {
@@ -242,6 +245,7 @@ where
     /// row's send place. A group holds no reply back for its Final.
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        self.first.set(false);
         if let Err(refusal) = push.reply(self.parts) {
             self.refused.set(Some(refusal));
         }

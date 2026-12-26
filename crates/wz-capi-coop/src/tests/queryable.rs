@@ -2665,6 +2665,41 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     });
 }
 
+/// A reply whose link's place lends it no link, though the take it was decided in found the link up,
+/// is refused to its caller: nothing of it was sent or held. The CONTROL is the reply before it,
+/// which the link takes. Turned red by a reply answered `Ok` whatever became of its write
+/// (`Session::send_reply` past `AnswerReply::first`).
+#[cfg(feature = "queryable")]
+#[test]
+fn a_reply_no_link_was_lent_to_is_refused_to_its_caller() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&engine, "demo/unlent/**", move |engine, query, row| {
+            let sent = reply_own(engine, query, row, b"lent");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([sent, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        router.send(Command::Query(5, "demo/unlent/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply the link was lent to, and the one none was"
+        );
+    });
+}
+
 /// The policies of a session of `config`, with `unwritable-reply` at `value`.
 fn answering_unwritable(config: &CoopConfig, value: UnwritableReply) -> SessionPolicy {
     let mut policy = crate::engine::resolve_policy(config);
