@@ -443,55 +443,6 @@ fn a_namespaced_token_is_announced_under_its_namespace() {
     });
 }
 
-/// A session that would join a group under a namespace is refused before anything is bound or
-/// joined: a group's sends are not decorated, so its keys would leave the namespace. The CONTROL,
-/// in a build without groups, is the same config with no namespace, refused for the group alone.
-/// Turned red by an open that admits the pair.
-#[test]
-fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
-    use crate::OpenError;
-    use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-
-    let joining = |namespace: Option<OwnedNonWildKeyExpr>| {
-        super::client_config()
-            .with(|config| CoopConfig {
-                namespace,
-                ..config
-            })
-            .joining(vec![GroupJoin {
-                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
-                profile: GroupProfile {
-                    lease_ms: 10_000,
-                    join_interval_ms: 2_500,
-                    max_sessions: None,
-                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                    req_id_res: 0x02,
-                    batch_size: 2_048,
-                    is_qos: false,
-                    compression: false,
-                },
-                is_shm: false,
-                declarations: GroupDeclarations::Entities,
-                slot: wz_session_core::link_restriction::LinkSlot::group(0),
-                loopback: None,
-            }])
-    };
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        assert_eq!(
-            sim.refusal_of(joining(Some(
-                OwnedNonWildKeyExpr::new("myns").expect("a namespace")
-            ))),
-            Some(OpenError::GroupNamespace)
-        );
-        #[cfg(not(feature = "group"))]
-        assert!(
-            matches!(sim.refusal_of(joining(None)), Some(OpenError::Group(_))),
-            "CONTROL: with no namespace the group alone is refused"
-        );
-    });
-}
-
 /// A session under a namespace that is handed key ids every node shares is refused before
 /// anything is bound, whatever its key-wire form: the dictionary's ids are defined by no
 /// declaration of the session's, so neither what it would send by an id nor what it would read

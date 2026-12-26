@@ -62,6 +62,7 @@ use core::task::Waker;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
+use crate::bounded::PlacedText;
 
 mod rows;
 use crate::duty_outbox::DutyOutbox;
@@ -369,51 +370,6 @@ impl<'a> QueuedDatagram<'a> {
     }
 }
 
-/// The tasks one link found waiting and has not had woken yet. A link's opener, reader and writer
-/// are held in place; a fourth, which only a host that leaves its effects undone while the same
-/// link is waited on again can leave, is kept on the heap.
-/// A locator of at most [`SOURCE_MAX`] bytes, held in place.
-struct Locator {
-    bytes: [u8; SOURCE_MAX],
-    len: u8,
-}
-
-// A locator's length is held in a byte.
-const _: () = assert!(SOURCE_MAX <= u8::MAX as usize);
-
-impl Locator {
-    const EMPTY: Self = Self {
-        bytes: [0; SOURCE_MAX],
-        len: 0,
-    };
-
-    /// Hold `locator`, which the caller found within [`SOURCE_MAX`] bytes: one past them is cut
-    /// to the last whole character within them.
-    fn set(&mut self, locator: &str) {
-        let mut len = locator.len().min(SOURCE_MAX);
-        while !locator.is_char_boundary(len) {
-            len = len.saturating_sub(1);
-        }
-        if let (Some(into), Some(from)) = (self.bytes.get_mut(..len), locator.as_bytes().get(..len))
-        {
-            into.copy_from_slice(from);
-        }
-        self.len = u8::try_from(len).unwrap_or(0);
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn as_str(&self) -> &str {
-        // What `set` held is a whole `str`'s bytes, cut on a character's boundary.
-        self.bytes
-            .get(..usize::from(self.len))
-            .and_then(|held| core::str::from_utf8(held).ok())
-            .unwrap_or_default()
-    }
-}
-
 /// Whether a side that comes wakes its waiter at once, by the waker its slot keeps and goes on
 /// keeping for the link's next wait: a build of one thread. A program's own thread may hand the
 /// transport bytes there while a call of the library stands on another, and a waker let go of is a
@@ -470,7 +426,9 @@ impl Woken {
     }
 }
 
-/// The wakers a link's row owes its host ([`Due::Wake`]).
+/// The wakers a link's row owes its host ([`Due::Wake`]): its opener's, reader's and writer's in
+/// place, and on the heap a fourth, which only a host that leaves its effects undone while the same
+/// link is waited on again can leave.
 #[derive(Debug, Default)]
 struct Wakes {
     held: [Option<Waker>; 3],
@@ -1128,7 +1086,7 @@ struct Link {
     /// The order the link was accepted in, which a listener hands its links out by.
     accepted_order: u64,
     /// The locator the program named for the remote end of an accepted link, in the link's row.
-    remote: Locator,
+    remote: PlacedText<SOURCE_MAX>,
     /// Whether the program named `remote`: the link was accepted.
     remote_named: bool,
     reader: Option<Waker>,
@@ -1226,7 +1184,7 @@ impl Link {
                 queued: 0,
                 accepted_by: 0,
                 accepted_order: 0,
-                remote: Locator::EMPTY,
+                remote: PlacedText::new(),
                 remote_named: false,
                 reader: None,
                 writer: None,
@@ -2696,7 +2654,9 @@ impl HeldTable<'_> {
         // A count of the links ever accepted, which no table lives long enough to wrap.
         self.serial = self.serial.wrapping_add(1);
         let (stream, mut dues) = self.link_owed(handle).ok_or(InboundRefusal::NoSuchLink)?;
-        stream.remote.set(remote);
+        // A new row's link names none, and a longer one was refused above.
+        let named = stream.remote.push_str(remote).is_ok();
+        debug_assert!(named, "a locator past the row's room");
         stream.remote_named = true;
         stream.accepted_by = listener;
         stream.accepted_order = order;
@@ -6473,19 +6433,31 @@ mod tests {
     }
 
     /// A locator the program names for an accepted link is held in the link's row whole, up to
-    /// [`SOURCE_MAX`] bytes; one past them is cut on the last character that fits, never inside
-    /// one. Turned red by a locator held a byte short of its bound, or cut inside a character.
+    /// [`SOURCE_MAX`] bytes, and goes with the link: the next one the row holds names its own.
+    /// Turned red by a row whose room is a byte short of the bound, or by a row taken again with the
+    /// name of its last link still in it.
     #[test]
     fn a_remote_locator_is_held_in_place_up_to_its_bound() {
-        let mut held = Locator::EMPTY;
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let listener = table.reserve(AppLinkKind::StreamListen, QUEUE);
+        let _ = table.opened(listener, ProgramOpen::Up);
         let whole = "l".repeat(SOURCE_MAX);
-        held.set(&whole);
-        assert_eq!(held.as_str(), whole);
-        let wide = "\u{20ac}".repeat(SOURCE_MAX);
-        held.set(&wide);
-        assert_eq!(held.as_str(), "\u{20ac}".repeat(SOURCE_MAX / 3));
-        held.clear();
-        assert_eq!(held.as_str(), "");
+        let (first, _) = table.accepted(listener, &whole).unwrap();
+        assert_eq!(table.remote(first), Some(whole.as_str()));
+        let row = table.link(first).map(core::ptr::from_ref);
+        let _ = table.next_accepted(listener, None, taken_link);
+        let effects = table.event(first, ProgramEvent::Closed).unwrap();
+        perform(&mut table, effects);
+        let effects = table.release(first);
+        perform(&mut table, effects);
+        let (second, _) = table.accepted(listener, "tcp/198.51.100.9:2").unwrap();
+        assert_eq!(
+            table.link(second).map(core::ptr::from_ref),
+            row,
+            "CONTROL: the row is taken again"
+        );
+        assert_eq!(table.remote(second), Some("tcp/198.51.100.9:2"));
     }
 
     /// A table rests only once its session has taken every link its listener accepted and read

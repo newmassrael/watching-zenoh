@@ -1,0 +1,18 @@
+title = "the payload's body lies in the port, over a memory each C ABI names"
+design = "docs/c-abi-migration/capi-c-payload-pool.md"
+section = "4"
+status = "branch"
+branch = "za-capi-c-payload-1225"
+change = "I4ae5b710f35655ed6e0a614d243d8e8d03d87a84"
+families = ["payload"]
+cases = ["*"]
+owner = "za-capi-c-payload-1225"
+# Step 1 of PB. The body is moved and written once, so the pico ABI's libraries are to hold the same
+# bytes; what it is for is the zenoh-c ABI's payload, whose own form the steps after it delete.
+estimate = [0, 0]
+deletes = [
+    "wz_capi_pico::bytes::Block",
+    "wz_capi_pico::bytes::ByteBuf",
+    "wz_capi_pico::bytes::ChainWriter",
+    "wz_capi_pico::reservation",
+]

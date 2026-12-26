@@ -330,6 +330,15 @@ impl FilterVerdicts {
         keep_words(&self.words, &self.written, [0; PLACE_WORDS]);
     }
 
+    /// Whether no row's word is written: nothing [`Self::clear`] would clear. Read under the
+    /// session's lock, as its one writer reads it.
+    pub fn names_none(&self) -> bool {
+        self.written
+            .0
+            .iter()
+            .all(|word| word.load(Ordering::Relaxed) == 0)
+    }
+
     /// Whether the write filter `filter` holds what it filters back, as last written: `None`
     /// where nothing was written for that row.
     pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {
@@ -598,11 +607,13 @@ mod tests {
     }
 
     /// Clearing the verdicts leaves no word of a row and no place named, and stores no set word
-    /// where none was written. The CONTROL is the verdict read back before. Turned red by a clear
-    /// that leaves a word (`keep_words`), or one that writes a set that names no place.
+    /// where none was written: `names_none` says before each whether any was. The CONTROL is the
+    /// verdict read back before. Turned red by a clear that leaves a word (`keep_words`), one that
+    /// writes a set that names no place, or a `names_none` that reads the first places alone.
     #[test]
     fn cleared_verdicts_name_no_row() {
         let verdicts = FilterVerdicts::new();
+        assert!(verdicts.names_none());
         assert_eq!(mark_stores::of(|| verdicts.clear()), 0, "none was written");
         let at = FILTER_ROWS - 1;
         lay_words(
@@ -617,13 +628,10 @@ mod tests {
             PUBLISHED | HOLDS_BACK,
             "CONTROL"
         );
+        assert!(!verdicts.names_none(), "the last place is named");
         assert_eq!(mark_stores::of(|| verdicts.clear()), 1);
         assert_eq!(verdicts.words[at].load(Ordering::Relaxed), 0);
-        assert!(verdicts
-            .written
-            .0
-            .iter()
-            .all(|word| word.load(Ordering::Relaxed) == 0));
+        assert!(verdicts.names_none());
     }
 
     /// Each row's word is stored at the row's place, a row past the table is written nowhere, and

@@ -1566,11 +1566,14 @@ fn standing_in_slots<L: RowLayout>(
 
 /// How many times a row was looked for on this thread, which a test of how often a path looks for
 /// one reads: by its handle at [`find_row`] and `Core::find`, and by what it keeps where its table
-/// searches for it.
+/// searches for it. Beside it, how many times a text was looked for in a key arena.
 #[cfg(test)]
 pub(crate) mod finds {
+    type Count = std::thread::LocalKey<core::cell::Cell<usize>>;
+
     std::thread_local! {
         static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static OF_TEXTS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     /// One more.
@@ -1580,10 +1583,24 @@ pub(crate) mod finds {
 
     /// How many `path` makes, with what it answers.
     pub(crate) fn of<T>(path: impl FnOnce() -> T) -> (usize, T) {
-        let before = MADE.with(core::cell::Cell::get);
+        counted(&MADE, path)
+    }
+
+    /// One more search of a key arena's blocks for a text.
+    pub(crate) fn one_text() {
+        OF_TEXTS.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many searches of a key arena `path` makes, with what it answers.
+    pub(crate) fn of_texts<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        counted(&OF_TEXTS, path)
+    }
+
+    fn counted<T>(count: &'static Count, path: impl FnOnce() -> T) -> (usize, T) {
+        let before = count.with(core::cell::Cell::get);
         let answer = path();
         (
-            MADE.with(core::cell::Cell::get).wrapping_sub(before),
+            count.with(core::cell::Cell::get).wrapping_sub(before),
             answer,
         )
     }

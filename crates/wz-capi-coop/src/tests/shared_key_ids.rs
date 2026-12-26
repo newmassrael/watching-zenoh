@@ -1212,7 +1212,7 @@ fn subscriber_named_by(
 /// A link of the literal form names a subscriber's retraction whole, as it named its declaration:
 /// the id of the session's declaration it was made by names nothing the peer reads as that key.
 /// Turned red by a retraction that names the key as the session does whatever the link's form
-/// (`ControlMsg::send_to`, `SessionLinkActions::retraction_on_link`).
+/// (`replay::send_change`, `SessionLinkActions::retraction_on_link`).
 #[test]
 fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {

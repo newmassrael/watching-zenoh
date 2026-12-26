@@ -995,7 +995,6 @@ mod generator_agreement {
         let _defaults = data("crates/wz-zenoh/DEFAULT_CONFIG.json5");
         let _budgets = data("scripts/lib/tool_budgets.toml");
         let _abi_roots = [
-            data("crates/wz-capi-core/src/lib.rs"),
             data("crates/wz-capi-pico/src/lib.rs"),
             data("crates/wz-capi-c/src/lib.rs"),
         ];

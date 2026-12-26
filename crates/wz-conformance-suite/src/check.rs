@@ -511,6 +511,15 @@ fn check_pixit(suite: &Suite, out: &mut Vec<String>) {
             }
             _ => {}
         }
+        match (item.answer, item.max) {
+            (PixitKind::Integer, Some(0)) => {
+                out.push(format!("{at}: an integer item's max is above zero"));
+            }
+            (PixitKind::Text | PixitKind::Choice, Some(_)) => {
+                out.push(format!("{at}: only an integer item states a max"));
+            }
+            _ => {}
+        }
         if let Some(other) = &item.distinct_from {
             if *other == item.id {
                 out.push(format!("{at}: distinct_from names the item itself"));
@@ -1489,6 +1498,22 @@ why = "The fixture says so."
         refused(
             &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
             "X-A: a text item states its max_bytes, above zero",
+        );
+
+        let pixit = edit(PIXIT_FIXTURE, "max_bytes = 16", "max_bytes = 16\nmax = 9");
+        refused(
+            &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
+            "X-A: only an integer item states a max",
+        );
+        let integer = "answer = \"integer\"\nmax = 0";
+        let text = "answer = \"text\"\nmax_bytes = 16";
+        refused(
+            &violations(
+                &[REQUIREMENTS],
+                PICS_FIXTURE,
+                &edit(PIXIT_FIXTURE, text, integer),
+            ),
+            "X-A: an integer item's max is above zero",
         );
     }
 

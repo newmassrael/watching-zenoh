@@ -632,7 +632,7 @@ pub unsafe extern "C" fn z_string_array_clone(
     }
     let copy = match string_array_read(src).copied() {
         Ok(copy) => copy,
-        Err(no_room) => return no_room.code(),
+        Err(no_room) => return crate::bytes::no_room_code(no_room),
     };
     *dst = z_owned_string_array_t::or_null(Ok(copy));
     crate::result::Z_OK

@@ -211,7 +211,7 @@ pub(crate) fn admit_at_open(
         Some(beside) => beside.key_ids.over(document),
         None => document,
     };
-    at_open.forms_under(policy).map_err(form_refused)?;
+    at_open.check_under(policy).map_err(form_refused)?;
     #[cfg(feature = "shared-key-ids")]
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
