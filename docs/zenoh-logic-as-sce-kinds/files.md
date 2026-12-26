@@ -599,6 +599,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/scouting_responder.rs` | S7 | |
 | `crates/wz-capi-core/src/session_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/abi.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
@@ -625,6 +626,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_plan.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_plan/record.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/kept.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |
 | `crates/wz-capi-pico/src/connectivity.rs` | S7 | |
@@ -1647,6 +1649,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/policy.rs` | S3 | |
 | `crates/wz-session-core/src/policy_binding.rs` | S10 | |
 | `crates/wz-session-core/src/policy_document.rs` | S10 | |
+| `crates/wz-session-core/src/policy_env.rs` | S10 | |
 | `crates/wz-session-core/src/policy_generated.rs` | S3 | |
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
@@ -2282,7 +2285,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/span_witness.rs` | excluded: test | The recorder the span tests of both engines share; reached only by `mod span_witness` under `all(test, feature = "engine-tokio")` (`session.rs`) and by the system layer's `spans.rs`. |
 | `crates/wz-zenoh/src/api/session/tests/admin_bytes.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-zenoh/src/api/session/tests/admin_bytes_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/tests/declaration_watch.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |
 | `crates/wz-zenoh/src/api/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions opened for a driver over a transport the program supplies, turned from the test's thread; compiled only under `#[cfg(test)]` (`crates/wz-zenoh/src/api/mod.rs`). |

@@ -1775,7 +1775,8 @@ pub(crate) mod block_tests {
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
     /// where they lie, after the writer's bytes or alone; none of them taken is an empty payload
     /// of no block. CONTROL: the same bytes with a deleter are a block's. Turned red by a door
-    /// taking a block for them, by a clone that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
+    /// taking a block for them, by a clone that copies them, or by a chain's readers
+    /// reading the mark they stand by as a chain's.
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
@@ -2858,8 +2859,9 @@ mod slice_from_tests {
     }
 
     /// A length no object has is refused by every door that would count it, the value left null and
-    /// the buffer handed with a deleter let go of once; the longest a payload counts is kept whole.
-    /// Turned red by a length kept with its high bits read as the payload's marks.
+    /// the buffer handed with a deleter let go of once; the longest a payload counts, the longest an
+    /// object has, is kept whole, and so is its clone. Turned red by a length kept with its high bit
+    /// read as the payload's mark, or by a mark that takes a length an object may have.
     #[test]
     fn a_length_past_what_a_payload_counts_is_refused() {
         use crate::platform::z_bytes_from_buf;
@@ -2899,13 +2901,40 @@ mod slice_from_tests {
                 assert!(!z_internal_slice_check(&slice), "nor a slice");
             }
         }
+        assert_eq!(LEN_MAX, isize::MAX as usize);
         let mut bytes = z_owned_bytes_t::null_value();
+        let mut clone = z_owned_bytes_t::null_value();
         // SAFETY: as above; nothing reads the bytes, whose length alone is asked.
         unsafe {
             assert_eq!(z_bytes_from_buf(&mut bytes, at, LEN_MAX, None, none), Z_OK);
-            assert_eq!(z_bytes_len(z_bytes_loan(&bytes)), LEN_MAX);
-            z_bytes_drop(z_bytes_move(&mut bytes));
+            assert_eq!(z_bytes_clone(&mut clone, z_bytes_loan(&bytes)), Z_OK);
+            for made in [&mut bytes, &mut clone] {
+                assert_eq!(z_bytes_len(z_bytes_loan(made)), LEN_MAX);
+                z_bytes_drop(z_bytes_move(made));
+            }
         }
+    }
+
+    /// A chain is refused past the bytes a payload counts, the writer left as it was, though none of
+    /// its pieces is: pieces that read one buffer sum past any object. The CONTROL is the append
+    /// that reaches the bound. Turned red by a sum whose high bit is kept as the payload's mark,
+    /// whose length is then another's.
+    #[test]
+    fn a_chain_past_what_a_payload_counts_is_refused() {
+        let source = *b"abc";
+        // SAFETY: the bytes past the array's are read by nobody: lengths alone are asked.
+        let standing = |len| unsafe { ByteBuf::standing(NonNull::from(&source).cast(), len) };
+        let mut writer = ChainWriter::new();
+        writer.append(standing(LEN_MAX - 3)).expect("the one piece");
+        writer
+            .append(standing(3))
+            .expect("CONTROL: the bound itself");
+        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+        assert!(writer.append(standing(1)).is_err());
+        assert!(writer.append(standing(LEN_MAX)).is_err());
+        assert!(writer.write_all(b"a").is_err());
+        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+        assert_eq!(writer.piece(1), Some(&b"abc"[..]));
     }
 
     /// A payload that takes over a slice or a string made with no deleter reads the caller's buffer
@@ -3205,7 +3234,7 @@ mod slice_from_tests {
         let text = c"abc";
         let at = text.as_ptr().cast::<u8>();
         let none = core::ptr::null_mut();
-        let whole = (Z_OK, [at as usize, 3 | STANDING, 0, 0]);
+        let whole = (Z_OK, [at as usize, 3 | MARKED, 0, 0]);
         let refused = (Z_ERR_NULL, [0; 4]);
         // SAFETY: each place is null or an owned payload's four words, aligned as they are
         // (asserted beside `ByteBuf`); the text outlives every value made over it, and a payload that
@@ -3235,7 +3264,7 @@ mod slice_from_tests {
             let (answer, empty) = made(|out| bytes_from_static_buf(out, null, 0));
             assert_eq!(answer, Z_OK, "CONTROL: a null buffer of no bytes is empty");
             assert_ne!(empty[0], 0, "a payload, not a null value");
-            assert_eq!(empty[1..], [STANDING, 0, 0]);
+            assert_eq!(empty[1..], [MARKED, 0, 0]);
 
             let nowhere = core::ptr::null_mut();
             assert_eq!(bytes_from_static_buf(nowhere, at, 3), Z_ERR_NULL);

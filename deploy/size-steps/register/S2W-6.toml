@@ -1,0 +1,16 @@
+title = "an asking session runs fewer lines of code for a question"
+design = "docs/size/steps/session2-stack.md"
+section = "9.21"
+status = "branch"
+branch = "s2w6-1226"
+change = "Idb9f5e05691e93daf72ed0fbe3caf9b70b8bf33f"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The images are read after the step and recorded here; the lines are the measuring lane's.
+deletes = [
+    "the walk of every pending get at each question, where the table is under the kind's bound",
+    "lent_request::envelope_extensions, the list of an envelope's extensions",
+]
+adds = ["SessionTables::count_of_kind", "lent_request::write_body"]
+after = ["S2W-1"]

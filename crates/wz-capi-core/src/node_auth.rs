@@ -64,8 +64,8 @@ struct PubKeyIdentity {
 /// presents to the peers it dials. Never printed: it holds a password and a private key.
 #[derive(Clone)]
 pub struct NodeAuth {
-    /// The credentials a peer must hold a user of to be accepted. Shared by every session's
-    /// method, so a user added to it is admitted by the next handshake.
+    /// The credentials a peer must hold a user of to be accepted, one table for every session's
+    /// method.
     #[cfg(feature = "access-extauth-usrpwd")]
     responder: Option<UsrPwdStore>,
     /// The user and password this node presents when it dials.

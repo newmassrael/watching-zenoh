@@ -863,8 +863,6 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -1454,29 +1452,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1869,15 +1844,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags 2.13.2",
-]
-
-[[package]]
 name = "redox_users"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2151,7 +2117,6 @@ dependencies = [
  "portable-atomic",
  "sce-contract-observer",
  "sce-forge-runtime",
- "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -3350,10 +3315,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-codegen-build"
-version = "0.1.0"
-
-[[package]]
 name = "wz-decl-build"
 version = "0.1.0"
 dependencies = [
@@ -3374,17 +3335,6 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wz-capi-port",
-]
-
-[[package]]
-name = "wz-ext-pubsub"
-version = "0.1.0"
-dependencies = [
- "wz-capi-port",
- "wz-heap",
- "wz-host-sync",
- "wz-node-time",
- "wz-session-core",
 ]
 
 [[package]]
@@ -3563,41 +3513,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-runtime-tokio"
-version = "0.1.0"
-dependencies = [
- "allocator-api2",
- "futures-util",
- "getrandom 0.2.17",
- "hashbrown 0.15.5",
- "libc",
- "log",
- "parking_lot",
- "portable-atomic",
- "sce-forge-runtime",
- "sce-portable-bytes",
- "sce-rust-runtime",
- "socket2 0.6.5",
- "tokio",
- "tracing",
- "windows-sys 0.61.2",
- "wz-admin",
- "wz-codecs",
- "wz-codegen-build",
- "wz-ext-pubsub",
- "wz-host-net",
- "wz-host-sync",
- "wz-link-cause",
- "wz-node-time",
- "wz-open-plan",
- "wz-router-core",
- "wz-routing-graph",
- "wz-runtime-core",
- "wz-session-core",
- "zeroize",
-]
-
-[[package]]
 name = "wz-session-control"
 version = "0.1.0"
 dependencies = [
@@ -3709,7 +3624,6 @@ dependencies = [
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-posix",
- "wz-runtime-tokio",
  "wz-session-core",
  "zenoh-buffers 1.10.2",
  "zenoh-codec 1.10.2",
@@ -4335,20 +4249,6 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "zlib-rs"

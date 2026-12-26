@@ -16,8 +16,9 @@
 //! The stack is Linux's. On any other host there is none to make, and what a lane there asks is
 //! how wz does on that host, its own network included: the body runs in the host's.
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::checkout_root;
 
@@ -90,6 +91,50 @@ fn judge_child(success: bool, stdout: &str, stderr: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// How a line begins that a test writes while the event it waits for has not come
+/// (`wz_host_test_support::stall::until`).
+const WAITING: &[u8] = b"WAITING: ";
+
+/// All that `from`, a child's standard error, says to its end. Its waits are written to `to` as
+/// they come: a test whose event never comes is ended from outside, and nothing it wrote is read
+/// after that.
+fn relay_waits(from: impl Read, mut to: impl Write) -> String {
+    let mut from = BufReader::new(from);
+    let mut said = String::new();
+    let mut line = Vec::new();
+    while from.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+        if line.starts_with(WAITING) {
+            // A log that is gone is no reason to end the test.
+            let _ = to.write_all(&line);
+        }
+        said.push_str(&String::from_utf8_lossy(&line));
+        line.clear();
+    }
+    said
+}
+
+/// Run `command` to its end: its status, and all it wrote to its standard output and to its
+/// standard error, whose waits are on this process's as they come. It has no deadline: what a test
+/// waits for is the test's to say, and a child that hangs is ended with its caller.
+pub fn output_relaying_waits(
+    command: &mut Command,
+) -> std::io::Result<(ExitStatus, String, String)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let errors = child.stderr.take().expect("the child's stderr is piped");
+    let relay = std::thread::spawn(move || relay_waits(errors, std::io::stderr()));
+    let out = child.wait_with_output()?;
+    let stderr = relay.join().expect("the reader of the child's stderr");
+    Ok((
+        out.status,
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr,
+    ))
+}
+
 /// The command that runs `test` of the test binary `exe` in a fresh `network` stack.
 fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Command {
     let mut command = Command::new("bash");
@@ -104,8 +149,7 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
             "--nocapture",
             "--test-threads=1",
         ])
-        .current_dir(checkout)
-        .stdin(Stdio::null());
+        .current_dir(checkout);
     command
 }
 
@@ -142,19 +186,12 @@ pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun
     }
     let exe = std::env::current_exe().expect("the path of this test binary");
     let mut command = child_command(&checkout_root(), network, &exe, test);
-    let shown = format!("{command:?}");
-    let out = command
-        .output()
-        .unwrap_or_else(|e| panic!("{shown} did not start: {e}"));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let (status, stdout, stderr) =
+        output_relaying_waits(&mut command).unwrap_or_else(|e| panic!("run {command:?}: {e}"));
     print!("{stdout}");
     eprint!("{stderr}");
-    if let Err(why) = judge_child(out.status.success(), &stdout, &stderr) {
-        panic!(
-            "{test} in the {network} network ({NETWORK_PROGRAM}, {}): {why}",
-            out.status
-        );
+    if let Err(why) = judge_child(status.success(), &stdout, &stderr) {
+        panic!("{test} in the {network} network ({NETWORK_PROGRAM}, {status}): {why}");
     }
     NetworkRun::RanInChild
 }
@@ -162,6 +199,19 @@ pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned red by a wait held back to the child's end, by a line that is no wait relayed, or by
+    /// one left out of what is judged.
+    #[test]
+    fn a_childs_waits_are_relayed_and_all_it_said_is_kept() {
+        let said = "skip: a\nWAITING: the answer, 10 s so far\nthread x panicked\nWAITING: cut";
+        let mut relayed = Vec::new();
+        assert_eq!(relay_waits(said.as_bytes(), &mut relayed), said);
+        assert_eq!(
+            String::from_utf8(relayed).unwrap(),
+            "WAITING: the answer, 10 s so far\nWAITING: cut"
+        );
+    }
 
     const PASSED: &str = "running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed;\n";
 
