@@ -932,13 +932,14 @@ comes first.
 '''
 sources = [
     '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
-    '`commons/zenoh-codec/src/transport/batch.rs` @ `// It is really the finally fragment, reserialize the header`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.sn = tch.sn.get();`',
 ]
 issue = '''
 The definition says nothing of a message given up. The rule is what B-FRAG-4 asks of a sender: a
 receiver reads consecutive Fragments up to one whose M is clear as one message, so those of two
-messages must not be that. The pinned implementation ends what it gave up with a last Fragment of no
-bytes, and zenoh-pico takes the number of the Fragment that did not leave.
+messages must not be that. The pinned implementation has taken the number of the Fragment that did not
+leave, so a number is missing. The last Fragment of no bytes it means to send with the drop marker is
+written as a batch of no octets, since its writer refuses a Fragment of none.
 '''
 
 # ---------------------------------------------------------------------------------------------

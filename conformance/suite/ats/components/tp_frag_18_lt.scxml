@@ -75,7 +75,7 @@
     <data id="whole" sce:type="uint64" expr="0"/>
     <data id="puts" sce:type="uint32" expr="64"/>
     <data id="put" sce:type="uint32" expr="0"/>
-    <data id="holds" sce:type="uint32" expr="8"/>
+    <data id="holds" sce:type="uint32" expr="4"/>
     <data id="hold" sce:type="uint32" expr="0"/>
     <data id="run" sce:type="uint64" expr="0"/>
     <data id="next_sn" sce:type="uint64" expr="0"/>
