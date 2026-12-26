@@ -5056,9 +5056,8 @@ struct MintedId {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
-/// every caller of the engine so the key step is one body whichever asks it.
-pub trait KeyIdRule {
+/// ([`SessionTables::mint_by`]).
+trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
     /// do from 1 on.
@@ -5076,8 +5075,7 @@ pub trait KeyIdRule {
 /// in this session's space too, and any other key none of the dictionary's. So an id alone says
 /// whether a declaration was of a key of the dictionary, which is what a link of the `shared` form
 /// sends no retraction by (`LinkKeys::withholds_retraction`).
-#[derive(Clone, Copy)]
-pub struct OwnIds<'a> {
+struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
     #[cfg(not(feature = "shared-key-ids"))]
@@ -5085,17 +5083,15 @@ pub struct OwnIds<'a> {
 }
 
 impl<'a> OwnIds<'a> {
-    /// Beside the dictionary `ids`, `None` for a session that holds none.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
-        Self { shared: ids }
-    }
-
-    /// Of a session that holds no dictionary: any id.
-    pub fn any() -> Self {
+    /// Beside the dictionary `tables` hold ([`SessionTables::shared_key_ids`]); any id where they
+    /// hold none.
+    #[inline(always)]
+    fn of<F: RowCallbacks, P: Storage>(tables: &'a SessionTables<F, P>) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = tables;
         Self {
             #[cfg(feature = "shared-key-ids")]
-            shared: None,
+            shared: tables.shared_key_ids(),
             #[cfg(not(feature = "shared-key-ids"))]
             shared: core::marker::PhantomData,
         }
@@ -5117,6 +5113,7 @@ impl KeyIdRule for OwnIds<'_> {
     }
 }
 
+#[cfg(test)]
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn next_from(&self, from: ExprId) -> Option<ExprId> {
         (from..=ExprId::MAX).find(|id| self(*id))
@@ -5140,6 +5137,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Whether an id from `next_expr` on may have been minted already: the count went past the last
     /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
     exprs_reused: bool,
+    /// The key ids every node of the deployment shares, where the session was opened with them
+    /// ([`Self::hold_shared_key_ids`]): the session's one hold of them for its own keys and its
+    /// peers', lent with its id space to whoever resolves a key.
+    #[cfg(feature = "shared-key-ids")]
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -5672,6 +5674,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             generation_floor: 0,
             next_expr: 1,
             exprs_reused: false,
+            #[cfg(feature = "shared-key-ids")]
+            shared_key_ids: crate::bounded::ZeroOption::NONE,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -6076,22 +6080,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare `key`, or hold the declaration of it the session made already once more.
     pub fn declare_keyexpr(&mut self, key: &str) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_where(key, false, |_| true)
+        self.declare_keyexpr_where(key, false)
     }
 
-    /// Declare `key` under an id `usable` admits: with `apart` a declaration of its own whatever
-    /// the session holds, otherwise the declaration of it the session made already, held once more,
-    /// when there is one. Refused with [`RegisterError::IdsExhausted`] when no id is left that is
-    /// neither declared nor refused by `usable` (an id a dictionary of shared key ids names).
+    /// Hold `ids`, the key ids every node of the deployment shares: a key of theirs is declared
+    /// under its id there and no other key under one of theirs, and an id that neither the peer's
+    /// space nor this one holds is read in them, on every plane that resolves a key against this
+    /// session's space. Told once, before the session declares a key and before a link of it
+    /// carries anything; `None` for a session opened with none.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hold_shared_key_ids(&mut self, ids: Option<crate::shared_key_ids::KeyIds>) {
+        self.shared_key_ids.set(ids);
+    }
+
+    /// The key ids every node of the deployment shares, where the session holds them
+    /// ([`Self::hold_shared_key_ids`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
+        self.shared_key_ids.as_ref()
+    }
+
+    /// Declare `key`: with `apart` a declaration of its own whatever the session holds, otherwise
+    /// the declaration of it the session made already, held once more, when there is one. Refused
+    /// with [`RegisterError::IdsExhausted`] when no id is left that is neither declared nor one the
+    /// dictionary the session holds names another key by.
     // Out of line: the engine's key expression declaration measured smaller with it apart.
     #[inline(never)]
     pub fn declare_keyexpr_where(
         &mut self,
         key: &str,
         apart: bool,
-        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable, None)
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, None)
     }
 
     /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
@@ -6110,7 +6130,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         links: RowLinks,
         apart: bool,
-        usable: impl KeyIdRule,
         evicted: Option<&mut Option<KeyexprGone>>,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
@@ -6188,7 +6207,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
-        }) = self.mint_expr(key, usable)
+        }) = self.mint_expr(key)
         else {
             cold_path();
             return Err(RegisterError::IdsExhausted);
@@ -6620,51 +6639,65 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The id of a declaration of `key`: the one `usable` names for it while no declaration stands
-    /// under that, and the next otherwise: from 1, past any still declared, any `usable` refuses
-    /// and any of the build's table, which every node holds declared already; `None` when every id
-    /// is one of those. The rows are searched for the next id only once ids are minted again: two
-    /// keys share none before then.
-    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<MintedId> {
+    /// The id of a declaration of `key`, under the ids the session may take beside the dictionary it
+    /// holds ([`OwnIds`]), the count moved past it ([`Self::mint_by`]).
+    fn mint_expr(&mut self, key: &str) -> Option<MintedId> {
+        let (minted, next, reused) = self.mint_by(key, OwnIds::of(self));
+        self.next_expr = next;
+        self.exprs_reused = reused;
+        minted
+    }
+
+    /// The id of a declaration of `key`, and the count of ids as the mint leaves it: the next id to
+    /// try and whether one from it on may have been minted already. The id is the one `usable` names
+    /// for the key while no declaration stands under that, and the next otherwise: from 1, past any
+    /// still declared, any `usable` refuses and any of the build's table, which every node holds
+    /// declared already; `None` when every id is one of those. The rows are searched for the next id
+    /// only once ids are minted again: two keys share none before then.
+    #[inline(always)]
+    fn mint_by(&self, key: &str, usable: impl KeyIdRule) -> (Option<MintedId>, ExprId, bool) {
+        let (mut next, mut reused) = (self.next_expr, self.exprs_reused);
         let own = usable.own_id(key);
         if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
-            return Some(MintedId {
+            let minted = MintedId {
                 id,
                 #[cfg(feature = "shared-key-ids")]
                 in_dictionary: true,
-            });
+            };
+            return (Some(minted), next, reused);
         }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
         while left != 0 {
-            let from = self.next_expr.max(1);
+            let from = next.max(1);
             let found = usable.next_from(from);
             // A rule that refuses every id up to the last refuses the last.
             let id = found.unwrap_or(ExprId::MAX);
             let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
             left = left.saturating_sub(passed);
-            self.next_expr = id.wrapping_add(1);
+            next = id.wrapping_add(1);
             // The last id is none the count went past yet: no row holds it but where one below was
             // minted again.
-            let reused = self.exprs_reused;
-            self.exprs_reused = reused || self.next_expr == 0;
+            let searched = reused;
+            reused |= next == 0;
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            let free = !reused || {
+            let free = !searched || {
                 cold_path();
                 keyexpr_row_by_id(self.keyexprs(), id).is_none()
             };
             if found.is_some() && free {
-                return Some(MintedId {
+                let minted = MintedId {
                     id,
                     #[cfg(feature = "shared-key-ids")]
                     in_dictionary: false,
-                });
+                };
+                return (Some(minted), next, reused);
             }
         }
-        None
+        (None, next, reused)
     }
 
     // ---- entity ids ------------------------------------------------------------------------
@@ -9643,10 +9676,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         OwnQueriesMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
-            OwnQueriesMut(self.subscribers.lend(entities)),
-        )
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
+        (own, OwnQueriesMut(self.subscribers.lend(entities)))
     }
 
     /// The liveliness subscribers to tell, with the key expressions the session declared beside
@@ -9660,8 +9693,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         LivelinessSubscribersMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
         (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
+            own,
             LivelinessSubscribersMut(self.subscribers.lend(entities)),
         )
     }
@@ -10033,7 +10069,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the shared key ids of zero
+// are none (`ZeroOption`), the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
@@ -10304,9 +10341,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     // from them where they lie.
     #[cfg(feature = "storage-profile")]
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, P>> {
-        Some(crate::wireexpr_resolve::OwnSpace::of_keyexprs(
-            self.keyexprs(),
-        ))
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs());
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids());
+        Some(own)
     }
 
     fn epoch(&self) -> u64 {

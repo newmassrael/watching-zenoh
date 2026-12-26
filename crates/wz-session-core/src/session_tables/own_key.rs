@@ -30,9 +30,9 @@ use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, RowWrite, SessionTables, TakenRow,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyexprGone, KeyexprHandle,
+    KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction, RowCallbacks,
+    RowWrite, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -508,7 +508,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
     /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
     /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
-    /// entity's role, the entity's own declaration found or made under an id `usable` admits
+    /// entity's role, the entity's own declaration found or made
     /// ([`Self::declare_keyexpr_on`], which writes `evicted`), a write filter's entity numbered, and the
     /// row, its key named and owned as the declaration left it and retracted as its kind names.
     ///
@@ -539,7 +539,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         longest: Quota,
         entity: &mut RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
-        usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
         evicted: &mut Option<KeyexprGone>,
         left: &mut Option<TakenRow<F>>,
@@ -569,7 +568,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own = match cut.named {
             None => {
                 let declared = or_refuse!(
-                    self.declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted)),
+                    self.declare_keyexpr_on(cut.prefix, links, false, Some(evicted)),
                     why => RefusedAt::Key(Unnamed::Table(why))
                 );
                 made = declared.new;

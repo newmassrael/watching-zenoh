@@ -2293,7 +2293,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
         // them: an `M=0` alias names an id WE declared and is answered out of the right table,
-        // which is lent for a declaration that names one alone.
+        // which is lent for a declaration that names one, and wherever a dictionary may lie
+        // beside it.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -2301,7 +2302,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers.subscribers.mapping_spaces_over(
             &peers.keys,
-            if declare.names_own_space() {
+            if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None
@@ -2383,7 +2384,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         replied: bool,
     ) -> crate::declare::remote::DeclareCame {
         let spaces = || {
-            let own = if declare.names_own_space() {
+            let own = if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None

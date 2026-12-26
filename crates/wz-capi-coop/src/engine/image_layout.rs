@@ -345,7 +345,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     parts.push(("delivery", offset_of!(State, delivery)));
     parts.push(("entities", offset_of!(State, entities)));
     parts.push(("keys", offset_of!(State, keys)));
-    parts.push(("key_ids", offset_of!(State, key_ids)));
     parts.push(("local_requests", offset_of!(State, local_requests)));
     parts.push(("matching", offset_of!(State, matching)));
     parts.push(("replay_pacing", offset_of!(State, replay_pacing)));

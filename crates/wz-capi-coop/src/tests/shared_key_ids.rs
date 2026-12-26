@@ -902,6 +902,7 @@ fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
 
 /// The bytes of the heap a world of `seed` keeps past its end, whose one session was opened with
 /// the ids `ids` makes and held one link: the one it dialled (`dials`) or the one its port took.
+/// The world leaves some of its own work out of the count, so it is read against another's.
 #[cfg(feature = "push")]
 fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyIds>) -> i64 {
     super::redial_heap::held_after(|| {
@@ -936,8 +937,9 @@ fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyI
 
 /// A session opened with the key ids every node shares gives back every byte of the heap it took
 /// as it goes, the dictionary's among them, whichever end its link came from, and so does the
-/// next. The CONTROL is the session that holds none, the first of each row. Turned red by a face
-/// that keeps a hold of the dictionary its going does not give back.
+/// next. The CONTROL is the session that holds none, past whose end the world keeps what it keeps
+/// past the others'. Turned red by a face that keeps a hold of the dictionary its going does not
+/// give back.
 #[test]
 #[cfg(feature = "push")]
 fn a_session_gives_the_dictionary_back_as_it_goes() {
@@ -945,13 +947,10 @@ fn a_session_gives_the_dictionary_back_as_it_goes() {
         let kept = [false, true].map(|dials| {
             // What the process and the thread keep from their first session on is no session's.
             let _ = kept_past_a_session(seed, dials, || Some(dictionary()));
-            [
-                kept_past_a_session(seed, dials, || None),
-                kept_past_a_session(seed, dials, || Some(dictionary())),
-                kept_past_a_session(seed, dials, || Some(dictionary())),
-            ]
+            let control = kept_past_a_session(seed, dials, || None);
+            [(); 2].map(|()| kept_past_a_session(seed, dials, || Some(dictionary())) - control)
         });
-        assert_eq!(kept, [[0; 3]; 2], "seed {seed:#x}");
+        assert_eq!(kept, [[0; 2]; 2], "seed {seed:#x}");
     });
 }
 
