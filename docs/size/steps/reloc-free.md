@@ -834,6 +834,27 @@ program's link row, each made on the stack and moved into a row that is already 
 `of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
 statements (624 B) and writes them back; that is the config's door, before the open.
 
+### 3.11 The C the library hides, and the statics that start at zero (RL-26, RL-27)
+
+Read on the shared library at `da8726c649a`: neither is a trait's table, and both are bytes the file
+carries as written data.
+
+- **RL-26.** The C of the TLS channel and of Mbed TLS was compiled with its functions visible, so the
+  library held an entry of its offset table for each of the fifteen `wz_tls_*` functions its own Rust
+  calls: 120 B of `.got`, written by the loader. They are compiled hidden on a Unix
+  (`c_hides_its_symbols`), and the calls are direct.
+- **RL-27.** A static that does not start at zero lies in `.data`; one that does lies in `.bss`, and the
+  file carries none of it.
+
+| static | B | why it was not zero | now |
+|---|---:|---|---|
+| the TLS arena, its made roots and its open identities | 96 | a tag the compiler chose, and an empty `Vec`, which names an address | the tag is `repr(u8)` with the empty state first; a table is absent until its first entry |
+| the process's runtime limits | 96 | the build's rows | the rows a statement left, none while the build's stand |
+
+RAM is what it was: the same bytes lie in `.bss`.
+
+**Deleted.** The process's copy of the build's rows.
+
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step
