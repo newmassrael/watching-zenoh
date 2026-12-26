@@ -1,0 +1,11 @@
+summary = '''
+The session policy `multicast-loopback` no longer takes `on` or `off` in a build without the capability
+`multicast-loopback`: such a build leaves each socket of a group as the operating system made it, so the
+policy holds `os-default` there. Stated by
+name, through zext_config_set_policy or in a config document, it is answered
+Z_ERR_CONFIG_INVALID_VALUE and the config is left as it was.
+A build with the capability takes the three values as before.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: a build that sets no loopback refuses the values that ask it to, when they are stated. The ruling adds no public function.'''
+approved_by = "the owner, 2026-12-26"

@@ -1,0 +1,10 @@
+summary = '''
+The session policy `establishment-failure` is, where a program states none, `close-with-reason` and no
+longer `fin`: when the establishment of a unicast link fails, at the end that dialled or the one that
+accepted, the peer is sent a Close that says why before the link is closed. Before, nothing was written
+and the peer of a link over datagrams kept its place for it until its own deadline. `fin` is still a
+value a program can state. The profiles `standard` and `extended` state `close-with-reason` too.
+'''
+change = "meaning"
+reason = '''the owner ruled that a defect of zenoh-pico is not to be followed, and fin is one: zenoh-pico documents a Close in response to an OPEN message which is not accepted, and closes the link of a handshake that failed without one, at either end. The approval is of what a session does where its program states no value, and of nothing else.'''
+approved_by = "the owner, 2026-12-24"
