@@ -792,11 +792,11 @@ fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut P> {
 /// which the place follows.
 #[repr(C)]
 pub struct FaceSite<K: LockKind, P: WireParts> {
-    /// What the link the place holds is read to be, apart from the place.
-    facts: SiteFacts,
     /// The parts, and in its lock's word the next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and
     /// [`NEXT_TELL`], left as a note to the place's holder.
     place: PlaceLock<K, InPlace<P>>,
+    /// What the link the place holds is read to be, apart from the place.
+    facts: SiteFacts,
 }
 
 impl<K: LockKind, P: WireParts> FaceSite<K, P> {
