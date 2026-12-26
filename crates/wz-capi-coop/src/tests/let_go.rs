@@ -11,7 +11,7 @@ use wz_capi_port::{FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 
-use super::sim::{IpEngine, Sim};
+use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
 use crate::engine::BetweenLetGoes;
 
@@ -369,7 +369,7 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
 /// `declared` and then the subscriber on [`SECOND`] that opens the other filter.
 fn counted_by<T>(
     declared: impl IntoIterator<Item = Command>,
-    count: impl Fn(&IpEngine) -> T,
+    count: impl Fn(&SimEngine) -> T,
 ) -> (T, T) {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
