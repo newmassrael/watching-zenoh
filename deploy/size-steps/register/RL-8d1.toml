@@ -1,6 +1,6 @@
 title = "a set, a draw, a clock and a TLS stream lent as a place and its calls"
 design = "docs/size/steps/reloc-free.md"
-section = "3.6.6"
+section = "3.6.7"
 status = "branch"
 branch = "library-data-1226"
 change = "I688b86f159d2c3618b7a4e12a450f9a44d888f8a"

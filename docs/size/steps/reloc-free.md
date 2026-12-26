@@ -430,11 +430,11 @@ the caller once per implementor:
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
 | `ArenaMemory` | `RegionHead`, `HostPages` | 112 | its calls in a value (3.6.6) | RL-8d2 |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
-| `ReadySet` | `EpollSet` | 72 | its calls in a value (3.6.6) | RL-8d1 |
+| `ReadySet` | `EpollSet` | 72 | its calls in a value (3.6.7) | RL-8d1 |
 | `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
-| `Transport` (TLS) | `Below` | 40 | the stream by its type (3.6.6) | RL-8d1 |
+| `Transport` (TLS) | `Below` | 40 | the stream by its type (3.6.7) | RL-8d1 |
 | `LinkQueueMemory` | `HostLinkPages` | 40 | its calls in a value (3.6.6) | RL-8d2 |
-| `DrawsEntropy` | `DrawnShared` | 32 | its call in a value (3.6.6) | RL-8d1 |
+| `DrawsEntropy` | `DrawnShared` | 32 | its call in a value (3.6.7) | RL-8d1 |
 | `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
 
@@ -514,12 +514,9 @@ the library holds no table.
 - **Deleted.** Every `&'static dyn ArenaMemory` and `&'static dyn LinkQueueMemory`, and
   `PresetOpen::memory`.
 
-#### 3.6.6 A call lent as its place and its functions (RL-8d1)
+#### 3.6.7 A call lent as its place and its functions (RL-8d1)
 
-A borrow of a trait's object points at a table of the type's calls, a constant that names their
-addresses: `.data.rel.ro`, whatever it is made from. The same borrow as a value of a place and the
-functions its reader calls is made by code, which takes a function's address relative to itself, so
-the library holds no table. The value lies in the reader's frame, or in the row that kept the
+The form of 3.6.6 for the borrows a turn, a record and an open make. The value lies in the reader's frame, or in the row that kept the
 borrow's two words; no static holds one, for a static that names a function is relocated in turn.
 
 | table | B | read by | now |
