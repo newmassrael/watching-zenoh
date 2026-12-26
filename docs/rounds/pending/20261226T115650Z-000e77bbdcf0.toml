@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five gates stood red on main on 2026-12-26, each over a landing that broke no rule or broke one by its spelling. Two of them are the gate's own reading and are taught one shape each, with cases of what they still refuse. The hook-boundary gate knew the pushed range as a span and not as its two ends handed on as two arguments, which is how the hook hands it to the check of what a landing compiles. The accept-deadline gate knew a deadline, a stop flag and a single ask, and not the tests' one wait, which says what it waits for and is asked of a listener that does not block. The third is the reader of forms: a build script that takes a file in as text was compiled here without that file, so the session core's cfgs were read in no form. The other two are the text's: a comment named a variable the tree no longer has, and a test bound a pair beside a bind, the shape of a socket and its number read as one.
+'''
+changes = '''
+- scripts/lib/leg_forms.py: a file a build script takes in by include_str! or include_bytes! stands beside it where it is compiled
+- hook_gate_boundary_gate of tools/wz-verify: the range by its two ends counts as read, one end does not
+- accept_deadline_lint of tools/wz-verify: an accept inside stall::until passes on a listener the file makes non-blocking
+- scripts/verify-codegen.sh and one interop test: the comment and the binding the gates refused
+'''
+verification = '''
+- leg_forms.py --selftest: rc 0, with a script that takes a file in by include_str!
+- cargo test of wz-verify: 13 cases of the accept-deadline gate and 6 of the hook-boundary gate passed, the new positive and refused cases among them
+- clippy of wz-verify and of wz-integration-tests, all targets: rc 0
+- the fourteen static gates a lane runs: rc 0
+- land_preflight.py --tip: rc 2, five gates not judged for want of the wz-verify binary of these sources, none refused
+- not run: the five gates themselves over the tree, and the interop test whose binding was split, which was compiled only
+'''
+carry = '''
+- None.
+'''
