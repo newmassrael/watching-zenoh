@@ -1796,10 +1796,13 @@ pub(super) fn answer_inside_the_write() {
 
 /// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
 /// borrow of the simulation reaches: inside a callback of the session.
-#[cfg(all(
-    feature = "queryable",
-    feature = "query-replies-with-final",
-    any(feature = "threads", feature = "listen", feature = "group")
+#[cfg(any(
+    all(
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        any(feature = "threads", feature = "listen", feature = "group")
+    ),
+    all(feature = "push", feature = "lease-beside-read", feature = "model")
 ))]
 pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
