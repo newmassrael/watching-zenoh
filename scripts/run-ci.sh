@@ -6837,7 +6837,7 @@ layer_c0det_python_selftest_determinism() {
 #
 # Every lane scripts/lib/lanes.toml declares has a digest at this tree, no presubmit lane is
 # opaque, and three planned changes move the lanes they may move and no other
-# (scripts/lib/lane_digest.py, `check`).
+# (scripts/lib/lane_digest_check.py).
 #
 # A lane of its own, judged by the change run (nightly.yml, `lane-digests`): as a leg of C0 it took
 # 1143 and 1291 s of the 1800 of `gate-provenance` (hosted runs 51349712913 and 51379115088), which
@@ -6846,7 +6846,7 @@ layer_c0det_python_selftest_determinism() {
 # table and the jobs (`lanes_gate.py`), both in C0.
 layer_c0ld_lane_digests() {
     _runci_legs_open C0ld || return 1
-    _runci_leg lane_digest -- python3 scripts/lib/lane_digest.py --check
+    _runci_leg lane_digest -- python3 scripts/lib/lane_digest_check.py --check
     _runci_legs_close
 }
 

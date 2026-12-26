@@ -996,13 +996,14 @@ where = "local"
 mem_mb = 3072
 where = "local"
 
-[tool."lane_digest.py --check"]
-mem_mb = 3072
-where = "bx"
-
 [tool."lane_digest.py --selftest"]
 mem_mb = 256
 where = "local"
+
+# Analyses HEAD and three changed trees whole.
+[tool."lane_digest_check.py"]
+mem_mb = 3072
+where = "bx"
 
 [tool."lane_forms.py"]
 mem_mb = 512
