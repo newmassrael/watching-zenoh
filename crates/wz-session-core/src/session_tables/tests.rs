@@ -7155,6 +7155,51 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
 }
 
+/// Whether a kind of get has room is told by how many rows the table holds while they are fewer
+/// than its bound, with none walked, and by a count of its kind past that: a query asked beside as
+/// many rows as its bound, one of them a snapshot's, is counted and held. Turned red by a question
+/// that walks the rows at every get.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_under_its_kinds_bound_walks_no_row_of_another_get() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        pending_queries: 3,
+        pending_snapshots: 2,
+        ..rows()
+    });
+    let mut begun = |kind, callback| {
+        super::quota_counts::of(|| {
+            tables
+                .begin_get(
+                    PendingGetAsk {
+                        kind,
+                        accept: ReplyAcceptance::Any,
+                        mode: ConsolidationMode::None,
+                        deadline: u64::MAX,
+                        told: DeadlineTold::Reply,
+                    },
+                    callback,
+                )
+                .is_ok()
+        })
+    };
+    assert_eq!(begun(GetKind::Snapshot, 1), (0, true));
+    assert_eq!(begun(GetKind::Query, 2), (0, true));
+    assert_eq!(begun(GetKind::Query, 3), (0, true));
+    assert_eq!(
+        begun(GetKind::Query, 4),
+        (1, true),
+        "three rows, two of its kind"
+    );
+    assert_eq!(begun(GetKind::Query, 5), (1, false), "its bound is reached");
+    assert_eq!(
+        begun(GetKind::Snapshot, 6),
+        (1, true),
+        "and the other's is not"
+    );
+}
+
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine
 /// owes it: its bit set in the row's column and the row named by its Interest's id; the end read
 /// once the leg is asked leaves the face's leg owed, and the one Final the face owes ends that leg
