@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of what a get's options move in expects a spent encoding to keep its id and lose its schema, as zenoh-pico's get leaves one: its drop clears the schema alone. The encoding a program moves in may be one of the constants zenoh-pico's header declares, which lie in read-only data, so no call writes into one that has no schema.
+'''
+changes = '''
+- the test moves in an encoding with a schema and reads that the schema went and the id stayed, for a get's options and a querier's
+'''
+verification = '''
+- 47 named tests of wz-capi-pico, the repaired one among them; clippy: 1 form (default); forms not run: the others of this crate
+'''
+carry = '''
+- None.
+'''
