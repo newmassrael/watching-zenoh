@@ -11669,6 +11669,73 @@
         "the seconds of a submission that moves a generator's input, before and after, are to be read from the landings' records",
         "an item stacked on one ahead that changes the same inputs is derived again by the integrator in its turn"
       ]
+    },
+    "Round 7830": {
+      "decision_summary": "TP-CLOSE-4 sends a Close whose flag S is clear, which closes the link it came on alone, and for the reason generic. The implementation must end the link and send nothing of a session on it afterwards, a Close at most. The case had been written with the limits of an establishment and left out, because zenoh-pico's upper tester could end at the reset that follows the link's end. The reset closes the session first now. All six libraries pass the case.",
+      "changes_bullets": [
+        "TP-CLOSE-4: the case, its component and configuration, the template send_close_link, the expected verdicts and the records.",
+        "The fault KeepsLinkAlone of the made implementation, which takes such a Close for none.",
+        "unasked.toml: the rows of B-CLOSE-1 \"clear, only the link\" and of B-CLOSE-5 \"The reason changes nothing of this.\" go."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No configuration has a session of two links, so no case sees the other link go on."
+      ]
+    },
+    "Round 7831": {
+      "decision_summary": "A link's records and a multicast group's row each kept a pointer of their own to the plane the session's queryables answer through. Every place that read it already holds the session, which owns the one plane, so the pointer is gone from both and the two unsafe shares that made it with them. What the two settings the cooperative engine began to keep cost the images is recorded as owed.",
+      "changes_bullets": [
+        "wz-capi-coop: FaceRecords, RecordsLent, GroupRowPart and LinkMaking hold no plane; owe_query_final is told the session's",
+        "Deleted: FaceRecords::plane, RecordsLent::plane, GroupRowPart::plane, LinkMaking::plane and the two unsafe PlacedRef shares that made them",
+        "deploy/size-steps/register/GET-settings-owed.toml: what reply-auto-timestamp and QUERIER_MAX_PENDING_QUERIES owe the images"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with all features, the filters a_query_, queryable:: and final: 128 passed",
+        "clippy with -D warnings, all targets: wz-capi-coop default, all features, and advanced, ticker, query, queryable, liveliness, push, read-team, listen",
+        "The static gates pass",
+        "Size, against the merge base: nostd 0, pdef -64, api -96, ship -48, RAM 0 in each",
+        "The 8 bytes a link and a group's row lose are counted from the field, not read from an allocation"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7832": {
+      "decision_summary": "A configuration composed its layers of policy again at every open, though each of its doors had judged and could have written them. It now holds the composed policies: a statement is written at its place as it is made, bits say which layer made it, and the open reads the snapshot where it lies. A statement the build refuses is refused by the door that is handed it and is never held, so an open refuses none; the open's own answer for one goes. The first step of an open reads the configuration and only then calls the assembly of the session, so the frames of the two no longer lie one on the other.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/stated_policies.rs: StatedPolicies, a snapshot and the places the document and the doors stated",
+        "crates/wz-session-core/src/policy_document.rs, policy_binding.rs, profile_table.rs, limit_binding.rs: Profile::each_over makes each profile's snapshot a constant; the composition at an open is gone",
+        "crates/wz-capi-pico/src/config_policy.rs, scout.rs, include: the doors write the snapshot; an open is lent it",
+        "crates/wz-capi-pico/src/session.rs: place_in reads the configuration and hands it to assemble_read",
+        "docs/size/steps/reloc-free.md, docs/zenoh-logic-as-sce-kinds, deploy/size-steps, deploy/test-sets/removed.toml: the steps OD-5 and OD-6, the images they grow, and twelve tests of the composition gone"
+      ],
+      "verification_bullets": [
+        "wz-session-core with every feature, the policy, profile and limit tests: 257 passed",
+        "wz-capi-pico in a form that carries the document door, the config, document, limits, scout, key id and session tests: 357 passed",
+        "a door's statement no longer over the document's, a document let go kept, a policy the document states twice taken: one test of the core fails for each",
+        "clippy of wz-session-core, default and with every feature, and of wz-capi-pico in its default form, in that form and with several threads and no document, all targets, warnings denied: passes",
+        "the static gates and the landing preflight: pass",
+        "one thread, against the tree the branch began at: a prepare is 607 instructions fewer in the plain cell and 1,746 under a profile, the open's deepest stack 3,904 to 3,176 B",
+        "the four judged images grow by 240 to 356 bytes, no memory"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the open's deepest stack is still 336 B over the reference's; its frame is the assembly's",
+        "the growth of the images is not repaid",
+        "the reader of a document still keeps a frame of about 2,200 B for its rows"
+      ]
     }
   },
   "inventory_entries": {

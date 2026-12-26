@@ -372,6 +372,11 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// What a config states of its session's policies, held as the snapshot an open reads and composed as
+// each layer states it. Unconditional, no_std and no_alloc, like `policy_document`; documented from
+// inside.
+pub mod stated_policies;
+
 // The profiles a build holds beside those the declaration states (an original's, and those the
 // build declares from a file outside the tree) and the checks the build makes of them when it is
 // compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
