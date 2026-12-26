@@ -248,7 +248,11 @@ impl<'a> ChainAdmission<'a> {
     #[inline(always)]
     #[cfg_attr(
         not(any(
-            all(feature = "codec-frame", feature = "storage-profile"),
+            all(
+                feature = "codec-frame",
+                feature = "storage-profile",
+                any(feature = "session-unicast", wz_group_frames)
+            ),
             all(feature = "codec-frame", test, feature = "alloc")
         )),
         allow(dead_code)
