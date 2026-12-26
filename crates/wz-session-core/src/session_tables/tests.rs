@@ -17906,8 +17906,10 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 }
 
 /// A closed key set is asked for an entity whose own declaration names its key, and not for one on
-/// a key its caller named, which its caller judged. Turned red by a declaration that asks the gate
-/// whatever its key's statement says (`KeyStated::gated`), or never.
+/// a key its caller named, which its caller judged, nor for a liveliness subscriber, whose key is
+/// the pattern of an Interest; an open one refuses none. Turned red by a declaration that asks the
+/// gate whatever its key's statement says (`KeyStated::gated`), whatever the entity's kind
+/// (`SessionTables::admit_closed`), or never.
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
@@ -17929,6 +17931,20 @@ fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
     );
     let callers = asked(given_stated(KeyexprRef::default()));
     declare_in(&mut tables, callers, numbered()).expect("a key its caller named");
+
+    let mut tables = of_build::<Calls>();
+    tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
+    let subscriber = || Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+    assert_eq!(
+        declare_in(&mut tables, own, subscriber())
+            .expect_err("outside the set")
+            .at,
+        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+    );
+    let tokens = Entity::Listener(ListenerAsk::liveliness_subscriber(false, 2));
+    declare_in(&mut tables, own, tokens).expect("a pattern, which no gate judges");
+    tables.set_key_gate(KeyGate::open());
+    declare_in(&mut tables, own, subscriber()).expect("an open gate");
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,

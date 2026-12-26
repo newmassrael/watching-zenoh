@@ -52,6 +52,9 @@
 //! rule the session's first transport, to which zenoh-pico pushes nothing, is owed none
 //! (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`).
 
+#[cfg(not(wz_told_at_once))]
+use core::hint::cold_path;
+
 use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "group")]
@@ -1601,9 +1604,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
         let Some(face) = self.faces.face_mut(at) else {
+            cold_path();
             return false;
         };
         let Some(wire) = face.link.wire() else {
+            cold_path();
             return false;
         };
         let told_face = super::FaceRec::told_face(face);
@@ -1688,10 +1693,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match wrote {
                 Wrote::Took | Wrote::Untold => {}
                 Wrote::Apart if paired => {
+                    cold_path();
                     pairs = false;
                     continue;
                 }
-                Wrote::NoRoom => break (wrote, whole),
+                Wrote::NoRoom => {
+                    cold_path();
+                    break (wrote, whole);
+                }
                 // A refusal is the refusing face's miss alone where nothing takes it back, as
                 // zenoh-pico's peer reads no peer's refusal: the face is held to hold it. Nothing
                 // takes back a retraction either, whose row went.
@@ -1699,9 +1708,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && !offer.sends_ended
                     && !cfg!(feature = "declaration-refusal-excludes") =>
                 {
+                    cold_path();
                     unsent |= whole.is_some();
                 }
-                _ => break (wrote, whole),
+                _ => {
+                    cold_path();
+                    break (wrote, whole);
+                }
             }
             tables.settle_owed(at, row);
             from = next;
