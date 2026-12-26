@@ -20,7 +20,7 @@ use wz_session_core::session_init_params::TxQueueConf;
 
 use super::arena::plan_over;
 use super::{host_links, Engine, HostLinks, LOOPBACK};
-use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
+use crate::arena::{AllocatorMemory, AnyMemory, ArenaMemory, OpenStorage, PlanFrom};
 use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
 use crate::open_source::{OpenInput, RowText};
 use crate::OpenKeyIds;
@@ -182,9 +182,9 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         }
     }
     // Fresh pages first, so the allocator's open is not handed a block the other gave back.
-    let memories: [(&str, &'static dyn ArenaMemory); 2] = [
-        ("fresh pages", &FreshPages),
-        ("the allocator", &AllocatorMemory),
+    let memories: [(&str, AnyMemory); 2] = [
+        ("fresh pages", AnyMemory::of(&FreshPages)),
+        ("the allocator", AnyMemory::of(&AllocatorMemory)),
     ];
     for (name, memory) in memories {
         let listen = ["tcp/127.0.0.1:0"];

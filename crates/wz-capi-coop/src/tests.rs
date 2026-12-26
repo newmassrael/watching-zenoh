@@ -6544,7 +6544,7 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -6838,7 +6838,7 @@ fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -7137,7 +7137,7 @@ fn a_derived_zid_is_the_listeners_address_and_ports_then_the_sources_bytes() {
 /// with the reason before anything is dialled.
 #[test]
 fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
-    use crate::arena::AllocatorMemory;
+    use crate::arena::{AllocatorMemory, AnyMemory};
     use crate::{OpenError, OpenKeyIds};
     use wz_session_core::policy::{SessionPolicy, ZidDerivation};
     use wz_session_core::zid_derivation::ZidDerivationError;
@@ -7159,7 +7159,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -7456,7 +7456,7 @@ fn on_use_is_refused_in_a_build_of_the_forms_without_it() {
             policy,
             OpenKeyIds::new(at_open),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )

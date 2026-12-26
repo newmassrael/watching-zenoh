@@ -1779,6 +1779,75 @@ pub trait LinkQueueMemory: Sync {
     unsafe fn release(&self, base: NonNull<u8>, bytes: usize);
 }
 
+/// A [`LinkQueueMemory`] of any type, as a value: the memory's place, which its lender keeps for
+/// good, and the one function that gives a block of it or takes one back. What a
+/// `&'static dyn LinkQueueMemory` is, but for the table of the type's calls, which a library loaded
+/// at any address holds for the loader to write.
+#[derive(Clone, Copy)]
+pub struct AnyQueueMemory {
+    /// The memory ([`Self::of`]).
+    at: NonNull<()>,
+    /// [`Self::turn`] of the memory's type.
+    turn: QueueTurn,
+}
+
+/// [`AnyQueueMemory::turn`]: the memory, a block that goes back to it or none, and the bytes.
+type QueueTurn = unsafe fn(NonNull<()>, Option<NonNull<u8>>, usize) -> Option<NonNull<u8>>;
+
+// SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
+// address of a function.
+unsafe impl Send for AnyQueueMemory {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for AnyQueueMemory {}
+
+impl AnyQueueMemory {
+    /// `memory`, of a type its reader does not name.
+    pub const fn of<M: LinkQueueMemory>(memory: &'static M) -> Self {
+        Self {
+            at: NonNull::from_ref(memory).cast(),
+            turn: Self::turn::<M>,
+        }
+    }
+
+    /// A block of `bytes` of the memory at `at`, or `back` given back to it.
+    ///
+    /// # Safety
+    /// `at` is an `M` that is never moved nor dropped, and a `back` keeps the contract of
+    /// [`LinkQueueMemory::release`].
+    unsafe fn turn<M: LinkQueueMemory>(
+        at: NonNull<()>,
+        back: Option<NonNull<u8>>,
+        bytes: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let memory = unsafe { at.cast::<M>().as_ref() };
+        match back {
+            None => memory.reserve(bytes),
+            Some(base) => {
+                // SAFETY: the caller's.
+                unsafe { memory.release(base, bytes) };
+                None
+            }
+        }
+    }
+
+    /// See [`LinkQueueMemory::reserve`].
+    pub fn reserve(self, bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: `turn` is that of the type of the memory `at` refers to for good (`Self::of`),
+        // and nothing is given back.
+        unsafe { (self.turn)(self.at, None, bytes) }
+    }
+
+    /// See [`LinkQueueMemory::release`].
+    ///
+    /// # Safety
+    /// As that call's.
+    pub unsafe fn release(self, base: NonNull<u8>, bytes: usize) {
+        // SAFETY: as `Self::reserve`, and the block's contract is the caller's.
+        let _ = unsafe { (self.turn)(self.at, Some(base), bytes) };
+    }
+}
+
 /// Where the queues lie of the links past the first of a table whose queues are apart from its
 /// rows ([`LentQueues::parted`]).
 #[derive(Clone, Copy)]
@@ -1786,7 +1855,7 @@ pub enum FurtherQueues {
     /// One after another from here, in the storage the session lends.
     Here(NonNull<u8>),
     /// Each a block of this memory, which its link takes with its row.
-    Taken(&'static dyn LinkQueueMemory),
+    Taken(AnyQueueMemory),
 }
 
 /// The rows a session lends its links, as [`LentQueues`] is laid out for.
@@ -1995,7 +2064,7 @@ impl TestSpan {
         rows: usize,
         bare: usize,
         queue: Quota,
-        memory: Option<&'static dyn LinkQueueMemory>,
+        memory: Option<AnyQueueMemory>,
     ) -> (Self, LentQueues) {
         let links = QueueRows::of(rows, bare, queue);
         let align = crate::bounded::ARENA_ALIGN;
@@ -6303,7 +6372,8 @@ mod tests {
     fn each_link_past_the_first_takes_a_block_of_the_queues_memory_and_gives_it_back() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(3, 1, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(3, 1, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -6348,7 +6418,8 @@ mod tests {
     fn a_link_its_memory_has_no_block_for_is_refused_with_nothing_taken() {
         static MEMORY: Blocks = Blocks::new(true);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(2, 1, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(2, 1, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");
@@ -6380,7 +6451,8 @@ mod tests {
     fn a_table_that_goes_gives_back_the_blocks_its_links_hold() {
         static MEMORY: Blocks = Blocks::new(false);
         let queue = Quota::at_most(64);
-        let (_storage, queues) = TestSpan::lend_parted(2, 0, queue, Some(&MEMORY));
+        let (_storage, queues) =
+            TestSpan::lend_parted(2, 0, queue, Some(AnyQueueMemory::of(&MEMORY)));
         let mut alone = Alone::new();
         let mut table = alone.held();
         let lender = table.lend_rows(queues, || None).expect("a tag");

@@ -5,12 +5,11 @@ status = "not-started"
 families = ["payload", "links", "rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
-# Read on the shared library at 12b609b2c825: SendTo 192, ArenaMemory 112, LinkQueueMemory 40,
-# BodyPlace 32 B. A get and an answer pass SendTo: counted in instructions first.
-estimate = [0, 376]
+# Read on the shared library at 12b609b2c825: SendTo 192, BodyPlace 32 B. A get and an answer
+# pass SendTo: counted in instructions first.
+estimate = [0, 224]
 deletes = [
     "the dyn places of SendTo",
-    "the dyn places of ArenaMemory and LinkQueueMemory",
     "the dyn places of BodyPlace",
 ]
 after = ["RL-8d1"]

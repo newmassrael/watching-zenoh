@@ -29,7 +29,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::arena::ArenaMemory;
+use crate::arena::AnyMemory;
 use core::alloc::Layout;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
@@ -92,7 +92,7 @@ pub enum ArenaSource {
         len: NonZeroUsize,
     },
     /// A memory asked for [`HOST_ARENA`] bytes at the start.
-    Asked(&'static dyn ArenaMemory),
+    Asked(AnyMemory),
 }
 
 // SAFETY: a region is the program's to hand over (`place_arena`'s contract) and is reached only
@@ -421,6 +421,7 @@ impl HostChannel for MbedTls {
 
 #[cfg(test)]
 mod tests {
+    use crate::arena::ArenaMemory;
     use core::cell::Cell;
 
     use super::*;
@@ -493,7 +494,10 @@ mod tests {
         use core::sync::atomic::Ordering;
         let arena = Arena::new();
         let memory = asked(true);
-        assert_eq!(arena.provide(Some(ArenaSource::Asked(memory))), Ok(()));
+        assert_eq!(
+            arena.provide(Some(ArenaSource::Asked(AnyMemory::of(memory)))),
+            Ok(())
+        );
         let seen = Cell::new(None);
         assert_eq!(
             arena.started(recording(&seen, Ok(()))),
@@ -508,7 +512,10 @@ mod tests {
 
         let left = Arena::new();
         let memory = asked(false);
-        assert_eq!(left.provide(Some(ArenaSource::Asked(memory))), Ok(()));
+        assert_eq!(
+            left.provide(Some(ArenaSource::Asked(AnyMemory::of(memory)))),
+            Ok(())
+        );
         let own = left.started(recording(&Cell::new(None), Err(TlsError::State)));
         assert_eq!(
             own,
