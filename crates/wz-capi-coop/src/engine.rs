@@ -335,9 +335,10 @@ mod direct;
 #[cfg(feature = "interest-answer")]
 mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's where its place is taken
-// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
+// apart from the session's lock and where a get is asked on it, the router's, and a send's wait that
+// reads the one its link states.
 #[cfg(any(
-    all(feature = "group", not(wz_one_lock)),
+    all(feature = "group", any(feature = "query", not(wz_one_lock))),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
