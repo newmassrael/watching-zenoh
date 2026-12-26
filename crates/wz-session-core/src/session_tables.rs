@@ -8126,13 +8126,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a get of `kind` is under its own bound in `gets`, the table every kind shares.
+    /// A table that holds fewer rows than the bound, whatever their kind, has room, and its rows
+    /// are counted by their kind only past that.
     #[cfg(feature = "liveliness-get")]
     fn kind_has_room(&self, kind: GetKind) -> bool {
-        let held = self
-            .kept_pending_get_rows()
+        let bound = self.get_bounds.of_kind(kind);
+        self.pending_gets_table()
+            .is_some_and(|table| table.len() < bound)
+            || self.count_of_kind(kind) < bound
+    }
+
+    /// How many gets of `kind` the table holds, its rows walked.
+    #[cfg(feature = "liveliness-get")]
+    #[cold]
+    #[inline(never)]
+    fn count_of_kind(&self, kind: GetKind) -> usize {
+        #[cfg(test)]
+        quota_counts::one();
+        self.kept_pending_get_rows()
             .filter(|(_, row)| row.is_of(kind))
-            .count();
-        held < self.get_bounds.of_kind(kind)
+            .count()
     }
 
     /// A build that asks for no snapshot holds queries alone, under the table's own rows.
