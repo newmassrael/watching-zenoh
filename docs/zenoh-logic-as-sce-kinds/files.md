@@ -1235,11 +1235,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/extauth_pubkey_identity.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/face_pump.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/face_pump/link.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/frame_arena.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/gossip_plane.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/group.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/document.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/mod.rs` | S4 | |
@@ -1248,7 +1246,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/link_collision.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_interfaces.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/link_registry.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_ring_fd.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_rx_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_datagram.rs` | S5 | |
@@ -1275,7 +1272,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/quic_datagram_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/quic_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/quic_plaintext.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/reassembly.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/reconnect.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/reconnect_scout.rs` | S4 | |

@@ -1425,11 +1425,6 @@ pub mod session;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod extauth_pubkey_identity;
 
-// The usrpwd table a node admits its peers by, one for all of its sessions. Gated on
-// `access-extauth-usrpwd`.
-#[cfg(feature = "access-extauth-usrpwd")]
-pub mod extauth_usrpwd_store;
-
 // R311y205 (transport-multilink IMPL-1) — the AP-side ephemeral-RSA glue for
 // the §5.1 multi-link aggregation feature: the process-wide ephemeral RSA-512
 // keypair (`multilink::multilink_keypair`) + the open / accept
@@ -1581,14 +1576,6 @@ pub mod scouting_responder;
 ))]
 pub mod scouting_autoconnect;
 
-// R3074 -- the gossip plane: how two peers that each hold a link to a third come to dial each
-// other, over the graph crate's single-hop gossip and nothing of the routing mesh around it.
-// Its own feature, and not `routing-peer`, because a host that only wants to be introduced
-// should not carry the data and query plane that feature pulls; the dials it posts are the
-// `routing-accept` module's `DialIntent`s, which the same feature names.
-#[cfg(feature = "routing-gossip")]
-pub mod gossip_plane;
-
 // Round C — multicast transport drive loop (the AP host loop that drives
 // the `wz-session-core` `MulticastDispatcher` over a UDP-multicast link:
 // periodic JOIN beacon, RX classify -> dispatch, lease sweep). Gated on
@@ -1602,15 +1589,6 @@ pub mod multicast_glue;
 // would make rustdoc resolve that inner doc's links from the crate root.
 #[cfg(feature = "transport-multicast")]
 pub mod multicast_pipeline;
-
-// Open-debt item 911 — a multicast group over raw Ethernet, the link zenoh-pico's raweth
-// transport runs on, as a group face drives it. Linux-only, as pico's raweth is.
-#[cfg(all(
-    feature = "transport-link-raweth",
-    feature = "transport-multicast",
-    target_os = "linux"
-))]
-pub mod raweth_group;
 
 // R311di-4 — Reliability moved to wz-session-core::reliability; the
 // re-export keeps every `wz_runtime_tokio::Reliability` external
@@ -2345,11 +2323,6 @@ pub mod accept_loop;
 // node is kept, and when the winner is admitted. A pure state machine, tested without a runtime.
 #[cfg(feature = "routing-accept")]
 mod link_collision;
-// A node's links to each remote node while their handshakes run and after: the admission that
-// decides a second link to a held node before it carries anything
-// ([`wz_session_core::link_admission::LinkAdmission`]).
-#[cfg(feature = "routing-accept")]
-pub mod link_registry;
 
 // What an accepting node gives an inbound link before its handshake is complete (upstream's
 // `accept_timeout` and `accept_pending`): plain configuration data the open plan reads
