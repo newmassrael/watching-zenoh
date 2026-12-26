@@ -312,6 +312,9 @@ mod list_moves_tests;
 // behind them.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod late_order_tests;
+// Which key an id names, by where in its packet the reference stands.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod key_place_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
