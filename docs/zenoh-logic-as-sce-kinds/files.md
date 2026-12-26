@@ -962,6 +962,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/face_links.rs` | S7 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
+| `crates/wz-open-plan/src/lifecycle_seal.rs` | S4 | |
+| `crates/wz-open-plan/src/node_declaration.rs` | S4 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
 | `crates/wz-open-plan/src/node_role.rs` | S7 | |
 | `crates/wz-open-plan/src/open_facilities.rs` | S7 | |
@@ -1259,7 +1261,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/interceptor/mod.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/keepalive_pacer.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/lib.rs` | S4, S5, S10, S12 | |
-| `crates/wz-runtime-tokio/src/lifecycle_seal.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_collision.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_interfaces.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_pipeline.rs` | S5 | |
@@ -1277,7 +1278,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/multicast_glue.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/multicast_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/multilink.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/node_declaration.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/node_stats.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/observer.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/owned_declare.rs` | S2 | |

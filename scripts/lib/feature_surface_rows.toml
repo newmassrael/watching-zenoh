@@ -1115,6 +1115,7 @@
 "off_axis wz-open-plan adminspace-core" = ""
 "off_axis wz-open-plan interceptors" = ""
 "off_axis wz-open-plan open-plan" = "`open-plan`'s modules hold no test of their own and are run through the tokio engine's C ABI crate, whose `open-plan` turns it on"
+"off_axis wz-open-plan session-close-ingress" = ""
 "off_axis wz-open-plan session-defaults" = ""
 "off_axis wz-open-plan transport-unicast" = ""
 "off_axis wz-open-plan zenoh-config" = ""
