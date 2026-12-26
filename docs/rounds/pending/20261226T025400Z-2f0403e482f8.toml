@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An item whose generated code is still being made is no item of the queue yet, so nothing could take it back: the queue's cancel has no id to name, and the item was submitted by itself once made. land.sh --cancel <commit> keeps it from being submitted.
+'''
+changes = '''
+- scripts/land.sh --cancel takes the commit LAND_MAKING named, and scripts/lib/land_making.py keeps it from being submitted
+- the cancel and the submission are decided under one lock, so a cancel that says so is never followed by the item
+- a cancel that comes after the submission ends in 1 and names the item for bx --land-cancel
+- a maker killed while it submitted is told apart from one that never did, and --status shows one at its submission
+'''
+verification = '''
+- the selftests of land_making.py and land_preflight.py pass; the second runs scripts/land.sh --cancel and --wait against a stand-in for bx
+- the arms hold that a cancelled item is not submitted when its making ends, and that submitting it again takes the cancel back
+- the arms hold that a cancel beside a submission waits for the queue's answer and names the item
+- not run: a cancel of a making by the installed bx
+'''
+carry = '''
+- the derive of a cancelled item runs to its end and its result is kept; it is not stopped
+'''

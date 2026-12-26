@@ -337,6 +337,10 @@ third now. A result somebody made already is still an answer within the call.
   and derives it by the integrator's functions, and keeps each result for the integrator. On 0 the same process submits the
   item, so nobody has to notice that it is done and submit it again. On 1, what the queue would return it for, and on
   2, no answer, it does not; `--status` shows both with their words for a day, and `--wait <commit>` ends with them.
+- **It can be taken back.** What is being made is no item yet, so `bx --land-cancel` has nothing to name.
+  `land.sh --cancel <commit>` keeps it from being submitted. The cancel and the submission are decided under one lock, so
+  a cancel that says so is never followed by the item, and a later one names the item to cancel in the queue. The derive
+  runs on: a round written again changes nothing it reads, and the next submission takes its result.
 
 The item's gates are not asked again when the making ends: main may have moved, as it may under an item that waits in
 the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the same inputs is derived
