@@ -2367,7 +2367,7 @@ fn budget_run(hub: &Built, leaf: &Built, key: &str, row: &BudgetRow<'_>) -> (Vec
 ///
 /// With `exit_on_failure` true (the default) the open is HELD UP until the endpoint binds, and
 /// fails with -4 when the budget is spent first; with it false the open returns at once and the
-/// endpoint is bound in the background, to be reached once it is. A budget of zero, the shipped
+/// endpoint is bound in the background, to be reached once it is, however long past the budget. A budget of zero, the shipped
 /// default, tries once.
 ///
 /// The port is let go at a refusal the node says, so which attempt finds it free is the row's and
@@ -2448,6 +2448,15 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
                    false",
             let_go: LetGo::AfterTheOpen,
             extra: &[UNBOUNDED, GO_ON],
+            open_at_least_ms: 0,
+            hub: REACHED,
+            leaf: Some(REACHED),
+        },
+        BudgetRow {
+            what: "a port let go at the refusal past a budget of 0.3 s, 200 ms doubling, \
+                   exit_on_failure false",
+            let_go: LetGo::AtRefusal(3),
+            extra: &[("LISTEN_TIMEOUT", "300"), GO_ON, QUICK],
             open_at_least_ms: 0,
             hub: REACHED,
             leaf: Some(REACHED),
