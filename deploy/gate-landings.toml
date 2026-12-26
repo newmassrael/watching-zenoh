@@ -6,6 +6,7 @@
 # scripts/file-round.sh runs), never by hand: the round is a fact of the order in which
 # changes reach main, which only the landing knows (docs/design/derived-values-in-derived-files.md).
 
+"apart.py" = "7829"
 "api_trace_check.py" = "4980"
 "base-checkout.sh" = "5995"
 "bash-floor.sh" = "4988"
@@ -51,6 +52,7 @@
 "inventory_edits.py" = "7111"
 "jobs.py" = "5013"
 "kconfig_fragment.py" = "5566"
+"land_making.py" = "7829"
 "landing_size.py" = "6167"
 "lane-forms.sh" = "5464"
 "lane_units.py" = "7758"

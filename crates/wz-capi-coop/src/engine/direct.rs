@@ -628,15 +628,13 @@ pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C
 pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>;
 
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
-/// serves, what its records are read through (a link's actions, a group's row), and the
-/// session's planes the dispatch of a record writes.
+/// serves and what its records are read through (a link's actions, a group's row). The planes the
+/// dispatch of a record writes are the engine's own.
 pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
     pub(super) actions: A,
     /// The callbacks of the engine whose query plane the records are dispatched to.
     pub(super) abi: core::marker::PhantomData<fn() -> Abi>,
-    #[cfg(feature = "queryable")]
-    pub(super) plane: PlacedRef<QueryPlane<Abi>>,
     /// Whether a run of Pushes was dispatched that no later record of the frame ended yet: what a
     /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -656,17 +654,11 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
     /// The records of `face`, read through `actions`: a new link's or a new join's, so nothing of
     /// its peer's naming is kept yet, nor any answer owed it.
     #[inline(always)]
-    pub(super) fn new(
-        face: HeldFace,
-        actions: A,
-        #[cfg(feature = "queryable")] plane: PlacedRef<QueryPlane<Abi>>,
-    ) -> Self {
+    pub(super) fn new(face: HeldFace, actions: A) -> Self {
         Self {
             face,
             actions,
             abi: core::marker::PhantomData,
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
             #[cfg(wz_push_runs)]
@@ -733,8 +725,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             face,
             actions,
             abi: _,
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
             #[cfg(wz_push_runs)]
@@ -745,8 +735,6 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
         RecordsLent {
             face: *face,
             answer: answer(actions),
-            #[cfg(feature = "queryable")]
-            plane,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -765,14 +753,11 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
 }
 
 /// A face's records as a step of its read lends them to the read's sink: the face, what its
-/// records are answered through (`X`, the read's one answer type), the planes the dispatch of a
-/// record writes, and, for the tests, the mark of the run of Pushes it is in, which outlives the
-/// step.
+/// records are answered through (`X`, the read's one answer type), and, for the tests, the mark of
+/// the run of Pushes it is in, which outlives the step.
 pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
     pub(super) answer: X,
-    #[cfg(feature = "queryable")]
-    pub(super) plane: &'a PlacedRef<QueryPlane<Abi>>,
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
@@ -10034,10 +10019,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_err();
         }
         if ended {
-            let why = self.lock_called().0.engine.ended_by.take();
-            return Err(dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial));
+            return Err(self.why_the_open_ended(partial));
         }
         Ok(())
+    }
+
+    /// Why the session ended while its open read (`Self::read_until_open`), as its open answers it.
+    // Out of line, for the stack: the reads of the open run over its frame, which holds no refusal.
+    #[cold]
+    #[inline(never)]
+    fn why_the_open_ended(&self, partial: bool) -> OpenError {
+        let why = self.lock_called().0.engine.ended_by.take();
+        dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial)
     }
 
     /// Whether the open still waits for a group (`Groups::groups_open`): none in a session that
@@ -14949,24 +14942,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The look ended the session, why the last endpoint came to no link kept: the
             // face's life is due no more, and the link it brought up is owed nothing.
-            Err(SessionEndedBy(refusal)) => {
-                face.words.read.due.life.clear();
-                self.end_with_links();
-                #[cfg(feature = "group")]
-                let refusal = if grouped {
-                    refusal.map(|why| group_refusal(face.at(), why))
-                } else {
-                    refusal
-                };
-                let why = walk_ended(refusal);
-                // Of an opening the session's steps make, what its open would have answered.
-                let why =
-                    if held::RETURNS && self.links_held.load(Ordering::Relaxed) == held::OPENING {
-                        dial_refusal(why, core.fails_on_its_dials())
-                    } else {
-                        why
-                    };
-                core.engine.ended_by = Some(why);
+            Err(by) => {
+                self.end_at_look(face, core, by);
                 (replays, brought_up) = (false, false);
                 ended = true;
             }
@@ -15018,6 +14995,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "listen")]
             settled,
         }
+    }
+
+    /// The session ended at a look of `face`'s life, `by` why the last endpoint came to no link kept:
+    /// its links go with it, and what its open answers or its program reads of it is kept.
+    // Out of line, for the stack: a refusal and what it is told as lie in this frame, and not under
+    // the dial and the replay a look makes.
+    #[cold]
+    #[inline(never)]
+    fn end_at_look(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
+        by: SessionEndedBy,
+    ) {
+        let SessionEndedBy(refusal) = by;
+        face.words.read.due.life.clear();
+        self.end_with_links();
+        #[cfg(feature = "group")]
+        let refusal = if face.words.read.marks.kind() == RowKind::Group {
+            refusal.map(|why| group_refusal(face.at(), why))
+        } else {
+            refusal
+        };
+        let why = walk_ended(refusal);
+        // Of an opening the session's steps make, what its open would have answered.
+        let why = if held::RETURNS && self.links_held.load(Ordering::Relaxed) == held::OPENING {
+            dial_refusal(why, core.fails_on_its_dials())
+        } else {
+            why
+        };
+        core.engine.ended_by = Some(why);
     }
 
     /// Have `face`'s life looked at no later than `at_us`: its row's entry, which a wait reads
@@ -17528,11 +17536,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             made_in.unregistered()
         };
         let mut calls = LinkMaking::<Abi> {
-            #[cfg(feature = "queryable")]
-            plane: &state.plane,
             #[cfg(feature = "shared-key-ids")]
             key_ids: &state.key_ids,
-            #[cfg(not(feature = "queryable"))]
             lent: core::marker::PhantomData,
             face: held_face,
             #[cfg(feature = "shared-key-ids")]
