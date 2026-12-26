@@ -1001,7 +1001,7 @@ about = "ALLOC-open: the tables' memory at the open and at no other moment, the 
 
 [[document]]
 path = "docs/size/steps/one-declaration-take.md"
-about = "ODT: a program's declaration in one body and one take of its session, its cells and its four steps (replacement ODT)"
+about = "ODT: a program's declaration in one body and one take of its session, its cells and its steps (replacement ODT)"
 
 [[document]]
 path = "docs/size/steps/get.md"

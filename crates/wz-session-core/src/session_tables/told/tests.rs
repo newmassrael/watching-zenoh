@@ -1221,12 +1221,14 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         plain: false,
     };
     let quiet = tables
-        .put_entity_filter(
-            quiet,
+        .put_filter(
+            &quiet,
             FilterNumber::Names,
             KeyForm::default(),
+            crate::session_tables::FilterOwner::Entity,
             RowLinks::ANY,
         )
+        .map(Declared::entity)
         .expect("a filter that asks the groups alone")
         .row;
     {

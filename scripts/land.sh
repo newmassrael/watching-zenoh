@@ -74,7 +74,7 @@
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait. An item whose generated code has to be made first is handed
 #      to a process of its own (`scripts/lib/land_making.py`), which has it derived as the integrator will
-#      (`bx --land-preview`) and submits it once that took it. Kept already, that is seconds and ends as above. After
+#      (`previewed` of the preflight) and submits it once that took it. Kept already, that is seconds and ends as above. After
 #      SEAT_SECS this call ends instead, with `LAND_MAKING=<commit>` and 0, and nobody has to come back: the item is
 #      submitted by itself, or `--status` says why it was not. `--wait <commit>` waits for that, then for the item.
 #
@@ -658,9 +658,9 @@ for round in ${left[@]+"${left[@]}"}; do
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
 # A main whose preflight does not know the word derives the item in its own call.
-if grep -q -- '"--making"' "$door/scripts/lib/land_preflight.py"; then
+if grep -q -- '"--apart"' "$door/scripts/lib/land_preflight.py"; then
     making_file="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-making.XXXXXX")"
-    preflight_args+=(--making "$making_file")
+    preflight_args+=(--apart "$making_file")
 fi
 python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 exec {door_held}<&-
