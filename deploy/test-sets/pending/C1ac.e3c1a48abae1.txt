@@ -1,0 +1,9 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1ac locator :: wz-session-core|src/lib.rs|locator::tests::a_link_reads_the_tls_keys_it_names_and_no_other" = ""
+"C1ac locator :: wz-session-core|src/lib.rs|locator_grammar::tests::a_quic_links_tuning_is_read_where_the_build_has_the_link" = ""
+"C1ac locator :: wz-session-core|src/lib.rs|locator_grammar::tests::a_sockets_place_is_read_where_the_build_places_sockets" = ""
+"C1ac locator :: wz-session-core|src/lib.rs|locator_grammar::tests::the_last_value_of_a_key_is_the_one_written_last" = ""
