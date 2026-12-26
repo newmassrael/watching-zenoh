@@ -764,25 +764,20 @@ where
     }
 }
 
-/// [`open`], the session reading shared memory through `storage` and advertising its protocols,
-/// which `z_open_with_custom_shm_clients` is.
+/// [`open`] of the config `cfg` the door took, the session reading shared memory through `storage`
+/// and advertising its protocols, which `z_open_with_custom_shm_clients` is.
 ///
 /// # Safety
-/// As `z_open`.
+/// `this_` must be valid and writable.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub(crate) unsafe fn open_with_shm_clients(
     this_: *mut z_owned_session_t,
-    config: *mut z_moved_config_t,
+    cfg: Box<ConfigState>,
     storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
 ) -> ZResult {
-    // SAFETY: the caller's contract, delegated.
-    let cfg = match unsafe { take_config(this_, config) } {
-        Ok(cfg) => cfg,
-        Err(code) => return code,
-    };
     match open_config(cfg, Some(storage)) {
         Ok(session) => {
             let handle = Box::into_raw(Box::new(session)) as Handle;

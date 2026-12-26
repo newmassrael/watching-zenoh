@@ -29,7 +29,6 @@
 //! registry's and a node's alike, so the door judges none again.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::Arc;
 
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -1248,6 +1247,20 @@ unsafe fn get_options(
             )
         });
     (stated, value_chunk)
+}
+
+/// Let go of what `options` moves, for a door over [`z_get`] that refuses before it issues one.
+///
+/// # Safety
+/// `options` must be null or a valid get options struct; what it moves is CONSUMED.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) unsafe fn let_go_of_options(options: *mut z_get_options_t) {
+    // SAFETY: the caller's contract.
+    drop(unsafe { (get_options(options), take_get_token(options)) });
 }
 
 /// `opts` with the timeout, the target and the consolidation a get's or a querier's options state

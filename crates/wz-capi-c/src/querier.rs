@@ -14,7 +14,6 @@
 //! the publisher's ([`crate::matching`]).
 
 use std::ffi::{c_char, c_int};
-use std::sync::Arc;
 
 use wz_host_sync::Mutex;
 
@@ -28,8 +27,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::matching::{
-    z_matching_status_t, z_moved_closure_matching_status_t, z_owned_closure_matching_status_t,
-    CMatchClosure, MatchingHold,
+    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingHold,
 };
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};

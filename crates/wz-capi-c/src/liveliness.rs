@@ -41,8 +41,8 @@ use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_liveliness_token_t, z_loaned_session_t, z_moved_closure_sample_t,
-    z_moved_liveliness_token_t, z_owned_closure_sample_t, z_owned_liveliness_token_t,
-    z_owned_subscriber_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_moved_liveliness_token_t, z_owned_liveliness_token_t, z_owned_subscriber_t, z_sample_kind_t,
+    Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
