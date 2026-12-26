@@ -11450,6 +11450,78 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 7819": {
+      "decision_summary": "A router of the cases had one other face. The configuration CF-ROUTER-THREE gives it two. TP-ROUTE-4 asks that a Push reach each of two faces that declared a subscriber it matches, once. TP-ROUTE-5 asks that a Request to two queryables end once both have ended it, and after both Responses. TP-ROUTE-6 asks that a Request to all complete go to the queryables that say they are complete and include its key expression, and to no other. TP-ROUTE-7 asks that an Interest be answered with the subscriber of another face, and not with the asker's own. TP-KE-2 asks of the wildcard \"$*\" within a chunk. zenoh, zenoh-c and wz's library of each pass all five; zenoh-pico and wz's library of it route for no one, and pass TP-KE-2.",
+      "changes_bullets": [
+        "TP-ROUTE-4 to 7 and TP-KE-2: cases, components, configurations, expected verdicts and records.",
+        "CF-ROUTER-THREE: three clients that dial a router.",
+        "The made router keeps what each face declared, who sent the last Request and how many faces owe its end.",
+        "Seven faults: it sends on to one face, sends twice, ends at the first end, asks a queryable that is not complete or matches a part, echoes the asker's own, and matches past a chunk.",
+        "unasked.toml: six rows go, and four say what is still not asked of a target and of an Interest at a router."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed, made at the tip one step on, which holds the same cases.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Which queryable is the best matching one is the pinned implementation's choice, and no case asks it.",
+        "No case asks a router for the queryables or the tokens of its faces, or declares one after an Interest."
+      ]
+    },
+    "Round 7820": {
+      "decision_summary": "From efe8df79658 a deleting reply of the pico C ABI carries the attachment it was given, and one unit test, hidden while the build was broken, still wanted it dropped. The test now hears it. zenoh's Del body has the field; zenoh-pico takes the attachment and writes it on a Put alone, which the cell z_query_reply_del 0 scene-attachment judges a defect wz does not follow.",
+      "changes_bullets": [
+        "wz-capi-pico query/door_tests.rs: a_puts_attachment_and_a_dels_each_ride_their_reply wants both attachments heard"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-pico, the query::door_tests of the form with connectivity and time-base: 14 passed",
+        "cargo clippy -p wz-capi-pico in that form, all targets: no warning",
+        "land_preflight.py --tip: 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7821": {
+      "decision_summary": "The app-link test form of the coop runtime builds again\n\nA test of the app-link module, only_a_batch_cut_at_the_queues_end_is_copied, brought in a name it does not use, so the form that runs the module's tests with app-link and time-base did not build. The unused import is gone; no product code changes.",
+      "changes_bullets": [
+        "The unused AfterUnit import leaves the test module of crates/wz-runtime-coop/src/app_link.rs."
+      ],
+      "verification_bullets": [
+        "The app_link tests of wz-runtime-coop with app-link and time-base build and pass, 55 of 55. The landing preflight of the tip passed. Clippy and the other forms were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7822": {
+      "decision_summary": "A row of removed.toml that says which test holds a promise now is held to a test that stands",
+      "changes_bullets": [
+        "deploy/test-sets/removed.toml says why a test went, and 220 of its rows say which test holds the promise now. Nothing read those names. The judge of what a change takes away (scripts/lib/test_sets.py, --check --range) now asks each reason a change writes to name a test, or a module of tests, that the tree holds, by the path a run prints, and refuses a change that takes away a test a standing reason names. It is asked where that judge already is: the commit hook and the landing preflight, each now of a change of removed.toml too.",
+        "53 holders were named by no path a run prints. 52 left out the module the test stands in inside its file, and are corrected. One named a test that a later change had split; its row now names the two that hold what it held."
+      ],
+      "verification_bullets": [
+        "The self test of test_sets.py passes with ten new arms: a right name and a module, a name without its inner module, a package that is not there, a name by a package's directory, a module held by a file under it, a holder taken away with and without its reason, and a row that stood broken before the change. The self test of land_preflight.py passes.",
+        "Read over the whole tree, all 194 holders named are held. The names the rows of the previous item give were each compared with the tests of the tree, and the 201 that no layer's record holds were looked for in the listing or the build of the leg that runs them: none is lost.",
+        "The static gates and the landing preflight pass on the commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The judge does not ask that a leg runs the test a reason names, nor reads a reason that names a test by its bare name."
+      ]
     }
   },
   "inventory_entries": {
