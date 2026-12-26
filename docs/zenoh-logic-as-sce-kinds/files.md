@@ -409,6 +409,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/aggregation.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/app_step/datagrams.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listener_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
@@ -1655,6 +1656,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pubsub/alias_absorb.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/kept_names.rs` | S7 | |
+| `crates/wz-session-core/src/pubsub/listed_names.rs` | S7 | |
 | `crates/wz-session-core/src/pubsub/repeated_push.rs` | S2 | |
 | `crates/wz-session-core/src/push_build.rs` | S2 | |
 | `crates/wz-session-core/src/push_routing_context.rs` | S2 | |
@@ -1780,6 +1782,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sorted_vec.rs` | S3 | |
 | `crates/wz-session-core/src/source_info.rs` | S2 | |
 | `crates/wz-session-core/src/source_info_ext.rs` | S2 | |
+| `crates/wz-session-core/src/stated_policies.rs` | S10 | |
 | `crates/wz-session-core/src/static_key_ids.rs` | S12 | |
 | `crates/wz-session-core/src/static_key_ids/fixture_generated.rs` | excluded: generated | The table of the crate's test fixture `static_key_ids/fixture.json`, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` in the crate's tests. |
 | `crates/wz-session-core/src/static_key_ids/none_generated.rs` | excluded: generated | The empty table a build given no list holds, written by `scripts/lib/wz_config.py`; included by `static_key_ids.rs` through `build.rs`. |

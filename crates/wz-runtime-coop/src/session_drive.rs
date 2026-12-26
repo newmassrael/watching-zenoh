@@ -2988,6 +2988,25 @@ impl<D, F: FnOnce(D)> KeepDial<D> for F {
     }
 }
 
+/// The listener `listen` hands its keeper ([`SessionLinks::listen_in`]), for a caller that takes it
+/// by value: the links over the program's transport (`app_link`) and those over either of two stacks
+/// (`either_links`), in the builds that hold one of them.
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "session-slot"),
+    any(feature = "app-link", target_has_atomic = "ptr")
+))]
+pub(crate) fn listener_of<L>(
+    listen: impl FnOnce(&mut dyn FnMut(L) -> Result<(), LinkOpenError>) -> Result<(), LinkOpenError>,
+) -> Result<L, LinkOpenError> {
+    let mut kept = None;
+    listen(&mut |listener| {
+        kept = Some(listener);
+        Ok(())
+    })?;
+    kept.ok_or(LinkOpenError::Exhausted)
+}
+
 /// A holder's place for a dial, in which one begins ([`begin_in_place`]).
 // One type for every caller that begins a dial, so a build holds each stack's begin once.
 #[cfg(not(feature = "session-slot"))]
@@ -3632,6 +3651,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_listener(at)
     }
 
+    /// [`Self::open_listener_for`], its listener handed to `keep`, which writes it where its holder
+    /// keeps it: what a session opens each of its ports by. The provided form makes the listener in
+    /// this frame; a stack whose listen runs its program's code under it makes the listener once
+    /// that code returned.
+    #[cfg(feature = "alloc")]
+    #[inline(never)]
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        keep(self.open_listener_for(at, endpoint)?)
+    }
+
     /// The multicast group `group` names, joined: the halves of the transport ([`Self::Group`]) a
     /// group session runs over, made apart, opened as the session's link when the session takes it. `group` is the endpoint
     /// as `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
@@ -3737,17 +3771,19 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.resolve(name, found)
     }
 
-    /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
+    /// [`Self::listen_in`] over the stack a link stated to ride `carrier` rides
     /// (`link-settings`), as [`Self::begin_dial_on`] dials.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
-    fn open_listener_on(
+    #[inline(always)]
+    fn listen_on_in(
         &self,
         at: Locator,
         endpoint: &str,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<Self::Listener, LinkOpenError> {
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
         let _ = carrier;
-        self.open_listener_for(at, endpoint)
+        self.listen_in(at, endpoint, keep)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides

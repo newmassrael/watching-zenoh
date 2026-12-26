@@ -1297,6 +1297,54 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     );
 }
 
+/// A link that dropped a write because its writer is gone is closed to the session's data sends, as
+/// every later write would be dropped alike, and one that dropped it for any other cause stays
+/// open, as it may write the next. Handed straight to the seam every frame leaves by, over a link
+/// that drops every write for the one cause. Turned red by an arm of the disposition
+/// (`TransportTx::told`) that closes the gate for another cause, or by one of a gone writer that
+/// leaves it open.
+#[cfg(wz_emits_bytes)]
+#[test]
+fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
+    struct Dropping(LinkDropCause);
+    impl BoxedLinkDriver for Dropping {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Dropped(self.0)
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+    }
+
+    for (cause, stays_open) in [
+        (LinkDropCause::WriterGone, false),
+        (LinkDropCause::Oversize, true),
+        (LinkDropCause::NoTxSlot, true),
+        (LinkDropCause::NoRoom, true),
+    ] {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Dropping(cause));
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.open_without_handshake();
+        actions.tx.emit_on_link(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            Reliability::Reliable,
+            crate::qos::Priority::Data,
+            crate::transport_tx::Handover::Queued,
+            crate::transport_tx::RouteGroup::default(),
+        );
+        assert_eq!(
+            actions.link.tx.transport_available.is_open(),
+            stays_open,
+            "{cause:?}"
+        );
+    }
+}
+
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
 /// stop of a window that holds one, an interest asked once and one that stands.
@@ -4072,10 +4120,11 @@ mod egress_gate {
 
     /// A put sent under a group's promised room is kept by its sender while the link has no room for
     /// the rest of its chain, and cut by the send its sender makes as it comes back no more: both
-    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go of
-    /// what they hold of it, and the group stays open for the next sender. CONTROL: a sender behind the kept chain is promised nothing. Turned red by a cut
-    /// that keeps the chain, or by a group's put answered as a peer's, whose blocking expiry closes
-    /// the link (`DispatchStage::past_group`).
+    /// answer that it found no room, nothing of it leaves twice, the cut tells the members to let go
+    /// of what they hold of it, and the group stays open for the next sender. CONTROL: a sender
+    /// behind the kept chain is promised nothing. Turned red by a cut that keeps the chain
+    /// (`FramesRoom::on_group`), or by a cut made as a peer's promised send, which answers that the
+    /// put was sent (`DispatchStage::OfGroupOver`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
     #[test]
     fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {
@@ -9921,14 +9970,14 @@ mod facts_lock {
     /// link writes declarations at all; and a router is declared and retracted the dictionary's
     /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
     /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
-    /// link no longer resolves by its id. A build whose session keeps its declarations off the
-    /// link (`session-keeps-keyexprs`) has the link resolve none, withheld or written. The link
-    /// is one that lends no slot, so a build that sends only into lent slots has no such test.
+    /// link no longer resolves by its id. A link whose session keeps the declarations withholds
+    /// none ([`a_link_that_keeps_no_keys_sends_each_declaration_it_is_handed`]). The link is one
+    /// that lends no slot, so a build that sends only into lent slots has no such test.
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "declare-keyexpr",
         feature = "declare-undeclare",
-        not(feature = "tx-lend-only")
+        not(any(feature = "tx-lend-only", feature = "session-keeps-keyexprs"))
     ))]
     #[test]
     fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
@@ -9948,17 +9997,22 @@ mod facts_lock {
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
-        let kept = (!cfg!(feature = "session-keeps-keyexprs")).then_some("lab/rig");
-        assert_eq!(
-            actions.resolve_outbound_mapping(40).as_deref(),
-            kept,
-            "only the frame is withheld: the link resolves its declaration by its id"
+        // Read off the link's own record: the dictionary names the id's key either way.
+        let holds = || {
+            actions.with_facts(|facts| {
+                let keys = facts.own_keyexprs.held();
+                keys.and_then(|keys| keys.literal(40)).is_some()
+            })
+        };
+        assert!(
+            holds(),
+            "only the frame is withheld: the link keeps its declaration by its id"
         );
 
         let before = written();
         let _ = actions.send_undeclare_kexpr(40);
         assert_eq!(written(), before, "nor retracted");
-        assert_eq!(actions.resolve_outbound_mapping(40), None, "and forgets it");
+        assert!(!holds(), "and forgets it");
         let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
@@ -9976,6 +10030,49 @@ mod facts_lock {
         let before = written();
         let _ = actions.send_undeclare_kexpr(40);
         assert!(written() > before, "and told it went");
+    }
+
+    /// A link whose session keeps the declarations sends each one it is handed, a key of the
+    /// dictionary's among them, and says of itself whether it names keys to its peer by the
+    /// dictionary's ids, which the session asks before it hands it one: under the `shared` form
+    /// with a dictionary, to a peer that is no router. Turned red by a link that withholds what its
+    /// session decided to tell, or by an answer that reads no role, no form or no dictionary.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_link_that_keeps_no_keys_sends_each_declaration_it_is_handed() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use core::sync::atomic::Ordering;
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.keep_no_keyexprs();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        assert!(actions.names_by_shared_ids());
+        let written = || link.written.load(Ordering::SeqCst);
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(40, "lab/rig"), Ok(()));
+        let declared = written();
+        assert!(declared > before, "the session decided to tell it");
+        let _ = actions.send_undeclare_kexpr(40);
+        assert!(written() > declared, "and that it went");
+
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        assert!(!actions.names_by_shared_ids(), "a router holds none");
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Peer.to_wire()));
+        assert!(actions.names_by_shared_ids(), "CONTROL: a peer does");
+        for keys in [
+            LinkKeys::new(None, KeyWireForm::Shared, 1),
+            LinkKeys::new(Some(ids), KeyWireForm::Declared, 1),
+        ] {
+            actions.install_link_keys(keys);
+            assert!(!actions.names_by_shared_ids());
+        }
     }
 
     /// On a link under `on-use` an entity's retraction names its key by a declaration only where

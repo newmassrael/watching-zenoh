@@ -59,8 +59,6 @@ use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_interest, multicast_tx_publication,
 };
 use wz_session_core::owned_send::with_send;
-#[cfg(feature = "queryable")]
-use wz_session_core::placed::PlacedRef;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
 use wz_session_core::query_sink::ReplyError;
@@ -2005,21 +2003,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             // The deploy's domain of the bound starts at one.
             let most = core::num::NonZeroUsize::new(limits.group_reads_per_move())
                 .unwrap_or(core::num::NonZeroUsize::MIN);
-            // SAFETY: the plane is read by the group's session in its row of the read slots'
-            // table, which the session's close leaves (`Session::leave_group_rows`), a read that
-            // holds the row leaves once it finds the session closed, and the engine's drop lets go
-            // of first (`Session::let_groups_go`), before the session's state, which owns the
-            // plane, is dropped.
-            #[cfg(feature = "queryable")]
-            let plane = unsafe { self.plane.share() };
             let part = GroupRowPart::new(
                 self.engine.local.runtime().clone(),
                 self.engine.session_time.clone(),
                 column.row_due,
                 slot,
                 most,
-                #[cfg(feature = "queryable")]
-                plane,
             );
             column.place.write(GroupPump::new(part));
             *column.written = true;
@@ -4370,9 +4359,6 @@ pub(super) struct GroupRowPart<
     /// How many datagrams a step of the group's session reads at most, the deploy's
     /// `group_reads_per_move`, read once as the row part is made.
     most: core::num::NonZeroUsize,
-    /// The session's query plane, which a member's query is dispatched to (`queryable`).
-    #[cfg(feature = "queryable")]
-    plane: PlacedRef<super::QueryPlane<Abi>>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCallbacks>
@@ -4380,15 +4366,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
 {
     /// The row part of the group whose row of the session's table of groups is `slot`, its
     /// session's due held in `row_due`, the word of the group's row of the read slots, on
-    /// `runtime` and the session's `clock`, each step reading at most `most` datagrams, its
-    /// members' queries dispatched to `plane`.
+    /// `runtime` and the session's `clock`, each step reading at most `most` datagrams.
     fn new(
         runtime: CoopRuntime<C>,
         clock: CoopTime<C>,
         row_due: core::ptr::NonNull<LinkWord>,
         slot: SlotRef<K, C, G, Abi>,
         most: core::num::NonZeroUsize,
-        #[cfg(feature = "queryable")] plane: PlacedRef<super::QueryPlane<Abi>>,
     ) -> Self {
         Self {
             runtime,
@@ -4397,8 +4381,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             place: slot.place(),
             slot,
             most,
-            #[cfg(feature = "queryable")]
-            plane,
         }
     }
 
@@ -4409,12 +4391,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
         let facts = self.slot.row().facts();
         // A group's Pushes are handed under its step's hold, which keeps nothing apart, and what
         // it owes its members' Interests is in its row's cells (`RowCells::owed`).
-        FaceRecords::new(
-            facts.face,
-            self.slot,
-            #[cfg(feature = "queryable")]
-            self.plane,
-        )
+        FaceRecords::new(facts.face, self.slot)
     }
 }
 

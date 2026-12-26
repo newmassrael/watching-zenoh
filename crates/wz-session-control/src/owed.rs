@@ -12,10 +12,9 @@
 
 use wz_session_core::bounded::Storage;
 use wz_session_core::declare_form::DeclaredKind;
-use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::{Owed, OwedAs, Telling, KEY_BESIDE};
+use wz_session_core::session_tables::told::{Owed, OwedAs, Telling, ToldFace, KEY_BESIDE};
 use wz_session_core::session_tables::{
     DeclaredRow, FilterInterest, Plane, RowCallbacks, SessionTables, WireForm,
 };
@@ -194,7 +193,7 @@ impl<T, K> Change<T, K> {
     }
 }
 
-/// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it
+/// Write `face`, the face at `at`, what it is owed, in the order the tables owe it
 /// and told as `telling` says, at most `budget` changes: each handed to `sink` with the tables it
 /// was read off, and told to the face where the sink took it. An entity's retraction and that of the
 /// key it let go of are handed as one where the build's links send them in one frame. A thing owed that tells a link
@@ -211,7 +210,7 @@ impl<T, K> Change<T, K> {
 pub fn write_owed<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     at: usize,
-    link: FaceLink,
+    face: ToldFace,
     telling: Telling,
     budget: usize,
     ahead: Option<DeclaredRow>,
@@ -220,7 +219,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     // The rows written ahead, in order: told again, an entity is named by the declaration of its
     // own key, which the one it was made on need not be.
     let mut key_first = match ahead {
-        Some(row) if !tables.owes_row(at, link, row) => return WriteEnd::Done,
+        Some(row) if !tables.owes_row(at, face, row) => return WriteEnd::Done,
         Some(row) => tables.key_told_by(row, telling),
         None => None,
     };
@@ -235,7 +234,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         let mut change: Option<Told<'_>> = None;
         let owed = match (
             ahead,
-            read.next_owed(at, link, telling, &mut from, &mut change),
+            read.next_owed(at, face, telling, &mut from, &mut change),
         ) {
             (None, None) => {
                 tables.owes_nothing(at);

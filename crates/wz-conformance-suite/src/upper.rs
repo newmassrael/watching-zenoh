@@ -1084,6 +1084,7 @@ mod tests {
                 ("CF-UC-DGRAM", one("client connect-to datagram")),
                 ("CF-MC-GROUP", one("peer listen-on group")),
                 ("CF-ROUTER-TWO", one("router listen-on")),
+                ("CF-ROUTER-THREE", one("router listen-on")),
             ]
         );
     }
