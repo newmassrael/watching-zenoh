@@ -213,20 +213,30 @@ mod world {
     use super::*;
     use crate::streams::Streams;
     use crate::world::{Node, World};
-    use wz_capi_pico::{z_subscriber_move, z_undeclare_subscriber, Z_CONFIG_CONNECT_KEY};
+    use wz_capi_pico::{
+        z_subscriber_move, z_undeclare_subscriber, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY,
+    };
 
     /// Two addresses of each kind of link. Synthetic: no socket is opened.
     const TCP: [&str; 2] = ["tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448"];
     #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
     const UDP: [&str; 2] = ["udp/192.0.2.1:7447", "udp/192.0.2.1:7448"];
 
-    /// A peer of `world` that dials `locator` over `streams`.
+    /// A peer of `world` that dials `locator` over `streams`: in the peer mode, since the listener
+    /// lists the nodes that announce that role ([`peers`]) and a config states a client by default.
     unsafe fn dialler(world: &World, streams: &std::sync::Arc<Streams>, locator: &str) -> Node {
         let locator = CString::new(locator).expect("no NUL in a locator");
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         streams
-            .open_with(world, &mut cfg, &[(Z_CONFIG_CONNECT_KEY, &locator)])
+            .open_with(
+                world,
+                &mut cfg,
+                &[
+                    (Z_CONFIG_MODE_KEY, c"peer"),
+                    (Z_CONFIG_CONNECT_KEY, &locator),
+                ],
+            )
             .expect("the dialler opens")
     }
 
