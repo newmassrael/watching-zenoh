@@ -1,4 +1,7 @@
-// SCE-MAP: crc32:49 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e9a631108f7184e931a73d4650346e04fdc839e4ee3e3c67935ebeb224012a21
+// source: crc32.scxml
+// SCE-MAP: crc32.scxml:49 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -7,6 +10,11 @@
 // RFC §synth-5-A: pure synchronous function with bounded loops. Free
 // function, no instance state. `#![no_std]`-clean when no `bytes`
 // parameter (this fixture: no_std_clean = false).
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9a631108f7184e9;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]

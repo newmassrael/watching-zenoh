@@ -52,6 +52,7 @@ use crate::ext_nodeid::{EXT_ENC_ZBUF, EXT_FLAG_M};
 use crate::ext_view::ExtEntryView;
 use crate::vle::read_vle_u64;
 use crate::wireexpr_resolve::MappingSpaces;
+use wz_codecs::wire_expr_ext::WireExprExtView;
 
 /// The `ext_keyexpr` extension id — zenoh `_z_decl_ext_keyexpr`, ext id `0x0f`.
 pub const KEYEXPR_EXT_ID: u8 = 0x0f;
@@ -144,64 +145,61 @@ pub fn ext_wireexpr_body_into(
     Some(room.wrapping_sub(left))
 }
 
-/// Parse the `ext_keyexpr` entry in `exts` into its raw inner fields —
-/// `(inner_header, mapping_id, suffix_bytes)`. The single body-parse SSOT both
-/// `read_ext_keyexpr` (literal gate) and `resolve_ext_keyexpr` (table
-/// resolve) build on, so the ZBuf-body layout `[inner_header | id VLE | suffix]`
-/// and the VLE decode (`read_vle_u64`) live in ONE
-/// place rather than two hand-rolled parsers that could drift. `None` when no
-/// `ext_keyexpr` entry is present, its body is not a ZBuf, or the id VLE is
-/// truncated. The id is narrowed to an `ExprId` as upstream narrows it
-/// ([`crate::wire_id::declared_expr_id`]).
-///
-/// Generic over the chain a reader can ask ([`ExtEntryView`]): the owned one, or
-/// the chain of a declaration read where its frame lies. One scan, so the two
-/// forms cannot disagree about which entry is the keyexpr.
-///
-/// The entry is told by its identity, the header without the chain flag, as
-/// upstream tells it (`ext::WireExprExt::ID`): a ZBuf of the same id that is not
-/// mandatory is another extension. A repeated one is read by its last entry, as
-/// upstream's undeclaration decoders read it
-/// (`commons/zenoh-codec/src/network/declare.rs` @ `ext_wire_expr = we;`), which
-/// is the one rule every reader of a received chain picks an entry by
-/// ([`crate::ext_view::last_by_eid`]).
-fn parse_ext_keyexpr_entry<E: ExtEntryView>(
-    exts: Option<&[E]>,
-) -> Option<(u8, crate::wire_id::ExprId, &[u8])> {
-    parse_ext_keyexpr_body(ext_keyexpr_body(exts)?)
+/// The key an undeclaration names in its `ext_keyexpr` extension: the id its sender declared it
+/// under (0 for a literal) and its suffix, as the wire holds them. What every reader of the
+/// extension reads, whichever form it came in: the body a view kept, read once by its codec
+/// ([`Self::kept`]), or the entry of an owned chain ([`Self::of_chain`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtKeyexpr<'a> {
+    id: crate::wire_id::ExprId,
+    /// `None` where the body says that no suffix follows its id.
+    suffix: Option<&'a [u8]>,
 }
 
-/// The `ZBuf` body of the `ext_keyexpr` entry of a chain, the entry every reader takes (the last
-/// of its identity), or `None` for a chain without one or an entry that is not a plain `ZBuf`.
-pub fn ext_keyexpr_body<E: ExtEntryView>(exts: Option<&[E]>) -> Option<&[u8]> {
-    crate::ext_view::last_by_eid(exts?, KEYEXPR_EXT_HEADER)?.plain_zbuf()
-}
+impl<'a> ExtKeyexpr<'a> {
+    /// The key of the extension an undeclaration's view kept as its read judged it.
+    pub fn kept(ext: &WireExprExtView<'a>) -> Self {
+        Self {
+            id: ext.expr.scope,
+            suffix: ext
+                .expr
+                .suffix
+                .as_option()
+                .map(|suffix| suffix.into_inner().as_slice()),
+        }
+    }
 
-/// The key an `ext_keyexpr` body names, as its parts: the id its sender declared it under (0 for
-/// a literal) and its suffix (empty for none), or `None` for a body that does not parse or a
-/// suffix that is not text. What `resolve_ext_keyexpr` reads, for a reader that keeps the parts
-/// and resolves them later (`crate::wireexpr_resolve::resolve_ext_parts_in`).
-pub fn ext_keyexpr_parts(body: &[u8]) -> Option<(crate::wire_id::ExprId, &str)> {
-    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_body(body)?;
-    let suffix = if inner_header & INNER_HAS_SUFFIX != 0 {
-        core::str::from_utf8(suffix_bytes).ok()?
-    } else {
-        ""
-    };
-    Some((id, suffix))
-}
+    /// The key the `ext_keyexpr` entry of a chain names, or `None` for a chain without one, an
+    /// entry that is not a plain `ZBuf`, or a body that ends inside its id. The id is narrowed to
+    /// an `ExprId` as upstream narrows it ([`crate::wire_id::declared_expr_id`]).
+    ///
+    /// The entry is told by its identity, the header without the chain flag, as
+    /// upstream tells it (`ext::WireExprExt::ID`): a ZBuf of the same id that is not
+    /// mandatory is another extension. A repeated one is read by its last entry, as
+    /// upstream's undeclaration decoders read it
+    /// (`commons/zenoh-codec/src/network/declare.rs` @ `ext_wire_expr = we;`), which
+    /// is the one rule every reader of a received chain picks an entry by
+    /// ([`crate::ext_view::last_by_eid`]), and the one a view keeps an entry by.
+    pub fn of_chain<E: ExtEntryView>(exts: Option<&'a [E]>) -> Option<Self> {
+        let body = crate::ext_view::last_by_eid(exts?, KEYEXPR_EXT_HEADER)?.plain_zbuf()?;
+        let (&inner_header, rest) = body.split_first()?;
+        let (id, consumed) = read_vle_u64(rest)?;
+        let behind = rest.get(consumed..)?;
+        Some(Self {
+            id: crate::wire_id::declared_expr_id(id),
+            suffix: (inner_header & INNER_HAS_SUFFIX != 0).then_some(behind),
+        })
+    }
 
-/// `[inner header | VLE(id) | suffix]` read into its three parts, the id narrowed as upstream
-/// narrows it.
-fn parse_ext_keyexpr_body(body: &[u8]) -> Option<(u8, crate::wire_id::ExprId, &[u8])> {
-    let (&inner_header, rest) = body.split_first()?;
-    let (id, consumed) = read_vle_u64(rest)?;
-    let suffix_bytes = rest.get(consumed..)?;
-    Some((
-        inner_header,
-        crate::wire_id::declared_expr_id(id),
-        suffix_bytes,
-    ))
+    /// The id and the suffix, empty for none, or `None` for a suffix that is not text: for a
+    /// reader that keeps the parts and resolves them later
+    /// (`crate::wireexpr_resolve::resolve_ext_parts_in`).
+    pub fn parts(self) -> Option<(crate::wire_id::ExprId, &'a str)> {
+        Some((
+            self.id,
+            core::str::from_utf8(self.suffix.unwrap_or_default()).ok()?,
+        ))
+    }
 }
 
 /// Read the LITERAL keyexpr from an `ext_keyexpr` extension in `exts`. `None`
@@ -213,11 +211,14 @@ fn parse_ext_keyexpr_body(body: &[u8]) -> Option<(u8, crate::wire_id::ExprId, &[
 /// only: it reads the owned chain, a `Vec`.
 #[cfg(feature = "alloc")]
 pub fn read_ext_keyexpr(exts: Option<&[ExtEntryOwned]>) -> Option<&str> {
-    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_entry(exts)?;
-    if inner_header & INNER_HAS_SUFFIX == 0 || id != 0 {
-        return None; // no suffix, or an aliased mapping id → literal-only defer
+    match ExtKeyexpr::of_chain(exts)? {
+        ExtKeyexpr {
+            id: 0,
+            suffix: Some(suffix),
+        } => core::str::from_utf8(suffix).ok(),
+        // no suffix, or an aliased mapping id → literal-only defer
+        _ => None,
     }
-    core::str::from_utf8(suffix_bytes).ok()
 }
 
 /// R2220 — rewrite the LITERAL a `ext_keyexpr` entry carries, in place.
@@ -286,7 +287,7 @@ pub fn resolve_ext_keyexpr<'a, PS: crate::bounded::Storage, OS: crate::bounded::
     exts: Option<&[ExtEntryOwned]>,
     table: impl Into<MappingSpaces<'a, PS, OS>>,
 ) -> Option<String> {
-    let (id, suffix) = ext_keyexpr_parts(ext_keyexpr_body(exts)?)?;
+    let (id, suffix) = ExtKeyexpr::of_chain(exts)?.parts()?;
     let spaces: MappingSpaces<'a, PS, OS> = table.into();
     crate::wireexpr_resolve::resolve_ext_parts_in(id, suffix, spaces)
 }
@@ -304,33 +305,19 @@ pub fn resolve_ext_keyexpr_into<'k, PS: crate::bounded::Storage, OS: crate::boun
     table: impl Into<MappingSpaces<'k, PS, OS>>,
     out: &'k mut crate::wireexpr_resolve::KeyexprBuf,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
-    resolve_ext_keyexpr_in(exts, table, out.into())
+    resolve_ext_keyexpr_in(ExtKeyexpr::of_chain(exts), table, out.into())
 }
 
-/// `resolve_ext_keyexpr_into` over any chain a reader can ask
-/// ([`ExtEntryView`]): the owned one, or the chain of an undeclaration read where
-/// its frame lies. The one body both forms resolve through.
-pub fn resolve_ext_keyexpr_in<
-    'k,
-    E: ExtEntryView,
-    PS: crate::bounded::Storage,
-    OS: crate::bounded::Storage,
->(
-    exts: Option<&'k [E]>,
+/// `resolve_ext_keyexpr_into` of the key an undeclaration names, whichever form of the
+/// extension it was read from. The one body both forms resolve through.
+pub fn resolve_ext_keyexpr_in<'k, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
+    named: Option<ExtKeyexpr<'k>>,
     table: impl Into<MappingSpaces<'k, PS, OS>>,
     mut out: crate::wireexpr_resolve::KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, crate::wireexpr_resolve::KeyexprPastBound> {
     use crate::wireexpr_resolve::KeyexprPastBound;
-    let Some((inner_header, id, suffix_bytes)) = parse_ext_keyexpr_entry(exts) else {
+    let Some((id, suffix)) = named.and_then(ExtKeyexpr::parts) else {
         return Ok(None);
-    };
-    let suffix = if inner_header & INNER_HAS_SUFFIX != 0 {
-        match core::str::from_utf8(suffix_bytes) {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
-        }
-    } else {
-        ""
     };
     if id == 0 {
         return Ok(Some(suffix));
@@ -348,13 +335,15 @@ pub fn resolve_ext_keyexpr_in<
 mod tests {
     use super::*;
 
-    /// The key entry an undeclaration's view keeps is the one a walk of its chain picks: the last
-    /// entry of the keyexpr identity, none for a chain without one, and none for a ZBuf of the same
-    /// id that is not mandatory. Over the three undeclarations that name their key so. Turned red
-    /// by a document that keeps the first entry of the identity, or keeps an entry by its id alone.
+    /// The key an undeclaration's view keeps is the one a walk of its chain picks and the owned
+    /// chain's reader reads: that of the last entry of the keyexpr identity, none for a chain
+    /// without one, and none for a ZBuf of the same id that is not mandatory; an id alone and a
+    /// suffix after an id read alike. Over the three undeclarations that name their key so. Turned
+    /// red by a document that keeps the first entry of the identity, or keeps an entry by its id
+    /// alone, and by a key read off the view with its id or its suffix left out.
     #[test]
     fn an_undeclarations_kept_key_is_the_walks() {
-        use crate::ext_view::{last_by_eid_in, walked, ExtEntryBytes};
+        use crate::ext_view::{last_by_eid_in, walked};
         use sce_forge_runtime::codec::SceCursor;
         const Z: u8 = 0x80;
         let key = |suffix: u8| {
@@ -371,24 +360,47 @@ mod tests {
             entry[0] |= Z;
             entry
         };
-        // (the chain after the id, the suffix the kept key names)
-        let chains: [(alloc::vec::Vec<u8>, Option<u8>); 5] = [
+        // The id and the suffix a kept key names.
+        type Names = Option<(u16, &'static str)>;
+        // (the chain after the id, what the kept key names)
+        let chains: [(alloc::vec::Vec<u8>, Names); 7] = [
             (vec![], None),
-            (key(b'a').to_vec(), Some(b'a')),
-            ([&chained(b'a')[..], &key(b'b')[..]].concat(), Some(b'b')),
+            (key(b'a').to_vec(), Some((0, "a"))),
+            (
+                [&chained(b'a')[..], &key(b'b')[..]].concat(),
+                Some((0, "b")),
+            ),
             (vec![KEYEXPR_EXT_ID | EXT_ENC_ZBUF, 1, 0], None),
-            ([&chained(b'a')[..], &[0x0C][..]].concat(), Some(b'a')),
+            ([&chained(b'a')[..], &[0x0C][..]].concat(), Some((0, "a"))),
+            // The id 300 alone, and with a suffix after it.
+            (
+                vec![KEYEXPR_EXT_HEADER, 3, INNER_IS_LOCAL, 0xAC, 0x02],
+                Some((300, "")),
+            ),
+            (
+                vec![KEYEXPR_EXT_HEADER, 4, INNER_HAS_SUFFIX, 0xAC, 0x02, b'c'],
+                Some((300, "c")),
+            ),
         ];
+        let said = |named: Option<ExtKeyexpr<'_>>| {
+            let (id, suffix) = named?.parts()?;
+            Some((id, String::from(suffix)))
+        };
         macro_rules! kept_and_walked {
             ($view:ty, $wire:expr) => {{
                 let view = <$view>::decode(&mut SceCursor::new($wire)).expect("it reads");
                 let walked =
                     last_by_eid_in(walked(view.extensions.as_option()), KEYEXPR_EXT_HEADER);
-                (view.wire_expr.as_option().cloned(), walked)
+                (
+                    said(view.wire_expr.as_option().map(ExtKeyexpr::kept)),
+                    said(ExtKeyexpr::of_chain(
+                        walked.as_ref().map(core::slice::from_ref),
+                    )),
+                )
             }};
         }
         let mut named = 0usize;
-        for (chain, suffix) in &chains {
+        for (chain, names) in &chains {
             for mid in [
                 wz_codecs::wire_const::D_MID_UNDECL_SUBSCRIBER,
                 wz_codecs::wire_const::D_MID_UNDECL_QUERYABLE,
@@ -408,20 +420,17 @@ mod tests {
                     _ => kept_and_walked!(wz_codecs::undecl_token::UndeclTokenView<'_>, &wire),
                 };
                 assert_eq!(kept, walked, "{wire:02x?}");
-                let parts = kept
-                    .as_ref()
-                    .and_then(|entry| ext_keyexpr_parts(entry.plain_zbuf_in()?));
                 assert_eq!(
-                    parts.map(|(id, named)| (id, named.as_bytes().to_vec())),
-                    suffix.map(|suffix| (0, vec![suffix])),
+                    kept,
+                    names.map(|(id, suffix)| (id, String::from(suffix))),
                     "{wire:02x?}"
                 );
                 named += usize::from(kept.is_some());
             }
         }
         assert_eq!(
-            named, 9,
-            "three chains name a key, in each of three undeclarations"
+            named, 15,
+            "five chains name a key, in each of three undeclarations"
         );
     }
 

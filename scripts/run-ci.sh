@@ -17,7 +17,7 @@
 #
 # R311y710 — the SC2317 half of this directive is RETIRED. R311y707 added it
 # because shellcheck 0.9.0 (a developer's apt) emits SC2317 across this file's
-# dispatch while 0.11.0 (the pin ci.yml installs) does not, and a permanently
+# dispatch while 0.11.0 (the pin CI installs) does not, and a permanently
 # red lane is a lane nobody reads. Measured at the pin this round: SC2317 fires
 # ZERO times here, so the directive was suppressing nothing and costing a live
 # check. What replaces it is `scripts/install-shellcheck.sh` plus the version
@@ -3007,15 +3007,13 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
-    # the pin, it suppressed exactly zero findings -- and a developer running
+    # the version out of scripts/lint-binaries.pins), the SC2317 directive is
+    # GONE -- measured at the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
-        pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
-            head -1 | grep -oE '"[^"]+"' | tr -d '"')"
+        pinned_sc="$(sed -n 's/^SHELLCHECK_VERSION=//p' "$repo_root/scripts/lint-binaries.pins")"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
             echo "  Layer0 NOTE: shellcheck $have_sc on PATH, CI installs $pinned_sc." \
@@ -3497,10 +3495,9 @@ layer_b_verify_codegen() {
 #
 # R3009 -- the clause is true now. The SCE pin of that round dropped the XML
 # toolchain from the forge runtime's build script, and the same `cargo tree`
-# finds no `libxml` in the `crates/` workspace at all. It survives in `xtask`,
-# the codegen driver, which is a workspace of its own, so libxml2 is needed to
-# RUN this layer and to regenerate `out/**`, and by nothing that only builds or
-# tests.
+# finds no `libxml` in the `crates/` workspace at all, nor in `xtask`'s: the
+# pinned `sce-codegen` this layer runs links it, so libxml2 is needed to build
+# that and to regenerate `out/**`, and by nothing that only builds or tests.
 #
 # This gate keeps the
 # committed tree honest: regenerate it via the xtask codegen SSOT, then
@@ -3510,17 +3507,15 @@ layer_b_verify_codegen() {
 # generated code behind a heavy generator.
 #
 # Skips gracefully (like Layer B) when the codegen toolchain is absent:
-# the xtask pulls sce-build -> libxml (native libxml2), so a dev box
-# without libxml2 cannot regenerate. CI Linux has libxml2 (it builds
-# sce-codegen for Layer B), so the gate runs there.
+# sce-codegen links libxml2, so a dev box without it cannot regenerate. CI
+# Linux has it, so the gate runs there.
 layer_b2_regen_diff() {
     if [[ $SKIP_CODEGEN -eq 1 ]]; then
         _runci_skip not-asked "Layer B2 SKIP (--skip-codegen)"
         return 0
     fi
-    # The statechart/buffer-pool regen leg shells the vendored sce-codegen
-    # binary (the codec leg uses sce-build in-process), so this lane's verdict
-    # is only as good as that binary's provenance.
+    # Every leg of the regeneration runs the vendored sce-codegen binary, so
+    # this lane's verdict is only as good as that binary's provenance.
     #
     # This used to read `[[ ! -x <bin> ]] && SKIP`, and outsource freshness with
     # the comment "In a full run-ci, Layer B builds + freshness-checks the
@@ -3537,26 +3532,13 @@ layer_b2_regen_diff() {
         2) _runci_skip environment "Layer B2 SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer B2 FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    # Build the xtask first; a libxml2-absent box fails here -> SKIP, not FAIL
-    # (the gate is a maintainer freshness check, not a consumer build step).
-    # R311y889 (open-debt item 362) — the SKIP says WHY. This discarded both
-    # streams, so "toolchain absent?" was a GUESS printed as a diagnosis, and a
-    # real break in the xtask read exactly like a box without libxml2. A
-    # should-run lane that skips is the burn; a skip whose reason is unreadable
-    # is that burn with the evidence removed.
-    local xtask_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-build.log"
-    mkdir -p "$(dirname "$xtask_log")"
-    if ! cargo build --manifest-path xtask/Cargo.toml --quiet >"$xtask_log" 2>&1; then
-        _runci_skip environment "Layer B2 SKIP (xtask build failed — libxml2/sce-build toolchain absent?)"
-        echo "  ── what the build said, so the guess above can be checked ──"
-        wz_build_evidence "$xtask_log" 20
-        return 0
-    fi
     # R311y756 — KEEP WHAT IT SAID. This discarded both streams and printed four
     # words, so a failure carried no evidence and learning anything meant running
     # it again — the shape guard rule F2 exists for, inside this repo's own gate.
     # MEASURED: on a build host B2 failed here and the log held nothing but
-    # `xtask regen errored`; the cause could not be read at all.
+    # `xtask regen errored`; the cause could not be read at all. The run
+    # compiles the xtask, which needs no libxml2, so a build that fails is a
+    # failure and never an absent toolchain.
     local regen_log="${RUNCI_LOG_DIR:-$WZ_ARTIFACTS/target/run-ci-logs}/b2-xtask-regen.log"
     mkdir -p "$(dirname "$regen_log")" 2>/dev/null || true
     if ! cargo run --manifest-path xtask/Cargo.toml --quiet -- regen \
@@ -13606,13 +13588,20 @@ layer_c1ch_capi_c_config_surface() {
         "$WZ_ARTIFACTS/target/release/libwz_capi_c.so"
     # What the engine under the library carries is what the library names, which only a graph of the
     # library's own features says: Layer C1's workspace build turns the engine's features on for its
-    # other members, so these two are ignored there and run here, in the crate's default. A leg
-    # each: a leg fails when its name selects no test, and one leg of both would pass on either.
+    # other members, so these two are ignored there and run here: in the crate's default, which names
+    # neither, and in one build that names both. A leg each: a leg fails when its name selects no
+    # test, and one leg of both would pass on either.
     _runci_leg engine-carries-the-router-the-library-names -- _runci_guarded_test "C1ch the Router the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
         session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
     _runci_leg engine-closes-as-the-library-names -- _runci_guarded_test "C1ch the lease's Close the library names" \
         cargo test -p wz-capi-c --lib -- --ignored --exact \
+        session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
+    _runci_leg engine-carries-the-router-named -- _runci_guarded_test "C1ch the Router, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
+        session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named
+    _runci_leg engine-closes-as-named -- _runci_guarded_test "C1ch the lease's Close, named" \
+        cargo test -p wz-capi-c --features reassembly-router,lease-expiry-close --lib -- --ignored --exact \
         session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it
     local drop_in_forms form_name form_args
     drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""

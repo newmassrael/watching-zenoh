@@ -1,8 +1,16 @@
-// SCE-MAP: query:124 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e4c5880abb8397e371ad1d541f509ed1e1bcdfed39a152cedd0a4042404baeed
+// source: query.scxml
+// SCE-MAP: query.scxml:124 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe4c5880abb8397e3;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -796,8 +804,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for QueryWalk {
 
 impl<'f, H: QueryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for QueryWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        QueryView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        QueryView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -843,8 +851,113 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for QueryExtensionsWalk {
 
 impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for QueryExtensionsWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        QueryExtEntryView::read_with(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        QueryExtEntryView::read_into_with(_r, _out, _a[0], _h);
+    }
+}
+
+/// The bodies of the chain `extensions`: those of its set, in a build whose set
+/// reads every body the view keeps as its view (docs/adr/0180, D6, amendment of
+/// 2026-12-25), so the chain is walked by the walk of every chain of the set.
+#[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+#[allow(dead_code)]
+pub type QueryExtensionsBodies = super::shared_bodies::SetBodies;
+
+/// Where the view keeps those bodies: the places of its set, in such a build.
+#[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+#[allow(dead_code)]
+pub type QueryExtensionsBodiesKept<'n, 'f> = super::shared_bodies::SetBodiesKept<'n, 'f>;
+
+/// The bodies of the chain `extensions` in a build whose set names no codec of
+/// some body the view keeps: the bodies it keeps read by their codecs here, and
+/// every other as its set reads it.
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+#[allow(dead_code)]
+pub enum QueryExtensionsBodies {}
+
+/// Where the view keeps those bodies, in such a build.
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+#[allow(dead_code)]
+pub enum QueryExtensionsBodiesKept<'n, 'f: 'n> {
+    /// A body read by `source_info_ext`.
+    SourceInfoExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+}
+
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+impl<'n, 'f: 'n> ::sce_forge_runtime::codec::KeptPlace for QueryExtensionsBodiesKept<'n, 'f> {
+    fn leave_none(&mut self) {
+        match self {
+            Self::SourceInfoExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+        }
+    }
+}
+
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+impl ::sce_forge_runtime::codec::ChainBodies for QueryExtensionsBodies {
+    const CODECS: &'static [&'static str] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS;
+    const NUMBERS: &'static [u8] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::NUMBERS;
+    const CHOSEN_BY_SETS: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CHOSEN_BY_SETS;
+
+    type Keeps<'n, 'f: 'n> = ::sce_forge_runtime::codec::KeptBodies<'n, QueryExtensionsBodiesKept<'n, 'f>>;
+
+    #[inline(always)]
+    fn judge<'n, 'f: 'n>(
+        number: u8,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> bool {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "source_info_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::judge_body_in_place::<super::source_info_ext::SourceInfoExtWalk>(
+                reader,
+                match place {
+                    Some(QueryExtensionsBodiesKept::SourceInfoExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::judge(number, reader, None),
+        }
+    }
+}
+
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesShown<'f, H> for QueryExtensionsBodies {
+    const SHOWN: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::SHOWN;
+
+    #[inline(always)]
+    fn read<'n>(
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        hook: &mut H,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        number: u8,
+        body: &'f [u8],
+        refuse_unread: bool,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> Result<(), ::sce_forge_runtime::codec::RefusedFor>
+    where
+        'f: 'n,
+    {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "source_info_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::read_known_body::<super::source_info_ext::SourceInfoExtWalk>(body, refuse_unread)
+                .map(|view| {
+                    #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(QueryExtensionsBodiesKept::SourceInfoExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::read(
+                reader,
+                hook,
+                entry_of,
+                number,
+                body,
+                refuse_unread,
+                None,
+            ),
+        }
     }
 }
 
@@ -853,7 +966,7 @@ impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const QUERY_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&QUERY_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_891402C943AB3983, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_795F7C62931A8383).placing(super::shared_bodies::SetChains::PLACES_170EA7F5EAB774AF, ::sce_forge_runtime::codec::NO_PLACES));
+const QUERY_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, QueryExtensionsBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&QUERY_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_891402C943AB3983, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_795F7C62931A8383).placing(super::shared_bodies::SetChains::PLACES_14D14DE6D6CAF23C, ::sce_forge_runtime::codec::NO_PLACES));
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -864,7 +977,7 @@ pub struct QueryView<'a> {
     pub parameters_len: ::sce_forge_runtime::codec::Maybe<u64>,
     pub parameters: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bytes<'a, { usize::MAX }>>,
     pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>,
-    pub source_info: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
+    pub source_info: ::sce_forge_runtime::codec::Maybe<super::source_info_ext::SourceInfoExtView<'a>>,
     pub value: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
     pub attachment: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
 }
@@ -900,20 +1013,20 @@ impl<'a> QueryView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns: the view its one
-    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
-    /// `Err`, `_out` holds what the reads made of the frame and is not to be
-    /// read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -921,12 +1034,39 @@ impl<'a> QueryView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
-    #[inline(never)]
+    /// The view's default is read into by [`Self::read_into_with`], the one
+    /// body of a view that holds a body (docs/adr/0227, amendment of
+    /// 2026-12-13), so no second copy of the body is printed here.
     pub fn read_with<H: QueryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        let mut _out = Self::default();
+        Self::read_into_with(cursor, &mut _out, _hook);
+        _out
+    }
+
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
+    /// Each entry the view keeps of a chain is kept by the walk in its field
+    /// of `_out`, made none first (docs/adr/0227, amendment of 2026-12-22).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    #[inline(never)]
+    pub fn read_into_with<H: QueryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -962,49 +1102,28 @@ impl<'a> QueryView<'a> {
             None
         };
         let parameters = cursor.settle(parameters.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
+        _out.source_info = ::sce_forge_runtime::codec::Maybe::none();
+        _out.value = ::sce_forge_runtime::codec::Maybe::none();
+        _out.attachment = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _slots_extensions: [&mut ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>; 2] = [&mut _out.value, &mut _out.attachment];
+        let mut _bodies_extensions = [(0x41, QueryExtensionsBodiesKept::SourceInfoExt(&mut _out.source_info))];
         #[allow(clippy::needless_late_init)]
         let extensions: Option<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
             let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::query_ext_entry::QueryExtEntryView<'_>, 1, _, _> = ::sce_forge_runtime::codec::Kept::new([0]).keeping(&mut _slots_extensions).judging(&mut _law);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::query_ext_entry::QueryExtEntryView<'_>, 1, _, _, _> = ::sce_forge_runtime::codec::Kept::new([0]).keeping(&mut _slots_extensions).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions)).judging(&mut _law);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<QueryExtensionsWalk, _, 1>(_hook, cursor, QUERY_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [0])), CodecError::TooManyElements).and_then(|_l| cursor.require(_law.lawful(_l), CodecError::PresentIfMismatch));
         } else {
             extensions = None;
         }
-        let [_kept_source_info, _kept_value, _kept_attachment] = _slots_extensions;
-        Self {
-            header,
-            consolidation: consolidation.into(),
-            parameters_len: parameters_len.into(),
-            parameters: parameters.into(),
-            extensions: extensions.into(),
-            source_info: _kept_source_info,
-            value: _kept_value,
-            attachment: _kept_attachment,
-        }
+        _out.header = header;
+        _out.consolidation = consolidation.into();
+        _out.parameters_len = parameters_len.into();
+        _out.parameters = parameters.into();
+        _out.extensions = extensions.into();
 
-    }
-
-    /// [`Self::read_into_with`] with `()` for the hook, which is shown
-    /// nothing.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        Self::read_into_with(cursor, _out, &mut ());
-    }
-
-    /// [`Self::read_with`] into `_out`, the place the caller names
-    /// (docs/adr/0227): the view its one read builds, stored whole. On a
-    /// refusal `_out` holds what the reads made of the frame and is not to
-    /// be read.
-    ///
-    /// The view holds no body: it is a value of a few words, and its value read
-    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
-    /// 2026-12-13).
-    #[inline(always)]
-    pub fn read_into_with<H: QueryHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        *_out = Self::read_with(cursor, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`

@@ -270,13 +270,15 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::advanced_cache::records::tests::Span as Memory;
+    use crate::advanced_cache::records::tests::{block_holding, Span as Memory};
     use alloc::vec::Vec;
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo};
 
     /// The block a sample [`numbered`] makes takes.
-    const BLOCK: usize = 48;
+    fn block() -> usize {
+        block_holding(&numbered(1).record())
+    }
 
     /// An arena of some bytes of blocks, and the share over it.
     struct Span {
@@ -374,7 +376,7 @@ mod tests {
         assert_eq!(record.encoding, Some((5, Some(&b"schema"[..]))));
         assert_eq!(record.timestamp, Some((0x1234_5678_9ABC_DEF0, &zid[..])));
         let source = record.source_info.expect("the record keeps its source");
-        assert_eq!(source.eid_and_sn(), (9, 41));
+        assert_eq!((source.eid(), source.sn()), (9, 41));
         assert_eq!(record.qos.map(|qos| qos.raw), Some(3));
         assert!(matches!(record.reliability, Reliability::BestEffort));
         assert!(matches!(record.kind, SampleKind::Put));
@@ -384,16 +386,16 @@ mod tests {
     /// Turned red by a hold that frees a record for room.
     #[test]
     fn a_sample_too_long_for_the_free_bytes_is_refused_and_takes_none() {
-        let mut span = Span::of(2 * BLOCK);
+        let mut span = Span::of(2 * block());
         let mut held = span.held();
         let mut chain = Chain::default();
         assert!(hold(&mut held, &mut chain, &numbered(1)));
         let free = held.free();
-        let long = wz_session_core::sample::Sample::new_put("k/a", alloc::vec![0u8; BLOCK]);
+        let long = wz_session_core::sample::Sample::new_put("k/a", alloc::vec![0u8; block()]);
         assert!(!hold(&mut held, &mut chain, &long));
         assert_eq!(held.free(), free, "nothing taken");
         assert_eq!(handed(&mut held, &mut chain), [1], "the held record stays");
-        assert_eq!(held.free(), 2 * BLOCK, "every block comes back");
+        assert_eq!(held.free(), 2 * block(), "every block comes back");
     }
 
     /// Two sources' held samples, taken as they arrived, are handed per source in sequence order:
@@ -401,7 +403,7 @@ mod tests {
     /// order, or one walked past another source's record.
     #[test]
     fn two_sources_interleaved_are_handed_each_in_its_order() {
-        let mut span = Span::of(8 * BLOCK);
+        let mut span = Span::of(8 * block());
         let mut held = span.held();
         let (mut a, mut b) = (Chain::default(), Chain::default());
         for (in_a, sn) in [
@@ -426,7 +428,7 @@ mod tests {
         );
         assert_eq!(handed(&mut held, &mut a), [3, 4, 5]);
         assert_eq!(handed(&mut held, &mut b), [1, 2, 9]);
-        assert_eq!(held.free(), 8 * BLOCK, "every record was let go");
+        assert_eq!(held.free(), 8 * block(), "every record was let go");
     }
 
     /// A source let go of frees its chain's records once, and the other source's chain stands.
@@ -434,7 +436,7 @@ mod tests {
     #[cfg(feature = "advanced-retention")]
     #[test]
     fn a_source_let_go_of_frees_its_chains_records_once() {
-        let mut span = Span::of(8 * BLOCK);
+        let mut span = Span::of(8 * block());
         let mut held = span.held();
         let (mut gone, mut stays) = (Chain::default(), Chain::default());
         for sn in [3, 1, 2] {
@@ -444,7 +446,7 @@ mod tests {
         held.chain_let_go_all(&mut gone);
         assert_eq!(gone.len(), 0);
         assert!(held.chain_first(&gone, Order::Sn).is_none());
-        let one = 7 * BLOCK;
+        let one = 7 * block();
         assert_eq!(held.free(), one, "only the other source's record stands");
         assert_eq!(handed(&mut held, &mut stays), [7]);
     }
@@ -455,7 +457,7 @@ mod tests {
     /// record in its chain.
     #[test]
     fn a_kept_record_reads_back_unchanged_while_others_are_taken_and_given() {
-        let mut span = Span::of(4 * BLOCK);
+        let mut span = Span::of(4 * block());
         let mut held = span.held();
         let mut chain = Chain::default();
         assert!(hold(&mut held, &mut chain, &numbered(1)));
@@ -476,10 +478,10 @@ mod tests {
             written >= 6,
             "CONTROL: records were taken and given beside the kept one"
         );
-        assert_eq!(held.free(), 3 * BLOCK, "the kept record's block is taken");
+        assert_eq!(held.free(), 3 * block(), "the kept record's block is taken");
         let read = held.read(&kept);
         assert_eq!((read.keyexpr, read.payload), ("k/a", &[1u8][..]));
         held.let_go(kept);
-        assert_eq!(held.free(), 4 * BLOCK, "let go of, its block comes back");
+        assert_eq!(held.free(), 4 * block(), "let go of, its block comes back");
     }
 }

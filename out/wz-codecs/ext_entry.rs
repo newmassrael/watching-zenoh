@@ -1,8 +1,16 @@
-// SCE-MAP: ext_entry:69 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 89693ce59d20c15520ff6a4edf554cd4ce49f9cde8a24f24baa6d5c3c4e8d2e0
+// source: ext_entry.scxml
+// SCE-MAP: ext_entry.scxml:69 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x89693ce59d20c155;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -269,7 +277,7 @@ unsafe impl<S: ExtEntryStated> ::sce_forge_runtime::table::TableType for ExtEntr
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x89693ce59d20c155,
                 codec: "ext_entry",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -1176,7 +1184,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEntryParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x89693ce59d20c155,
                 codec: "ext_entry",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -1288,14 +1296,15 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtEntryWalk {
 
 impl<'f, H: ExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtEntryWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtEntryView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ExtEntryView::read_into_with(_r, _out, _h);
     }
 }
 
-/// How the scan of a chain of `ExtEntry` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `ExtEntry` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct ExtEntryHeldWalk;
 
@@ -1315,8 +1324,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtEntryHeldWalk {
 
 impl<'f, H: ExtEntryHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtEntryHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtEntryView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = ExtEntryView::read_with_inline(_r, _h);
     }
 }
 
@@ -1660,7 +1669,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEntryView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x89693ce59d20c155,
                 codec: "ext_entry",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

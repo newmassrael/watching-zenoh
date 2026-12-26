@@ -471,16 +471,6 @@
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a os-host" = ""
 
-# The zenoh-c ABI on the cooperative engine rejoins a link's fragmented messages without the
-# Router unless the library names `reassembly-router`, and refuses a document stating it then.
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 reassembly-router" = ""
-
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
 # nothing beside a queryable that does, and a build without the queryable refuses one. Its
@@ -561,8 +551,7 @@
 # A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
 # library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
-# does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
-# The world's test of a peer's expiry runs with it, on the program's transport, clock, drive and step.
+# does; which of the two a library is, Layer C1ch asks of it in both builds. The world's test of a peer's expiry runs with it, on the program's transport, clock, drive and step.
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3 -default" = ""
 "wz-capi-c:session::coop_engine::tests::lease_expiry:9d7907c3 app-transport" = ""
@@ -3784,11 +3773,13 @@
 
 # The Pushes of one publisher handed as runs where the reads are a team's (`read-team`), which
 # begin a run in a list of the rows, and where a session may name a namespace its records are asked
-# of (`routing-namespace`) and names none.
+# of (`routing-namespace`) and names none. A let-go is owed past the session's lock where a periodic
+# job is (`ticker`), so the run begun while one is lies here too.
 "wz-capi-coop:tests::push_runs:::496f3f71" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::496f3f71 listen" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 read-team" = ""
 "wz-capi-coop:tests::push_runs:::496f3f71 routing-namespace" = ""
+"wz-capi-coop:tests::push_runs:::496f3f71 ticker" = ""
 
 # The Pushes of one publisher handed as runs in a build of one thread, whose link's read keeps one
 # Push. Its build is the one-thread leg's of `tests::app_step::`.
@@ -5596,6 +5587,12 @@
 "wz-capi-pico:config_policy::tests:::a6e132d1 shared-key-ids" = ""
 "wz-capi-pico:config_policy::tests:::f5c1be69" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::f5c1be69 config-document" = ""
+
+# The tables a document states or not, told by its sets of links.
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228" = "wz-capi-pico|hook|config_policy::tests::a_document_holds_tables_only_where_it_states_one|"
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 config-document" = ""
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 config-policy" = ""
+"wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228 entity-link-table" = ""
 
 # The process's runtime document with the three machines that read its limits: a document
 # that lowers each limit, and each machine refusing the one past what it was lent.
@@ -8580,13 +8577,11 @@
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
 # counts the one it drops, over unicast datagrams on the loopback address. The others of the
 # feature (two links on one port, a socket that joined another group) need a multicast route
-# and are ignored here (Layer M runs them). One build for the two rows.
+# and are ignored here (Layer M runs them): the two links on one port, no test of which a row
+# would run, are SKIPS rows of nondefault-tests-gate.sh.
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::a_link_|"
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::a_link_:cb51fec3 host-multicast" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
-"wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
 
 # The kernel's filter of a member's own datagrams (`group-own-source-filter`), in the same build.
 "wz-runtime-posix:net::tests:::dad002a1" = "wz-runtime-posix|hook|net::tests::|"
