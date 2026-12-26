@@ -561,7 +561,7 @@ inputs = [
 ]
 products = ["target/fixtures/declared-node/slot-group/bin/declared-node"]
 
-# The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
+# The listening pico node the real zenoh-pico dials (Layer C1co).
 [[fixture]]
 name = "wz-hold-a-listener"
 store = "cargo"
