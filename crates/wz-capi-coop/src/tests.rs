@@ -8445,6 +8445,10 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(all(feature = "push", wz_one_lock))]
 mod one_lock;
+// The program's calls beside a read that takes the session's lost link apart, on two threads of the
+// model checker's run.
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
