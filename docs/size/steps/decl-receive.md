@@ -1712,3 +1712,28 @@ not fall by 77, so the callback still ran: the count is past its start there, an
 Why the opens rose is not known: no table of theirs by function was made after the step.
 
 No body would have been deleted. Nothing of it is in the tree.
+
+## 30. No filter judged where none stands: DRX-33
+
+A declaration and an undeclaration of a subscriber or a queryable move what the write filters' verdicts are read off, so
+the hold that lets the session go judges every filter again. Where the session keeps no filter there is none to judge, and
+the body forgot the prepared puts and the plans, cleared the words of the filters that went and called the body that tells
+the listeners all the same.
+
+A hold that finds no filter kept and no word of one written leaves after it has noted what the verdicts stand at and
+looked at the keys held back for a match. The question whether a filter is kept stood in the body already and is only
+asked earlier; the second one, whether a word is written, is asked where none is kept. So a session with a filter asks
+nothing it did not ask before. An operation that moved no listener's status no longer asks whether its kind is counted a
+second time, nor calls the body that tells the listeners.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run |
+|---|---:|---:|
+| `write_verdicts_at` | 83 | 12 |
+| `keep_words` | 36 | 4 |
+| `matching_moved`, which stays | 25 | 3 |
+| `tell_matching` | 3 | 2 |
+
+Read off that table the step takes about nine to eleven lines from the case, as an estimate. No body is deleted and no memory
+changes.
+
+The step itself is not measured.
