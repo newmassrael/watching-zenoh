@@ -14762,6 +14762,45 @@
         "why TP-JOIN-2 on zenoh-pico gave no sample in that run is not known yet",
         "a change of the product is not told which expected failures of the live runs it closes: the red is seen only where the live runs are made, after the change landed"
       ]
+    },
+    "Round 7976": {
+      "decision_summary": "The test of what a get's options move in expects a spent encoding to keep its id and lose its schema, as zenoh-pico's get leaves one: its drop clears the schema alone. The encoding a program moves in may be one of the constants zenoh-pico's header declares, which lie in read-only data, so no call writes into one that has no schema.",
+      "changes_bullets": [
+        "the test moves in an encoding with a schema and reads that the schema went and the id stayed, for a get's options and a querier's"
+      ],
+      "verification_bullets": [
+        "47 named tests of wz-capi-pico, the repaired one among them; clippy: 1 form (default); forms not run: the others of this crate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7977": {
+      "decision_summary": "A step with nothing to do ends by one word\n\nA step the program makes with nothing to do asked the session's closed word, its read task, a flag of what was stirred, and of each row its end and the bytes it owes, beside the look the step before had left. The look is now one word, which says that none stands, that one is being made, or until when it holds; who moves something a look read takes it away after the write, and a row whose link owes bytes or is to end has its own due word read anew. The step's door reads the clock, that word, the links' marks and the due words, and asks no row anything twice.\n\nTwo faults of the change were found before it landed. A clock that reads 0 made the word of no look read as one that holds; the door reads it as 1. And a row's due word was read anew only while the mark on it was even, which a row that ended a lend twice before its next link upset, so that an end asked of that link waited for the link's own due. The mark now says whether a link holds the word however often a lend is ended.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/faces/wait.rs: QuietKept is one word with stir, begin_look and goes_on; Stirred is deleted.",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::door reads the words; look_moved is the one call of who writes beside the seat, compiled only over a stack that tells what it holds. DirectEnd::abort has the row's due word read anew.",
+        "crates/wz-capi-coop/src/engine.rs: the close, a read task begun and a send that begins to owe a link's stack take the look away; the hand-off of the one-lock form in push/put.rs too.",
+        "crates/wz-session-core/src/due_word.rs: rearm_lent, for the row that lent the word; a lend's mark is told from that of a word lent to no link by one bit, which an end sets and a lend clears.",
+        "docs/design/one-read.md section 6.1 lists what the door read before and what it reads now, and each race."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with every feature, the step, receive, listen, get, group and program-transport tests: 550 passed. The step's tests in the one-lock form: 25 passed; in the form of one thread: 13 passed.",
+        "The orders of a look, its writers and the door, searched in wz-runtime-coop: 21 passed. The due word's tests: 10 passed. The step's tests over the pico ABI: 7 passed.",
+        "The end asked of a link was red in the one-lock form before the mark of a lend was made to hold: the step after it walked no row.",
+        "Clippy passed for wz-capi-coop in five forms, the one-lock form among them, and for wz-runtime-coop, wz-session-core and wz-capi-pico.",
+        "Images on the commit before the rebase: nostd +0, pdef -192 bytes, no RAM moved; the other two were not made yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one-read-5f2, not started: the arms of a step that found no look, beginning with links_tell. one-read-5i after it: the two loops of the read into one.",
+        "The step's instructions and lines are not measured on this commit."
+      ]
     }
   },
   "inventory_entries": {
