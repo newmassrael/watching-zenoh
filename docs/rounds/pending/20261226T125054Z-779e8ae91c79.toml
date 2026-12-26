@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The two tests that put a stock router between two clients of the pico C ABI hold no bound of the host's time. Their router took a port the test had let go of, and their links ended at the default bounds, so a host that stood still could fail them. The port is now kept for as long as the test runs, the router is known to listen by its own dial back, and each bound of a link is an hour. A lost put is told by a last put sent behind the rest, never by a wait that ran out.
+'''
+changes = '''
+- wz-capi-pico zenohd_relays_fragments: from the it target to the system target; each test has its own router and a port the kernel chose
+- wz-host-test-support kept_port: built on Windows too; its test's listener states the option that shares the port
+- run-ci.sh: C1pc runs the two tests in a leg of their own behind the router's; C1p32 builds the profile's tests with link-times
+- platform.yml: the Windows step names the system target and the link-times feature
+'''
+verification = '''
+- wz-capi-pico, system target, link-times and config-policy: files::zenohd_relays_fragments, 2 passed, both at once
+- wz-host-test-support, system target: kept_port, 1 passed
+- the sequence gate drops a frame one number past the next: both router tests red, puts missing
+- the kept port bound without the option that shares it: its test red
+- cargo clippy, warnings denied, all targets: wz-host-test-support; wz-capi-pico in its default form, with link-times,config-policy, and with object-pool,link-times: exit 0
+- land_preflight.py --tip on this tip: exit 0
+- not run: anything on Windows; Layers C1pc and C1p32
+'''
+carry = '''
+- the kept port is unproven on Windows: no run there yet
+- the clocks of the pico C ABI's tests that meet a listener of the host, and of the three that share a session between threads, are still the host's
+'''
