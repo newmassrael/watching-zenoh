@@ -12,7 +12,7 @@
 //!
 //! It is here, in the node's time, and not in an engine's crate or the session core, because an
 //! instrument is the node's and not a session's: the clock registry and the event log it acts on
-//! are this crate's, and the cooperative engine, which has no `wz-capi-core`, hosts the same four.
+//! are this crate's, whichever engine runs the sessions.
 //!
 //! This module has no `z_` name, no `#[no_mangle]` and no result code, for the reason the engine
 //! port has none: both ABIs typedef their result to `int8_t` and then disagree about the

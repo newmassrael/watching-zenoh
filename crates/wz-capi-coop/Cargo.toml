@@ -15,7 +15,7 @@
 # and generic over the network stack (`SessionLinks`): a host gives it its sockets
 # (`wz_runtime_posix::links::PosixLinks`), a test the in-memory network.
 #
-# `rlib` only: a Rust-internal seam, like `wz-capi-core` and `wz-capi-port`.
+# `rlib` only: a Rust-internal seam, like `wz-capi-port`.
 
 [package]
 name = "wz-capi-coop"
@@ -52,9 +52,8 @@ wz-platform = { path = "../wz-platform", default-features = false }
 # router who subscribes or answers (the write filter and the matching status),
 # batch, keep the lease, fragment what does not fit a batch and put back together
 # what arrives fragmented, and match key expressions with their wildcards. The
-# set is the tokio engine's session base (`wz-capi-core`'s `wz-runtime-tokio`
-# features) less the local loop, which this engine does not have: zenoh-pico's
-# default build delivers nothing locally (`Z_FEATURE_LOCAL_SUBSCRIBER` 0).
+# local loop is not in the set: zenoh-pico's default build delivers nothing locally
+# (`Z_FEATURE_LOCAL_SUBSCRIBER` 0).
 # The KeepAlive and Close codecs are named here because nothing below brings them, and without
 # them the session's keep-alive and close are sent as nothing and a router's Close is not read.
 # `transport-tx-lend` is the seam by which a frame is encoded into a slot its link lends: the
@@ -483,8 +482,7 @@ lookup-walk = [
 # crossing is printed as code of its own.
 request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del", "wz-session-core/request-query"]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
-# attachment, and the error reply) and a query a C program keeps past its callback. What
-# `wz-capi-core`'s `queryable` names on its runtime, named on session-core. A group's stage writes
+# attachment, and the error reply) and a query a C program keeps past its callback. A group's stage writes
 # a reply and the final of a query's replies from their parts where they wait only under
 # `wz-session-mcu`'s own names for the codecs, so the feature names them there too.
 queryable = [
@@ -1399,9 +1397,8 @@ event-ring = ["dep:wz-node-time", "wz-node-time/event-ring"]
 # queryable is the answering end and a get the requesting end, so it needs both planes.
 local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryable"]
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
-# transport and its links, and the events a watcher is told when one comes up or goes down. What
-# `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
-# engine does not already have. A link's facts name the NICs it sits on only with
+# transport and its links, and the events a watcher is told when one comes up or goes down. It
+# needs nothing of session-core that the engine does not already have. A link's facts name the NICs it sits on only with
 # `link-interfaces`; without it they name none, as zenoh-pico's link does.
 connectivity = [
     "engine-rows",
@@ -1543,7 +1540,6 @@ held-close = ["session-state"]
 engine-rows = []
 # The liveliness token and subscriber: the token's declaration and its retraction, the tokens the
 # session holds to answer a peer that asks for them, and the subscriber that hears the peer's.
-# What `wz-capi-core`'s `liveliness` names on its runtime, named on session-core.
 #
 # A group's stage writes a token reply where it waits only under `wz-session-mcu`'s own name for
 # the registry, so the feature names it there too.
@@ -1579,7 +1575,7 @@ push = [
 ]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
-# to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
+# to it.
 query = [
     "engine-rows",
     "wz-session-core/declare-queryable",
@@ -1917,8 +1913,7 @@ transport-shm = [
 ]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
-# config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
-# (`wz-capi-core`'s `open_plan`). For an ABI whose program hands it zenoh's document; the
+# config it opens a session from (`open_plan::PlannedOpen`). For an ABI whose program hands it zenoh's document; the
 # reader needs the host's `std`. A document's links offer the QoS transport unless it turns it
 # off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
 # document's `aggregation/*` declares the session's subscribers and publishers under their aggregates

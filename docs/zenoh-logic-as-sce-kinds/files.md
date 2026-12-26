@@ -460,7 +460,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/face_rejoin.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_routers.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/face_table.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/tests/faces.rs` | S7 | |
+| `crates/wz-capi-coop/src/tests/faces.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/filter_scope.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/get.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/get_target.rs` | excluded: test | Test-only file by its name. |
@@ -540,6 +540,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/redial_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/region.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/relisten_heap.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/retry_budget.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/send_lock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/shared_key_ids.rs` | excluded: test | Test-only file by its name. |
@@ -572,35 +573,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tls/rustls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/shared.rs` | S7 | |
 | `crates/wz-capi-coop/src/wall.rs` | S7 | |
-| `crates/wz-capi-core/src/codec.rs` | S7 | |
-| `crates/wz-capi-core/src/column.rs` | S7 | |
-| `crates/wz-capi-core/src/deliveries.rs` | S7 | |
-| `crates/wz-capi-core/src/drive.rs` | S7 | |
-| `crates/wz-capi-core/src/drive/router_node.rs` | S7 | |
-| `crates/wz-capi-core/src/drive/router_node/engine.rs` | S7 | |
-| `crates/wz-capi-core/src/drive/router_node/local_face.rs` | S7 | |
-| `crates/wz-capi-core/src/encoding_ids.rs` | S7 | |
-| `crates/wz-capi-core/src/engine_port.rs` | S7 | |
-| `crates/wz-capi-core/src/faces.rs` | S7 | |
-| `crates/wz-capi-core/src/faces/multicast.rs` | S7 | |
-| `crates/wz-capi-core/src/faces/send_deferral.rs` | S7 | |
-| `crates/wz-capi-core/src/faces/partial_fan_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-core/src/faces/shm_owner_release_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-core/src/faces/tx_expiry_tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-core/src/fan_undo.rs` | S7 | |
-| `crates/wz-capi-core/src/gossip.rs` | S7 | |
-| `crates/wz-capi-core/src/handoff.rs` | S7 | |
-| `crates/wz-capi-core/src/held_job.rs` | S7 | |
-| `crates/wz-capi-core/src/lib.rs` | S7 | |
-| `crates/wz-capi-core/src/listeners.rs` | S7 | |
-| `crates/wz-capi-core/src/live_gets.rs` | S7 | |
-| `crates/wz-capi-core/src/node_auth.rs` | S7 | |
-| `crates/wz-capi-core/src/node_policy.rs` | S7 | |
-| `crates/wz-capi-core/src/open_plan.rs` | S7 | |
-| `crates/wz-capi-core/src/pending_gets.rs` | S7 | |
-| `crates/wz-capi-core/src/scouting_node.rs` | S7 | |
-| `crates/wz-capi-core/src/scouting_responder.rs` | S7 | |
-| `crates/wz-capi-core/src/session_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/abi.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |

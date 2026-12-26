@@ -2368,7 +2368,7 @@ fn budget_run(hub: &Built, leaf: &Built, key: &str, row: &BudgetRow<'_>) -> (Vec
 ///
 /// With `exit_on_failure` true (the default) the open is HELD UP until the endpoint binds, and
 /// fails with -4 when the budget is spent first; with it false the open returns at once and the
-/// endpoint is bound in the background, to be reached once it is. A budget of zero, the shipped
+/// endpoint is bound in the background, to be reached once it is, however long past the budget. A budget of zero, the shipped
 /// default, tries once.
 ///
 /// The port is let go at a refusal the node says, so which attempt finds it free is the row's and
@@ -2399,6 +2399,10 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
         "LISTEN_RETRY",
         "{period_init_ms:200,period_max_ms:2000,period_increase_factor:2}",
     );
+    const NEXT_DAY: (&str, &str) = (
+        "LISTEN_RETRY",
+        "{period_init_ms:86400000,period_max_ms:86400000,period_increase_factor:2}",
+    );
     let rows = [
         BudgetRow {
             what: "a port let go at the first refusal, a budget of a day, the default schedule",
@@ -2425,6 +2429,14 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
             leaf: None,
         },
         BudgetRow {
+            what: "a port let go at the first refusal, a budget of 0.6 s, a retry the next day",
+            let_go: LetGo::AtRefusal(1),
+            extra: &[SHORT, NEXT_DAY],
+            open_at_least_ms: 600,
+            hub: "open=-4",
+            leaf: None,
+        },
+        BudgetRow {
             what: "a port that stays taken, a budget of 0.6 s, exit_on_failure false",
             let_go: LetGo::Never,
             extra: &[SHORT, GO_ON],
@@ -2437,6 +2449,15 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
                    false",
             let_go: LetGo::AfterTheOpen,
             extra: &[UNBOUNDED, GO_ON],
+            open_at_least_ms: 0,
+            hub: REACHED,
+            leaf: Some(REACHED),
+        },
+        BudgetRow {
+            what: "a port let go at the refusal past a budget of 0.3 s, 200 ms doubling, \
+                   exit_on_failure false",
+            let_go: LetGo::AtRefusal(3),
+            extra: &[("LISTEN_TIMEOUT", "300"), GO_ON, QUICK],
             open_at_least_ms: 0,
             hub: REACHED,
             leaf: Some(REACHED),

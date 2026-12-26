@@ -169,11 +169,6 @@ NEGATION = re.compile(r"\b(?:not|never|cannot)\b", re.IGNORECASE)
 UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     (
         "clause",
-        "crates/wz-capi-core/Cargo.toml",
-        "fresh_zid->wz",
-    ): "the subject is a cargo feature, not a package this graph carries",
-    (
-        "clause",
         "crates/wz-capture/src/lib.rs",
         "Direction->wz-session-core",
     ): "the subject is a Rust type, not a package this graph carries",

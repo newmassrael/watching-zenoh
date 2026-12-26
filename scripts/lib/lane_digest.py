@@ -13958,7 +13958,7 @@ def selftest() -> int:
     expect("a lane reads the table that holds the set it names, and not the other",
            forms_tables_read(of_lane, {"a.toml": of_table, "b.toml": '# t\n\n"forms o" = "o"\n"forms o k" = "k"\n'})
            == {"a.toml"})
-    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
+    fcalls = cargo_calls('cargo test -p wz-capi-coop --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
     # Red if a computed value is read as known, or `--all-features` as unknown.
