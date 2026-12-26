@@ -8069,27 +8069,23 @@ pub mod common {
         /// skipped anyway (a line that begins `skip:`, this crate's form for one) is refused:
         /// the witness would be green over a leg that never ran.
         ///
-        /// `bound` is each leg's, and is the caller's to state: a leg here is a whole test
-        /// with its own bounded children inside, longer than one child run.
-        pub fn rerun_tests_inside(&self, tests: &[String], bound: Duration) {
+        /// A leg has no deadline here, and what it waits for is said as it waits
+        /// ([`wz_codegen_build::output_relaying_waits`]).
+        pub fn rerun_tests_inside(&self, tests: &[String]) {
             for test in tests {
                 let mut run = self.test_inside(test, &[]);
                 run.arg("--test-threads=1");
-                let out = run
-                    .output_within(bound)
+                let (status, stdout, stderr) = wz_codegen_build::output_relaying_waits(&mut run)
                     .unwrap_or_else(|e| panic!("run {test} in {}: {e}", self.ns));
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
                 let skipped = stdout
                     .lines()
                     .chain(stderr.lines())
                     .any(|line| line.trim_start().starts_with("skip:"));
                 assert!(
-                    out.status.success() && stdout.contains("1 passed") && !skipped,
-                    "{test} did not run and pass in {} ({:?}; skipped: {skipped}).\n\
+                    status.success() && stdout.contains("1 passed") && !skipped,
+                    "{test} did not run and pass in {} ({status:?}; skipped: {skipped}).\n\
                      --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
-                    self.ns,
-                    out.status
+                    self.ns
                 );
             }
         }

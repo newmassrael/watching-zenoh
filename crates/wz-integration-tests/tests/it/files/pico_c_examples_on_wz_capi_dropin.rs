@@ -3104,19 +3104,14 @@ fn pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd()
         routes.is_empty(),
         "the namespace must have no default route for this leg to say what it says: {routes}"
     );
-    // Each leg starts routers and runs two scouts against them, each child bounded on its
-    // own; the leg's bound is a stall bound over the whole of that.
-    netns.rerun_tests_inside(
-        &[
-            wz_integration_tests::libtest_name!(
-                pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd
-            ),
-            wz_integration_tests::libtest_name!(
-                pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group
-            ),
-        ],
-        Duration::from_secs(600),
-    );
+    netns.rerun_tests_inside(&[
+        wz_integration_tests::libtest_name!(
+            pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd
+        ),
+        wz_integration_tests::libtest_name!(
+            pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group
+        ),
+    ]);
 }
 
 /// LEG 16 (`pico->wz`) — upstream's `z_sub_channel.c`, running on wz, receives
