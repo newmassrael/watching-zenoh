@@ -190,9 +190,6 @@ pub struct PublishOptions<'a> {
     /// it routes out. `None` is the same stack as [`Self::ts_stack`].
     #[cfg(feature = "pubsub-ts-stack")]
     pub wire_ts_stack: Option<crate::ts_stack::TsStack>,
-    /// Whether a publisher declared with these options stamps the messages it is given a time for:
-    /// see [`Self::with_stamp_timestamp`].
-    stamp_timestamp: crate::timestamp_visibility::StampTimestamp,
 }
 
 /// The encoding a publish carries: read where a holder keeps it for as long as the publish runs,
@@ -276,7 +273,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack: self.ts_stack.clone(),
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack: self.wire_ts_stack.clone(),
-            stamp_timestamp: self.stamp_timestamp,
         };
         let encoding = self.encoding.as_ref().map(|encoding| encoding.view());
         (kept, encoding, self.attachment)
@@ -320,7 +316,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack,
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack,
-            stamp_timestamp,
         } = self;
         (
             PublishOptions {
@@ -352,35 +347,10 @@ impl<'a> PublishOptions<'a> {
                 ts_stack,
                 #[cfg(feature = "pubsub-ts-stack")]
                 wire_ts_stack,
-                stamp_timestamp,
             },
             encoding,
             attachment,
         )
-    }
-
-    /// Whether a publisher declared with these options takes a time per message and stamps it (the
-    /// publisher's `put_at` and `delete_at`). The publisher supplies its own node's identity beside
-    /// the caller's time, so a caller cannot sign a message as another node. When it does not stamp,
-    /// those calls are refused rather than sent without the stamp.
-    ///
-    /// What a declaration that does not say gets is the `entity-timestamp-opt-in` policy of the
-    /// session it is declared on ([`Self::stamp_timestamp_by`]): it stamps when the policy is off,
-    /// which is upstream's behaviour of attaching what it is given.
-    pub fn with_stamp_timestamp(mut self, stamp: bool) -> Self {
-        self.stamp_timestamp = crate::timestamp_visibility::StampTimestamp::Chosen(stamp);
-        self
-    }
-
-    /// What the declaration says about stamping, or `None` when it leaves it to the session.
-    pub fn stamp_timestamp(&self) -> Option<bool> {
-        self.stamp_timestamp.chosen()
-    }
-
-    /// Whether a publisher declared with these options stamps, on a session whose snapshot is
-    /// `policy`: the session resolves it when the publisher is declared.
-    pub fn stamp_timestamp_by(&self, policy: &crate::policy::SessionPolicy) -> bool {
-        self.stamp_timestamp.resolve(policy)
     }
 
     /// Default Put-kind options: `allowed_destination = Any`, `reliability = Reliable`.

@@ -23,10 +23,9 @@
 //!
 //! # A time given to a publisher
 //!
-//! The other half of the policy is on the sending side: a caller gives a publisher one time
-//! value and the publisher supplies its node's identity, so a caller cannot sign a sample as
-//! another node. [`crate::timestamp_visibility::ntp64_from_unix_ms`] is the conversion for a caller whose clock counts
-//! milliseconds.
+//! The other half of the policy is on the sending side: a write of a publisher that states a time
+//! is sent with it where [`crate::timestamp_visibility::exposed_by`] says so, and where the
+//! publisher was declared to stamp. Any other is refused before anything is sent.
 
 /// What an entity that states no choice about timestamps gets, by the `entity-timestamp-opt-in`
 /// policy of `policy`, the snapshot of the session it is declared on: `true` (it takes part)
@@ -91,16 +90,16 @@ impl ExposeTimestamp {
     }
 }
 
-/// What a publishing or answering entity's declaration says about stamping the messages it is
-/// given a time for, as [`ExposeTimestamp`] says about seeing one: the choice it made, or that it
-/// takes its session's value, which is the `Default` and which the session resolves when the
-/// entity is declared ([`Self::resolve`]).
+/// What a queryable's declaration says about the node stamping the replies it leaves bare, as
+/// [`ExposeTimestamp`] says about seeing a timestamp: the choice it made, or that it takes its
+/// session's value, which is the `Default` and which the session resolves when the queryable is
+/// declared ([`Self::resolve`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StampTimestamp {
     /// The declaration states nothing: the entity takes its session's value ([`exposed_by`]).
     #[default]
     OfSession,
-    /// The declaration states it: `true` stamps, `false` refuses a stamped message.
+    /// The declaration states it: `true` has a bare reply stamped, `false` leaves it bare.
     Chosen(bool),
 }
 
@@ -122,31 +121,9 @@ impl StampTimestamp {
     }
 }
 
-/// The NTP64 time word of a time given in milliseconds since the Unix epoch: seconds in the
-/// high half, and the milliseconds' share of a second as a fraction of 2^32 in the low half,
-/// which is what `crate::sample::TimestampHint::time` and the wire carry. A time that does
-/// not fit in 32 bits of seconds wraps, as an NTP64 does.
-pub const fn ntp64_from_unix_ms(unix_ms: u64) -> u64 {
-    let secs = unix_ms / 1000;
-    let frac_ms = unix_ms % 1000;
-    // frac_ms < 1000, so frac_ms << 32 fits in 42 bits.
-    ((secs & 0xFFFF_FFFF) << 32) | ((frac_ms << 32) / 1000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_time_in_milliseconds_becomes_its_ntp64_word() {
-        assert_eq!(ntp64_from_unix_ms(0), 0);
-        assert_eq!(ntp64_from_unix_ms(1000), 1 << 32);
-        // 500 ms is half a second: half of 2^32.
-        assert_eq!(ntp64_from_unix_ms(500), 1 << 31);
-        assert_eq!(ntp64_from_unix_ms(2_500), (2 << 32) | (1 << 31));
-        // 1 ms is the floor of 2^32 / 1000.
-        assert_eq!(ntp64_from_unix_ms(1), (1u64 << 32) / 1000);
-    }
 
     #[test]
     fn the_build_defaults_expose_as_their_policy_says() {
