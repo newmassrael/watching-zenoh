@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A tap of the conformance executor is told how the implementation ended a link, so that a record of a run says whether octets were thrown away by a reset or were never written.
+'''
+changes = '''
+- crates/wz-conformance-lt/src/tap.rs: Tap::ended is told the link, the instant of the last read and Closed::Eof or Closed::Reset. It does nothing unless a tap implements it.
+- crates/wz-conformance-lt/src/stream_link.rs: the reader of a link tells it once, after the last octets it read. An end the lower tester made, by a cancel or by the drop of the link, is told to no tap. An error from the tap is heard as a refusal of octets is.
+- The live run of the test cases prints the end and what the kernel holds then, beside the octets of a case that did not pass.
+'''
+verification = '''
+- cargo test -p wz-conformance-lt --test wz_conformance_lt_system links: 12 tests passed, 3 of them new (an orderly end and a reset are told apart, an end of our own is not told, a refusal is heard).
+- cargo test -p wz-conformance-lt --lib tests: 48 tests passed.
+- The live run of the test cases on six libraries: every verdict as tabled; it states 24 ends of a link, each of them orderly.
+'''
+carry = '''
+- The log of a run has no line for the end of a link whose configuration has no adapter control port: the runtime writes that log and is not told of the end.
+'''
