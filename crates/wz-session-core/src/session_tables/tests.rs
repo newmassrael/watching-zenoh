@@ -695,7 +695,7 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 /// table takes the ask all the same and leaves the callback made of it in the caller's place, for
 /// the caller to let go of, and spends no id; an empty place declares nothing. Turned red by a
 /// maker called more than once, a row that loses its ask's facts, or a refusal that keeps the
-/// callback or an id (`SessionTables::declare`, `SessionTables::write_listener`).
+/// callback or an id (`SessionTables::declare`, `SessionTables::write_row`).
 #[test]
 fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
     use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
@@ -1911,7 +1911,7 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
 
 /// A row written after a key's plan was read is in its plan from the next message on, and a row
 /// undeclared is out of it. Turned red by a write or an undeclaration that leaves the count of
-/// moves as it stood (`write_listener`, `end_entity`).
+/// moves as it stood (`write_row`, `end_entity`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
@@ -2006,7 +2006,7 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
 /// rows: a row declared and a row undeclared each reach the next message, and a message read where
 /// nothing moved compiles nothing; nor does one after the key gate is replaced, a plan holding
 /// nothing of the gate. Turned red by a move that leaves a plan read as current (the count of moves
-/// not moved by `write_listener` or `end_entity`), or a plan compiled again with nothing
+/// not moved by `write_row` or `end_entity`), or a plan compiled again with nothing
 /// moved (`KeyPlan::read` comparing no count).
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
@@ -2563,7 +2563,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// epoch their match cache is read under, in the one write that moves it: a
 /// subscriber declared is told written, one undeclared withdrawn, a key gate replaced gated, each
 /// with the epoch moved once; a queryable declared moves and tells nothing. Turned red by a row's
-/// write or going that leaves the door out (`write_listener`, `end_entity`), or a gate
+/// write or going that leaves the door out (`write_row`, `end_entity`), or a gate
 /// replaced past it (`set_key_gate`).
 #[test]
 fn each_move_of_the_rows_is_told_as_it_moves_their_epoch() {
@@ -3358,7 +3358,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
 /// the tables cannot keep once its slot was taken, declares nothing, moves no epoch, gives its
 /// slot back and hands its callback back. Turned red by a refusal that leaves a row or its slot
 /// taken, or a declaration that does not move the subscribers' epoch
-/// (`SessionTables::write_listener`).
+/// (`SessionTables::write_row`).
 #[test]
 fn a_refused_subscriber_declares_nothing_and_gives_its_slot_back() {
     let mut tables = SessionTables::<Calls, Static>::new();
@@ -6645,7 +6645,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
 /// each kind's facts and moves the epoch a sample's match cache is read under for a subscriber
 /// alone: a queryable keeps its origin and completeness, a liveliness subscriber its history, and
 /// neither, nor a token, moves the epoch. The CONTROL is the subscriber, which moves it by one.
-/// Turned red by `write_listener` moving the epoch for a row no sample reaches, or dropping a field
+/// Turned red by `write_row` moving the epoch for a row no sample reaches, or dropping a field
 /// of `RowFacts` it was handed.
 #[test]
 fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
@@ -11957,7 +11957,7 @@ fn pin_told<const N: usize>(
 /// declared after, and no row of another kind; a pin over the rows told reaches the rows the pin of
 /// the tables reaches, in its order, for a peer's message and for the session's own; an
 /// undeclared subscriber is withdrawn and reached no more, and an undeclared queryable withdraws
-/// nothing. Turned red by a row's write that tells nothing (`write_listener`), by an undeclaration
+/// nothing. Turned red by a row's write that tells nothing (`write_row`), by an undeclaration
 /// that withdraws nothing (`end_entity`), or by `publish_rows_to` telling no row declared
 /// before it.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
