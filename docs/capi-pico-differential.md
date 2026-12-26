@@ -124,8 +124,10 @@ or definition of zenoh-pico (no `#if` reads it), so it moves no function of the 
 
 ### 2.2 What it does not hold
 
-Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
-functions are and are no function: a cell needs a call. The single-threaded profile
+The well-known encodings (`ZP_ENCODING_*`) are data a program links as it links a function, and no
+function: a cell needs a call. One program that names every one zenoh-pico's header declares holds
+wz's library to the real one's (`pico_encoding_values_twice_and_diff.rs`). `ENCODING_VALUES_ID_TO_STR`,
+which zenoh-pico's library exports beside them, is in none of its headers. The single-threaded profile
 (`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
 inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
 the functions it calls are, where the headers declare them under a name a program may write.
