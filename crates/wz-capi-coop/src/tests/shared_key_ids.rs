@@ -1024,9 +1024,9 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec
 
 /// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
 /// declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a link
-/// that declares or retracts a key of the dictionary to a peer that holds it
-/// (`SessionLinkActions::send_declare_keyexpr`, `send_undeclare_kexpr`).
+/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a session
+/// that tells a peer that holds the dictionary a key of it, or that it went
+/// (`ToldFace::hears`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
@@ -1047,6 +1047,38 @@ fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
             "CONTROL: upstream's form declares both"
         );
         assert_eq!(retracted, [held, outside]);
+    });
+}
+
+/// A key of the dictionary held and let go of on a `shared` link to a peer walks no face for what
+/// it is owed: the peer is told nothing of it, so its going owes the peer nothing. The CONTROL is
+/// a key outside the dictionary, whose retraction is owed. Turned red by a face marked as told a
+/// key its peer holds already (`Replays::hand_declared`).
+#[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+#[test]
+fn a_key_every_peer_holds_owes_no_face_anything() {
+    use std::sync::atomic::Ordering::Relaxed;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+        let engine = open_keyed(
+            &sim,
+            sim.config(),
+            Some(dictionary()),
+            policy_of(KeyWireForm::Shared),
+        )
+        .expect("the session opens");
+        sim.rest(&engine);
+        let walks_of = |key: &str| {
+            let before = engine.takes.owed_walks.load(Relaxed);
+            engine
+                .acquire_keyexpr(key)
+                .expect("a session with ids left declares")
+                .release(&*engine);
+            engine.takes.owed_walks.load(Relaxed) - before
+        };
+        assert_eq!(walks_of(ASKED), 0, "seed {seed:#x}");
+        assert!(walks_of("lab/mark") > 0, "CONTROL (seed {seed:#x})");
     });
 }
 

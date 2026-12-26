@@ -1,0 +1,11 @@
+title = "the engine's layers between the door and the row as one body"
+design = "docs/size/steps/one-declaration-take.md"
+section = "3"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-declaration-1225"
+# Step 5 of 5 of the replacement ODT: it pays what ODT-4 left.
+estimate = [-700, 0]
+deletes = ["engine::decided_apart", "engine::planned_whole"]
+after = ["ODT-4"]

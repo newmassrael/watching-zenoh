@@ -86,16 +86,6 @@ impl<T> EntityHandle<T> {
     pub(crate) fn entity(&self) -> &T {
         &self.entity
     }
-
-    /// The entity, its block's hold of the engine let go of: a composite keeps the entity beside
-    /// what it adds, and its own block holds the engine.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, feature = "peer", feature = "link-tcp")
-    ))]
-    pub(crate) fn into_entity(self) -> T {
-        self.entity
-    }
 }
 
 impl EntityHandle {
