@@ -19,8 +19,7 @@
 // its own.
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
-//! from the configuration through the engine's factory of the open plan, as the tokio engine's is
-//! through its own, over the host's sockets and clock. On a POSIX host it is read by a task of the
+//! from the configuration through the engine's factory of the open plan, over the host's sockets and clock. On a POSIX host it is read by a task of the
 //! receive runtime and its keep-alives are sent by a task of the transmit runtime (the async driver
 //! of 2.3 and 2.5, `wz-driver-tokio`), as upstream's receive and transmit tasks run there; on
 //! Windows, where the reactor cannot wait on the stack's handles, by a read task and a keep-alive
@@ -557,7 +556,7 @@ impl CoopSession {
             // Upstream's wire, where zenoh and zenoh-pico write an act apart.
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
-            // its own liveliness gets with them, as the tokio engine's does.
+            // its own liveliness gets with them.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
             // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
             clock_moves: None,
@@ -918,7 +917,7 @@ impl CoopSession {
         peers
     }
 
-    /// Declare `keyexpr` on the session, as the tokio engine's session declares one: `None` once
+    /// Declare `keyexpr` on the session: `None` once
     /// the engine has no entity id left, which names the key whole.
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
         match SessionApi::acquire_keyexpr_id(self.drive.engine_ref(), keyexpr) {
@@ -967,7 +966,7 @@ impl CoopSession {
     }
 
     /// Put or delete `publication` on every link and to the session's own subscribers its
-    /// destination allows, as the tokio engine's session does through the same port. A put whose
+    /// destination allows. A put whose
     /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
     /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
     /// other, and the buffer to a subscriber of the session.
@@ -1057,8 +1056,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            retry: _,
-            atomic: _,
         } = publisher;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1237,7 +1234,6 @@ impl CoopSession {
             suffix,
             destination,
             links,
-            peer: _,
         } = querier;
         let wire = port_glue::wire_key_of(scope, suffix.clone());
         let declared = SessionApi::declare_write_filter_on_link_set(
@@ -1411,8 +1407,7 @@ impl CoopSession {
         }
     }
 
-    /// The next timestamp off the node's clock, or `None` for a node that holds none, as the
-    /// tokio engine's session reads it through the port.
+    /// The next timestamp off the node's clock, or `None` for a node that holds none.
     pub(super) fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         SessionApi::node_timestamp(self.drive.engine_ref())
             .as_ref()
@@ -1496,7 +1491,7 @@ impl CoopClock {
 /// and hands every answer on (`zenoh/src/api/scouting.rs` @
 /// `let scout = Runtime::scout(&sockets, what, &addr, move |hello| {`), run on a thread of its own
 /// where upstream runs a task. A Hello that names no role or an id of no length is left out, and so
-/// is a locator that does not parse, as the tokio engine's scout leaves them out.
+/// is a locator that does not parse.
 pub(super) fn start_scout(
     what: zenoh_protocol::core::WhatAmIMatcher,
     config: &Config,
@@ -2269,8 +2264,8 @@ mod tests {
     }
 
     /// A set of links stated on each entity and operation the engine carries is taken where the
-    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off,
-    /// as on the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// link sets, which refuses every set; and where it is off, by a set that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "link-restriction")]
@@ -2315,8 +2310,8 @@ mod tests {
     }
 
     /// A retry stated on a put and on a delete is taken where the build's
-    /// `publisher-admission-retry` is on and refused in the policy's words where it is off, as on
-    /// the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `publisher-admission-retry` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// retry, which refuses every one; and where it is off, by a retry that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "admission-retry")]
@@ -2339,8 +2334,8 @@ mod tests {
     }
 
     /// The all-or-none form stated on a put and on a delete is taken where the build's
-    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off, as on the
-    /// tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off.
+    /// Turned red, where the policy is on, by an engine built without its
     /// `atomic-tx`, which refuses the form; and where it is off, by a form that reaches the engine
     /// unjudged, which the engine refuses in its own words.
     #[cfg(feature = "atomic-publish")]
@@ -2362,7 +2357,7 @@ mod tests {
     }
 
     /// A get addressed to one node is taken where the build's `targeted-query` is on and refused
-    /// in the policy's words where it is off, as on the tokio engine. Turned red, where the policy
+    /// in the policy's words where it is off. Turned red, where the policy
     /// is on, by an engine built without its gets to a peer, which refuses every one; and where it
     /// is off, by a node that reaches the engine unjudged, which the engine refuses in its own
     /// words.
@@ -2398,7 +2393,7 @@ mod tests {
     }
 
     /// `qos/publication` on this engine: every case the surfaces of the key are held to (the C ABI
-    /// and the tokio engine run the same ones), through what a put writes over its own QoS before
+    /// runs the same ones), through what a put writes over its own QoS before
     /// it is handed to the engine. A setting the case leaves unset is the builder's own. Turned
     /// red by a session that gives a put nothing (`CoopSession::publisher_qos_overwrite`
     /// answering the default), or by an open that refuses the key.

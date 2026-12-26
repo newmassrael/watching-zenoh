@@ -5,7 +5,7 @@
 //!
 //! wz has negotiated `min(local, peer)` internally since R311y578 and has
 //! validated the peer's announcement since R311y817, but the byte it ANSWERS
-//! with was never derived from either: `init_ack_ext` is seeded once at
+//! with was never derived from either: the InitAck chain is seeded once at
 //! construction with [`default_init_patch_ext_entry`] and nothing lowers it
 //! after the InitSyn is read. So a wz acceptor announced `CURRENT` to every
 //! peer, including one that announced less.
