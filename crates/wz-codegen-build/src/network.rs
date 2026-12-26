@@ -21,6 +21,7 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
 use crate::checkout_root;
+use crate::fixture;
 
 /// The program that builds the networks, relative to the checkout.
 pub const NETWORK_PROGRAM: &str = "scripts/lib/netns-topology.sh";
@@ -31,6 +32,10 @@ pub const NET_FIXTURE_ENV: &str = "WZ_NET_FIXTURE";
 /// The network a lane runs every test in: `lo` alone. A test whose door names another network
 /// leaves it for a fresh stack of that network; a process in any other network is refused one.
 pub const BASE_NETWORK: &str = "isolated";
+
+/// The fixture that runs a program on a clock of its own (`crates/wz-test-clock`), and the variable
+/// every process on one has.
+const CLOCK: (&str, &str) = ("wz-test-clock", "WZ_TEST_CLOCK");
 
 /// Where the body of a test that called [`enter_network`] runs.
 #[must_use = "a test whose body ran in the network's child returns without running it again"]
@@ -60,13 +65,29 @@ fn placement(
     }
 }
 
+/// [`placement`] of a test that asks for a clock as well: the body runs in a process that is on one.
+fn placement_on_a_clock(
+    network: &str,
+    current: Option<&str>,
+    is_on_a_clock: bool,
+) -> Result<NetworkRun, String> {
+    // A host that makes no stack keeps no clock either, so the child says why there is none.
+    match placement(network, current, true)? {
+        NetworkRun::Here if !is_on_a_clock => Err(format!(
+            "this process runs in the {network} network on the host's clock, and the test asks for \
+             one of its own"
+        )),
+        placed => Ok(placed),
+    }
+}
+
 /// Whether the child that ran `test` in a network ran it and it passed: it exited 0, libtest
 /// reported exactly one test run and passed, and nothing in it skipped (a line that begins
 /// `skip:`, the form this workspace's tests skip with).
 fn judge_child(success: bool, stdout: &str, stderr: &str) -> Result<(), String> {
     let reason: Vec<&str> = stderr
         .lines()
-        .filter(|line| line.starts_with("netns-topology:"))
+        .filter(|line| line.starts_with("netns-topology:") || line.starts_with("wz-test-clock:"))
         .collect();
     if !success {
         return Err(if reason.is_empty() {
@@ -135,12 +156,20 @@ pub fn output_relaying_waits(
     ))
 }
 
-/// The command that runs `test` of the test binary `exe` in a fresh `network` stack.
-fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Command {
+/// The command that runs `test` of the test binary `exe` in a fresh `network` stack, by `clock` where
+/// one is given: the program that runs it on a clock of its own.
+fn child_command(
+    checkout: &Path,
+    network: &str,
+    clock: Option<&Path>,
+    exe: &Path,
+    test: &str,
+) -> Command {
     let mut command = Command::new("bash");
     command
         .arg(checkout.join(NETWORK_PROGRAM))
         .args(["--fixture-exec", network, "--"])
+        .args(clock)
         .arg(exe)
         .args([
             "--exact",
@@ -184,8 +213,48 @@ pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun
     for fixture in fixtures {
         crate::ensure_fixture(fixture);
     }
-    let exe = std::env::current_exe().expect("the path of this test binary");
-    let mut command = child_command(&checkout_root(), network, &exe, test);
+    run_in_child(
+        child_command(&checkout_root(), network, None, &this_binary(), test),
+        network,
+        test,
+    )
+}
+
+/// [`enter_network`] for a test whose verdict depends on when something comes: the child runs on a
+/// clock of its own, with every process the test starts (`docs/deterministic-tests.md`, section 13).
+/// Time stands still there while any of them runs, so no deadline of the test or of a program under
+/// it is missed for the host's load, and none is waited for. The child is handed `fixtures` and
+/// builds none itself.
+///
+/// The clock is Linux's alone: on another host the test fails with that reason, and is one to
+/// compile for Linux.
+pub fn enter_network_on_a_clock(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun {
+    let (clock, on_a_clock) = CLOCK;
+    let current = std::env::var(NET_FIXTURE_ENV).ok();
+    let is_on_a_clock = std::env::var_os(on_a_clock).is_some();
+    match placement_on_a_clock(network, current.as_deref(), is_on_a_clock) {
+        Ok(NetworkRun::Here) => return NetworkRun::Here,
+        Ok(NetworkRun::RanInChild) => {}
+        Err(why) => panic!("{why}"),
+    }
+    let clock = crate::ensure_fixture(clock);
+    let mut command = child_command(
+        &checkout_root(),
+        network,
+        Some(&clock),
+        &this_binary(),
+        test,
+    );
+    fixture::hand_on(&mut command, fixtures);
+    run_in_child(command, network, test)
+}
+
+fn this_binary() -> std::path::PathBuf {
+    std::env::current_exe().expect("the path of this test binary")
+}
+
+/// Run `command`, which runs `test` in `network`, and panic unless the test passed there.
+fn run_in_child(mut command: Command, network: &str, test: &str) -> NetworkRun {
     let (status, stdout, stderr) =
         output_relaying_waits(&mut command).unwrap_or_else(|e| panic!("run {command:?}: {e}"));
     print!("{stdout}");
@@ -296,20 +365,62 @@ mod tests {
         assert!(why.contains("ran no test"), "{why}");
     }
 
+    fn arguments_of(command: &Command) -> Vec<String> {
+        let arguments = command.get_args();
+        arguments
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Turned red by a body run on the host's clock, where a process is in the network already.
+    #[test]
+    fn a_test_that_asks_for_a_clock_runs_its_body_on_one_alone() {
+        let placed = |current, is_on_a_clock| {
+            placement_on_a_clock("multicast-loopback", current, is_on_a_clock)
+        };
+        assert_eq!(placed(None, false), Ok(NetworkRun::RanInChild));
+        assert_eq!(placed(Some(BASE_NETWORK), true), Ok(NetworkRun::RanInChild));
+        assert_eq!(
+            placed(Some("multicast-loopback"), true),
+            Ok(NetworkRun::Here)
+        );
+        let why = placed(Some("multicast-loopback"), false).unwrap_err();
+        assert!(why.contains("on the host's clock"), "{why}");
+        let why = placed(Some("raw-ethernet"), true).unwrap_err();
+        assert!(why.contains("runs in the raw-ethernet network"), "{why}");
+    }
+
+    /// Turned red by a clock put before the program that makes the network, whose tools would be
+    /// on it, or its reason left out.
+    #[test]
+    fn the_clock_runs_the_test_inside_the_network() {
+        let command = child_command(
+            Path::new("/c"),
+            "multicast-loopback",
+            Some(Path::new("/clock")),
+            Path::new("/t/it-0123"),
+            "files::m::t",
+        );
+        let arguments = arguments_of(&command);
+        assert_eq!(
+            arguments[2..6],
+            ["multicast-loopback", "--", "/clock", "/t/it-0123"]
+        );
+        let why = judge_child(false, "", "wz-test-clock: it calls alarm\n").unwrap_err();
+        assert_eq!(why, "wz-test-clock: it calls alarm");
+    }
+
     #[test]
     fn the_child_runs_the_one_test_in_the_named_network() {
         let command = child_command(
             Path::new("/c"),
             "multicast-loopback",
+            None,
             Path::new("/t/it-0123"),
             "files::m::t",
         );
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
         assert_eq!(
-            args,
+            arguments_of(&command),
             [
                 "/c/scripts/lib/netns-topology.sh",
                 "--fixture-exec",

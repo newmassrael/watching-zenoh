@@ -232,6 +232,20 @@ inputs = [
 ]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo", "--where"]
 
+# Runs a program on a clock that stands still while the program works (docs/deterministic-tests.md,
+# section 13): the door `enter_network_on_a_clock` puts it before a test.
+[[fixture]]
+name = "wz-test-clock"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-test-clock"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-test-clock", "--where"]
+
 [[fixture]]
 name = "wz-e2e-pubsub"
 store = "cargo"
