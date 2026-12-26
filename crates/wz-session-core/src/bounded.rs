@@ -464,6 +464,9 @@ unsafe impl<T: ?Sized> ZeroEmpty for PhantomData<T> {}
 // SAFETY: an `AtomicBool` has the layout of a `bool`, whose zero byte is `false`.
 #[cfg(target_has_atomic = "8")]
 unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
+// SAFETY: the core's word, or a `u64` in a cell, each in a wrapper of its layout, whose zero is
+// valid and holds nothing to give back.
+unsafe impl ZeroEmpty for crate::atomic64::AtomicU64 {}
 // SAFETY: the core's flag in a wrapper of its layout, whose zero byte is false, free; its drop
 // tells the model's run alone.
 #[cfg(all(feature = "model", any(unix, windows)))]
@@ -483,7 +486,15 @@ macro_rules! zero_empty_atomics {
     };
 }
 
-zero_empty_atomics!("32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+zero_empty_atomics!("8" AtomicU8, "32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+
+// SAFETY: a word of portable-atomic has the size and the bytes of its integer, whose zero is valid
+// and holds nothing to give back.
+#[cfg(feature = "no_std")]
+unsafe impl ZeroEmpty for portable_atomic::AtomicU8 {}
+// SAFETY: as the byte's.
+#[cfg(feature = "no_std")]
+unsafe impl ZeroEmpty for portable_atomic::AtomicU32 {}
 
 // SAFETY: an `UnsafeCell` has its value's layout, which zero bytes make its zero value.
 unsafe impl<T: ZeroEmpty> ZeroEmpty for core::cell::UnsafeCell<T> {}

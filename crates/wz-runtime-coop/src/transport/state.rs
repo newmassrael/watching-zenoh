@@ -505,19 +505,20 @@ pub struct RowLend<'g, T: TransportFaces> {
 }
 
 /// The place of the parameters of the kernel of the session a row lends at `session`
-/// ([`RowLend::session`]), the rest of the kernel zeroed: the making of the row's link writes them there, as its one
-/// value of them, and its statements over them where they lie; the kernel is made around them
-/// ([`TransportState::place_actions`]).
+/// ([`RowLend::session`]), the rest of the kernel zero: the making of the row's link writes them
+/// there, as its one value of them, and its statements over them where they lie; the kernel is made
+/// around them ([`TransportState::place_actions`]).
 ///
 /// # Safety
 /// `session` is the place of a whole [`RowSession`] that holds nothing, which nothing else reaches
-/// for `'p`.
+/// for `'p`. Its row was made in zeroed memory, and nothing wrote the place but the sessions made
+/// in it since.
 #[inline(always)]
 pub unsafe fn kernel_params<'p, T: TransportFaces>(
     session: NonNull<RowSessionOf<T>>,
 ) -> ValuePlace<'p, LentInitParams> {
     // SAFETY: the caller's contract; the kernel is a field of the session's place.
-    unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
+    unsafe { SessionCore::kept_params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
