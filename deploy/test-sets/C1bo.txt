@@ -298,6 +298,7 @@
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_value_door_refuses_caller_bugs_with_invalid_arg" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_value_door_resolves_imports_by_name_across_the_list" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_values_door_writes_the_asked_paths_typed_and_moves_with_the_cursor" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_values_window_of_a_full_handle_counts_the_rows_gone_and_folds_no_row_twice" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_values_window_writes_each_record_once_and_hands_back_the_cursor" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_windows_of_a_handle_are_the_whole_documents_rows_each_once" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_zone_binder_writes_the_callers_offset_onto_each_unzoned_time" = ""
