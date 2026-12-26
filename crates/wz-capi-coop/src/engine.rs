@@ -490,7 +490,13 @@ struct NoGets;
 type KeyStore = KeySpace;
 
 mod replay;
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "push",
+    feature = "listen",
+    not(wz_told_at_once)
+))]
 pub(crate) use registry::FACES_ASKED;
 #[cfg(all(
     test,
