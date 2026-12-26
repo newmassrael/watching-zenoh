@@ -54,6 +54,11 @@ const _: () = assert!(
     "reply-ext-chain is retired: a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
 );
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING").is_none(),
+    "consolidation-numbering is retired: a get's consolidation is written as the protocol numbers it in every build"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -2426,49 +2431,6 @@ impl Default for RequestTarget {
     }
 }
 
-/// `consolidation-numbering`: How the Request of a get numbers the consolidation mode its
-/// asker states. `auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
-/// `monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes its own enum,
-/// numbers `none`, `monotonic` and `latest` 0 to 2. Neither writes the field for a mode
-/// left to the default. A peer reads the byte in its own numbering, so the sessions of one
-/// deployment state the same. A build without the zenoh-session-rules capability has only
-/// none-at-zero.
-/// Upstream: Numbers the consolidation field of a Query `Auto` 0 and the modes `None`,
-/// `Monotonic` and `Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @
-/// `ConsolidationMode::Latest => 3,`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConsolidationNumbering {
-    /// `none-at-zero`.
-    NoneAtZero,
-    /// `auto-at-zero`.
-    AutoAtZero,
-}
-
-impl ConsolidationNumbering {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::NoneAtZero => "none-at-zero",
-            Self::AutoAtZero => "auto-at-zero",
-        }
-    }
-
-    const CHOICES: [&str; 2] = ["none-at-zero", "auto-at-zero"];
-    const ALL: [Self; 2] = [Self::NoneAtZero, Self::AutoAtZero];
-
-    const fn stated() -> Option<Self> {
-        let stated = option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::NoneAtZero)
-    }
-}
-
-impl Default for ConsolidationNumbering {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// `liveliness-interest-qos`: Whether the Interest of a liveliness subscriber carries the
 /// QoS extension. `carry` is zenoh's: the extension states the control priority every
 /// interest of zenoh's routing goes at, and the session sends it at that priority. `omit`,
@@ -3494,8 +3456,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("reply-err-qos", Original::Zenoh, "query"),
     ("unwritable-reply", Original::ZenohC, "answer-err"),
     ("unwritable-reply", Original::Zenoh, "answer-err"),
-    ("consolidation-numbering", Original::ZenohC, "auto-at-zero"),
-    ("consolidation-numbering", Original::Zenoh, "auto-at-zero"),
     ("liveliness-interest-qos", Original::ZenohC, "carry"),
     ("liveliness-interest-qos", Original::Zenoh, "carry"),
     ("closed-entity-key", Original::ZenohC, "keep"),
@@ -4036,10 +3996,6 @@ pub struct SessionPolicy {
     /// `request-target`. Upstream: Writes the target the asker of a get states into its
     /// Request (`zenoh/src/api/session.rs` @ `ext_target: target,`).
     request_target: RequestTargetBound,
-    /// `consolidation-numbering`. Upstream: Numbers the consolidation field of a Query
-    /// `Auto` 0 and the modes `None`, `Monotonic` and `Latest` 1 to 3
-    /// (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`).
-    consolidation_numbering: ConsolidationNumberingBound,
     /// `liveliness-interest-qos`. Upstream: Writes the QoS of an interest into the Interest
     /// of a liveliness subscriber (`zenoh/src/api/session.rs` @
     /// `ext_qos: interest::ext::QoSType::INTEREST,`).
@@ -4273,7 +4229,6 @@ impl SessionPolicy {
             reply_err_qos: Bound::build_default(),
             unwritable_reply: Bound::build_default(),
             request_target: Bound::build_default(),
-            consolidation_numbering: Bound::build_default(),
             liveliness_interest_qos: Bound::build_default(),
             closed_entity_key: Bound::build_default(),
             liveliness_interest_keyexprs: Bound::build_default(),
@@ -4360,7 +4315,6 @@ impl SessionPolicy {
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
             unwritable_reply: Bound::inside(UnwritableReply::of_original(original)),
-            consolidation_numbering: Bound::inside(ConsolidationNumbering::of_original(original)),
             liveliness_interest_qos: Bound::inside(LivelinessInterestQos::of_original(original)),
             closed_entity_key: Bound::inside(ClosedEntityKey::of_original(original)),
             retraction_naming: Bound::inside(RetractionNaming::of_original(original)),
@@ -4520,11 +4474,6 @@ impl SessionPolicy {
         pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
         pick.select(self, Self::select_reply_err_qos, ReplyErrQos::STATED)?;
         pick.select(self, Self::select_unwritable_reply, UnwritableReply::STATED)?;
-        pick.select(
-            self,
-            Self::select_consolidation_numbering,
-            ConsolidationNumbering::STATED,
-        )?;
         pick.select(
             self,
             Self::select_liveliness_interest_qos,
@@ -5950,20 +5899,6 @@ impl SessionPolicy {
         value: RequestTarget,
     ) -> Result<(), OutsideDomain<RequestTarget>> {
         self.request_target = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `consolidation-numbering` as this snapshot holds it.
-    pub const fn consolidation_numbering(&self) -> ConsolidationNumbering {
-        self.consolidation_numbering.get()
-    }
-
-    /// Selects `consolidation-numbering`, when the build's domain holds `value`.
-    pub fn select_consolidation_numbering(
-        &mut self,
-        value: ConsolidationNumbering,
-    ) -> Result<(), OutsideDomain<ConsolidationNumbering>> {
-        self.consolidation_numbering = Bound::select(value)?;
         Ok(())
     }
 
@@ -17194,124 +17129,6 @@ impl PolicyField for RequestTarget {
     }
 }
 
-/// How `consolidation-numbering` is held: in no byte when its domain is one value.
-type ConsolidationNumberingBound = Bound<ConsolidationNumbering, { ConsolidationNumbering::HELD }>;
-
-impl PolicyValue for ConsolidationNumbering {
-    const POLICY: &'static str = "consolidation-numbering";
-    const ALL: &'static [Self] = &[Self::NoneAtZero, Self::AutoAtZero];
-    const IDS: &'static [&'static str] = &["none-at-zero", "auto-at-zero"];
-    const NAMES: &'static str = "consolidation-numbering\0none-at-zero\0auto-at-zero";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO"),
-            option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO"),
-        Self::AutoAtZero as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO"),
-        Self::AutoAtZero as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-zenoh-session-rules"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(value) => value,
-        None => Self::NoneAtZero,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Visible;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl ConsolidationNumbering {
-    /// The domain the build states of `consolidation-numbering`, read as though it carried
-    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO"),
-            option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-impl ConsolidationNumbering {
-    /// Whether the build's environment states `consolidation-numbering` (`WZ_POLICY_CONSOLIDATION_NUMBERING`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::AutoAtZero,
-            Original::Zenoh => Self::AutoAtZero,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => {
-                option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO")
-            }
-            Original::Zenoh => option_env!("WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-}
-
-const _: () = assert!(
-    ConsolidationNumbering::stated().is_some(),
-    "a WZ_POLICY_* value is not one of its policy's choices"
-);
-
-const _: () = assert!(
-    default_is_allowed::<ConsolidationNumbering>(ConsolidationNumbering::DEFAULT as usize),
-    "the default of consolidation-numbering is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-#[cfg(feature = "carries-zenoh-session-rules")]
-impl PolicyField for ConsolidationNumbering {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ConsolidationNumbering);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_consolidation_numbering(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.consolidation_numbering.get()
-    }
-}
-
 /// How `liveliness-interest-qos` is held: in no byte when its domain is one value.
 type LivelinessInterestQosBound = Bound<LivelinessInterestQos, { LivelinessInterestQos::HELD }>;
 
@@ -19311,7 +19128,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 53] = [
+const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19356,7 +19173,6 @@ const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
-    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19531,8 +19347,6 @@ pub enum SnapshotField {
     UnwritableReply,
     #[cfg(feature = "carries-zenoh-session-rules")]
     RequestTarget,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ConsolidationNumbering,
     #[cfg(feature = "carries-zenoh-session-rules")]
     LivelinessInterestQos,
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -19728,8 +19542,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(RequestTarget, request_target),
     #[cfg(feature = "carries-zenoh-session-rules")]
-    field_held!(ConsolidationNumbering, consolidation_numbering),
-    #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(LivelinessInterestQos, liveliness_interest_qos),
     #[cfg(feature = "carries-zenoh-session-rules")]
     field_held!(ClosedEntityKey, closed_entity_key),
@@ -19901,8 +19713,6 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b11,
-    0b11,
-    #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
@@ -20093,8 +19903,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     UnwritableReply::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
     RequestTarget::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ConsolidationNumbering::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
     LivelinessInterestQos::NAMES,
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -20288,8 +20096,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<RequestTarget>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
-    PolicyEntry::of::<ConsolidationNumbering>(),
-    #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<LivelinessInterestQos>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
     PolicyEntry::of::<ClosedEntityKey>(),
@@ -20321,7 +20127,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 115] = [
+pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20418,7 +20224,6 @@ pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     ReplyErrQos::NAMES,
     UnwritableReply::NAMES,
     RequestTarget::NAMES,
-    ConsolidationNumbering::NAMES,
     LivelinessInterestQos::NAMES,
     ClosedEntityKey::NAMES,
     LivelinessInterestKeyexprs::NAMES,
@@ -20589,8 +20394,6 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("unwritable-reply", "refuse"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("request-target", "carry"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("consolidation-numbering", "none-at-zero"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("liveliness-interest-qos", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
@@ -20770,8 +20573,6 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("request-target", "carry"),
         #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("consolidation-numbering", "none-at-zero"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("liveliness-interest-qos", "omit"),
         #[cfg(feature = "carries-zenoh-session-rules")]
         Statement::new("closed-entity-key", "take"),
@@ -20805,7 +20606,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 121] = [
+const OWN_ZENOH_PICO: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21298,11 +21099,6 @@ const OWN_ZENOH_PICO: [OwnValue; 121] = [
         <RequestTarget as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "consolidation-numbering",
-        "none-at-zero",
-        <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "liveliness-interest-qos",
         "omit",
         <LivelinessInterestQos as PolicyValue>::DEFAULT as usize,
@@ -21510,7 +21306,6 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("reply-err-qos", "data-block"),
         Statement::new("unwritable-reply", "refuse"),
         Statement::new("request-target", "carry"),
-        Statement::new("consolidation-numbering", "none-at-zero"),
         Statement::new("liveliness-interest-qos", "omit"),
         Statement::new("closed-entity-key", "take"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
@@ -21534,7 +21329,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 121] = [
+const OWN_ZENOH_C: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22025,11 +21820,6 @@ const OWN_ZENOH_C: [OwnValue; 121] = [
         "request-target",
         "carry",
         <RequestTarget as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "consolidation-numbering",
-        "auto-at-zero",
-        <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "liveliness-interest-qos",
@@ -22239,7 +22029,6 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("reply-err-qos", "query"),
         Statement::new("unwritable-reply", "answer-err"),
         Statement::new("request-target", "carry"),
-        Statement::new("consolidation-numbering", "auto-at-zero"),
         Statement::new("liveliness-interest-qos", "carry"),
         Statement::new("closed-entity-key", "keep"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
@@ -22263,7 +22052,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 121] = [
+const OWN_ZENOH: [OwnValue; 120] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22756,11 +22545,6 @@ const OWN_ZENOH: [OwnValue; 121] = [
         <RequestTarget as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "consolidation-numbering",
-        "auto-at-zero",
-        <ConsolidationNumbering as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "liveliness-interest-qos",
         "carry",
         <LivelinessInterestQos as PolicyValue>::DEFAULT as usize,
@@ -22968,7 +22752,6 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("reply-err-qos", "query"),
         Statement::new("unwritable-reply", "answer-err"),
         Statement::new("request-target", "carry"),
-        Statement::new("consolidation-numbering", "auto-at-zero"),
         Statement::new("liveliness-interest-qos", "carry"),
         Statement::new("closed-entity-key", "take"),
         Statement::new("liveliness-interest-keyexprs", "ask"),
