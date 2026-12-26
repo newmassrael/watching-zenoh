@@ -1225,6 +1225,9 @@ impl Joined {
                 opened.reservation,
                 before,
             );
+            if point == "joined" {
+                print_rows(&opened.session);
+            }
         }
     }
 
