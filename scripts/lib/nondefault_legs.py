@@ -379,8 +379,13 @@ class Reading:
     listed: list[str] | None = None
 
 
-#: The last line of a listing whose command failed (`Slot.listed`), whose names are not all of them.
+#: The last line of a listing whose command failed (`listing_told`), whose names are not all of them.
 UNLISTED = "nondefault-legs: the listing ended with exit "
+
+
+def listing_told(returncode: int, printed: str) -> str:
+    """What a listing whose command ended `returncode` gives: one that failed ends with a line that says so (`UNLISTED`)."""
+    return printed if returncode == 0 else f"{printed}\n{UNLISTED}{exit_status(returncode)}\n"
 
 
 def names_listed(listings: list[str]) -> list[str] | None:
@@ -1184,10 +1189,10 @@ class Slot:
             built.docs[leg.idx] = (status, output, self.listed(test_legs.leg_argv(argv, True), self.crates, env), argv)
 
     def listed(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
-        """What the harness of a leg lists, by `argv`; a listing that failed ends with a line that says so (`UNLISTED`)."""
+        """What the harness of a leg lists, by `argv` (`listing_told`)."""
         done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                               check=False, pass_fds=self.pass_fds)
-        return done.stdout if done.returncode == 0 else f"{done.stdout}\n{UNLISTED}{exit_status(done.returncode)}\n"
+        return listing_told(done.returncode, done.stdout)
 
     def told(self, argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
         """How the tests `argv` runs ended, and what they printed. Tests that hang are ended here, and the first line says
@@ -1578,8 +1583,8 @@ def selftest() -> int:
         named_in = Path(kept) / "shard-0.names"
         slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, names=named_in)
         nothing = Slot(Path("."), Path(kept), [], 1, True, "exec", None)
-        refused = slot.listed([sys.executable, "-c", "print('m::z: test'); raise SystemExit(3)"], Path(kept), dict(os.environ))
-        assert refused.splitlines()[-1] == f"{UNLISTED}3", refused
+        refused = listing_told(3, "m::z: test\n")
+        assert refused.splitlines()[-1] == f"{UNLISTED}3" and listing_told(0, "m::z: test\n") == "m::z: test\n", refused
         for leg, commands in ((legs[0], [(101, "", "m::b: test\nm::a: test\n", ["x"]), (0, "", "n::c: test\nm::a: test\n", ["y"])]),
                               (legs[1], [(0, "", "0 tests, 0 benchmarks\n", ["x"])]),
                               (legs[2], [(0, "", "m::a: test\n", ["x"]), (0, "", refused, ["y"])])):
