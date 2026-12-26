@@ -41,7 +41,7 @@
     <data id="close_reason" sce:type="uint8" expr="0"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
     <data id="session" sce:type="uint64" expr="1"/>
-    <data id="T_LEASE" sce:type="uint64" sce:module-parameter="true"/>
+    <data id="T_LEASE" sce:type="uint32" sce:module-parameter="true"/>
     <data id="kept" sce:type="bool" expr="false"/>
     <data id="plain" sce:type="bool" expr="false"/>
   </datamodel>

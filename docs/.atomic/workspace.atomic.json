@@ -5015,6 +5015,122 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8021": {
+      "decision_summary": "A link's read keeps a declared id's name in a build of no key plans",
+      "changes_bullets": [
+        "A declared id's row is read off the peer's table, plan or no plan",
+        "An id is learned by its list, or else as the one its peer declared",
+        "A leg builds the runs with a list of ids and no plans of keys",
+        "A leg builds the tests of the kept names, which none did"
+      ],
+      "verification_bullets": [
+        "The 24 run tests pass with a list alone, with plans and threaded",
+        "The 5 tests of the kept names pass in their new leg's form",
+        "Read through its plan again, a declared key turns two tests red",
+        "Kept by a list alone, a declared id turns those and one more red",
+        "Clippy passes in four forms of the two crates, before main came in"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images were not measured; they are read after the landing",
+        "The library with a read team learns names by another body, as before"
+      ]
+    },
+    "Round 8022": {
+      "decision_summary": "The lane of the non-default test legs was judged after a landing a leg at a time: 1,225 units, of which 383 share a package and a set of tokens with another leg, so one build was made up to eight times. A unit is now the legs of one build, those of one package and one set of tokens, the environment words among them: 990 units. It is named by the first of its legs, by the rule a leg was named by, so a leg that shares its build with none keeps its name. The key of a unit reads the rows of all its legs, in both planners. The number of units a day turn takes is set by arithmetic to the largest whose day costs no more than the 3,520 core-minutes a day of legs was planned at, 59 for 60; for the same minutes the oldest answer is then 14 hours old where it was 17.",
+      "changes_bullets": [
+        "scripts/lib/row_table.py: names_by_part and legs_by_part, the legs of each part of a lane parted by its table.",
+        "scripts/lib/nondefault_legs.py: parts lists one part a build, and a run of one part runs that build's legs.",
+        "scripts/lib/lane_digest.py, tools/wz-verify/wz-plan (row_table.rs, digest.rs): a part's key holds the rows of each of its legs.",
+        "scripts/lib/postsubmit_forms.py: a unit is reached by any of its legs; AHEAD is 59.",
+        "scripts/lib/verdict_ledger.py: a receipt of a part is each of its legs'; a failed one of several legs judges none of them.",
+        "docs/design/test-fixtures.md, lane_units.toml, runci_plan.py, run-ci.sh, nondefault-tests-gate.sh: the words for a part."
+      ],
+      "verification_bullets": [
+        "Selftests, exit 0: row_table.py (109 cases), nondefault_legs.py, lane_digest.py (662), postsubmit_forms.py (327), verdict_ledger.py, runci_plan.py (130). New cases: a part holds the legs of one build and of no other, a change of any leg of a build moves that build's key alone, a leg that is not the first of its build brings its unit, a failed receipt of several legs judges none of them.",
+        "cargo test -p wz-plan leg (tools/wz-verify): 9 passed, 0 failed. Clippy of wz-plan, all targets, warnings denied: exit 0. Both on the commit before main was merged; the merge changes no file of that crate.",
+        "On the merged tip the fourteen static gates, the four gates of tools/wz-verify a lane runs and the landing preflight's --tip: exit 0.",
+        "Not run: a turn of the set in the queue, and the cost of one. A unit's 99 seconds of a core is six measured legs scaled by the weight tables, not a measured turn."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8023": {
+      "decision_summary": "A change of the declarations told to a peer is sent by one body. Between the walk that reads the tables and the session's send of its kind it passed through four: one laid out what is said and three cells for its answers, one chose the link, one lent the link's session to a send behind a table of functions, and one read what is said again, asked for room and read the answers. The one body asks for room as its caller says, makes the message and answers with one word: taken, refused, no room, told nothing, or to go apart. The choice of the link runs it in place. A session that tells each change as it is made calls the same body. A gossip list, a question to the gateway and a keep-alive are no changes, and each calls its own send of the session.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs, replay/at_once.rs: `send_change` sends every change; `Reach::send` chooses the link and runs it",
+        "crates/wz-session-control: the message module and its `ControlMsg` deleted",
+        "Deleted with them: `OwedSend`, `Said`, `Told`, `Beside`, `lend_on`, `send_on`, `lent_took`, `tell_face_by`",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: section 32 and the row of DRX-35; docs: the row of the deleted module dropped from the list of kinds"
+      ],
+      "verification_bullets": [
+        "On 0c6a343d996: the named tests of the area, cargo test -p wz-capi-coop --lib, all features, 1150 ran, none failed; the default form, 253 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed; the one-thread form, 384 ran, none failed; with WZ_COOP_VALUE_LOCKS=off, 249 ran, none failed",
+        "On 0c6a343d996: the tests of what a face is owed, cargo test -p wz-session-control --lib owed, 11 ran, none failed",
+        "On 0c6a343d996: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form, the one-link form and the one-thread form; wz-session-control in its default form",
+        "On 021aa241ba2, which adds the name of one type to 0c6a343d996 and drops two rows of docs: clippy of wz-capi-coop with all features, exit 0; the static gates and the landing preflight, exit 0",
+        "Not run: the tests again on 021aa241ba2; its image size; the instructions and the cache misses of the step; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the step are not measured; the six lines and sixty instructions section 32 names are an estimate",
+        "The four images of this step were still being sized when this was written; the numbers go into the next round of this lane. The images compile the changed send, so they may move"
+      ]
+    },
+    "Round 8024": {
+      "decision_summary": "A step of no time waits as every other read of the session does.\nA step that found no look standing asked each link's transport one at a time whether it held input (Session::links_tell), a loop of its own beside the wait every read makes. It now makes that wait with no time in it: the links' stack is asked once for all the entries, the marks and the port are answered by the same body, and what the wait found is left as the step's look (Session::look_stands). links_tell, LinkHolds and LinkWaits::holds are deleted, with the reader's word of whether its links can be asked one by one.",
+      "changes_bullets": [
+        "wz-capi-coop engine/direct.rs: Session::look_stands; Session::pump_wait's arms told and looks_anew, Session::links_tell, ReaderOwn::asks_links and SessionWaits::UNTOLD deleted. wz-runtime-coop session_drive.rs, app_link.rs, either_links.rs: LinkHolds and LinkWaits::holds deleted. Register rows one-read-5f2, one-read-5i, rxs-lend-1 and rxs-due-1; one-read-5g folded into 5i. The step's test of marked turns says what a build of link expiry reads."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop: 474 of the step, receive, listen, get, group and program-transport tests in one form with groups, queries and threads, 25 in the one-lock form, 13 in the form of one thread. wz-runtime-coop: the entry's mark and the wait's mark, 2 passed. wz-capi-pico: the step's tests, 5 passed.",
+        "One of the step's tests was red in the form with link expiry, whose build asks the session for its link's end at every step of the row: the test says so now, and 29 passed there.",
+        "Clippy passed for wz-capi-coop in four forms and for wz-runtime-coop in its default form and with every feature.",
+        "The 18 static gates, size_register_gate --check and land_preflight.py --tip: 0.",
+        "Images against the merge base: nostd +0, pdef -16, no RAM moved; the other two were not made yet. No body was turned off to see its tests fail.",
+        "wz-capi-coop with every feature was not built: at this base wz-session-core does not compile there (send_place.rs)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "one-read-5i, next: the two loops of the read into one. Then the turn's end, which counts anew the times a message does not move.",
+        "The instructions and lines of this step are not measured on this commit."
+      ]
+    },
+    "Round 8025": {
+      "decision_summary": "Two test cases judge when something comes: TP-KA-1, that a client keeps an idle link by KeepAlives of its own lease, and TP-LEASE-1, that it ends the link of a peer silent for the lease that peer stated. The times are made of the module parameters, so the component states them as the expression of seconds the SCE test profile has for it (`vendor/sce/docs/SCE_TEST_PROFILE.md` @ `<sce:start-timer timer=\"T\" durationexpr=\"…\"/>`), and the interpreter that runs the suite's documents starts a timer for it: one fraction of whole numbers, truncated once, refused where a value the parameters may have would pass its width. A lease and what is reckoned from it have a greatest value now, which a parameter past it is refused by. In TP-KA-1 the lower tester states a lease longer than the case and sends a KeepAlive for each batch it reads, so the client reckons by its own lease and has no cause to end the link: zenoh-pico judges a silent peer by the shorter of the two leases (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`). A link idle for longer than the lease divided by T-KA-PER-LEASE, X-TIMER-TOLERANCE-MS beside it, fails; a client that kept the link by other messages owes no KeepAlive and is not judged. In TP-LEASE-1 the lower tester states 2 s, less than any library's own, and a link that ends before that less the tolerance or stands after it and the tolerance fails. The live runs of the six libraries do not run these two cases: a library reads the host's clock, so one the host holds back would fail for what is not its own. Which cases those are is read from the case's component, that it starts a timer by an expression, and no list names them.",
+      "changes_bullets": [
+        "TP-KA-1 and TP-LEASE-1 have their documents, their expected verdicts on six libraries and ten made faults, and two records each",
+        "crates/wz-conformance-run: the interpreter reads durationexpr, with its bounds",
+        "crates/wz-conformance-suite: an item of the PIXIT and a value of the PICS may state the greatest it takes",
+        "the components that take a lease as a parameter take it by its own width",
+        "the two purposes are no longer listed as unasked",
+        "the live runs leave out a case whose component starts a timer for a time it reckons from the parameters"
+      ],
+      "verification_bullets": [
+        "the two cases run on no library here: the made implementation, on the run's own clock, passes both and fails each of the ten made faults",
+        "the other cases of the suite on each library, live in a network namespace: 2 tests pass, one of zenoh-pico and wz's library for its API and one of zenoh, zenoh-c and wz's library for each",
+        "the made implementation's runs of every case, the interpreter's own tests and the catalog's: 71 pass",
+        "the suite's tests of its documents, its proformas, its generated types and its expectations: 67 pass",
+        "the kept records, four of them new, replay to their verdicts: 4 tests pass",
+        "clippy with all targets, no warning: the suite, the run crate and the integration tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no run of main says what the six libraries do of the two cases: the expected verdicts come of live runs made by hand on the host's clock, of which the four records are kept, until a run gives the libraries a clock of its own",
+        "whether an implementation ends the link by the lease its peer stated or by the shorter of the two is not asked: the purpose of it is a case of its own"
+      ]
     }
   },
   "inventory_entries": {
