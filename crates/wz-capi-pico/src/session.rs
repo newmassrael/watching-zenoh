@@ -6085,10 +6085,12 @@ mod config_region_tests {
             InputAsk {
                 cfg: &cfg,
                 purpose: crate::open_purpose::OpenPurpose::SESSION,
-                reading,
-                snapshots: OpenSnapshots::resolved(reading.policy, &stated.limits),
-                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-                app_driven: false,
+                under: OpenUnder {
+                    reading,
+                    snapshots: OpenSnapshots::resolved(reading.policy, &stated.limits),
+                    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                    app_driven: false,
+                },
             },
             &mut beside,
             #[cfg(feature = "session-groups")]
@@ -6461,10 +6463,9 @@ impl<'t> OpenBeside<'t> {
     }
 }
 
-/// What the stage that makes the engine's input reads of the open ([`state_input`]).
-struct InputAsk<'t, 'cfg> {
-    cfg: &'t ConfigState,
-    purpose: crate::open_purpose::OpenPurpose,
+/// What each stage of an open past its config's reading reads of it.
+#[derive(Clone, Copy)]
+struct OpenUnder<'t, 'cfg> {
     reading: &'t OpenReading<'t, 'cfg>,
     /// The policies and the limits the session runs under. Handed as the snapshots and not as the
     /// two references: a region build's carry nothing, so the stage reads the build's own as
@@ -6476,6 +6477,13 @@ struct InputAsk<'t, 'cfg> {
     /// Whether the application drives the session.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     app_driven: bool,
+}
+
+/// What the stage that makes the engine's input reads of the open ([`state_input`]).
+struct InputAsk<'t, 'cfg> {
+    cfg: &'t ConfigState,
+    purpose: crate::open_purpose::OpenPurpose,
+    under: OpenUnder<'t, 'cfg>,
 }
 
 /// The engine's input of what the open read, written at `place`, its config at `config_at`, in the
@@ -6500,10 +6508,13 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let InputAsk {
         cfg,
         purpose,
-        reading,
-        snapshots,
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        app_driven,
+        under:
+            OpenUnder {
+                reading,
+                snapshots,
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                app_driven,
+            },
     } = ask;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     // The node's own address the config's document states, which heads a zid the session derives
@@ -7185,18 +7196,10 @@ struct ConfigRead<'a, 't, 'r, 'cfg> {
 struct OpenStated<'a, 't: 'a, 'cfg> {
     #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
     cfg: &'t ConfigState,
-    reading: &'t OpenReading<'t, 'cfg>,
-    /// The policies and the limits the session runs under, as [`InputAsk`] hands them on.
-    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
-    snapshots: OpenSnapshots,
-    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
-    snapshots: OpenSnapshots<'t>,
+    under: OpenUnder<'t, 'cfg>,
     #[cfg(wz_limits_told)]
     limits_told: crate::session_ext::LimitsTold,
     opening: Opening,
-    /// Whether the application drives the session.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    app_driven: bool,
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     drive_thread: Option<crate::drive_mode::DriveThread>,
     clocked: wz_capi_coop::session_time::Clocked<'a, 't, crate::coop_host::Clock, LinkSources<'t>>,
@@ -7345,14 +7348,17 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // Whether the application drives the session, its opening thread its drive thread.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
+    let under = OpenUnder {
+        reading,
+        snapshots,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven,
+    };
     let input = state_input(
         InputAsk {
             cfg,
             purpose,
-            reading,
-            snapshots,
-            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-            app_driven,
+            under,
         },
         beside,
         #[cfg(feature = "session-groups")]
@@ -7518,13 +7524,10 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     Ok(place.write(OpenStated {
         #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
         cfg,
-        reading,
-        snapshots,
+        under,
         #[cfg(wz_limits_told)]
         limits_told,
         opening,
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        app_driven,
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         clocked,
@@ -7556,13 +7559,16 @@ unsafe fn assemble_stated(
     let OpenStated {
         #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
         cfg,
-        reading,
-        snapshots,
+        under:
+            OpenUnder {
+                reading,
+                snapshots,
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                app_driven,
+            },
         #[cfg(wz_limits_told)]
         limits_told,
         opening,
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        app_driven,
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         drive_thread,
         clocked,
