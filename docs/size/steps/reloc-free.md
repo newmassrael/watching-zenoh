@@ -508,7 +508,7 @@ borrow's two words; no static holds one, for a static that names a function is r
 |---|---:|---|---|
 | the TLS stream's `Transport` | 40 | a record sent or read | the channel's calls take the stream by its type; Mbed TLS, which calls back, is lent its place and two calls (`Lent`) |
 | an executor with no task cell | 24 | a turn | the walks are compiled where the build has cells |
-| `ReadySet` of a platform's set | 72 | an owner's turn | `AnySet`: the set's place and its six calls |
+| `ReadySet` of a platform's set | 72 | an owner's turn | `AnySet`: the set's place and the one function that answers its six calls |
 | the shared TLS identity | 32 | a session's TLS policy | the policy names the type its values are kept in (`Keeps`) |
 | `DrawsEntropy` | 32 | an open's draws | `Drawer`: the source's place and one call |
 | `PaceClock` | 32 | a paced fragment | a call by its code address (3.2.1) |
