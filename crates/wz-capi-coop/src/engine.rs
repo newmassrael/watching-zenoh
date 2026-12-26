@@ -7426,9 +7426,33 @@ type RouterPlace = PlacedRef<LendCell<SessionReassembly>>;
 /// The link's own buffers a face's link may stage its fragments in, one for each reliability of
 /// each conduit, claimed of the session's chain buffers, as zenoh-pico rejoins a peer's messages in
 /// a buffer for each reliability.
+#[cfg(not(feature = "transport-qos"))]
 type OwnStage = wz_runtime_coop::reassembly_rx::SessionFaceRejoin<
     <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
 >;
+
+/// As above, the buffers, one for each reliability of each priority, in the room the face's row
+/// ends with (`direct::RowBody`): only a fragment reads one, and among the row's parts they would
+/// lie ahead of the locked part a row's making writes.
+#[cfg(feature = "transport-qos")]
+type OwnStage = wz_session_core::face_rejoin::FaceRejoin<
+    { wz_session_core::sn::PEER_CHANNELS },
+    { wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP },
+    <crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains,
+    wz_session_core::face_rejoin::PlacedRejoin<OwnChain>,
+>;
+
+/// A chain buffer one of the link's own holds while a message is under way in it.
+#[cfg(feature = "transport-qos")]
+type OwnChain = <<crate::ChainPolicy as ChainStore<crate::arena::LinkCellFlag>>::OwnChains as
+    wz_session_core::chain_staging::ChainStaging<
+        { wz_session_core::sn::PEER_CHANNELS },
+        { wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP },
+    >>::Chain;
+
+/// What the room of a face's row holds for its link's [`OwnStage`].
+#[cfg(feature = "transport-qos")]
+type OwnBuffers = wz_session_core::face_rejoin::PeerRejoin<OwnChain>;
 
 // Where several threads step the faces of one session, each face's buffers are claimed of the
 // session's table of the allocator's chains on whichever thread steps the face.
