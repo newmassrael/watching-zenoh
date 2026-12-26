@@ -113,7 +113,8 @@ An item one of these refuses is answered then, with every refusal known by that 
 not waited for (`Gates.told`): a gate can wait minutes for a binary to be made, and the submissions behind this one wait
 for the answer. A lane that asks with `--tip` holds nobody up and is told of them all. Where nothing refuses, an answer of
 each is waited for, and one that does not come is no pass: a gate that could not judge
-(its status reads as the hook's, scripts/lib/push-verdict.sh), one that has not ended in `ENDS_SECS`, a merge
+(its status reads as the hook's, scripts/lib/push-verdict.sh), one that refuses as a signal ended a `cargo` it ran
+(`cargo_noted`), one that has not ended in `ENDS_SECS`, a merge
 or a size register that has not, is said as NOT JUDGED, and the check ends 2, so nothing is submitted. Until
 2026-12-24 such a gate was a line beside a pass: the size register of almost every submission, and of two items
 the gates of tools/wz-verify, whose binary was not kept; the hook then refused both. A missing binary is made
@@ -263,6 +264,8 @@ MAIN_RED = ("wz-queue-forms", "main-red")
 #: the clone, which holds no commit of `candidate`'s.
 WZ_VERIFY = "scripts/wz-verify.sh"
 ASK_IN = "WZ_VERIFY_ASK_IN"
+#: The directory a gate's `cargo` is named in while it runs.
+RUNS_IN = "WZ_LAND_RUNS_IN"
 #: How it makes a binary that is not kept.
 TOOL_BUILD = "WZ_TOOL_BUILD"
 #: What scripts/wz-verify.sh --at-hand ends in where a gate would wait for its binary to be made.
@@ -1335,6 +1338,26 @@ class Asked:
     ended: float = 0.0
     used: float | None = None
     waits: threading.Thread | None = None
+    #: Where each `cargo` it runs is named until it has ended by itself (`cargo_noted`).
+    runs: Path | None = None
+
+
+def cargo_noted(at: Path, cargo: str) -> None:
+    """Write `cargo` at `at`, which runs the `cargo` given and names it, for as long as it has not ended by itself, by a
+    file in the directory RUNS_IN says: one is left there where a signal ended it or this shell. Such a signal ends one
+    program of a gate and not the gate, which reads it as cargo's refusal and refuses the item."""
+    at.write_text(
+        f'#!/bin/sh\n[ -d "${{{RUNS_IN}:-}}" ] || exec {shlex.quote(cargo)} "$@"\n'
+        f'one="${RUNS_IN}/$$"\necho "cargo ${{1:-}}" >"$one"\n{shlex.quote(cargo)} "$@"\nended=$?\n'
+        '[ "$ended" -gt 128 ] || rm -f "$one"\nexit "$ended"\n', encoding="utf-8")
+    at.chmod(0o755)
+
+
+def cut_off(one: Asked) -> list[str]:
+    """What the gate `one`, which has ended, ran that a signal ended."""
+    if one.runs is None:
+        return []
+    return sorted({path.read_text(encoding="utf-8", errors="replace").strip() for path in one.runs.iterdir()})
 
 
 class Gates:
@@ -1343,7 +1366,8 @@ class Gates:
     from for a binary they need; with `builds` false one that is not kept is not made, and its gates do not judge."""
 
     def __init__(self, at: Path, base: str, merged: str, gates: tuple[TipGate, ...], within: float = ENDS_SECS,
-                 clock: Callable[[], float] = still, ask_in: Path | None = None, builds: bool = True) -> None:
+                 clock: Callable[[], float] = still, ask_in: Path | None = None, builds: bool = True,
+                 cargo: str | None = None) -> None:
         self.within = within
         self.notes: list[str] = []
         self.unknown: list[str] = []
@@ -1353,6 +1377,13 @@ class Gates:
         self.ending: SimpleQueue[Asked] = SimpleQueue()
         env = {**clean_env(), **({ASK_IN: str(ask_in)} if ask_in is not None else {}),
                **({} if builds else {TOOL_BUILD: "none"})}
+        self.noted = tempfile.TemporaryDirectory(prefix="wz-land-runs-", ignore_cleanup_errors=True)
+        cargo = cargo or shutil.which("cargo")
+        if cargo is not None:
+            found = Path(self.noted.name, "bin")
+            found.mkdir()
+            cargo_noted(found / "cargo", cargo)
+            env["PATH"] = os.pathsep.join([str(found), env.get("PATH", os.defpath)])
         scripts = sorted({gate.script for gate in gates})
         held = set(_text(at, "ls-tree", "--name-only", merged, "--", *scripts).splitlines()) if scripts else set()
         for gate in gates:
@@ -1363,19 +1394,21 @@ class Gates:
                 continue
             # Files, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
+            runs = Path(self.noted.name, str(len(self.running)))
+            runs.mkdir(exist_ok=True)
             with tempfile.TemporaryFile() as asked:
                 if gate.program:
                     asked.write(f"refs/heads/{TARGET} {merged} refs/heads/{TARGET} {base}\n".encode("ascii"))
                     asked.seek(0)
                 began = clock()
                 try:
-                    run = subprocess.Popen(gate.argv(base, merged), cwd=at, env=env, stdin=asked, stdout=said,
+                    run = subprocess.Popen(gate.argv(base, merged), cwd=at, env={**env, RUNS_IN: str(runs)}, stdin=asked, stdout=said,
                                            stderr=subprocess.STDOUT, start_new_session=True)
                 except OSError as err:
                     said.close()
                     self.unknown.append(f"gate {gate.name} was not run: {err}")
                     continue
-            one = Asked(gate, run, said, began)
+            one = Asked(gate, run, said, began, runs=runs)
 
             def wait(one: Asked = one) -> None:
                 one.used = cpu_of(one.run.pid)
@@ -1399,7 +1432,7 @@ class Gates:
             except Empty:
                 return ended, cut
             ended.append(one)
-            refused = refused or refuses(one.run.returncode)
+            refused = refused or refuses(one.run.returncode) and not cut_off(one)
         return ended, False
 
     def told(self, stages: Stages, refused: bool = False, every: bool = False) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
@@ -1437,6 +1470,10 @@ class Gates:
             if not refuses(status):
                 why = " | ".join(why_shown(words, WHY_SHOWN))
                 self.unknown.append(f"gate {name} could not judge it (rc {status}): {why}")
+            elif cut := cut_off(one):
+                # What the gate says then is of its program's end, which says nothing of the item.
+                why = " | ".join(why_shown(words, WHY_SHOWN))
+                self.unknown.append(f"gate {name} could not judge it, a signal ended its {', '.join(cut)} (rc {status}): {why}")
             else:
                 self.refused.append((one.gate, "\n".join(why_shown(words, GATE_LINES_SHOWN))))
         return self.refused, self.notes, self.unknown
@@ -1449,6 +1486,7 @@ class Gates:
                 one.waits.join()
             one.said.close()
         self.running = []
+        self.noted.cleanup()
 
 
 def binary_at_hand(root: Path, at: Path) -> bool:
@@ -2846,6 +2884,24 @@ def selftest() -> int:
             begun = Gates(tree, start, merged, (waits,))
             runs = [one.run for one in begun.running]
             begun.end()
+            program = Path(held, "a cargo")
+            program.write_text("#!/bin/sh\ncase $1 in ended) kill -TERM $$ ;; starts) kill -KILL $PPID ;; refuses) exit 101 ;; esac\n",
+                               encoding="utf-8")
+            program.chmod(0o755)
+            begun = Gates(tree, start, merged, (
+                gate("ended", "cargo ended; echo why; exit 1"), gate("starts", "cargo starts; exit 1"),
+                gate("passes", "cargo ended; exit 0"), gate("refuses", "cargo refuses || exit 1"),
+                gate("both", "cargo reads && exit 1")), cargo=str(program))
+            got, said, unknown = begun.told(Stages(still), every=True)
+            begun.end()
+            # Red when a gate whose program a signal ended refuses the item for it: its own end, or that of the shell the
+            # program is named by.
+            expect("a gate that refuses as a signal ended its cargo did not judge, and which one is said",
+                   [line.split(" (rc 1)")[0] for line in unknown]
+                   == [f"gate {name} could not judge it, a signal ended its cargo {name}" for name in ("ended", "starts")]
+                   and "why" in unknown[0], (got, unknown))
+            expect("CONTROL: one whose cargo ended by itself refuses, whatever cargo said",
+                   [g.name for g, _ in got] == ["refuses", "both"], got)
         # Asked first (end_group), a shell that heeds SIGTERM ends of it, before any SIGKILL.
         expect("a gate ended is ended with its program", [run.returncode for run in runs] == [-signal.SIGTERM],
                [run.returncode for run in runs])
