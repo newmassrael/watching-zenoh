@@ -1137,6 +1137,27 @@ fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
     joined.close();
 }
 
+/// What was mapped since `before` was read where the object of `config` lies: the process's pools,
+/// whose first object maps them. Not the largest range mapped (`mapped_between`): the pools may lie
+/// past a range the allocator of the host keeps for later, which reads as a stack's guard. None
+/// where the pools were mapped before.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+fn pools_holding(before: &str, config: &z_owned_config_t) -> Option<(usize, usize)> {
+    const { assert!(size_of::<z_owned_config_t>() >= size_of::<usize>()) };
+    // SAFETY: an owned config is a word and more, aligned for a pointer, whose first word names its
+    // object.
+    let at = unsafe { core::ptr::from_ref(config).cast::<usize>().read() };
+    added(&ranges(before), &ranges(&mappings()))
+        .into_iter()
+        .find(|&(start, end)| (start..end).contains(&at))
+}
+
 /// Two sessions a face joins over an in-memory pipe, whose links keep their rows and queues with
 /// their session, and what the process mapped for them.
 #[cfg(all(
@@ -1151,7 +1172,8 @@ struct Joined {
     teller: std::thread::JoinHandle<()>,
     listener: Opened,
     dialler: Opened,
-    /// The process's pools, which its first object maps: none where one was made before.
+    /// The process's pools, which its first object maps, by where the listener's config lies
+    /// ([`pools_holding`]).
     pools: Option<(usize, usize)>,
     /// The mappings once the listener was open and before the dialler was.
     before_the_dialler: String,
@@ -1168,15 +1190,19 @@ impl Joined {
     /// The two sessions, both open, each holding the other's face and at rest.
     fn open() -> Self {
         use pipe_pair::{config_over, make_transport, Pipe, Side};
-        let (pipe, teller) = Pipe::start();
         let bare = mappings();
+        let (pipe, teller) = Pipe::start();
         let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
-        let limits = std::fs::read_to_string("/proc/self/limits").expect("the process's limits");
-        let thread_stack = thread_stack(&limits).expect("the host bounds a stack by a number");
-        let [_, pools] = mapped_between(&bare, &mappings(), thread_stack);
+        let pools = std::cell::Cell::new(None);
         // SAFETY (every unsafe call of these methods): the handles are this value's, made and used on
         // one thread, and the transports outlive the sessions over them.
-        let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
+        let listener = unsafe {
+            open_measured(|| {
+                let cfg = config_over(Z_CONFIG_LISTEN_KEY, transports[0]);
+                pools.set(pools_holding(&bare, &cfg));
+                cfg
+            })
+        };
         let before_the_dialler = mappings();
         let dialler = unsafe {
             open_measured(|| {
@@ -1198,7 +1224,7 @@ impl Joined {
             teller,
             listener,
             dialler,
-            pools,
+            pools: pools.into_inner(),
             before_the_dialler,
         }
     }
@@ -1226,7 +1252,8 @@ impl Joined {
         [
             self.listener.reservation.expect("the listener's block"),
             self.dialler.reservation.expect("the dialler's block"),
-            self.pools.expect("the pools of a process that made none"),
+            self.pools
+                .expect("the pools of a process that had made no object"),
         ]
         .map(|(start, end)| resident_pages(start, end))
     }
