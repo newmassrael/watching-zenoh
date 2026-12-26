@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that a link answering no Interest leaves a peer's unanswered passed without an Interest being sent. Its stand-in announced itself a router, and a router asks a client nothing, so the silence it read was of a question never put. The stand-in now announces itself a client, as the sibling test in direct_receive.rs has it, and the test first reads that the session was handed the Interest. The answer stays off by default, as zenoh-pico does nothing with an Interest on a unicast link.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/peer_interests.rs: a_link_that_answers_no_interest_leaves_a_peers_unanswered opens to a client stand-in and holds that one Interest was handed to the session; three imports' cfg widened to interest-answer or wz_initial_final
+'''
+verification = '''
+- cargo test -p wz-capi-coop --features listen --lib, by the test's name: 1 passed; with --all-features: 1 passed
+- With the stand-in put back to a router the same test fails at its control: the session was handed 0 Interests, not 1
+- Clippy of wz-capi-coop, all targets, default and all features: rc 0
+- 18 static gates and the land preflight over main 426eb0090df: rc 0
+- Not run: the whole suite of the crate; image sizes, as only a test file changes
+'''
+carry = '''
+- The answer to an Interest on a build that has it costs 5,398 instructions where 705 are planned; its body follows the retraction and verdict steps of the declaration lane
+'''
