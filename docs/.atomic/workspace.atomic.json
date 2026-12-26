@@ -5866,6 +5866,22 @@
       "carry_forward_bullets": [
         "A program that hangs while it loads, without ending, is waited for until someone ends it"
       ]
+    },
+    "Round 8060": {
+      "decision_summary": "The size verdict judges flash as one number, so an image whose code shrank by more hid a constant that had begun to name addresses, and a library's loader writes each such constant page by page. The verdict gives one more line now when the data a loader writes grew: the constants and statics that grew it, by name and bytes, with the bytes no symbol names.",
+      "changes_bullets": [
+        "size_verdict.py: written_line, printed under an image whose data.rel.ro and data grew together"
+      ],
+      "verification_bullets": [
+        "size_verdict.py --selftest: exit 0, with cases of growth named, of more names than the line shows, and of data that held, shrank or moved",
+        "the exit of each static gate is 0; land_preflight --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the reading of the library's written and relocated data on the landed changes"
+      ]
     }
   },
   "inventory_entries": {
