@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test asks for its fixture under a cargo that names a jobserver by two descriptors, and the fixture program starts the recipe with those descriptors closed. The recipe's cargo then warned that it could not reach the pool. It is now started without the variables that name one, so it takes a pool of its own without being told of another.
+'''
+changes = '''
+- scripts/lib/jobserver.py: the one rule, taken from verdict_leg_mutation.py
+- scripts/lib/fixtures.py: child_env, for every program the store starts
+'''
+verification = '''
+- fixtures.py --selftest and --check, verdict_leg_mutation.py --selftest: rc 0
+- the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0
+- not run: a fixture's build under a cargo that names a jobserver
+'''
+carry = '''
+- None.
+'''
