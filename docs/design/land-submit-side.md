@@ -140,8 +140,14 @@ of the fleet and the integrator run a bx that reads it.
 
 A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
 for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
-on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
-hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch.
+
+The filing asks three questions, of the files of a round alone, and they are a crate and a binary of their own:
+`wz-round-prose` (`[actions.wz-round-prose]`), over the reader `wz-corpus` and nothing of the other gates, whose
+three gates grade by its functions too. Of the 190 filings of one day (2026-12-25) the gates binary had 39 keys,
+and the three rules with their reader 13 at most, so a filing waits for a build a third as often, and for a
+smaller one. The integrator's hook and the preflight ask gates that are not among the three, and wait for the
+gates binary where its key is new.
 
 The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
 is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the

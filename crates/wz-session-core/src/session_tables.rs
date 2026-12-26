@@ -106,7 +106,8 @@ use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::{
-    CallLatch, EntityCallback, Latched, Listener, ListenerKind, RowCall, RowCallback, RowLatch,
+    CallLatch, EntityCallback, Latched, Listener, ListenerKind, OutlivedKind, RowCall, RowCallback,
+    RowLatch,
 };
 use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
@@ -2628,7 +2629,9 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
     }
 }
 
-impl<Key, S, L, T, Q, M, Lt> SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>> {
+impl<Key, S, L, T, Q, M, O: OutlivedKind, Lt>
+    SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>
+{
     /// The row read as a liveliness subscriber's; `None` for a subscriber's.
     pub fn liveliness(&self) -> Option<LivelinessSubscriberRow<'_, Key, L>> {
         let callback = self.callback.tokens()?;
@@ -3109,6 +3112,13 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
     }
 
+    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// ([`PeerDeclarations::written`]).
+    fn keep_answer(&self, verdict: bool, written: u64) {
+        self.verdict.set(Some(verdict));
+        self.verdict_at.set(written);
+    }
+
     /// What it counts.
     pub fn plane(&self) -> Plane {
         self.plane
@@ -3483,6 +3493,7 @@ pub type ListenerCallback<F> = Listener<
     <<F as RowCallbacks>::LivelinessPresence as Presence>::Uncalled<told::NoteOf<F>>,
     <F as RowCallbacks>::Queryable,
     <<F as RowCallbacks>::FilterPresence as Presence>::Called<Matching<F>>,
+    <<F as RowCallbacks>::Told as told::ToldState>::Outlived,
 >;
 /// What a row of the one table of entities of a build's tables keeps of its entity's callback:
 /// the callback, its kind the variant, and the latch its calls are counted on.
@@ -4393,7 +4404,6 @@ impl<F: RowCallbacks> TakenRow<F> {
             #[cfg(feature = "declaration-aggregation")]
             Listener::Aggregate => Self::Aggregate,
             // What is left of a row held past its callback calls nothing, as a token.
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
             Listener::Closed(_) => Self::Token,
         }
     }
@@ -7064,10 +7074,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             return None;
         }
-        #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-        if let Some(row) = entry.get_mut() {
-            if (keeps || owes) && idle {
-                gone.taken = Some(TakenRow::of_listener(row.callback.close()));
+        // Read only where it is held: a build that holds none keeps no read of it.
+        let held_on = if keeps || owes { entry.get_mut() } else { None };
+        if let Some(row) = held_on {
+            if idle {
+                gone.taken = row.callback.close().map(TakenRow::of_listener);
             }
             #[cfg(feature = "carries-zenoh-session-rules")]
             row.told.keep_closed(keeps);
@@ -7767,8 +7778,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.verdict.set(Some(verdict));
-                row.verdict_at.set(written);
+                row.keep_answer(verdict, written);
                 verdict
             }
         }
@@ -9062,18 +9072,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
             // A row the close kept, or one whose retraction is owed, holds a pin past this one: its
             // callback goes, the row stays.
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-            None => Self::close_kept(entities, handle),
-            #[cfg(not(any(feature = "carries-zenoh-session-rules", feature = "told-rows")))]
+            None if Self::ROWS_OUTLIVE => Self::close_kept(entities, handle),
             None => None,
         }
     }
+
+    /// Whether a row of the one table of entities may outlive its callback ([`Listener::Closed`]).
+    const ROWS_OUTLIVE: bool = <<F::Told as told::ToldState>::Outlived as OutlivedKind>::HELD;
 
     /// Take the callback out of the row `handle` names, one held past its calls, for its key
     /// ([`Going::Closed`]) or its retraction, and whose last call ended: the callback, to drop where no lock is held,
     /// the row left in its slot with its key. `None` for a row a call of which still runs, which
     /// the call's end takes it from, one taken already, and a handle of no retired row.
-    #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
     fn close_kept(
         mut entities: SubscribersMut<'_, F, P>,
         handle: SubscriberHandle,
@@ -9083,7 +9093,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if row.callback.running() || row.callback.closed() {
             return None;
         }
-        Some(TakenRow::of_listener(row.callback.close()))
+        row.callback.close().map(TakenRow::of_listener)
     }
 
     /// Let go of the entity whose row lies over `at`, undeclared while a call of it ran with no
@@ -9096,12 +9106,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match entities.release_over(at.as_ptr().cast_const()) {
             Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
             // As in `Self::release_entity`.
-            #[cfg(any(feature = "carries-zenoh-session-rules", feature = "told-rows"))]
-            None => {
+            None if Self::ROWS_OUTLIVE => {
                 let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
                 Self::close_kept(entities, handle)
             }
-            #[cfg(not(any(feature = "carries-zenoh-session-rules", feature = "told-rows")))]
             None => None,
         }
     }
@@ -9492,7 +9500,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             match opens {
                 Some(at) => {
                     if meets && row.opened_by(key) {
-                        row.verdict.set(Some((at.get(), true)));
+                        row.keep_answer(true, at.get());
                     }
                     false
                 }
@@ -9774,13 +9782,14 @@ impl<
         T: RowCallback,
         Q: RowCallback,
         M: RowCallback,
+        O: OutlivedKind,
         Lt: RowLatch,
         Rows: RowLayout,
     > SubscriberRowsView
     for SlotsRef<
         'a,
         kind::Subscriber,
-        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
         Rows,
     >
 {
@@ -9805,13 +9814,14 @@ impl<
         T: RowCallback,
         Q: RowCallback,
         M: RowCallback,
+        O: OutlivedKind,
         Lt: RowLatch,
         Rows: RowLayout,
     > SubscriberRowsView
     for SlotsMut<
         'a,
         kind::Subscriber,
-        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
         Rows,
     >
 {
@@ -9828,13 +9838,14 @@ impl<
         T: RowCallback,
         Q: RowCallback,
         M: RowCallback,
+        O: OutlivedKind,
         Lt: RowLatch,
         Rows: RowLayout,
     > SubscriberRows
     for SlotsMut<
         'a,
         kind::Subscriber,
-        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
         Rows,
     >
 {
@@ -9845,7 +9856,7 @@ impl<
         &mut self,
         mut f: F,
     ) {
-        if Latched::<Listener<S, L, T, Q, M>, Lt>::READS_ROW_IN_PLACE {
+        if Latched::<Listener<S, L, T, Q, M, O>, Lt>::READS_ROW_IN_PLACE {
             for (place, handle, row) in self.read().live_handles() {
                 if let Some(callback) = row.callback.samples() {
                     let found = RowRef {
@@ -9879,7 +9890,7 @@ impl<
     }
 
     fn sink_at(&mut self, position: usize) -> Option<(SubscriberHandle, RowAccess<'_, S>)> {
-        if Latched::<Listener<S, L, T, Q, M>, Lt>::READS_ROW_IN_PLACE {
+        if Latched::<Listener<S, L, T, Q, M, O>, Lt>::READS_ROW_IN_PLACE {
             let (handle, row) = self.read().live_handle_at(position)?;
             Some((
                 handle,
@@ -10174,10 +10185,10 @@ impl<Pr: Presence> WalkRows<Pr> {
     /// pattern: named by the key's plan, as every row its walk is given is, or matched against the
     /// key ([`pattern_meets`]). `next`, the place the walk looks for its next row from, is moved on
     /// to the next row the plan names.
-    fn meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
+    fn meets<Key: KeyBacking, S, L, T, Q, M, O: OutlivedKind, Lt>(
         &self,
         next: &mut usize,
-        row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+        row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
         key: &mut AskedKey<'_>,
     ) -> bool {
         match self {
@@ -10208,8 +10219,8 @@ fn move_plans<P: Storage>(count: &mut PlanCount<P>) {
 /// as a key no matcher takes (one with an empty chunk, or deeper than the matcher's bound) meets no
 /// pattern of any of them. What a plan of the key holds for the row, whoever named the key and from
 /// whichever face.
-fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, Lt>(
-    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+fn pattern_meets<Key: KeyBacking, S, L, T, Q, M, O: OutlivedKind, Lt>(
+    row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     key: &mut AskedKey<'_>,
 ) -> bool {
     matches!(
@@ -10248,10 +10259,10 @@ impl FanReach {
     /// face of `face`: a row of the kind the record is handed to ([`handed`]) that hears it by
     /// what the row alone decides, its locality and its links of a message, its links and its
     /// asking for history of a token.
-    fn hears<Key: KeyBacking, S, L, T, Q, M, Lt>(
+    fn hears<Key: KeyBacking, S, L, T, Q, M, O: OutlivedKind, Lt>(
         self,
         face: FaceLink,
-        row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+        row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     ) -> bool {
         match self {
             Self::Samples { remote } => {
@@ -10284,13 +10295,14 @@ impl FanReach {
 }
 
 /// A row of the one table of entities, over its kinds' callbacks and the latch of their form.
-type KindsRow<Key, S, L, T, Q, M, Lt> = SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>;
+type KindsRow<Key, S, L, T, Q, M, O, Lt> =
+    SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>;
 
 /// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
 /// reach asks it in the arm that names its record, not once before the walk: a record read ahead
 /// of the walk is a loop invariant the walk would be compiled again for, once per record.
-fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
-    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+fn handed<Key: KeyBacking, S, L, T, Q, M, O: OutlivedKind, Lt>(
+    row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     record: KindRecord,
 ) -> bool {
     row.callback.kind().facts().record == record
@@ -10298,9 +10310,9 @@ fn handed<Key: KeyBacking, S, L, T, Q, M, Lt>(
 
 /// Whether `fan` reaches `row`: a row that takes its record by what the row alone decides
 /// ([`FanReach::hears`]) and whose pattern meets its key ([`meets`]).
-fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, Lt>(
+fn fan_reaches<Key: KeyBacking, S, L, T, Q, M, O: OutlivedKind, Lt>(
     fan: &mut PinnedFanOut<'_>,
-    row: &KindsRow<Key, S, L, T, Q, M, Lt>,
+    row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
 ) -> bool {
     fan.reach.hears(fan.face, row) && meets(row, &mut fan.key)
 }
@@ -10503,18 +10515,18 @@ impl<'k> PinnedFanOut<'k> {
     /// told, one read off its key's plan, which the tables hold, and a peer's message not put to
     /// the gate yet where the gate asks something of it, since asking counts on the gate, which
     /// only the tables' holder writes. The caller pins those with the tables held.
-    pub fn pin_published<'r, Key, S, L, T, Q, M, Lt, C, R>(
+    pub fn pin_published<'r, Key, S, L, T, Q, M, O: OutlivedKind + 'r, Lt, C, R>(
         &mut self,
         gate_open: bool,
         rows: R,
         calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&Latched<Listener<S, L, T, Q, M>, Lt>) -> Option<C>,
+        mut begin: impl FnMut(&Latched<Listener<S, L, T, Q, M, O>, Lt>) -> Option<C>,
     ) -> Option<bool>
     where
         R: IntoIterator<
             Item = (
                 usize,
-                &'r SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+                &'r SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
             ),
         >,
         R::IntoIter: Clone,
