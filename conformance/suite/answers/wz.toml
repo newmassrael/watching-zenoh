@@ -98,6 +98,12 @@ why = "The door of the pico ABI states no QoS mode to its engine, so no session 
 
 [[answer]]
 abi = "pico"
+item = "T-GIVES-UP"
+fixed = "yes"
+why = "A put waits for its link in the call for a bounded time, whatever its congestion control, and is refused then with the Fragments before it written."
+
+[[answer]]
+abi = "pico"
 item = "N-QUERY"
 capability = "query"
 
@@ -228,6 +234,12 @@ abi = "c"
 item = "T-QOS"
 fixed = "yes"
 why = "The cooperative engine of the ABI is built with the QoS transport in every build, and a session offers it unless its configuration turns it off."
+
+[[answer]]
+abi = "c"
+item = "T-GIVES-UP"
+fixed = "yes"
+why = "A message to drop that finds no room is dropped after the Fragments that left, in every build."
 
 [[answer]]
 abi = "c"
@@ -364,6 +376,12 @@ abi = "rust"
 item = "T-QOS"
 fixed = "yes"
 why = "The cooperative engine's feature brings the QoS transport with it, and a session offers it unless its configuration turns it off."
+
+[[answer]]
+abi = "rust"
+item = "T-GIVES-UP"
+fixed = "yes"
+why = "A message to drop that finds no room is dropped after the Fragments that left, in every build."
 
 [[answer]]
 abi = "rust"

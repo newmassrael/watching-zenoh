@@ -3,14 +3,9 @@
 # Filed by the landing queue's test-sets action; a name leaves only by a row of
 # removed.toml.
 
-"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_attachment_when_feature_off" = ""
-"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_encoding_when_feature_off" = ""
-"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_qos_when_feature_off" = ""
-"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_source_info_when_feature_off" = ""
-"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_timestamp_when_feature_off" = ""
-"C1bj loopback drops pubsub-encoding.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_timestamp_when_feature_off" = ""
-"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_source_info_when_feature_off" = ""
-"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-attachment :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_qos_when_feature_off" = ""
-"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_attachment_when_feature_off" = ""
-"C1bj loopback drops pubsub-timestamp.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_encoding_when_feature_off" = ""
-"C1bj push metadata drops qos none :: wz-runtime-tokio|src/lib.rs|session::tests::push_metadata_drops_qos_when_feature_off" = ""
+"C1bj metadata drops none :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""
+"C1bj metadata drops pubsub-encoding.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""
+"C1bj metadata drops pubsub-timestamp.pubsub-encoding.pubsub-attachment.pubsub-qos :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""
+"C1bj metadata drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-attachment :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""
+"C1bj metadata drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-qos :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""
+"C1bj metadata drops pubsub-timestamp.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-session-core|src/lib.rs|publish_options::plain_put_tests::a_part_of_a_publish_is_carried_only_where_the_build_carries_it" = ""

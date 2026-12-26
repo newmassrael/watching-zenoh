@@ -330,9 +330,10 @@ memory.
 - **The watchdog.** A holder confirms through `zenoh-shm`'s confirmator and a provider's slots are
   validated by its validator, the sender's hold of a chunk until it is acknowledged included. What
   the transport runs beside them is one reactor in `shm_buffer`, started by the first transmit
-  handoff or kept provider and ended, its thread joined, when the last of them goes, at the
-  validator's interval: the poll of the handoff counters and the release of a provider kept for a
-  receiver in another process. A provider kept for a receiver in this process goes the moment that
+  handoff or kept provider and ended, its thread joined, when the last of them goes. It runs at the
+  validator's interval while a chunk sent is not acknowledged or a provider is kept, and sleeps
+  otherwise: the poll of the handoff counters and the release of a provider kept for a receiver in
+  another process, which lowers a count and wakes nobody here. A provider kept for a receiver in this process goes the moment that
   receiver lets go.
 - **The top crate** keeps the holder of an application's buffer (its slice of a `ZBytes`, handed
   back to a receiver of the session as itself through the engine's `SharedView`) and asks for the

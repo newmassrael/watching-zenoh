@@ -4145,7 +4145,7 @@ mod tests {
     use super::test_faces::{depart_in, let_go_if_spent_in};
     use super::test_faces::{put_in, TestFaces};
     use super::*;
-    use crate::arena::{AllocatorMemory, SessionArena};
+    use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
@@ -4250,8 +4250,8 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let mut arena =
-            SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
+        let mut arena = SessionArena::of_bytes(1 << 20, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory");
         let peers = test_peers(faces, pools);
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
         // the state, whose handles let go of what lies in it first (`Held`).
