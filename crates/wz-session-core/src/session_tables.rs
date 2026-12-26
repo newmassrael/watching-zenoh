@@ -1197,7 +1197,8 @@ pub type KeyexprHolds = u16;
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
 /// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
-/// `OnWire` ([`SessionTables::tell_keyexpr`]), and one moved for a declaration no peer is told yet
+/// `OnWire` ([`SessionTables::tell_keyexpr`]), a write filter's under `at-first-match` only once a
+/// peer declares what it names ([`SessionTables::held_back_for`]), and one moved for a declaration no peer is told yet
 /// is held `Local` again until it is ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
@@ -1222,13 +1223,20 @@ pub enum KeyexprStage {
 pub const RETIRES: bool = cfg!(feature = "close-undeclarations")
     || DeclaredKeyRetire::DOMAIN.contains_index(DeclaredKeyRetire::AtClose as usize);
 
+/// Whether a declaration is ever held back in this build until a peer declares what it names:
+/// where `declared-key-announce` may be `at-first-match`. Where it may not, nothing reads the
+/// peers' declarations for a held-back key.
+pub const HOLDS_FOR_MATCH: bool =
+    DeclaredKeyAnnounce::DOMAIN.contains_index(DeclaredKeyAnnounce::AtFirstMatch as usize);
+
 /// What the session's policies, and a close it began, say of its declarations' life on the wire
 /// ([`KeyexprStage`]). Each policy is held as the session's policy holds it ([`Bound`]), so one the
 /// build fixes to a value is held in no byte and read as a constant, and the branches of its other
 /// values are compiled out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyexprRules {
-    /// `declared-key-announce`: `at-first-entity` makes a new declaration `Local`.
+    /// `declared-key-announce`: `at-first-entity` and `at-first-match` make a new declaration
+    /// `Local`.
     announce: Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce::HELD }>,
     /// `declared-key-retire`: `at-close` retires a told declaration at its last holder's going.
     retire: Bound<DeclaredKeyRetire, { DeclaredKeyRetire::HELD }>,
@@ -1278,11 +1286,17 @@ impl KeyexprRules {
 
     /// The stage a new declaration is made in.
     fn made(self) -> KeyexprStage {
-        if self.announce.get() == DeclaredKeyAnnounce::AtFirstEntity {
-            KeyexprStage::Local
-        } else {
+        if self.announce.get() == DeclaredKeyAnnounce::AtDeclare {
             KeyexprStage::OnWire
+        } else {
+            KeyexprStage::Local
         }
+    }
+
+    /// Whether a held-back declaration that no entity's declaration names goes on the wire once a
+    /// peer declares what it names.
+    fn waits_for_match(self) -> bool {
+        HOLDS_FOR_MATCH && self.announce.get() == DeclaredKeyAnnounce::AtFirstMatch
     }
 
     /// Whether a told declaration's last holder retires it rather than retracting it.
@@ -4979,7 +4993,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Moves after every subscriber, queryable or write filter declared or undeclared
     /// ([`Self::declared_epoch`]).
     declared_epoch: u64,
-    /// Moves after every write filter declared or undeclared ([`Self::filter_moves`]).
+    /// Moves after every write filter declared or undeclared, and every key expression held back for
+    /// a peer's match ([`Self::filter_moves`]).
     filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
@@ -5948,6 +5963,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             in_dictionary,
             faces: RowTold::default(),
         });
+        // A peer's declaration is read against the held-back keys too
+        // ([`Self::held_back_reached`]).
+        if self.keyexpr_rules.waits_for_match() {
+            self.filter_moves.moved();
+        }
         let (_, row) = KeyexprRow::of((handle, row, head));
         row.count().first_hold(handle);
         Ok(KeyexprDeclared {
@@ -6060,6 +6080,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a declaration no entity's declaration names is held back until a peer declares what
+    /// it names (`declared-key-announce` `at-first-match`).
+    #[inline(always)]
+    pub fn holds_for_match(&self) -> bool {
+        self.keyexpr_rules.waits_for_match()
+    }
+
+    /// The first held-back declaration whose key `reached` answers for: one a peer's declaration
+    /// names, where the session tells it then ([`Self::holds_for_match`]). Its caller moves it
+    /// ([`Self::tell_keyexpr`]) and tells it.
+    pub fn held_back_for(&self, mut reached: impl FnMut(&str) -> bool) -> Option<KeyexprHandle> {
+        if !self.holds_for_match() {
+            return None;
+        }
+        self.keyexpr_rows()
+            .find(|(_, row)| !row.told() && reached(row.key()))
+            .map(|(handle, _)| handle)
+    }
+
+    /// Whether a peer's declaration of `kind` on `key` reaches a held-back declaration
+    /// ([`reaches_from`](crate::declare::remote::reaches_from)): a subscriber or a queryable, the
+    /// two a put and a get are sent for.
+    pub(crate) fn held_back_reached(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+    ) -> bool {
+        use crate::declare::remote::{reaches_from, DeclKind};
+        matches!(kind, DeclKind::Subscriber | DeclKind::Queryable)
+            && self.held_back_for(|held| reaches_from(key, held)).is_some()
+    }
+
     /// Whether a declaration of these tables may stand [`KeyexprStage::Local`] as another entity
     /// names it: where each waits for its first entity, and where what each face was told is kept,
     /// so that one is held back for a later telling ([`Self::untell_keyexprs`]). Known as the build is
@@ -6085,6 +6137,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     row.stage.set(KeyexprStage::Local);
                 }
             }
+        }
+        if self.keyexpr_rules.waits_for_match() {
+            self.filter_moves.moved();
         }
     }
 
@@ -9486,8 +9541,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// How many times the write filters were declared or undeclared: under one count a key's answer
-    /// of [`Self::write_filters_meet`] stands.
+    /// How many times the write filters were declared or undeclared, and a declaration held back for
+    /// a peer's match: under one count a key's answer of [`Self::write_filters_meet`], and of
+    /// whether it reaches a held-back one, stands.
     pub fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
         self.filter_moves
     }
