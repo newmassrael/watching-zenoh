@@ -179,6 +179,11 @@ SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
          COMPILES_SET: "--plan-compiles"}
+#: The builds of `COMPILES_SET` in a day past which its line is red. The owner's condition for the set (2026-12-26) is 30
+#: core-minutes a day, and no turn says what it took: the dearest build measured before it was turned on took 98
+#: core-seconds, and as many as these stay under it where each takes as much.
+COMPILES_MOST = 18
+DAY_SECS = 86400.0
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by the unit or its lane: a pass of Z8 says that no file of the suite did less than
@@ -1181,13 +1186,34 @@ def waits(root: Path, account: dict, main: str, now: float) -> str:
             f"never judged" + (f"; of the others the longest waits {_span(now - since)}, {legs[unit].name}" if unit else ""))
 
 
+def lately(turns: list[dict], now: float) -> str:
+    """What the set of builds asked of main's landings in the last day: the builds, how many of their answers were red and
+    how long after a landing they came. bx keeps the turns of its last landings alone, so a line of fewer hours says so."""
+    begun = [t["at"] for t in turns if "at" in t]
+    if not begun:
+        return f"{COMPILES_SET}: no turn is kept"
+    held = now - min(begun)
+    mine = [t for t in turns if t["set"] == COMPILES_SET and now - t.get("at", 0) <= DAY_SECS]
+    ends = [(t, t["end"]) for t in mine if t.get("end") and t["end"].get("asked")]
+    asked, red = sum(end["asked"] for _, end in ends), sum(len(end.get("failed", [])) for _, end in ends)
+    took = sorted(end["at"] - min(over["at"] for over in [*t.get("over", []), {"at": t["landed_at"]}]) for t, end in ends)
+    span = "the last day" if held >= DAY_SECS else f"the last {_span(held)}, which is what bx keeps"
+    said = f"{COMPILES_SET}, {span}: {len(mine)} turn(s) asked {asked} build(s), {red} red"
+    if took:
+        said += f"; from a landing to its answer {took[len(took) // 2]:.0f} s in the middle and {took[-1]:.0f} s at most"
+    return said if asked <= COMPILES_MOST else (
+        f"RED: {said}; past {COMPILES_MOST} a day they may take more than the 30 core-minutes it was turned on for")
+
+
 def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None, str]] = queue_here,
                account: Callable[[Path], dict] = account_here) -> int:
     doc, why = queue(root)
     answered: frozenset[str] = frozenset()
     gates: dict[str, dict] = {}
+    asked = f"what {COMPILES_SET} asked was not read"
     try:
         kept = account(root)
+        asked = lately(kept["turns"], now)
         gates = kept["sets"].get(GATES_SET, {}).get("units", {})
         waited = waits(root, kept, chain_of(root)[0][0], now)
         answered = frozenset(u for u, marks in kept["sets"].get(LEGS_SET, {}).get("units", {}).items() if answers_of(marks))
@@ -1198,7 +1224,7 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
             show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered, gates)
     except (GitError, KeyError, TypeError, ValueError) as err:
         lines = [f"RED: what was judged after main's landings does not read: {err!r}"]
-    lines.append(waited)
+    lines += [waited, asked]
     print("main after its landings:")
     for line in lines:
         print(f"  {line}")
@@ -1402,6 +1428,28 @@ def selftest() -> int:
             # Red if a record nobody could read is printed as nothing red.
             expect(f"the queue's answer {want!r} is said", code == EXIT_OK and want in out.getvalue()
                    and ("RED" in out.getvalue()) == (want != "is red;"), out.getvalue())
+
+        # What the set of builds asked. Red if a day of too many builds is said as any other, a turn older than the day
+        # counts, or the wait is counted from the newest of the landings a turn answers.
+        def built(at: float, asked: int, over: list[float] | None = None, **end: object) -> dict:
+            return {"set": COMPILES_SET, "at": at, "landed_at": at - 50, "over": [{"at": since} for since in over or []],
+                    "end": {"at": at + 60, "asked": asked, **end}}
+
+        day = 10 * DAY_SECS
+        some = [built(day - 2 * DAY_SECS, 99), built(day - 300, 1, failed=["compile:app"]), built(day - 200, 2, [day - 400]),
+                {**built(day - 100, 0), "end": None}, {**built(day - 100, 50), "set": SET}]
+        expect("the builds of the last day are said with their reds and their wait", lately(some, day)
+               == f"{COMPILES_SET}, the last day: 3 turn(s) asked 3 build(s), 1 red; from a landing to its answer 260 s in the middle and 260 s at most",
+               lately(some, day))
+        expect("hours that are all bx keeps are no day", lately(some[1:2], day).startswith(f"{COMPILES_SET}, the last 5 min, which is what bx keeps: "),
+               lately(some[1:2], day))
+        at_most = [built(day - 300, COMPILES_MOST)]
+        expect("as many as the day may hold are not red, and one more is", (lately(at_most, day).startswith("RED"),
+               lately([*at_most, built(day - 100, 1)], day).startswith("RED")) == (False, True), lately(at_most, day))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            print_show(root, day, lambda _root: (None, "x"), lambda _root: {"turns": some, "sets": {}, "format": ACCOUNT_FORMAT})
+        expect("and what is printed has the line, read of bx's account", f"\n  {lately(some, day)}\n" in out.getvalue(), out.getvalue())
+        expect("with no turn kept it says that", lately([], day) == f"{COMPILES_SET}: no turn is kept")
 
         # A plan started by a service. Red if it has no compiler where its account has one: 23 turns in a row of
         # 2026-12-25 ended so and judged nothing.

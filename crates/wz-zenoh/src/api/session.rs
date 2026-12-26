@@ -342,6 +342,10 @@ impl GetsOwner {
     fn of_place<T: ?Sized>(_place: *const T) -> Self {
         Self
     }
+
+    fn of_querier<T: ?Sized>(_place: *const T) -> Self {
+        Self
+    }
 }
 
 /// What the declaration of a querier asks of the engine, in the types of this crate: the key as
@@ -1369,7 +1373,7 @@ struct OwnerPlace {
 
 impl OwnerPlace {
     fn owner(&self) -> GetsOwner {
-        GetsOwner::of_place(self)
+        GetsOwner::of_querier(self)
     }
 }
 
