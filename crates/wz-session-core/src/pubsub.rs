@@ -796,13 +796,13 @@ pub use kept_names::KeptNames;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-mod listed_names;
+mod placed_names;
 #[cfg(all(
     any(feature = "shared-key-ids", feature = "static-key-ids"),
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use listed_names::{KeyLists, ListedNames};
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own

@@ -3581,6 +3581,17 @@ jobs:
           path: target/zenohd-shm
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+        # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
+        # builds it as that job does, and nothing here saves it.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache the opaque-type size tables
         # The `zenoh-c-opaque-tables` test fixture's store entry: the four
         # generator stderr files alone, a few tens of kilobytes against the
