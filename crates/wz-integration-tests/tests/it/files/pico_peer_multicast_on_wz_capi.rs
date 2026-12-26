@@ -43,9 +43,11 @@
 //! heard by the real `z_sub`, and upstream's `z_info.c`, once on each library, reporting the
 //! same real publisher. The last is a difference of two runs: every `transport{...}` and
 //! `link{...}` line the real library prints about the member must be the line wz prints, so
-//! the labels (the joined endpoint as `src`, the member's address as `dst`, the UDP link's
-//! fixed properties) are pico's own and not a reading of them.
+//! the labels (the member's address as `dst`, the UDP link's fixed properties) are pico's own and
+//! not a reading of them, but for the two answers the cells of a group's member judge apart: the
+//! joined endpoint as `src`, and the link's group.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -58,6 +60,9 @@ use wz_integration_tests::common::{
     compile_pico_source, graceful_terminate, group_declarations, group_puts, read_captured,
     wait_for_substring, zenoh_pico_cli_binary, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_mcdecl_cli_binary, zenoh_pico_mcdecl_library_dir, ChildGuard, PicoHeaderArm,
+};
+use wz_integration_tests::two_libraries::{
+    each_its_own, member_ends_apart, Answer, JudgedCell, MemberEnds,
 };
 
 /// The program sleeps 5 s, puts for 5 s, gets for 5 s and sleeps 5 s more in each of its
@@ -846,13 +851,16 @@ fn zinfo_reports(label: &str, exe: &Path) -> std::collections::BTreeSet<String> 
 
 /// Upstream's `z_info.c` reports a real pico member of the group, once on the real library
 /// and once on wz's, and wz's report is the real one, line for line: the member's zid and
-/// role, `is_multicast=true`, and its link from the joined endpoint to the member's address
-/// with the UDP multicast link's MTU and flags.
+/// role, `is_multicast=true`, and its link to the member's address with the UDP multicast link's
+/// MTU and flags. The link starts at the joined endpoint on both, which wz writes with the `#` an
+/// open reads it back by and names as the link's group, where zenoh-pico leaves out the one (cell
+/// `z_link_src 0 scene-group-member`) and names no group (cell
+/// `z_link_group 0 scene-group-member`).
 ///
 /// # Control
 ///
 /// Labelling a member's link `src` with this node's own locator (wz-capi-pico's `link_of`
-/// reading `src` whatever its group) reds the comparison on the `link{` line.
+/// reading `src` whatever its group) reds wz's answer in the two cells.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
 #[ignore = "joins a multicast group on the loopback interface; run by run-ci Layer M"]
@@ -879,8 +887,23 @@ fn upstream_zinfo_on_wz_reports_a_multicast_group_member_as_the_real_library_doe
     let real = zinfo_reports("real zenoh-pico z_info", &zenoh_pico_cli_binary("z_info"));
     let wz = zinfo_reports("z_info.c on wz-capi-pico", &on_wz("z_info", dir.path()));
     graceful_terminate(member.child_mut(), Duration::from_secs(5));
+    let ((wz, wz_ends), (real, real_ends)) = (member_ends_apart(&wz), member_ends_apart(&real));
     assert_eq!(
         wz, real,
         "z_info.c on wz reports the group's member otherwise than on the real library"
+    );
+    each_its_own(
+        &[
+            JudgedCell::named("z_link_src 0 scene-group-member"),
+            JudgedCell::named("z_link_group 0 scene-group-member"),
+        ],
+        Answer {
+            said: real_ends,
+            own: BTreeSet::from([MemberEnds::of(&CROSS_GROUP.replacen('#', "", 1), "")]),
+        },
+        Answer {
+            said: wz_ends,
+            own: BTreeSet::from([MemberEnds::of(CROSS_GROUP, CROSS_GROUP)]),
+        },
     );
 }

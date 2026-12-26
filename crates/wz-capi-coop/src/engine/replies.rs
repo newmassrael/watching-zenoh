@@ -55,42 +55,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let projected;
+        let mut owned;
         let mut lent = found.lend(record, &mut room);
+        // Completed and handed where it was read: this frame stands under the callback, and a second
+        // record of the reply would stand in it.
         let reply = match &mut lent {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
             // the pump the read holds through it, `room` and `lent` stay in this frame,
             // untouched, and the face's peer is neither written nor let go of while it runs
             // (`replies`).
-            Ok(Some(reply)) => unsafe { super::past_the_lock(reply, record) }.record(),
+            Ok(Some(reply)) => unsafe { super::past_the_lock(reply, record) }.record_mut(),
             Ok(None) => return,
             Err(wz_session_core::driver_loop::OwedToProjection) => {
-                projected = found.project(record);
-                match &projected {
-                    Some(reply) => reply.record(),
-                    None => return,
+                if !wz_session_core::driver_loop::OwedToProjection::BUILT {
+                    return;
                 }
+                projected = found.project(record);
+                let Some(reply) = &projected else {
+                    return;
+                };
+                owned = reply.record();
+                &mut owned
             }
         };
         #[cfg(feature = "link-peer")]
-        let reply = ReplyRef { link_peer, ..reply };
+        {
+            reply.link_peer = link_peer;
+        }
         // Completed before the admission, which holds a reply it holds back with the stack it
         // was admitted with.
         #[cfg(feature = "pubsub-ts-stack")]
-        let arrived = found.arrived_stack(&reply);
+        let arrived = found.arrived_stack(reply);
         #[cfg(feature = "pubsub-ts-stack")]
-        let reply = ReplyRef {
-            ts_stack: arrived.as_ref().or(reply.ts_stack),
-            ..reply
-        };
+        {
+            reply.ts_stack = arrived.as_ref().or(reply.ts_stack);
+        }
         let call = found.admit(
             #[cfg(wz_group_senders)]
             sender,
-            &reply,
+            reply,
         );
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
-            self.call_get(GetHand::Reply(&reply, call));
+            self.call_get(GetHand::Reply(reply, call));
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }

@@ -261,7 +261,14 @@ verification to minutes):
    exports it, since their headers are not in this repository. A name with a part left open
    (`zext_X_options_default`, `z_ring_channel_*_new`) is held to be the shape of one that is there;
 7. **main holds no pending record**: pre-push gate 1b (`abi_register.py --landed <sha>:`)
-   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
+   refuses a push to `main` whose commit holds a file under `docs/abi/pending/`;
+8. **policies**: a program states a policy, its value and a profile by text, so no header and no
+   baseline holds them, and a name retired without a record showed in neither. Against the merge
+   base's declaration (`deploy/wz-config.toml`), a policy or a profile that is gone, a value the
+   library no longer takes, in a build with the policy's capability or in one without it, and another
+   value where a program states none, are refused unless an approved record (a `"meaning"`, or the
+   `"break"` of a retired capability) says the name and the value in backticks in its summary. The
+   base is that declaration and no second list of it, so there is nothing to bring up to date.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
 majors from the generated file through `pico_windows_package.py`'s readers, as today from `revision.rs`.
@@ -338,6 +345,10 @@ directory) or a named test, which the step that implements it adds:
   change of the surface, an addition and a meaning landing together, and a change of the
   landing's numbers alone. `abi_register.py --selftest` holds that a meaning keeps a released
   major and that the revision's line carries the approval.
+- **AC11** `abi_register.py --selftest` refuses a policy gone, a policy the build alone comes to
+  decide, a value no longer taken, an unstated value moved and a profile gone or moved, each under
+  an approved record that names it and under no other text, and passes a new policy, a new value and
+  the tree that filed the record.
 
 ## 10. Decisions (2026-12-05)
 

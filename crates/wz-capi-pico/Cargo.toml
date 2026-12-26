@@ -1693,7 +1693,7 @@ link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the
 # band the link's handshake settled, each asked back of the session by where the link's row names
-# them while that link stands; `z_link_group` a member's group;
+# them while that link stands;
 # `z_link_reliability` whether a unicast link delivers reliably. Off by default, where each answers
 # as zenoh-pico's stub does, and the link value keeps nothing beyond zenoh-pico's.
 link-accessors = ["connectivity", "wz-capi-coop?/link-accessors"]
