@@ -1,3 +1,7 @@
+# READ BY NOTHING. Layer C1bnl's shards are dealt by the layer's record of times
+# (deploy/test-sets/times, scripts/lib/nondefault_legs.py), so a new leg writes no row here. The file is
+# kept only so that a branch that holds a row of it still merges, and goes once those have landed.
+#
 # The build of each build key of Layer C1bnl in seconds (`nondefault-tests-gate.sh --plan`, the
 # `key` lines): with its legs' rows in `c1bnl_leg_weights.tsv`, the weight `nondefault_legs.py`
 # deals the keys to the hosted C1bnl shards by. A row is `<key name> <seconds> <key id>`: the name
@@ -330,6 +334,7 @@ wz-capi-coop:scout::tests:::9cdf9a9d 37 wz-capi-coop:221e91ea
 wz-capi-coop:scout_answer:8b2bc525 51 wz-capi-coop:1b1e3ad0
 wz-capi-coop:searches:::ef0eca03 45 wz-capi-coop:af621d40
 wz-capi-coop:tests:::3190dcc0 63 wz-capi-coop:cc71fda1
+wz-capi-coop:tests:::44e96b1d 28 wz-capi-coop:2eac3b80
 wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 17 wz-capi-coop:52a1442a
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 37 wz-capi-coop:9ea9ddfa
 wz-capi-coop:tests::access_rules:::d913e1c5 36 wz-capi-coop:f78421a7
@@ -508,7 +513,6 @@ wz-capi-coop:tests::south_bound:::fe17ec2e 62 wz-capi-coop:9a1badb0
 wz-capi-coop:tests::sync_timeout:::5576e5dd 35 wz-capi-coop:d5d51b52
 wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 15 wz-capi-coop:2bb647a5
 wz-capi-coop:tests::told_at_once:::34d2097d 42 wz-capi-coop:0508085f
-wz-capi-coop:tests::told_at_once:::44e96b1d 28 wz-capi-coop:2eac3b80
 wz-capi-coop:tests::traffic_rules:::9184561c 45 wz-capi-coop:bf9812af
 wz-capi-coop:tests::transmit_hold:::706d3397 31 wz-capi-coop:12132afe
 wz-capi-coop:tests::transport_mode:::5a689b87 38 wz-capi-coop:3dd5c8b8

@@ -479,6 +479,14 @@ id=$(gh api "repos/{owner}/{repo}/actions/artifacts?name=tests-owed-a-leg&per_pa
 gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p owed.zip
 ```
 
+### A test run by hand
+
+`cargo test <filter>` exits 0 when the filter selects no test, so a run typed by hand goes through the
+door the legs go through:
+`bx -- python3 scripts/lib/test_sets.py --run -- cargo test --manifest-path Cargo.toml -p <package> [--features ...] <filter>`.
+It fails unless each filter selects a test and those pass, and for one that selects none it prints where
+the tests so named stand, the features they are compiled under and the command that runs them.
+
 ### Oracles a machine builds once (the oracle store)
 
 `$WZ_ORACLE_STORE`, else `$XDG_CACHE_HOME/watching-zenoh/oracles`, else

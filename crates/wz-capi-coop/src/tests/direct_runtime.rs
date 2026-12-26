@@ -8,7 +8,7 @@
 
 use wz_runtime_posix::host;
 
-use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
+use crate::arena::{AllocatorMemory, AnyMemory, ArenaPlan, SessionArena};
 use crate::engine::RuntimeTables;
 
 /// The runtime `tables` are for, made as an open makes it (placed in a span of its arena), holds no
@@ -20,7 +20,8 @@ fn assert_no_cell(tables: RuntimeTables) {
             .expect("a span of the tables' rows");
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
-        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
+        let arena =
+            SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory)).expect("the host has it");
         // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
         let at = unsafe { arena.laid(plan.head_bytes()) }
             .span(wz_session_core::bounded::At::START, bytes);
