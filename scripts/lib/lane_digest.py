@@ -5920,10 +5920,6 @@ BY_TOOLS = "tool rows"
 #: What a script that reads the table by itself says of it.
 _TABLE_READER = re.compile(r"tool_budgets|tool_memory\.(?:TABLE|read_table|parse)\b|from tool_memory import")
 
-#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one build
-#: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
-LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
-
 
 class Analysis(NamedTuple):
     #: the spec's `runci`: the definitions the lane runs, or why the dispatch script is an input whole
@@ -6440,8 +6436,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     for those legs' rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
     of its blob, so a row of another part's leg moves this one not. It keeps what
     that build names outside the packages and what is the lane's own (`_lanes_own`): what another
-    part's package names is that part's. It holds no table of
-    weights (`LEG_WEIGHTS`). Its scripts and its
+    part's package names is that part's. Its scripts and its
     definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
@@ -6465,7 +6460,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     scripts = dict(whole.scripts)
     rows = "\0".join(word for leg in legs[part] for word in (leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
-    files -= {table, *LEG_WEIGHTS}
+    files.discard(table)
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
     views.update(_table_view(ctx.tree, whole.why, whole.scripts, files, TOOL_TABLE in reach.files))
     return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
@@ -12644,10 +12639,6 @@ def selftest() -> int:
         # Red if a part keeps its key when a leg that is not its first changes, or another part's moves with it.
         retold = fx6.commit({table_of: legs_table("-default,y,z", "o::")}, None)
         expect("a change of any leg of a build moves that build's part alone", moved(elsewhere, retold) == [None, "app:*:3"], moved(elsewhere, retold))
-        # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
-        weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
-        light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
-        expect("a table of weights moves the lane and no leg of it", moved(light, heavy) == [None], moved(light, heavy))
         # Red if a leg reads what another leg's package names outside the packages, or leaves out
         # what its own closure or the lane's text names there.
         legs6 = list(one_leg)
@@ -14940,7 +14931,8 @@ _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
 _GUARD_RECORDS = ("deploy/test-sets/C1ay.txt", "deploy/test-sets/removed.toml",
                   "deploy/test-sets/pending/C1ay.000000000000.txt",
                   "deploy/test-sets/pending/gone/C1ay.000000000000.txt",
-                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt")
+                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt",
+                  "deploy/test-sets/times/C1bnl.txt", "deploy/test-sets/pending/times/C1bnl.000000000000.txt")
 #: The units that read the records on purpose: the static legs that hold the tables' form, the
 #: completeness criterion that counts a suite's recorded tests, and the paths a landing's filing of
 #: them writes, each a part of C0 named by its first leg. The first must move, or the change is not one the planner sees and the guard holds nothing.

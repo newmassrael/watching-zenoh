@@ -8603,7 +8603,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// union as its sole caller so a minimal subset build (no data-send codec)
     /// does not carry it as dead code under `-D warnings`.
     #[cfg(all(feature = "transport-multilink", wz_data_send))]
-    fn session_send_available(&self) -> bool {
+    pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
             return self.live_link_count() > 0;
         }
@@ -8614,7 +8614,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// binding's own link F2 gate. Same codec-union gate as the multilink variant.
     #[cfg(all(not(feature = "transport-multilink"), wz_data_send))]
     #[inline]
-    fn session_send_available(&self) -> bool {
+    pub fn session_send_available(&self) -> bool {
         self.link.tx.transport_available.is_open()
     }
 
@@ -15281,7 +15281,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                crate::interest_build::asked_once(interest.header()),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
                 encode,
             ),

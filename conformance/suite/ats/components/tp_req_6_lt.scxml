@@ -8,8 +8,10 @@
   upper tester declares the key expression a/b and a queryable on it. It reads on the link under which
   id the client declared a/b, or the a that begins it, and sends the Request 5 with that id for its
   scope and the flag M clear, so that the id is one of the client's own. The upper tester must be
-  indicated a query on a/b. A client that writes the key expression whole gives no such id, and
-  there is nothing to ask of it.
+  indicated a query on a/b. A client that wrote the key expression of the queryable whole has given
+  no such id yet: the upper tester then declares a publisher on a/b and puts through it, once the
+  sample of a Push on fence shows that the client has read the lower tester's Declare of a/b, since
+  the first message named by a declared key expression has its Declare before it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -35,6 +37,14 @@
   <sce:import kind="test-template" src="../templates/send_keyexpr_declare.scxml" as="SendKeyexprDeclare"/>
   <sce:import kind="test-template" src="../templates/send_request_by_id.scxml" as="SendRequestById"/>
   <sce:import kind="test-template" src="../templates/send_request_after_id.scxml" as="SendRequestAfterId"/>
+  <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_publisher_declare.scxml" as="SendPublisherDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_declare_subscriber.scxml" as="SendDeclareSubscriber"/>
+  <sce:import kind="test-template" src="../templates/send_push.scxml" as="SendPush"/>
+  <sce:import kind="test-template" src="../templates/sample_of.scxml" as="SampleOf"/>
+  <sce:import kind="test-template" src="../templates/send_publisher_put.scxml" as="SendPublisherPut"/>
+  <sce:import kind="test-template" src="../templates/confirm_ok_of.scxml" as="ConfirmOkOf"/>
+  <sce:import kind="test-template" src="../templates/tmp_any.scxml" as="TmpAny"/>
   <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
@@ -61,6 +71,14 @@
     <data id="whole_id" sce:type="uint16" expr="0"/>
     <data id="first_id" sce:type="uint16" expr="0"/>
     <data id="ended" sce:type="bool" expr="false"/>
+    <data id="subscriber" sce:type="uint64" expr="4"/>
+    <data id="publisher" sce:type="uint64" expr="5"/>
+    <data id="fence_expr" sce:type="string[1024]" expr="'fence'"/>
+    <data id="fence_key" sce:type="string[256]" expr="'fence'"/>
+    <data id="fence" sce:type="bytes[4096]" expr="'fence'"/>
+    <data id="offered" sce:type="string[256]" expr="'a/b'"/>
+    <data id="payload" sce:type="bytes[4096]" expr="'put'"/>
+    <data id="pushed" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -192,10 +210,8 @@
     <transition cond="declared &amp;&amp; first_id !== 0" target="requesting_after_id">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition cond="declared" target="resetting">
+    <transition cond="declared" target="subscribing">
       <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive"
-                      reason="'it declared no key expression that a/b is written after'"/>
     </transition>
     <transition sce:receive="link" sce:test-template="BatchAny">
       <foreach array="_event.data.batch.messages" item="transport">
@@ -223,6 +239,136 @@
     <transition sce:timeout="t_answer" target="resetting">
       <sce:setverdict value="inconclusive"
                       reason="'it declared no queryable'"/>
+    </transition>
+  </state>
+  <state id="subscribing">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSubscriberDeclare"
+            sce:template-args="seq session fence_expr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq subscriber"
+                target="publishing">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no subscriber'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="publishing">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendPublisherDeclare"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq publisher"
+                target="offering">
+      <sce:stop-timer timer="t_answer"/>
+      <assign location="query" expr="publisher + 1"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no publisher'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="offering">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendDeclareSubscriber"
+            sce:template-args="sn offered"/>
+      <assign location="sn" expr="sn + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPush"
+            sce:template-args="sn fence_key fence"/>
+      <assign location="sn" expr="sn + 1"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber fence_expr fence"
+                target="putting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the first sample is not that of the Push on fence'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no sample of the Push on fence'"/>
+    </transition>
+  </state>
+  <state id="putting">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendPublisherPut"
+            sce:template-args="seq publisher payload"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="reading_id">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="reading_id">
+    <onentry>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="whole_id !== 0" target="requesting_by_id">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition cond="first_id !== 0" target="requesting_after_id">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition cond="pushed" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'it declared no key expression that a/b is written after'"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_keyexpr">
+                <if cond="network.arm.declaration.arm.key.scope === 0 &amp;&amp; network.arm.declaration.arm.key.suffix !== null">
+                  <if cond="network.arm.declaration.arm.key.suffix.value === 'a/b'">
+                    <assign location="whole_id" expr="network.arm.declaration.arm.expr_id"/>
+                  </if>
+                  <if cond="network.arm.declaration.arm.key.suffix.value === 'a'">
+                    <assign location="first_id" expr="network.arm.declaration.arm.expr_id"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+            <if cond="network.arm.arm === network_message_arm_tag.push">
+              <assign location="pushed" expr="true"/>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no Push of the put'"/>
     </transition>
   </state>
   <state id="requesting_by_id">

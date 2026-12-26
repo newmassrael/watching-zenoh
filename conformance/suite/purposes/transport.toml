@@ -724,13 +724,13 @@ then = "The UT indicates the sample of the first Push and then that of the secon
 [[purpose]]
 id = "TP-FRAG-18"
 asks = [
-    { of = "B-FRAG-6", words = ["On a session whose receiver takes no account ... comes first."] },
+    { of = "B-FRAG-6", words = ["On a session whose receiver takes no account ... the link carries no more."] },
 ]
 configuration = "CF-UC-IUT-DIALS-NARROW"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states no patch, sequence numbers of 8 bits and a batch size of 256 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The LT reads the Fragments of a put of 2000 bytes on a/b, then nothing, while the UT makes the same put again and again with congestion control drop, up to one that is refused; then it reads on, and the UT makes the put once more, with congestion control block, and one that a Frame holds."
-then = "A message is given up between two of its Fragments, the last put comes whole, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
+then = "A message is given up between two of its Fragments, the last put comes whole or the link ends with no end of the message given up, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
 
 [[purpose]]
 id = "TP-JOIN-1"

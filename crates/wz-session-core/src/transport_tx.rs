@@ -3253,10 +3253,9 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's and
-    /// that of an interest asked once, for what is declared now. A declaration, and an interest that
-    /// stands, is the session's, which keeps it for the link that comes next, and no other message
-    /// has a caller that waits for its answer.
+    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's, a
+    /// declaration's or its retraction's, and an interest's, each of which a caller waits for the
+    /// answer of. No other message has one.
     pub told: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
@@ -3353,27 +3352,25 @@ impl<'a> OutboundMessage<'a> {
         size: SizeHint,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::new(
+        Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
+            true,
             body,
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride. `once` is one asked for what
-    /// is declared now and no later (CURRENT without FUTURE), as a liveliness get asks it, which
-    /// no link that comes next is asked.
+    /// An interest: on the Control band, as zenoh's interests ride.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
-        once: bool,
         size: SizeHint,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            once,
+            true,
             body,
         )
     }
@@ -5839,13 +5836,7 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(
-                qos,
-                true,
-                false,
-                none,
-                crate::tx_buf::WireWriter::new(&body),
-            ),
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Interest,
         );
         control(
