@@ -14593,6 +14593,27 @@
       "carry_forward_bullets": [
         "cargo has no word for any name, so a build already made is not judged again when an undeclared name alone is added"
       ]
+    },
+    "Round 7968": {
+      "decision_summary": "A program that names a symbol a pico header declares links only where the library exports it, and the test that holds the exports of the default library read those under one prefix alone. So 53 encoding constants and one empty id, which zenoh-pico exports as data, were missing from the library with every gate green. The test now takes the declared set from the headers themselves and the exported set from the library, and holds them equal both ways: nothing declared is missing, nothing exported is undeclared. No name is listed. A name is let pass only where zenoh-pico's own library departs from its own headers in the same way, which is read from that library. One name of the Rust runtime, which the standard library's own link line exports, is the test's one constant.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs: the default library's exports held equal to what its headers declare, against zenoh-pico's own library",
+        "docs/design/ext-feature-census.md: the row says what the test holds"
+      ],
+      "verification_bullets": [
+        "the test before the exports were added: red, naming 54 names, the 53 encodings and the empty id",
+        "the same test with the exports merged: 1 passed",
+        "clippy of wz-integration-tests, all targets: rc 0",
+        "the fourteen static gates a lane runs, and the four of tools/wz-verify: rc 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: the other builds of the library, and the Windows package's own check, which still reads by prefix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows package check (scripts/lib/pico_windows_package.py) still reads the exports by prefix and functions alone."
+      ]
     }
   },
   "inventory_entries": {
