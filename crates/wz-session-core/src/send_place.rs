@@ -54,7 +54,7 @@ use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
 use crate::tx_buf::{Layout, WireWriter};
 #[cfg(wz_data_send)]
-use crate::tx_deadline::{PushDeadline, PushOutcome, SenderDeadline};
+use crate::tx_deadline::{FrameAsk, PushDeadline, PushOutcome, SenderDeadline};
 use crate::tx_ring::{Reservation, TxRing};
 
 /// How many batches a send place holds at once, the one open or the one kept: one, as
@@ -139,6 +139,13 @@ pub trait PlaceWire {
     /// ([`PushOutcome::Lost`]). A wire whose sender counts what it handed its socket as sent (a
     /// group's) says no, and the place records no loss for it, which no one would read.
     const TELLS_LOSS: bool = true;
+
+    /// Whether a frame's ask for its room may wait ([`Self::frame_room`]): a link that answers at
+    /// once is asked with no deadline made for the frame.
+    #[cfg(wz_data_send)]
+    fn waits_for_room(&self) -> bool {
+        true
+    }
 
     /// Whether a sender may come back for the chain its link found no room for, which the place
     /// keeps for it (`tx-kept-chain`): not where every send ends in the call that makes it
@@ -268,7 +275,7 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
     /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
-    /// waited for within `room`, which the wait spends, or not asked at all where it is `None`: the
+    /// waited for as `room` says, or not asked at all where it is `None`: the
     /// bytes are claimed only where the link has the room. A lender whose link lends its bytes
     /// with its room takes both in one ask; every other asks the wire ([`PlaceWire::frame_room`])
     /// and then claims.
@@ -278,11 +285,11 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         wire: &W,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
+        room: Option<FrameAsk<'_>>,
     ) -> Reserved {
-        if let Some(deadline) = room {
-            let answer = wire.frame_room(what.priority, what.reliable, deadline.ask());
-            deadline.spend(answer.waited_us);
+        if let Some(room) = room {
+            let answer = wire.frame_room(what.priority, what.reliable, room.wait());
+            room.spend(answer.waited_us);
             if answer.room != LinkRoom::Free {
                 return Reserved::NoRoom(answer.room);
             }
@@ -382,8 +389,8 @@ pub struct BatchFor {
 /// How a claim asks its link for the room of the frame it opens.
 #[cfg(wz_data_send)]
 enum RoomAsk<'d> {
-    /// With the bytes, waited for within the deadline (`BatchLend::reserve`).
-    Within(&'d mut PushDeadline),
+    /// With the bytes, waited for as the ask says (`BatchLend::reserve`).
+    With(FrameAsk<'d>),
     /// Not with the bytes: the room was asked before, or the frame's is not the link's to give.
     Asked,
     /// Not at all: the sender holds a promise of the room, which the bytes are lent under.
@@ -1797,8 +1804,9 @@ impl PlaceState {
     /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
     /// that keeps none has senders that hold no promise of room and never come back, so neither
     /// is asked about. The batch the message fills is its caller's to send
-    /// ([`SendPlace::write_riding`]). The deadline is made where a frame opens or something kept is
-    /// in front, and not by a message that joins the frame its lane holds open.
+    /// ([`SendPlace::write_riding`]). The deadline is made where a frame opens on a
+    /// link that may be waited for or something kept is in front, and not by a message that joins
+    /// the frame its lane holds open or opens one on a link that answers its room at once.
     fn push_within<
         const KEEPS: bool,
         L: BatchLend<W>,
@@ -1853,9 +1861,8 @@ impl PlaceState {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
-        let deadline = deadline.made();
         let reserved = KEEPS && ride.reserved;
-        let may_wait = deadline.ask().wait_us() > 0;
+        let may_wait = L::OFFERS_FULL && deadline.made().ask().wait_us() > 0;
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
@@ -1895,7 +1902,7 @@ impl PlaceState {
         let room_asked = if ride.in_window || reserved {
             false
         } else {
-            match self.push_whole(io, sns, lane, message.rides, body, deadline) {
+            match self.push_whole(io, sns, lane, message.rides, body, deadline.made()) {
                 core::ops::ControlFlow::Break(answer) => return answer,
                 core::ops::ControlFlow::Continue(room_asked) => room_asked,
             }
@@ -1912,8 +1919,12 @@ impl PlaceState {
         };
         let ask = if reserved || room_asked {
             RoomAsk::not_with_bytes(reserved)
+        } else if io.wire.waits_for_room() {
+            RoomAsk::With(FrameAsk::Within(deadline.made()))
         } else {
-            RoomAsk::Within(&mut *deadline)
+            RoomAsk::With(FrameAsk::AtOnce {
+                droppable: deadline.droppable(),
+            })
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
             return answer;
@@ -1941,7 +1952,7 @@ impl PlaceState {
                     self.release(io);
                     return io.lend.fell_short(io.wire);
                 }
-                let chained = self.chain::<KEEPS, _, _, _>(io, sns, lane, *deadline, body);
+                let chained = self.chain::<KEEPS, _, _, _>(io, sns, lane, *deadline.made(), body);
                 #[cfg(wz_bands_share_ring)]
                 if ride.in_window {
                     io.wire.filled(lane.priority);
@@ -2132,7 +2143,7 @@ impl PlaceState {
             promised: matches!(room, RoomAsk::Promised),
         };
         let within = match room {
-            RoomAsk::Within(deadline) => Some(deadline),
+            RoomAsk::With(ask) => Some(ask),
             _ => None,
         };
         let answer = io.lend.reserve(io.wire, want, what, within);
@@ -2181,7 +2192,7 @@ impl PlaceState {
         let ask = if reserved {
             RoomAsk::not_with_bytes(true)
         } else {
-            RoomAsk::Within(&mut *deadline)
+            RoomAsk::With(FrameAsk::Within(&mut *deadline))
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
             return answer;
@@ -2479,7 +2490,7 @@ impl PlaceState {
             } else {
                 BatchKind::Frame
             };
-            let claimed = self.claim(io, lane, kind, RoomAsk::Within(deadline));
+            let claimed = self.claim(io, lane, kind, RoomAsk::With(FrameAsk::Within(deadline)));
             if let Err(answer) = claim_answer(claimed, io) {
                 return Some(answer);
             }
@@ -2540,7 +2551,7 @@ impl PlaceState {
                 let ask = if covered {
                     RoomAsk::not_with_bytes(true)
                 } else {
-                    RoomAsk::Within(&mut deadline)
+                    RoomAsk::With(FrameAsk::Within(&mut deadline))
                 };
                 self.claim_fragment(io, lane, &span, ask)
             };
@@ -5666,6 +5677,138 @@ mod tests {
         }
         assert!(!place.flush(&socket), "nothing lost");
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a", b"b", b"c"])]);
+    }
+
+    /// Pushes on a link that answers its room at once, in a build that sends each frame through a
+    /// claim: one that sends a frame whole hands its lender the message's deadline.
+    #[cfg(not(wz_whole_frames))]
+    mod answers_at_once {
+        use super::*;
+
+        /// A link that answers its room at once.
+        struct AtOnce<'a>(&'a Socket);
+
+        impl PlaceWire for AtOnce<'_> {
+            fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
+                self.0.offer(datagram, priority, reliable)
+            }
+
+            fn wait_room(&self, _wait_us: u64) -> Waited {
+                unreachable!("a link that answers at once is not waited for")
+            }
+
+            fn ended(&self) -> bool {
+                self.0.ended()
+            }
+
+            fn frame_room(&self, priority: Priority, reliable: bool, wait: RoomWait) -> RoomAnswer {
+                self.0.frame_room(priority, reliable, wait)
+            }
+
+            fn waits_for_room(&self) -> bool {
+                false
+            }
+        }
+
+        /// The one buffer of a build whose links take every batch they are offered.
+        struct NeverFull(OwnBatch<Vec<u8>>);
+
+        impl BatchBytes for NeverFull {
+            fn capacity(&self) -> usize {
+                self.0.capacity()
+            }
+
+            fn bytes(&mut self) -> &mut [u8] {
+                self.0.bytes()
+            }
+
+            fn written(&self, len: usize) -> &[u8] {
+                self.0.written(len)
+            }
+        }
+
+        impl<W: PlaceWire> BatchLend<W> for NeverFull {
+            const OFFERS_FULL: bool = false;
+
+            fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool {
+                self.0.claim(wire, want, what)
+            }
+
+            fn offer(
+                &mut self,
+                wire: &W,
+                len: usize,
+                priority: Priority,
+                reliable: bool,
+            ) -> PlaceOffer {
+                self.0.offer(wire, len, priority, reliable)
+            }
+
+            fn release(&mut self, wire: &W) {
+                BatchLend::<W>::release(&mut self.0, wire);
+            }
+        }
+
+        /// A message that opens a frame on a link that answers its room at once makes no deadline: its
+        /// ask waits for nothing and says whether the message may be dropped, and one that finds no room
+        /// is congested. The CONTROL is the same message on a link that may be waited for, whose ask
+        /// is its deadline's. Turned red by a push that makes the deadline before it asks its wire
+        /// whether it waits, or by an ask at once of the other kind.
+        #[test]
+        fn a_frame_on_a_link_that_answers_at_once_makes_no_deadline() {
+            let conf = waits(5);
+            let send = |socket: &Socket, at_once: bool, droppable: bool| {
+                let mut place =
+                    SendPlace::<_>::new(NeverFull(OwnBatch::new(vec![0; 256])), limits(64), false);
+                let makes = Cell::new(0);
+                let make = || {
+                    makes.set(makes.get() + 1);
+                    PushDeadline::new(droppable, &conf)
+                };
+                let body = body(b"a");
+                let (message, body) = (message(true, droppable), WireWriter::new(&body));
+                let mut made = None;
+                let deadline = &mut LateDeadline::new(droppable, make, &mut made);
+                let pushed = if at_once {
+                    place.push_riding(&AtOnce(socket), message, body, ALONE, deadline)
+                } else {
+                    place.push_riding(socket, message, body, ALONE, deadline)
+                };
+                (pushed.expect("no chain is refused"), makes.get())
+            };
+            for (droppable, at_once, waited) in [
+                (
+                    true,
+                    RoomWait::Drop { wait_us: 0 },
+                    RoomWait::Drop { wait_us: 5 },
+                ),
+                (
+                    false,
+                    RoomWait::Block { wait_us: 0 },
+                    RoomWait::Block { wait_us: 1_000_000 },
+                ),
+            ] {
+                let socket = Socket::with_room(8);
+                assert_eq!(
+                    send(&socket, true, droppable),
+                    (PushOutcome::Pushed, 0),
+                    "no deadline"
+                );
+                assert_eq!(
+                    send(&socket, false, droppable),
+                    (PushOutcome::Pushed, 1),
+                    "CONTROL: a link waited for"
+                );
+                assert_eq!(*socket.asked.borrow(), [at_once, waited]);
+                socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+                assert_eq!(
+                    send(&socket, true, droppable),
+                    (PushOutcome::Congested, 0),
+                    "no room, asked once"
+                );
+                assert_eq!(socket.seen().len(), 2, "nothing of it left");
+            }
+        }
     }
 
     /// Each claim names the lane of the frame it opens with and what that frame is: one sent

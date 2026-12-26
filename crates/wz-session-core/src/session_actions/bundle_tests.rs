@@ -2344,7 +2344,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                         crate::lent_control::response_final_len(9, blocking)
                     });
                     let dispatched = actions.dispatch_network_message_at(
-                        super::DispatchStage::Fresh,
+                        super::DispatchStage::FRESH,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
                             true,
@@ -4201,7 +4201,7 @@ mod egress_gate {
     /// of what they hold of it, and the group stays open for the next sender. CONTROL: a sender
     /// behind the kept chain is promised nothing. Turned red by a cut that keeps the chain
     /// (`FramesRoom::on_group`), or by a cut made as a peer's promised send, which answers that the
-    /// put was sent (`DispatchStage::OfGroupOver`).
+    /// put was sent (`DispatchStage::GROUP_OVER`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
     #[test]
     fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {

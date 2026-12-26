@@ -30,11 +30,9 @@ use crate::send_place::{BatchBytes, BatchFor, BatchLend};
 use crate::send_place::{PlaceOffer, PlaceWire, Waited};
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::send_wire_error::SendWireError;
-#[cfg(any(
-    feature = "transport-fragmentation",
-    all(feature = "transport-tx-lend", not(wz_ring_place)),
-    wz_whole_frames
-))]
+#[cfg(all(feature = "transport-tx-lend", not(wz_ring_place)))]
+use crate::tx_deadline::FrameAsk;
+#[cfg(any(feature = "transport-fragmentation", wz_whole_frames))]
 use crate::tx_deadline::PushDeadline;
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::tx_deadline::PushOutcome;
@@ -81,6 +79,12 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
+
+    /// As the link the conduit routes to is asked (`TxRoute::links_wait`).
+    #[cfg(wz_data_send)]
+    fn waits_for_room(&self) -> bool {
+        self.route.links_wait()
+    }
 
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
     /// counted there, but one it let go for want of room on a route that gives such a datagram up
@@ -597,7 +601,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         wire: &LinkWire<'r, 'a, R>,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
+        room: Option<FrameAsk<'_>>,
     ) -> Reserved {
         self.lend(wire, want, what, room)
     }
@@ -786,7 +790,7 @@ impl LinkLend {
 impl LinkLend {
     /// Claim a slot of the link the conduit routes to for a batch of up to `want` bytes opened
     /// as `what` says, with that link's room for the batch's frame asked in the same ask where
-    /// `room` holds the deadline it waits within; where the link lends no slot, or none that
+    /// `room` says how; where the link lends no slot, or none that
     /// holds the batch, the place's own buffer, except in a build that has none, where the batch
     /// is refused for want of a slot and the refusal counted. A frame sent whole asks for what its
     /// message is bounded to, a fragment for what it can take on the wire (the place bounds it),
@@ -796,7 +800,7 @@ impl LinkLend {
         wire: &LinkWire<'_, '_, R>,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
+        room: Option<FrameAsk<'_>>,
     ) -> Reserved {
         #[cfg(not(feature = "tx-lend-only"))]
         let want = self.frame_ask(want, what);
@@ -862,8 +866,8 @@ enum SlotAnswer {
     NoRoom(LinkRoom),
 }
 
-/// The room `driver`'s link has for a frame of `reliability` on `priority`, waited for within
-/// `deadline`, which the wait spends, and the slot the link lent with it: `Ok` with that slot
+/// The room `driver`'s link has for a frame of `reliability` on `priority`, asked as `ask` says,
+/// which what it waited is spent on, and the slot the link lent with it: `Ok` with that slot
 /// where it has the room, and the room it has otherwise, a slot lent with that answer given back.
 // Out of line: a frame sent whole and a batch's claim ask their room through this one body.
 #[cfg(feature = "transport-tx-lend")]
@@ -874,11 +878,11 @@ fn room_lent<D: BoxedLinkDriver + ?Sized>(
     links_wait: bool,
     reliability: Reliability,
     priority: Priority,
-    deadline: &mut PushDeadline,
+    ask: FrameAsk<'_>,
 ) -> Result<Option<crate::link::TxLent>, LinkRoom> {
-    let wait = deadline.ask().for_links(links_wait);
+    let wait = ask.wait().for_links(links_wait);
     let (answer, lent) = driver.wait_for_room_lent(reliability, priority, wait);
-    deadline.spend(answer.waited_us);
+    ask.spend(answer.waited_us);
     if answer.room == LinkRoom::Free {
         return Ok(lent);
     }
@@ -907,7 +911,7 @@ enum Led {
 impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
     /// A slot of up to `want` bytes for a batch opened as `what` says, of the link conduit
     /// `conduit` routes to: held to `want` and recorded on that link as the conduit's. Where
-    /// `room` holds a deadline the link's room for the batch's frame is waited for within it,
+    /// `room` says how, the link's room for the batch's frame is asked so,
     /// under the same hold of the link's driver, and the slot it lends with its room is the one
     /// taken; a link with no room lends none.
     fn lend_slot(
@@ -915,7 +919,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         conduit: usize,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
+        room: Option<FrameAsk<'_>>,
     ) -> SlotAnswer {
         let reliability = channel(what.reliable);
         let on = self.route.conduit_link_on(reliability, what.priority);
@@ -931,13 +935,13 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.route.tell_time(link, &*driver);
         let lent = match room {
-            Some(deadline) => {
+            Some(ask) => {
                 match room_lent(
                     &*driver,
                     self.route.links_wait(),
                     reliability,
                     what.priority,
-                    deadline,
+                    ask,
                 ) {
                     Ok(lent) => lent,
                     Err(room) => {
@@ -1115,7 +1119,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             self.route.links_wait(),
             reliability,
             priority,
-            deadline,
+            FrameAsk::Within(deadline),
         ) {
             Ok(lent) => lent,
             Err(room) => {
