@@ -22542,8 +22542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let decide =
             |core: &mut EngineState<L, C, Abi>,
              #[cfg(not(wz_request_after_take))] legs: &mut Legs<'_, C, L, Abi>| {
-                // The tables' row of the get is what bounds the gets of its kind pending
-                // (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), whatever room the
+                // The tables' row of the get is what bounds the gets pending
+                // (`MAX_PENDING_QUERIES`, a snapshot among them), whatever room the
                 // legs have: a get past it is refused here, before anything is sent, as
                 // zenoh-pico refuses one it cannot register
                 // (`vendor/zenoh-pico/src/net/primitives.c` @

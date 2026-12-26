@@ -91,8 +91,7 @@ use crate::wireexpr_resolve::ComposeRoom;
 pub struct Requesters<R: ReplySink, G: ReplySink, P: Storage = Profile> {
     /// The pending queries (`z_get`), bounded by [`crate::caps::MAX_PENDING_QUERIES`].
     pub replies: ReplyRegistry<R, P>,
-    /// The pending liveliness snapshots, bounded by
-    /// [`crate::caps::MAX_PENDING_LIVELINESS_GETS`].
+    /// The pending liveliness snapshots, in a table of their own bounded as the queries' is.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: LivelinessGetRegistry<G, P>,
     #[cfg(not(feature = "liveliness-get"))]
@@ -169,8 +168,8 @@ mod requester_description_tests {
         assert!(seqs.len() <= REQUESTER_LINES);
         assert_eq!(seqs[0].room as usize, caps::MAX_PENDING_QUERIES);
         if snapshots {
-            assert_eq!(seqs[1].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
-            assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
+            assert_eq!(seqs[1].room as usize, caps::MAX_PENDING_QUERIES);
+            assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_QUERIES);
         }
         assert_eq!(lines.key_lines().len(), 1);
         for line in seqs {
@@ -191,7 +190,7 @@ impl<R: ReplySink, G: ReplySink, P: Storage> Requesters<R, G, P> {
         self.replies.limit_keys_to(limits.max_keyexpr_bytes_held());
         #[cfg(feature = "liveliness-get")]
         self.liveliness_gets
-            .limit_to(limits.max_pending_liveliness_gets_held());
+            .limit_to(limits.max_pending_queries_held());
     }
 
     /// Drop every pending get of both registries without firing anything, keeping their rows: the
@@ -5869,9 +5868,7 @@ mod placed_tests {
                 .space_of(key_bytes, limits.max_keyexpr_bytes_held())
         };
         let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters));
-        let counts = RowCounts::NONE
-            .with(RowCount::Queries, caps::MAX_PENDING_QUERIES)
-            .with(RowCount::LivelinessGets, caps::MAX_PENDING_LIVELINESS_GETS);
+        let counts = RowCounts::NONE.with(RowCount::Queries, caps::MAX_PENDING_QUERIES);
         let bytes = seq_bytes(lines.seq_lines(), &counts).expect("within the address space");
         let memory_layout =
             std::alloc::Layout::from_size_align(bytes.max(1), ARENA_ALIGN).expect("a layout");

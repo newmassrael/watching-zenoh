@@ -17,7 +17,6 @@ WZ_LIMIT_MAX_SUBSCRIPTIONS = "0"
 # keeps up to eight queries pending at once; the ninth is the row a late final of the last still
 # holds.
 WZ_LIMIT_MAX_PENDING_QUERIES = "9"
-WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS = "0"
 WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS = "0"
 WZ_LIMIT_MAX_REMOTE_DECLS = "0"
 WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES = "4"

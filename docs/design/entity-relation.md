@@ -132,7 +132,7 @@ taken again for any other. The kinds, with today's bounds:
 | 6 | querier's filter | `MAX_QUERIERS` | filter |
 | 7 | a key listener's filter | `MAX_MATCHING_LISTENERS` | filter |
 | 8 | query get | `MAX_PENDING_QUERIES` | get (one payload type for kinds 8 and 9) |
-| 9 | liveliness get (`GetKind::Snapshot`) | `TableRows::pending_snapshots` | get |
+| 9 | liveliness get (`GetKind::Snapshot`) | `MAX_PENDING_QUERIES`, kinds 8 and 9 together | get |
 | 10 | matching listener | `MAX_MATCHING_LISTENERS` | `F::Matching`, the filter's handle, last verdict |
 
 Each bound is the one the kind has today (`caps`, lowered by the open's `TableRows`). A kind the
