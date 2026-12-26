@@ -338,31 +338,26 @@ impl PolicyStatements {
         self.stated.leave_document(under(self.profile));
     }
 
-    /// The policies of `found`, the profile the document names, in place of the build's, but for a
-    /// config whose own door named one.
-    #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
-    fn start_from_document(&mut self, found: &'static Profile) {
-        self.document
-            .start_from(found, self.profile, &mut self.stated);
-    }
-
     /// The members of the document `text` that state a session's policies, read into the config,
-    /// which holds none, and every other into `keys` ([`read_document_text`]).
+    /// which holds none, and every other into `keys` ([`read_document_text`]), beside the dictionary
+    /// `live` the process holds.
     #[cfg(feature = "config-document")]
     fn read_document<'t>(
         &mut self,
         text: &'t str,
         keys: &mut DocumentKeys<'t>,
+        live: LiveIds<'_>,
     ) -> Result<(), ZResult> {
         debug_assert!(self.holds_no_document(), "the rows state one document");
-        let mut rows = RowsReader {
-            rows: &mut self.document,
-            of: DocumentOf::Session {
-                profile: self.profile,
-                stated: &mut self.stated,
-            },
+        let of = DocumentOf::Session {
+            profile: self.profile,
+            stated: &mut self.stated,
         };
-        read_document_text(text, Some(keys), &mut rows)
+        read_document_text(
+            text,
+            Some(keys),
+            RowsReader::of(&mut self.document, of, live),
+        )
     }
 
     /// The key ids the `zext/key-ids` of the document `zext_config_apply_document` was handed states,
@@ -1052,20 +1047,6 @@ impl DocumentRows {
     #[cfg(feature = "config-e2e")]
     const E2E_CATALOG_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
 
-    /// The profile `found` named by the document, whose policies `stated` starts from where no door
-    /// of the config named one, `of_door`, over it.
-    fn start_from(
-        &mut self,
-        found: &'static Profile,
-        of_door: Option<&'static Profile>,
-        stated: &mut StatedPolicies,
-    ) {
-        self.profile = Some(found);
-        if of_door.is_none() {
-            stated.start_from(under(Some(found)));
-        }
-    }
-
     /// The tables the document states, each empty where it states none.
     #[cfg(any(
         feature = "key-wire-forms",
@@ -1358,15 +1339,31 @@ impl DocumentRows {
 /// `zext` member is read into the rows; with `keys`, a config's, every other member is read
 /// into them, and without, a runtime's, stepped over and still checked.
 #[cfg(feature = "config-document")]
-fn read_document_text<'t>(
+fn read_document_text<'r, 't: 'r>(
     text: &'t str,
     keys: Option<&mut DocumentKeys<'t>>,
-    rows: &mut RowsReader<'_>,
+    mut rows: RowsReader<'r>,
 ) -> Result<(), ZResult> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    crate::config_members::read_document(&mut Lexer::new(text), keys, rows)
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    #[cfg(feature = "key-wire-forms")]
+    {
+        rows.document = text;
+    }
+    crate::config_members::read_document(&mut Lexer::new(text), keys, &mut rows)
         .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
 }
+
+/// The mark an editor may write before a document's text.
+#[cfg(feature = "config-document")]
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// The dictionary the process holds, which a document's list is known by: none in a build that
+/// reads none.
+#[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+type LiveIds<'l> = Option<&'l wz_session_core::shared_key_ids::KeyIds>;
+/// See the twin with the capability.
+#[cfg(all(feature = "config-document", not(feature = "shared-key-ids")))]
+type LiveIds<'l> = Option<&'l core::convert::Infallible>;
 
 /// Whose document a walk reads.
 #[cfg(feature = "config-document")]
@@ -1387,10 +1384,29 @@ enum DocumentOf<'r> {
 struct RowsReader<'r> {
     rows: &'r mut DocumentRows,
     of: DocumentOf<'r>,
+    /// The document, whose places the walk's lexer names.
+    #[cfg(feature = "key-wire-forms")]
+    document: &'r str,
+    #[cfg(feature = "shared-key-ids")]
+    live: LiveIds<'r>,
 }
 
 #[cfg(feature = "config-document")]
-impl RowsReader<'_> {
+impl<'r> RowsReader<'r> {
+    /// Into `rows`, of the document `of` says whose, beside the dictionary `live`.
+    fn of(rows: &'r mut DocumentRows, of: DocumentOf<'r>, live: LiveIds<'r>) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = live;
+        Self {
+            rows,
+            of,
+            #[cfg(feature = "key-wire-forms")]
+            document: "",
+            #[cfg(feature = "shared-key-ids")]
+            live,
+        }
+    }
+
     /// `zext/profile`: the id of a profile of the build, a session's statement. The policies read
     /// before it stay over it.
     fn read_profile(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
@@ -1403,7 +1419,10 @@ impl RowsReader<'_> {
         let DocumentOf::Session { profile, stated } = &mut self.of else {
             return Err(Refused);
         };
-        self.rows.start_from(found, *profile, stated);
+        self.rows.profile = Some(found);
+        if profile.is_none() {
+            stated.start_from(under(Some(found)));
+        }
         Ok(())
     }
 
@@ -1449,10 +1468,16 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             // other ABIs read it with.
             #[cfg(feature = "key-wire-forms")]
             RowsForm::KeyIds => {
+                let reading = wz_session_core::shared_key_ids::DictionaryReading::of(
+                    self.document,
+                    crate::key_ids::DICTIONARY_DOOR,
+                );
+                #[cfg(feature = "shared-key-ids")]
+                let reading = reading.beside(self.live);
                 let key_ids = wz_session_core::shared_key_ids::read_member_in(
                     lex,
                     DocumentRows::EXT_MEMBER_DEPTH,
-                    crate::key_ids::DICTIONARY_DOOR,
+                    reading,
                     wz_session_core::shared_key_ids::form_in_domain,
                 )?;
                 self.rows.tables_mut().key_ids = key_ids;
@@ -1674,19 +1699,21 @@ fn replace_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
 #[inline(never)]
 fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     #[cfg(feature = "shared-key-ids")]
-    if kept::again(&mut state.policies, text) {
-        return judge_document(&state.policies).err().unwrap_or(Z_OK);
-    }
+    let live = match kept::again(&mut state.policies, text) {
+        Ok(()) => return judge_document(&state.policies).err().unwrap_or(Z_OK),
+        Err(live) => live,
+    };
     let Ok(text) = core::str::from_utf8(text) else {
         return Z_ERR_CONFIG_INVALID_VALUE;
     };
-    match read_document(state, text) {
+    #[cfg(feature = "shared-key-ids")]
+    let read = read_document(state, text, live.as_ref());
+    #[cfg(not(feature = "shared-key-ids"))]
+    let read = read_document(state, text, None);
+    match read {
         Ok(states_keys) => {
-            // What a config's keys take of a document is the config's alone.
             #[cfg(feature = "shared-key-ids")]
-            if !states_keys {
-                kept::keep(&mut state.policies, text);
-            }
+            kept::name(&mut state.policies, states_keys);
             #[cfg(not(feature = "shared-key-ids"))]
             let _ = states_keys;
             Z_OK
@@ -1702,9 +1729,9 @@ fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
 /// a frame of its own, so what it holds while it works is not beside the reading's.
 #[cfg(feature = "config-document")]
 #[inline(never)]
-fn read_document(state: &mut ConfigState, text: &str) -> Result<bool, ZResult> {
+fn read_document(state: &mut ConfigState, text: &str, live: LiveIds<'_>) -> Result<bool, ZResult> {
     let mut keys = DocumentKeys::new();
-    state.policies.read_document(text, &mut keys)?;
+    state.policies.read_document(text, &mut keys, live)?;
     judge_document(&state.policies)?;
     if keys.states_nothing() {
         return Ok(false);
@@ -1853,11 +1880,8 @@ pub unsafe extern "C" fn zext_config_apply_file(
 fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
     let mut document = DocumentRows::default();
     let mut runtime = RuntimeRows::new();
-    let mut rows = RowsReader {
-        rows: &mut document,
-        of: DocumentOf::Runtime(&mut runtime),
-    };
-    read_document_text(text, None, &mut rows)?;
+    let rows = RowsReader::of(&mut document, DocumentOf::Runtime(&mut runtime), None);
+    read_document_text(text, None, rows)?;
     if !document.states_nothing() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -2692,7 +2716,7 @@ mod tests {
         let mut policies = PolicyStatements::none();
         let mut keys = DocumentKeys::new();
         let config = policies
-            .read_document(text, &mut keys)
+            .read_document(text, &mut keys, None)
             .and_then(|()| {
                 let written = keys.written(None)?;
                 let mut said = stated_by(&policies.document, &policies.stated.of_document());
@@ -2719,11 +2743,8 @@ mod tests {
             .ok();
         let mut rows = DocumentRows::default();
         let mut stated = RuntimeRows::new();
-        let mut reader = RowsReader {
-            rows: &mut rows,
-            of: DocumentOf::Runtime(&mut stated),
-        };
-        let runtime = read_document_text(text, None, &mut reader)
+        let reader = RowsReader::of(&mut rows, DocumentOf::Runtime(&mut stated), None);
+        let runtime = read_document_text(text, None, reader)
             .map(|()| {
                 let mut said = stated_by(&rows, &PolicySet::new());
                 said.extend(

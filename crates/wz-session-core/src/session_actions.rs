@@ -4414,32 +4414,110 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     /// else reaches it meanwhile.
     #[inline(always)]
     pub unsafe fn params_place<'p>(at: *mut Self) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
-        // Between the clock and the parameters lie the marks each send reads, less than a line.
-        const {
-            assert!(
-                core::mem::offset_of!(Self, params) - core::mem::offset_of!(Self, clock)
-                    <= core::mem::size_of::<T>().saturating_add(32)
-            );
-        }
-        let from = const { core::mem::offset_of!(Self, params) };
-        let past =
-            const { core::mem::offset_of!(Self, params) + core::mem::size_of::<KernelInit<R>>() };
-        let after = const {
-            core::mem::size_of::<Self>()
-                - core::mem::offset_of!(Self, params)
-                - core::mem::size_of::<KernelInit<R>>()
-        };
-        // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
-        // its parameters lie in; the parameters' own bytes are handed on as `MaybeUninit`.
+        // SAFETY: the caller's contract.
         unsafe {
-            let bytes = at.cast::<u8>();
+            Self::zero_beside_params(at);
+            Self::params_room(at)
+        }
+    }
+
+    /// [`Self::params_place`] of a place its owner keeps for one kernel after another: nothing is
+    /// zeroed where none was made in it yet, so a session's first link touches no line its kernel
+    /// does not use.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::params_place`]'s, and every byte at `at` but the parameters' is zero, or is as a
+    /// kernel made there and let go of left it.
+    #[inline(always)]
+    pub unsafe fn kept_params_place<'p>(
+        at: *mut Self,
+    ) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            if Self::was_made_at(at) {
+                Self::zero_beside_params(at);
+            } else {
+                debug_assert!(
+                    Self::is_zero_beside_params(at),
+                    "a place nothing was made in"
+                );
+            }
+            Self::params_room(at)
+        }
+    }
+
+    /// Whether a kernel was made at `at` before: one's token ids start past zero
+    /// (`Self::init_core`) and only count up (`take_u32_id`), so the counter is zero where none was.
+    ///
+    /// # Safety
+    /// As [`Self::kept_params_place`]'s.
+    #[inline(always)]
+    unsafe fn was_made_at(at: *const Self) -> bool {
+        // SAFETY: the counter's bytes are written, zero or a kernel's (the caller's contract), and
+        // any are a whole counter.
+        unsafe { &*core::ptr::addr_of!((*at).next_outbound_token_id) }.load(Ordering::Relaxed) != 0
+    }
+
+    /// The bytes of a kernel that lie ahead of its parameters, and where those behind them begin
+    /// and how many they are.
+    const BESIDE_PARAMS: (usize, usize, usize) = {
+        // Between the clock and the parameters lie the marks each send reads, less than a line.
+        assert!(
+            core::mem::offset_of!(Self, params) - core::mem::offset_of!(Self, clock)
+                <= core::mem::size_of::<T>().saturating_add(32)
+        );
+        let from = core::mem::offset_of!(Self, params);
+        let past = from.saturating_add(core::mem::size_of::<KernelInit<R>>());
+        (
+            from,
+            past,
+            core::mem::size_of::<Self>().saturating_sub(past),
+        )
+    };
+
+    /// # Safety
+    /// As [`Self::params_place`]'s.
+    #[inline(always)]
+    unsafe fn zero_beside_params(at: *mut Self) {
+        let (from, past, after) = const { Self::BESIDE_PARAMS };
+        let bytes = at.cast::<u8>();
+        // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
+        // its parameters lie in.
+        unsafe {
             core::ptr::write_bytes(bytes, 0, from);
             core::ptr::write_bytes(bytes.add(past), 0, after);
-            crate::placed::ValuePlace::new(
-                &mut *core::ptr::addr_of_mut!((*at).params)
-                    .cast::<core::mem::MaybeUninit<KernelInit<R>>>(),
-            )
         }
+    }
+
+    /// Whether every byte [`Self::zero_beside_params`] writes is zero already.
+    ///
+    /// # Safety
+    /// As [`Self::params_place`]'s, and those bytes are written.
+    unsafe fn is_zero_beside_params(at: *const Self) -> bool {
+        let (from, past, after) = const { Self::BESIDE_PARAMS };
+        let bytes = at.cast::<u8>();
+        // SAFETY: the caller's contract; the two spans lie in the kernel.
+        let (ahead, behind) = unsafe {
+            (
+                core::slice::from_raw_parts(bytes, from),
+                core::slice::from_raw_parts(bytes.add(past), after),
+            )
+        };
+        ahead.iter().chain(behind).all(|byte| *byte == 0)
+    }
+
+    /// The parameters' own bytes of the kernel at `at`, handed on as unwritten.
+    ///
+    /// # Safety
+    /// As [`Self::params_place`]'s.
+    #[inline(always)]
+    unsafe fn params_room<'p>(at: *mut Self) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
+        // SAFETY: a field's place of the kernel (the caller's contract), as `MaybeUninit`.
+        crate::placed::ValuePlace::new(unsafe {
+            &mut *core::ptr::addr_of_mut!((*at).params)
+                .cast::<core::mem::MaybeUninit<KernelInit<R>>>()
+        })
     }
 }
 
@@ -4795,9 +4873,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
-        // Zeroed before the parameters were laid (`SessionCore::params_place`), so a field whose
-        // first value is zero bytes costs no store of its own: the compiler drops a store of what
-        // the memory already holds.
+        // Zero but for the parameters (`SessionCore::params_place`), so a field whose type is empty
+        // at zero bytes is left as it lies.
         write_fields!(
             at,
             SessionCore {
@@ -4919,19 +4996,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // session-extshm — no authenticator until the AP installs one.
                 #[cfg(feature = "session-extshm")]
                 shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
-                peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
-                end_cause: AtomicU64::new(0),
-                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-                unwritable_replies: AtomicU32::new(0),
-                #[cfg(feature = "transport-closed-whole")]
-                closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(any(
                     feature = "declaration-sync-watch",
                     feature = "declaration-sync-lose-link"
                 ))]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
-                #[cfg(feature = "alloc")]
-                peer_sync_bits: AtomicU8::new(0),
                 tx: tx,
                 #[cfg(all(
                     feature = "reply-egress-gate",
@@ -4942,31 +5011,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     )
                 ))]
                 egress_reply_gate: R::new_mutex(None::<ReplyEgressGate>),
-                #[cfg(all(
-                    feature = "reply-egress-gate",
-                    any(
-                        feature = "codec-response",
-                        feature = "liveliness-token",
-                        feature = "declare-subscriber"
-                    )
-                ))]
-                egress_reply_gate_set: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(wz_egress_gate)]
                 egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
-                #[cfg(wz_egress_gate)]
-                egress_gate_set: core::sync::atomic::AtomicBool::new(false),
-                #[cfg(feature = "static-key-ids")]
-                key_table_agreed: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::own_lock(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
                 declaration_sync: R::own_lock(DeclarationSync::new()),
-                next_outbound_request_id: AtomicU32::new(0),
                 app_wake_deadline_ms: AtomicU64::new(u64::MAX),
-                // From 1: the id 0 is a router's (`alloc_next_token_id`).
+                // From 1: the id 0 is a router's (`alloc_next_token_id`), and a counter at zero is
+                // of a place no kernel was made in (`Self::kept_params_place`).
                 next_outbound_token_id: AtomicU64::new(1),
-                next_outbound_interest_id: AtomicU64::new(0),
-                next_outbound_entity_id: AtomicU64::new(0),
                 #[cfg(feature = "shared-application-half")]
                 node_ids: R::new_mutex(None::<alloc::sync::Arc<NodeIds>>),
                 // R311y205 (IMPL-2b-iii) — the aggregation link set starts
@@ -4980,6 +5034,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } in_place {
                 // Laid before the rest, where the making of the link wrote them.
                 params => |_: *mut KernelInit<R>| {},
+                // Zero as they start, in memory that is zero already.
+                peer_declarations_final => crate::bounded::left_empty,
+                end_cause => crate::bounded::left_empty,
+                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+                unwritable_replies => crate::bounded::left_empty,
+                #[cfg(feature = "transport-closed-whole")]
+                closed_whole => crate::bounded::left_empty,
+                #[cfg(feature = "alloc")]
+                peer_sync_bits => crate::bounded::left_empty,
+                #[cfg(all(
+                    feature = "reply-egress-gate",
+                    any(
+                        feature = "codec-response",
+                        feature = "liveliness-token",
+                        feature = "declare-subscriber"
+                    )
+                ))]
+                egress_reply_gate_set => crate::bounded::left_empty,
+                #[cfg(wz_egress_gate)]
+                egress_gate_set => crate::bounded::left_empty,
+                #[cfg(feature = "static-key-ids")]
+                key_table_agreed => crate::bounded::left_empty,
+                next_outbound_request_id => crate::bounded::left_empty,
+                next_outbound_interest_id => crate::bounded::left_empty,
+                next_outbound_entity_id => crate::bounded::left_empty,
                 // R121f1 — default ext chains seed both Init roles with the
                 // patch-extension entry that zenoh-pico's accept-side
                 // size-negotiation requires. See

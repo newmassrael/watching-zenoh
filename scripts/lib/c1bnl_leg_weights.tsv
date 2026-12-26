@@ -372,6 +372,7 @@ wz-capi-coop:tests::publish_fallback:::8ee2be68 4  # wz-capi-coop --features <4>
 wz-capi-coop:tests::push_runs:::18853f5c 0  # wz-capi-coop --features <2> tests::push_runs::
 wz-capi-coop:tests::push_runs:::496f3f71 1  # wz-capi-coop --features <3> tests::push_runs::
 wz-capi-coop:tests::push_runs:::b063026c 0  # wz-capi-coop --features <6> tests::push_runs::
+wz-capi-coop:tests::push_runs:::eefce769 2  # wz-capi-coop --features <7> tests::push_runs::
 wz-capi-coop:tests::put_targets:::4276d381 12  # wz-capi-coop --features <4> tests::put_targets::
 wz-capi-coop:tests::put_targets:::5295080a 15  # wz-capi-coop --features <9> tests::put_targets::
 wz-capi-coop:tests::put_targets:::8cb79542 12  # wz-capi-coop --features <8> tests::put_targets::
@@ -942,6 +943,7 @@ wz-session-core:promise_word::tests:::b94c5a78 0  # wz-session-core --features <
 wz-session-core:publish_options:::a443a241 0  # wz-session-core --features <1> publish_options::
 wz-session-core:publish_options::plain_put_tests:::29f8f58a 0  # wz-session-core --features <2> publish_options::plain_put_tests::
 wz-session-core:pubsub::in_place:::794a5576 0  # wz-session-core --features <5> pubsub::in_place::
+wz-session-core:pubsub::placed_names:::f0d4e116 0  # wz-session-core --features <4> pubsub::placed_names::
 wz-session-core:query_options:::9a04c9b0 0  # wz-session-core --features <3> query_options::
 wz-session-core:query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it:d9262e44 0  # wz-session-core --features <2> query_options::tests::a_link_report_is_stated_for_the_call_and_never_kept_past_it
 wz-session-core:replay_pacing:::d49e6bfe 0  # WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_ON=off wz-session-core --features <1> replay_pacing::

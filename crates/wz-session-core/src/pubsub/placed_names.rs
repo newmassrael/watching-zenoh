@@ -180,20 +180,23 @@ impl PlacedNames {
     }
 
     /// Keep that `id` names `key`, heard by the row alone whose place `row` answers, in the place of the
-    /// name whose id has the same low bits. Nothing is kept, and `row` is not asked, of an id that is on
-    /// none of `lists` or that its peer gave another key; nor is a place past those a name tells.
+    /// name whose id has the same low bits: as an entry of `lists`, or, where none of them names `key` so
+    /// and the id is the peer's own (`senders`), as one its peer declared. Nothing is kept, and `row` is
+    /// not asked, of any other id; nor is a place past those a name tells.
     pub fn keep(
         &mut self,
         lists: KeyLists<'_>,
-        id: ExprId,
+        (id, senders): (ExprId, bool),
         key: &str,
         row: impl FnOnce() -> Option<usize>,
     ) {
-        let Some(at) = lists.place_of(id, key) else {
-            return;
+        let (at, declared) = match lists.place_of(id, key) {
+            Some(at) => (at, 0),
+            None if senders => (id, DECLARED),
+            None => return,
         };
         if let Some(row) = row() {
-            self.put(id, at, row, 0);
+            self.put(id, at, row, declared);
         }
     }
 }
@@ -244,6 +247,22 @@ mod tests {
         assert_eq!(read(&names, 3 + NAMES as u16), None);
     }
 
+    /// An id its peer declared is kept though no list names it, and read off the peer's row of it; our own
+    /// id of a key, which the peer's rows do not hold, is not kept, and its row is not asked for. Red on a
+    /// declared id kept by a list alone, and on one kept whoever's it is.
+    #[test]
+    fn a_declared_id_on_no_list_is_kept_by_its_id() {
+        let mut names = PlacedNames::new();
+        names.keep(none(), (3, false), "demo/a", || {
+            unreachable!("no row is asked")
+        });
+        assert!(!names.any());
+        names.keep(none(), (3, true), "demo/a", || Some(5));
+        let read = |key| names.of(none(), 3, || key);
+        assert_eq!(read(Some("demo/a")), Some(("demo/a", 5)));
+        assert_eq!(read(None), None, "its row has no key");
+    }
+
     /// Each id of a list kept is read back as the list's key with its own row, as many as there are
     /// places; one that shares a place puts out the one there alone, and none is left once they are
     /// forgotten. Red on an id read as the one that shares its place, and on a row of another.
@@ -259,7 +278,7 @@ mod tests {
         for (row, (id, key)) in ids.iter().enumerate() {
             assert_eq!(of(&names, lists, *id), None);
             assert!(!names.may_hold(*id));
-            names.keep(lists, *id, key, || Some(row));
+            names.keep(lists, (*id, false), key, || Some(row));
             assert!(names.may_hold(*id));
             assert!(names.any());
         }
@@ -269,7 +288,7 @@ mod tests {
         let (first, second) = (ids[0], ids[1]);
         assert_eq!(usize::from(other) % NAMES, usize::from(first.0) % NAMES);
         assert_eq!(of(&names, lists, other), None);
-        names.keep(lists, other, other_key, || Some(100));
+        names.keep(lists, (other, false), other_key, || Some(100));
         assert_eq!(of(&names, lists, other), Some((other_key, 100)));
         assert_eq!(of(&names, lists, first.0), None, "its place was taken");
         assert_eq!(of(&names, lists, second.0), Some((second.1, 1)));
@@ -279,28 +298,30 @@ mod tests {
         assert!(!names.any());
         // Whichever place it lies in, the first or the last.
         for (id, key) in ids {
-            names.keep(lists, *id, key, || Some(1));
+            names.keep(lists, (*id, false), key, || Some(1));
             assert!(names.any());
             names.forget();
         }
     }
 
-    /// An id on no list is not kept, nor one its peer gave another key, and the row of neither is asked
-    /// for; nor is a row past the places a name tells, or none. The name kept stands. Red on a key kept by its
-    /// id alone, and on a place cut to those.
+    /// An id of ours on no list is not kept, nor one of ours that names another key than the list's, and
+    /// the row of neither is asked for; nor is a row past the places a name tells, or none. The name kept
+    /// stands. Red on a key kept by its id alone, and on a place cut to those.
     fn what_no_list_names_is_not_kept(
         lists: KeyLists<'_>,
         (id, key): (ExprId, &str),
         unlisted: ExprId,
     ) {
         let mut names = PlacedNames::new();
-        names.keep(lists, id, key, || Some(127));
-        names.keep(lists, unlisted, "demo/a", || {
+        names.keep(lists, (id, false), key, || Some(127));
+        names.keep(lists, (unlisted, false), "demo/a", || {
             unreachable!("no row is asked")
         });
-        names.keep(lists, id, "demo/a", || unreachable!("no row is asked"));
-        names.keep(lists, id, key, || Some(128));
-        names.keep(lists, id, key, || None);
+        names.keep(lists, (id, false), "demo/a", || {
+            unreachable!("no row is asked")
+        });
+        names.keep(lists, (id, false), key, || Some(128));
+        names.keep(lists, (id, false), key, || None);
         assert_eq!(of(&names, lists, unlisted), None);
         assert_eq!(of(&names, lists, id), Some((key, 127)));
     }
@@ -329,7 +350,7 @@ mod tests {
         let (ids, other, unlisted) = built();
         // A place of the list may be an id its peer declared: the name says which it is.
         let mut names = PlacedNames::new();
-        names.keep(lists, ids[0].0, ids[0].1, || Some(2));
+        names.keep(lists, (ids[0].0, false), ids[0].1, || Some(2));
         assert_eq!(of(&names, lists, ids[0].0), Some((ids[0].1, 2)));
         names.keep_declared(ids[0].0, 3);
         let declared = names.of(lists, ids[0].0, || Some("demo/a"));
@@ -358,7 +379,7 @@ mod tests {
             let (built, _, _) = built();
             let mut names = PlacedNames::new();
             for (row, (id, key)) in built.iter().enumerate() {
-                names.keep(lists, *id, key, || Some(row));
+                names.keep(lists, (*id, false), key, || Some(row));
                 assert_eq!(of(&names, lists, *id), Some((*key, row)));
             }
         }
