@@ -4817,12 +4817,7 @@ impl<
         row: usize,
         next: impl FnOnce(Option<RetryPace>) -> Option<(RetryPace, u64)>,
     ) -> bool {
-        let kept = match self.ports.rows().get(row) {
-            Some(PortRow::Held(listening)) => listening.pace,
-            Some(PortRow::Apart { pace, .. }) => Some(*pace),
-            _ => None,
-        };
-        let Some((pace, at_us)) = next(kept) else {
+        let Some((pace, at_us)) = next(self.port_kept_pace(row)) else {
             if self
                 .ports
                 .rows()
@@ -4892,6 +4887,25 @@ impl<
     pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
         let (at_us, row) = self.ports.again();
         (at_us != u64::MAX && at_us <= now_us).then_some(row)
+    }
+
+    /// Whether the port in `row`, due at `now_us` (`Self::port_due_again`), is listened on again
+    /// then, by the pace its row keeps (`RetryPace::tries_at`): its retry is over otherwise.
+    #[cfg(feature = "listen-in-background")]
+    #[inline]
+    pub fn port_tries_at(&self, row: usize, now_us: u64) -> bool {
+        self.port_kept_pace(row)
+            .is_none_or(|pace| pace.tries_at(now_us))
+    }
+
+    /// The pace the refusals of the port in `row` left it, where one did.
+    #[cfg(feature = "listen-in-background")]
+    fn port_kept_pace(&self, row: usize) -> Option<RetryPace> {
+        match self.ports.rows().get(row)? {
+            PortRow::Held(listening) => listening.pace,
+            PortRow::Apart { pace, .. } => Some(*pace),
+            PortRow::Free => None,
+        }
     }
 
     /// Whether the session holds any port, listening, under way, or to be listened on again:

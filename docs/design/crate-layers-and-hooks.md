@@ -49,7 +49,7 @@ named only as a build-dependency.
 | 5 | `host` | runtime-free | `wz-shm-host`, `wz-host-net`, `wz-packet-socket`, `wz-storage-filesystem`, `wz-storage-volumes` |
 | 6 | `runtime` |  | `wz-runtime-coop` |
 | 7 | `driver` |  | `wz-runtime-posix`, `wz-runtime-zephyr`, `wz-runtime-freertos`, `wz-tls-rustls`, `wz-tls-mbedtls`, `wz-link-quic`, `wz-link-lwip`, `wz-driver-tokio`, `wz-eth-mac-lan9118`, `wz-eth-mac-cyt4bf`, `wz-oa-tc6`, `wz-eth-lan865x`, `wz-spi-scb`, `wz-mcu-clock`, `wz-mcu-stack` |
-| 8 | `engine` |  | `wz-session-mcu`, `wz-session-lwip`, `wz-capi-coop`, `wz-runtime-tokio`, `wz-capi-core` |
+| 8 | `engine` |  | `wz-session-mcu`, `wz-session-lwip`, `wz-capi-coop`, `wz-runtime-tokio` |
 | 9 | `preset` |  | `zenoh-collections`, `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-macros`, `zenoh-protocol`, `zenoh-codec`, `zenoh-runtime`, `zenoh-core`, `zenoh-shm`, `zenoh-sync`, `zenoh-task`, `zenoh-util`, `zenoh-config`, `zenoh`, `zenoh-ext` |
 | 10 | `abi` |  | `wz-capi-c`, `wz-capi-pico` |
 | 11 | `application` |  | `wz`, `wz-rest`, `wz-storage-host`, `wz-mesh-client`, `wz-analyze`, `wz-ap-demo-app`, `wz-switchboard-example` |
@@ -88,7 +88,7 @@ with the item that repays them. A row whose finding is gone fails as STALE, so t
 | R1 | UNFILLED | 1 | `wz-capi-c` with `identity-make`, tokio form: the door's file reader (`wz-runtime-posix::file`) links the cooperative runtime, whose section nothing fills | repaid: the reader is `wz-host-file`, in the host layer, and the door names it |
 | D1 | CHOSEN-BELOW | 6 | `single-context` is a crate feature, turned on by the defaults of `wz-capi-coop`, `wz-capi-c`, `wz-capi-pico` and `zenoh` and by `wz-mesh-client`'s choice of the engine: the statement holds for every runtime of the program, not only the engine's. `zenoh` cannot leave the choice to its program: upstream's opens a session with the default features, and an engine without the feature takes a critical section that program does not link; `zenoh-ext`'s default is upstream's, which turns `zenoh`'s on | the section a type of each runtime (`sync.rs`'s `LockKind` gains it, chosen by the runtime's owner): the cells `src/cs.rs` guards, the tasks' (`executor.rs`), the timers', the held gates' and the links', are generic over it, the wakers' vtables with them; the `critical-section` one stays an image's and the engine names the one that takes no lock; and the feature removed |
 | D2 | UPWARD, RUNTIME | 4 | `wz-shm-host` stands on `zenoh-shm` and `zenoh-core`, which link tokio through `zenoh-runtime`; with shared memory on, `wz-runtime-coop` links tokio | a segment layer below the engines that names no runtime |
-| T | EXCLUSIVE | 3 | `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`, `wz-capi-core` and `engine-tokio`) |
+| T | EXCLUSIVE | 3 | `runtime-tokio` against the MCU platforms of `wz` | the tokio exit (its lane owns `wz-runtime-tokio`) |
 | D3 | EXCLUSIVE | 2 | `wz-capi-c`'s `os-host` refuses `transport_serial` and `transport_unixpipe` | the cooperative engine carrying the two links |
 | D4 | EXCLUSIVE | 13 | `wz-capi-pico` carries its program's selections (host, Zephyr or lwIP on FreeRTOS, the threads arm of its header, the TLS backend) and what a platform cannot carry as refusals | the platform a port the artifact fills; a capability a platform lacks refused by the build key at the artifact |
 | D5 | EXCLUSIVE | 1 | `wz-tls-mbedtls`'s heap and session-slot forms | the slot form a type its caller chooses |
