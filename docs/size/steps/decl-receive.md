@@ -1880,4 +1880,3 @@ cost those more than they give here.
 
 The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
 measured.
-||||||| 021aa241ba2
