@@ -262,6 +262,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
@@ -544,6 +545,15 @@ fn main() {
     let in_place = !never_waits && !one_lock;
     if in_place {
         println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // A put lets go of what keeps its links between the take that decides it and the last of its
+    // legs, so every one of them may be lost to it there: each face's place is taken after the
+    // session, or the put waits for its links' room with nothing held, or pauses between the
+    // passes of its admission retry. Not where its one send of each face, under the hold that
+    // decided it, is all it makes. The dial role's one face is decided again on each pass.
+    let retries = set("CARGO_FEATURE_ADMISSION_RETRY") && set("CARGO_FEATURE_LISTEN");
+    if pushes && !dial_alone && !one_link && (!in_place || retries) {
+        println!("cargo:rustc-cfg=wz_puts_let_go");
     }
     // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     if one_link || in_place {
