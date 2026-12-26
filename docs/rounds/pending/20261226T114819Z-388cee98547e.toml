@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session whose open made it apart from its start had its tables made by the first door that came to it, so every door of every session asked whether they were made, a step of the program among them, on every turn. The question cost a query sixteen instructions and moved no work to the start, as an open that declares does so before it. Every open now makes the tables where it prepared the session, and no door asks.
+'''
+changes = '''
+- The handle of a session is read by one test of its place's word, as before the step that asked.
+- The body that made a prepared session's tables at its first door is gone, and the lock that kept two such doors apart.
+- The place of a handle says held or vacant again and has no third word.
+- The step's row and design carry what the first form read in bytes and instructions.
+'''
+verification = '''
+- wz-capi-pico with config-drive, object-pool, open-declared and session-step, the tests of the session task door: 10 passed.
+- wz-capi-pico, the tests of the session's place: 3 passed, and of its session module: 120 passed, 3 ignored.
+- Clippy of wz-capi-pico, every target, in its default form, in the form above and in the widest host form: exit 0.
+- The static gates of the tip: exit 0.
+- Not run: the whole suites, the size of the images and the count of instructions after the change.
+'''
+carry = '''
+- The instructions of the turn, the query and the open are to be read again from the branch's fork to this tip.
+'''
