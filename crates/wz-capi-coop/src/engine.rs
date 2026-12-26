@@ -994,11 +994,10 @@ pub struct CoopConfig {
     /// carries from its making, and on a node its router's face for the session in their stead
     /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
     /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
-    /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
-    /// session with none. A session that joins a group is refused one
-    /// (`OpenError::GroupNamespace`): a group's sends are not decorated. So is a session
-    /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
-    /// dictionary's id under the namespace. Always `None` in a build without
+    /// upstream's `Namespace` and `ENamespace` decorate the session's face. A group the session
+    /// joins is under it as a link is. `None` for a session with none. A session
+    /// handed key ids every node shares is refused one (`OpenError::NamespaceKeyIds`): no
+    /// declaration puts a dictionary's id under the namespace. Always `None` in a build without
     /// `routing-namespace`, whose [`SessionNamespace`] has no value.
     pub namespace: Option<SessionNamespace>,
     /// How the session gossips, as the ABI resolved its configuration's `scouting/gossip` keys
@@ -2567,10 +2566,6 @@ pub(crate) fn admit_config(
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
-    #[cfg(feature = "routing-namespace")]
-    if config.namespace.is_some() && config.groups > 0 {
-        return Err(OpenError::GroupNamespace);
-    }
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
@@ -2698,11 +2693,6 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "link-settings")]
     PathTasks(PathTaskRefused),
-    /// A routing namespace on a session that joins a group ([`CoopConfig::namespace`]): the
-    /// engine decorates what its links send and not what its groups send, so it opens no session
-    /// whose group would carry its keys outside the namespace.
-    #[cfg(feature = "routing-namespace")]
-    GroupNamespace,
     /// A table of peers ([`CoopConfig::peer_slots`]) giving a node a slot the session numbers a
     /// link of its own by, or names one node twice: the slot would name two kinds of link.
     #[cfg(feature = "link-sets")]

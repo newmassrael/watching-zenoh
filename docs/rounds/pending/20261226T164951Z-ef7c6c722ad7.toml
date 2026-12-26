@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session under a routing namespace joins a group: what it sends the group goes out under the namespace and what a member sends is read under it, as on a link
+'''
+changes = '''
+- An open that stated a namespace and a group was refused by name (OpenError::GroupNamespace). The original puts the session's face under its namespace whatever transport the face is of, so the refusal and its variant are gone.
+- A group's link is made in the session's namespace by the function that makes a peer's link (direct::made_in). Every message the group is sent whole leaves by one door, GroupTx::send, which decorates it; a put to all faces or none is decorated where its promise is made, as on a link.
+- The group's member table is told the namespace at each join, so what a member sends outside it is dropped and the rest is read bare, by the strip each member's records already had.
+- On a node nothing changes: its router decorates the keys of the session's own face alone.
+'''
+verification = '''
+- The eight tests of tests::group::namespace, each under every seed: a put whole and in fragments, a group joined again, a get and its answers, a token, a write filter, a key named by its id, a buffer of shared memory and a put to all or none. All eight are green in the leg's ten features. With every feature seven are, the buffer's being ignored there: that build holds the C library's form, which receives only what it lends. Five are in a build of the C library's form alone, green.
+- The tests of a namespace on a link, of a group's shared memory, gets, tokens and declared keys pass beside them with every feature.
+- clippy -D warnings: the engine with every feature and in its default form.
+- Eighteen static gates and the landing preflight pass on the tip. No lane was run, and no mutant.
+- Size against the merge base: the images leave the namespace off; nostd 0 bytes of code and RAM, the others were still being measured as this was written. The receive path is not changed: the strip a member's records already had is given its namespace at the join.
+'''
+carry = '''
+- None.
+'''
