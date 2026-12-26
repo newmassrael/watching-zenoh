@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The door asks once what gate 1o counts, and its other long arms read the tree without their quadratic parts: gate arms was the longest gate of most submissions.
+'''
+changes = '''
+- scripts/lib/miri_inventory.py and binary_freshness_lint.py: their checks are no arms of the door, since gate 1o counts the same of the same sources by part and keeps it; held_counts.py --selftest holds every counting module to that
+- scripts/lib/binary_freshness_lint.py: a freshness check of a demo the fixture never uses is counted, so gate 1o refuses a new one as the check did
+- scripts/lib/crossimpl_corpus.py, pico_option_field_reader_gate.py: what is no code is found by one pattern in place of a walk over every character; tools/wz-verify/retired-scripts.tsv names the new digest
+- scripts/lib/layer_e_oracle_scope_gate.py: a function is looked for from its own line and not from each blank line above it, and a file with no ignored test is passed over
+- scripts/lib/capi_pico_differential.py, fetch_ref_gate.py, derived_merge.py: a source without the words a rule asks for is passed over, comments are read by runs, and imports by statements
+'''
+verification = '''
+- the old and the new readings of code agree on 414 and on 343 sources of the tree and on 700000 made texts, and the numbers each check says of the tree are the same
+- run under a profiler on one machine: layer_e_oracle_scope_gate 10.9 s to 1.7, capi_pico_differential 21.2 s to 5.0, pico_option_field_reader_gate 8.1 s to 5.9, derived_merge 9.0 s to 5.6
+- the selftests of the nine changed modules pass, and ten static gates
+- land_preflight.py --tip ends 0 on main at 66f2250d54d0 with nothing left unjudged
+'''
+carry = '''
+- gate scopes is the longest gate now, then the selftest of pico_windows_package.py, which reads 33 s of the tree whenever one of its wide globs moves
+- read the seconds of gate arms in the submissions after this one against the 20.7 s median before it
+'''
