@@ -22,6 +22,9 @@
 //! `bytes` field, at the root and eight messages down, and a list of small
 //! messages.
 //!
+//! Then what a program pays that keeps the schema: the plan and the write of a
+//! message of twenty fields, and of one whose large `bytes` field is lent.
+//!
 //! # What this does NOT do
 //!
 //! It fails on no threshold, for `decode_cost`'s reason: a wall-clock number
@@ -38,7 +41,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use wz_capture::proto_encode::{encode_message, encode_tree, MAX_VALUES_DEPTH};
+use wz_capture::proto_encode::{encode_message, encode_tree, EncodeSchema, MAX_VALUES_DEPTH};
 use wz_capture::proto_encode_json::encode_document;
 use wz_capture::proto_schema::ProtoFile;
 use wz_session_core::json5;
@@ -114,7 +117,54 @@ fn measure(shape: &str, values: &str, same_text: Option<&str>, least: usize) {
     );
 }
 
+/// Time a message planned from a kept schema and written, `lent` lent to it.
+fn measure_kept(shape: &str, schema: &str, values: &str, lent: &[&[u8]]) {
+    let files = [ProtoFile {
+        name: "m.proto",
+        text: schema.as_bytes(),
+    }];
+    let lengths: Vec<usize> = lent.iter().map(|bytes| bytes.len()).collect();
+    let open = fastest(|| EncodeSchema::read(&files, 0));
+    let kept = EncodeSchema::read(&files, 0).expect("the schema reads");
+    let make = || kept.plan("M", values, &lengths).expect("it is planned");
+    let plan = make();
+    let mut out = vec![0; plan.length()];
+    let copy = fastest(|| black_box(&mut out).fill(1));
+    let write = fastest(|| {
+        let mut rest = black_box(&mut out).as_mut_slice();
+        for piece in plan.pieces(|at| lent[at]) {
+            let (into, after) = rest.split_at_mut(piece.len());
+            into.copy_from_slice(piece);
+            rest = after;
+        }
+    });
+    assert!(lent.iter().all(|bytes| out.ends_with(bytes)));
+    println!(
+        "{shape:<12} {:>8} B  fill {copy:>7.1}  schema {open:>5.1}  make {:>8.1}  write {write:>8.1} us",
+        plan.length(),
+        fastest(make),
+    );
+}
+
 fn main() {
+    let scalars = ["int32", "string", "double", "bool", "sint64"];
+    let fields: String = (0..20)
+        .map(|i| format!("{} f{i} = {};", scalars[i % scalars.len()], i + 1))
+        .collect();
+    let given = ["-7", "\"label\"", "21.5", "true", "\"-9000000000\""];
+    let values: Vec<String> = (0..20)
+        .map(|i| format!("\"f{i}\":{}", given[i % given.len()]))
+        .collect();
+    let schema = format!("syntax = \"proto3\"; message M {{ {fields} }}");
+    measure_kept(
+        "20 fields",
+        &schema,
+        &format!("{{{}}}", values.join(",")),
+        &[],
+    );
+    let lent = vec![0x5A; 1_600_000];
+    measure_kept("lent bytes", SCHEMA, r#"{"b":{"@lent":0}}"#, &[&lent]);
+
     let quick = std::env::args().any(|a| a == "--quick");
     let sizes: &[usize] = if quick {
         &[16_000]

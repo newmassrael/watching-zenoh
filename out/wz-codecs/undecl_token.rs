@@ -1,8 +1,16 @@
-// SCE-MAP: undecl_token:30 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 784df2d32087331b88420c2a7ebb68ac17917c4b2b5c88437c65105287750389
+// source: undecl_token.scxml
+// SCE-MAP: undecl_token.scxml:30 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x784df2d32087331b;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -144,52 +152,8 @@ impl<S: UndeclTokenStorage> Default for UndeclTokenIn<S> {
     }
 }
 
-#[allow(dead_code)]
-impl<S: UndeclTokenStated> UndeclTokenIn<S> {
-    /// The rows of the value's table, one per field in wire order
-    /// (docs/adr/0180, D3).
-    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<UndeclTokenExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<UndeclTokenExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
-    ];
-}
-
-impl<S: UndeclTokenStated> ::sce_forge_runtime::__private::Sealed for UndeclTokenIn<S> {}
-
-// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
-// each field has the type its row's form writes, which the calls below name,
-// and every field is a row, which the destructure below names; the size and
-// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
-// hold the table to.
-unsafe impl<S: UndeclTokenStated> ::sce_forge_runtime::table::TableType for UndeclTokenIn<S> {
-    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
-        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
-        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
-        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<UndeclTokenExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>>(|v| &v.extensions);
-        let _: fn(&Self) = |v| {
-            let Self { header: _, id: _, extensions: _ } = v;
-        };
-        &::sce_forge_runtime::table::CodecTable::new(
-            ::sce_forge_runtime::table::TableKey {
-                document: 0,
-                codec: "undecl_token",
-                form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
-            },
-            ::core::mem::size_of::<Self>(),
-            ::core::mem::align_of::<Self>(),
-            Self::LAYOUT_ROWS,
-        )
-    };
-}
-
-// SAFETY: every place the table writes as lent is a byte string or a text of
-// the profile `S`, here and in each codec the value holds, and `S` takes a
-// frame of `'f` (`LendsFor<'f>`).
-unsafe impl<'f, S: UndeclTokenStated + ::sce_forge_runtime::table::LendsFor<'f>> ::sce_forge_runtime::table::TableLayout<'f> for UndeclTokenIn<S> {}
-
-
-// `UndeclToken` by the size model (docs/adr/0203): printed: owned 1572 B as a table, 204 B printed; view 1560 B as a table, 204 B printed; parts 1548 B as a table, 108 B printed; its owned table is no smaller than its printed body.
+// `UndeclToken` is not a table of its value's layout (docs/adr/0180, D1):
+// the chain `extensions` keeps the body of the identity `0x4F` as its view (keep="wire_expr"), which no table's walker reads, so every build reads and writes it by its printed body.
 
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
@@ -576,47 +540,6 @@ impl UndeclTokenWire {
 }
 
 
-#[allow(dead_code)]
-impl<'a> UndeclTokenParts<'a> {
-    /// The rows of the value's table, one per field in wire order
-    /// (docs/adr/0180, D3).
-    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
-    ];
-}
-
-impl<'a> ::sce_forge_runtime::__private::Sealed for UndeclTokenParts<'a> {}
-
-// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
-// each field has the type its row's form writes, which the calls below name,
-// and every field is a row, which the destructure below names; the size and
-// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
-// hold the table to.
-unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclTokenParts<'a> {
-    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
-        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
-        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
-        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>>(|v| &v.extensions);
-        let _: fn(&Self) = |v| {
-            let Self { header: _, id: _, extensions: _ } = v;
-        };
-        &::sce_forge_runtime::table::CodecTable::new(
-            ::sce_forge_runtime::table::TableKey {
-                document: 0,
-                codec: "undecl_token",
-                form: ::sce_forge_runtime::table::TableForm::Parts,
-            },
-            ::core::mem::size_of::<Self>(),
-            ::core::mem::align_of::<Self>(),
-            Self::LAYOUT_ROWS,
-        )
-    };
-}
-
-
-
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
 /// unknown mandatory entry refused, the reserved value read, the
 /// bytes a known body leaves unread read past.
@@ -658,11 +581,6 @@ pub trait UndeclTokenHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::
         bytes: &'f [u8],
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
-        if let Some(shown) = entry.as_view::<super::ext_entry::ExtEntryView<'f>>() {
-            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::entry(
-                self, site, shown, bytes,
-            ));
-        }
         if let Some(shown) = <Self as super::ext_entry::ExtEntryHook<'f>>::show_table_entry(self, site, bytes, entry) {
             return Some(shown);
         }
@@ -684,10 +602,6 @@ pub trait UndeclTokenHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::
         rank: Option<u32>,
         entry: &'f [u8],
     ) -> bool {
-        if *entry_of.0 == UNDECL_TOKEN_EXTENSIONS_SITE {
-            ::sce_forge_runtime::codec::body_step::<super::shared_bodies::SetBodies, Self>(admit, reader, self, entry_of, rank, entry);
-            return true;
-        }
         <Self as super::ext_entry::ExtEntryHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
     }
 }
@@ -740,8 +654,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for UndeclTokenWalk {
 
 impl<'f, H: UndeclTokenHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for UndeclTokenWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        UndeclTokenView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        UndeclTokenView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -776,12 +690,120 @@ pub const UNDECL_TOKEN_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = 
 #[allow(dead_code)]
 pub type UndeclTokenExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
+/// The bodies of the chain `extensions`: those of its set, in a build whose set
+/// reads every body the view keeps as its view (docs/adr/0180, D6, amendment of
+/// 2026-12-25), so the chain is walked by the walk of every chain of the set.
+#[cfg(feature = "codec-declare")]
+#[allow(dead_code)]
+pub type UndeclTokenExtensionsBodies = super::shared_bodies::SetBodies;
+
+/// Where the view keeps those bodies: the places of its set, in such a build.
+#[cfg(feature = "codec-declare")]
+#[allow(dead_code)]
+pub type UndeclTokenExtensionsBodiesKept<'n, 'f> = super::shared_bodies::SetBodiesKept<'n, 'f>;
+
+/// The bodies of the chain `extensions` in a build whose set names no codec of
+/// some body the view keeps: the bodies it keeps read by their codecs here, and
+/// every other as its set reads it.
+#[cfg(not(feature = "codec-declare"))]
+#[allow(dead_code)]
+pub enum UndeclTokenExtensionsBodies {}
+
+/// Where the view keeps those bodies, in such a build.
+#[cfg(not(feature = "codec-declare"))]
+#[allow(dead_code)]
+pub enum UndeclTokenExtensionsBodiesKept<'n, 'f: 'n> {
+    /// A body read by `wire_expr_ext`.
+    WireExprExt(&'n mut ::sce_forge_runtime::codec::Maybe<<super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>),
+}
+
+#[cfg(not(feature = "codec-declare"))]
+impl<'n, 'f: 'n> ::sce_forge_runtime::codec::KeptPlace for UndeclTokenExtensionsBodiesKept<'n, 'f> {
+    fn leave_none(&mut self) {
+        match self {
+            Self::WireExprExt(at) => **at = ::sce_forge_runtime::codec::Maybe::none(),
+        }
+    }
+}
+
+#[cfg(not(feature = "codec-declare"))]
+impl ::sce_forge_runtime::codec::ChainBodies for UndeclTokenExtensionsBodies {
+    const CODECS: &'static [&'static str] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS;
+    const NUMBERS: &'static [u8] = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::NUMBERS;
+    const CHOSEN_BY_SETS: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CHOSEN_BY_SETS;
+
+    type Keeps<'n, 'f: 'n> = ::sce_forge_runtime::codec::KeptBodies<'n, UndeclTokenExtensionsBodiesKept<'n, 'f>>;
+
+    #[inline(always)]
+    fn judge<'n, 'f: 'n>(
+        number: u8,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> bool {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "wire_expr_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::judge_body_in_place::<super::wire_expr_ext::WireExprExtWalk>(
+                reader,
+                match place {
+                    Some(UndeclTokenExtensionsBodiesKept::WireExprExt(at)) => Some(&mut **at),
+                    _ => None,
+                },
+                |reader, view| <<super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>::read_into_with(reader, view, &mut ()),
+            ),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::judge(number, reader, None),
+        }
+    }
+}
+
+#[cfg(not(feature = "codec-declare"))]
+impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesShown<'f, H> for UndeclTokenExtensionsBodies {
+    const SHOWN: bool = <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::SHOWN;
+
+    #[inline(always)]
+    fn read<'n>(
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        hook: &mut H,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        number: u8,
+        body: &'f [u8],
+        refuse_unread: bool,
+        place: Option<&mut ::sce_forge_runtime::codec::KeptPlaceOf<'n, 'f, Self>>,
+    ) -> Result<(), ::sce_forge_runtime::codec::RefusedFor>
+    where
+        'f: 'n,
+    {
+        const KEPT_0: u8 = ::sce_forge_runtime::codec::codec_number(<super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodies>::CODECS, "wire_expr_ext");
+        match number {
+            KEPT_0 => ::sce_forge_runtime::codec::read_known_body::<super::wire_expr_ext::WireExprExtWalk>(body, refuse_unread)
+                .map(|view| {
+                    #[cfg(feature = "codec-declare")]
+                    ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body);
+                    if let Some(UndeclTokenExtensionsBodiesKept::WireExprExt(at)) = place {
+                        at.set(view);
+                    }
+                }),
+            _ => <super::shared_bodies::SetBodies as ::sce_forge_runtime::codec::ChainBodiesShown<'f, H>>::read(
+                reader,
+                hook,
+                entry_of,
+                number,
+                body,
+                refuse_unread,
+                None,
+            ),
+        }
+    }
+}
+
 
 /// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110).placing(super::shared_bodies::SetChains::PLACES_8A6EB8B7BFA21A93, ::sce_forge_runtime::codec::NO_PLACES));
+/// The build names this chain to be walked in place (`--inline-chain`): each
+/// function that reads the view by the document's own set holds the walk's
+/// loop, where every other chain is walked by the one walk its set shares.
+const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::Straight<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, UndeclTokenExtensionsBodies>>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::Straight::of(::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110)));
 
 #[allow(dead_code)]
 #[repr(C)]
@@ -790,7 +812,7 @@ pub struct UndeclTokenView<'a> {
     pub header: u8,
     pub id: u64,
     pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
-    pub wire_expr: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
+    pub wire_expr: ::sce_forge_runtime::codec::Maybe<super::wire_expr_ext::WireExprExtView<'a>>,
 }
 
 impl<'a> Default for UndeclTokenView<'a> {
@@ -820,20 +842,20 @@ impl<'a> UndeclTokenView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns: the view its one
-    /// read builds, stored there ([`Self::read_into`], docs/adr/0227). On
-    /// `Err`, `_out` holds what the reads made of the frame and is not to be
-    /// read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
         cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
     pub fn read(cursor: &mut SceReader<'a>) -> Self {
         Self::read_with(cursor, &mut ())
     }
@@ -841,11 +863,38 @@ impl<'a> UndeclTokenView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    /// The view's default is read into by [`Self::read_into_with`], the one
+    /// body of a view that holds a body (docs/adr/0227, amendment of
+    /// 2026-12-13), so no second copy of the body is printed here.
     pub fn read_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        let mut _out = Self::default();
+        Self::read_into_with(cursor, &mut _out, _hook);
+        _out
+    }
+
+    /// [`Self::read_into_with`] with `()` for the hook, which is shown
+    /// nothing.
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
+        Self::read_into_with(cursor, _out, &mut ());
+    }
+
+    /// [`Self::read_with`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
+    /// Each entry the view keeps of a chain is kept by the walk in its field
+    /// of `_out`, made none first (docs/adr/0227, amendment of 2026-12-22).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
+    pub fn read_into_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -863,44 +912,22 @@ impl<'a> UndeclTokenView<'a> {
             raw[0]
         };
         let id = ::sce_forge_runtime::cold::read_vle_u64(cursor);
+        _out.wire_expr = ::sce_forge_runtime::codec::Maybe::none();
+        let mut _bodies_extensions = [(0x5f, UndeclTokenExtensionsBodiesKept::WireExprExt(&mut _out.wire_expr))];
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
-        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping_bodies(::sce_forge_runtime::codec::KeptBodies::new(&mut _bodies_extensions));
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, UNDECL_TOKEN_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
-        let [_kept_wire_expr] = _slots_extensions;
-        Self {
-            header,
-            id,
-            extensions: extensions.into(),
-            wire_expr: _kept_wire_expr,
-        }
+        _out.header = header;
+        _out.id = id;
+        _out.extensions = extensions.into();
 
-    }
-
-    /// [`Self::read_into_with`] with `()` for the hook, which is shown
-    /// nothing.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        Self::read_into_with(cursor, _out, &mut ());
-    }
-
-    /// [`Self::read_with`] into `_out`, the place the caller names
-    /// (docs/adr/0227): the view its one read builds, stored whole. On a
-    /// refusal `_out` holds what the reads made of the frame and is not to
-    /// be read.
-    ///
-    /// The view holds no body: it is a value of a few words, and its value read
-    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
-    /// 2026-12-13).
-    #[inline(always)]
-    pub fn read_into_with<H: UndeclTokenHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
-        *_out = Self::read_with(cursor, _hook);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
@@ -969,66 +996,6 @@ impl<'a> UndeclTokenView<'a> {
     }
 
 }
-
-#[allow(dead_code)]
-impl<'a> UndeclTokenView<'a> {
-    /// The fields the view keeps the entry of a known identity of the chain
-    /// `extensions` in (docs/adr/0180, D6), which the chain's row names
-    /// beside its admission: the field of each rank, made by the admission, and
-    /// the place of each field and of the entry within its `Maybe`.
-    const LAYOUT_EXTENSIONS_KEPT: &'static ::sce_forge_runtime::codec::KeptPlaces = &::sce_forge_runtime::codec::KeptPlaces {
-        slot_of: &const { <super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::ADMITS[super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110 as usize].kept_by_rank::<1>(&[(0x5f, 0)]) },
-        places: &[
-            ::sce_forge_runtime::codec::KeptEntry {
-                at: ::core::mem::offset_of!(Self, wire_expr),
-                value_at: <::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>::VALUE_OFFSET,
-            },
-        ],
-    };
-
-    /// The rows of the value's table, one per field in wire order
-    /// (docs/adr/0180, D3).
-    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &UNDECL_TOKEN_EXTENSIONS_SITE, admit: Some(&<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::ADMITS[super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110 as usize]), kept: Some(Self::LAYOUT_EXTENSIONS_KEPT), entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
-    ];
-}
-
-impl<'a> ::sce_forge_runtime::__private::Sealed for UndeclTokenView<'a> {}
-
-// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
-// each field has the type its row's form writes, which the calls below name,
-// and every field is a row, which the destructure below names; the size and
-// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
-// hold the table to.
-unsafe impl<'a> ::sce_forge_runtime::table::TableType for UndeclTokenView<'a> {
-    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
-        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
-        ::sce_forge_runtime::table::place_is::<Self, u64>(|v| &v.id);
-        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>>(|v| &v.extensions);
-        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>(|v| &v.wire_expr);
-        let _: fn(&Self) = |v| {
-            let Self { header: _, id: _, extensions: _, wire_expr: _ } = v;
-        };
-        &::sce_forge_runtime::table::CodecTable::new(
-            ::sce_forge_runtime::table::TableKey {
-                document: 0,
-                codec: "undecl_token",
-                form: ::sce_forge_runtime::table::TableForm::View,
-            },
-            ::core::mem::size_of::<Self>(),
-            ::core::mem::align_of::<Self>(),
-            Self::LAYOUT_ROWS,
-        )
-    };
-}
-
-// SAFETY: every place the table writes as lent is a byte string, a text or a
-// list of the view, here and in each view it holds, which borrows the frame of
-// `'a`, the view's own lifetime.
-unsafe impl<'a> ::sce_forge_runtime::table::TableLayout<'a> for UndeclTokenView<'a> {}
-
 
 // ── Owned projection (storage-parameterised native form) ─────────────
 // `UndeclToken<'a>` above is a zero-copy view borrowing the decode

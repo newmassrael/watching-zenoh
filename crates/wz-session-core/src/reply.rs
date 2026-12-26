@@ -515,10 +515,23 @@ pub fn decode_responder_ext_body(body: &[u8]) -> Option<(&[u8], u32)> {
     Some((zid, u32::try_from(eid).ok()?))
 }
 
-/// The responder a `Response` names in its own extension chain, as a range of that chain: the
-/// zid with its own length and the entity id, or `None` when the chain holds no responder
-/// extension, or one that cannot be read. The reader of the owned projection, which holds a
-/// chain; a Response read where its frame lies has the entry its view kept.
+/// The responder of the extension a Response's view kept as its read judged it (`ext`): what
+/// `response_responder` answers of the chain it was kept out of, with nothing read again.
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+#[cfg_attr(not(feature = "rx-response"), allow(dead_code))]
+pub(crate) fn kept_responder<'c>(
+    ext: Option<&wz_codecs::responder_ext::ResponderExtView<'c>>,
+) -> Option<(&'c [u8], u32)> {
+    let said = &ext?.responder;
+    Some((
+        said.zid.into_inner().as_slice(),
+        u32::try_from(said.eid).ok()?,
+    ))
+}
+
+/// The responder an owned `Response` names in its own extension chain, as a range of that chain:
+/// the zid with its own length and the entity id, or `None` when the chain holds no responder
+/// extension, or one that cannot be read. The last of its identity, as a view keeps it.
 #[cfg(all(
     feature = "codec-response",
     feature = "storage-profile",
@@ -1046,7 +1059,9 @@ impl LocalReplyView<'_> {
         let attachment = None;
         #[cfg(feature = "reply-source-info")]
         let source_info = match &self.parts.kind {
-            PartsKind::Reply { source_info, .. } => *source_info,
+            PartsKind::Reply { source_info, .. } => {
+                source_info.map(crate::sample::SourceInfo::view)
+            }
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { .. } => None,
         };
@@ -4975,7 +4990,7 @@ mod tests {
                 zid: stamp,
             }),
             attachment: Some(crate::byte_run::ReplyRun::from(b"align")),
-            source_info: Some(source.view()),
+            source_info: Some(source),
         }
     }
 

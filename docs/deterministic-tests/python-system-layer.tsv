@@ -39,7 +39,7 @@ scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached b
 scripts/lib/feature_public_surface_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reached before the gate
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/gate_turn.py	system	clock,thread,process	its subject is a run as the host holds it: the selftest starts two of its own, reads what one prints to its end and has the other, which sleeps, ended for standing still on the host clock and told by the command its process waits in
+scripts/lib/gate_turn.py	system	clock,thread,process	its subject is a run as the host holds it: the selftest starts some of its own, reads what one prints to its end and has the others ended on the host clock, one that sleeps for standing still, told by the command its process waits in, and one that works for saying nothing
 scripts/lib/git_tree.py	system	clock,process	its subject is a repository as git reads it: the selftest commits fixture repositories it makes and reads them back through git, and holds a fork of its own open on the host clock while the reader of the process that made it ends
 scripts/lib/gitlinks.py	system	process	its subject is a submodule pin as git holds it: the selftest makes fixture repositories, pins one inside another and reads the gitlink and the pinned commit back through git
 scripts/lib/held_counts.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing of the raised counts as a process in a copy that holds only the derive's declared inputs, by hand and as the action, and judges what it filed

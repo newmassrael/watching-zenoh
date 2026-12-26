@@ -1299,12 +1299,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "carry",
     ),
     (
-        "consolidation-numbering",
-        "WZ_POLICY_CONSOLIDATION_NUMBERING",
-        &["none-at-zero", "auto-at-zero"],
-        "none-at-zero",
-    ),
-    (
         "liveliness-interest-qos",
         "WZ_POLICY_LIVELINESS_INTEREST_QOS",
         &["omit", "carry"],
@@ -1500,7 +1494,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-session-rules"),
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
-    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
     (
@@ -1612,12 +1605,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-c", "answer-err"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh", "answer-err"),
-    (
-        "WZ_POLICY_CONSOLIDATION_NUMBERING",
-        "zenoh-c",
-        "auto-at-zero",
-    ),
-    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh", "auto-at-zero"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-c", "carry"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh", "carry"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-c", "keep"),

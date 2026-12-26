@@ -37,11 +37,7 @@ doctest = false
 # order of a sample's number and time, and the subscriber's periodic gets one job for each source;
 # and the sweep of the sources a subscriber stopped hearing from, upstream's retention period.
 [features]
-default = ["engine-tokio", "zenoh/default"]
-# `zenoh`'s own feature of the name, held here so that this crate's tests know which engine their
-# sessions run on: the simulated world they stand in is the cooperative engine's, and a build that
-# has both engines runs the tokio one. It leaves with that engine (docs/design/tokio-engine-exit.md).
-engine-tokio = ["zenoh/engine-tokio"]
+default = ["zenoh/default"]
 internal = []
 # `serialize-quota`: a serializer held to the quota of its bytes the process's runtime limits state
 # (`SERIALIZE_QUOTA_BYTES`): `ZSerializer::try_serialize` refuses a value past it whole and
@@ -69,8 +65,7 @@ unstable = [
 # `link-history-gate`: wz's gate of each link an advanced publisher's puts go on
 # (`AdvancedPublisherBuilder::link_history`): a link that comes up after the declaration takes none
 # of them until the publisher's cache has answered a query that came over it, or a wait has passed.
-# Off, as upstream gates no link. The cooperative engine keeps the gate; the tokio engine keeps none
-# and refuses one by name, as the C ABIs' `link-history-gate` does on each engine.
+# Off, as upstream gates no link. The session's engine keeps the gate.
 link-history-gate = ["unstable", "zenoh/link-history-gate", "wz-ext-pubsub/link-history-gate"]
 
 [dependencies]
@@ -111,7 +106,6 @@ workspace = true
 
 # Why wz has a feature upstream does not, one line a feature.
 [package.metadata.wz.basis]
-engine-tokio = "use: The tests of this crate stand in a simulated world where the build runs the cooperative engine, and a build that has the tokio engine too runs that one."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
@@ -119,5 +113,5 @@ engine-tokio = "use: The tests of this crate stand in a simulated world where th
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["unstable"]
-one-of = ["engine-tokio", "zenoh/engine-coop"]
+one-of = ["zenoh/engine-coop"]
 says = "is a door of an engine, and this build has none"

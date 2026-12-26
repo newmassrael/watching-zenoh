@@ -152,7 +152,7 @@ pub trait FaceSession {
 
     /// Whether the link's session ended on a Close its peer sent
     /// (`SessionLinkActions::handshake_loss`), which the life of a face that dials again reads
-    /// for the session's `peer-close-is-final` ([`FaceRead::closed_by_peer`]). The provided
+    /// for the session's `peer-close-is-final` ([`FaceNews::closed_by_peer`]). The provided
     /// form says not, as [`Self::end_cause`] tells nothing.
     fn closed_by_peer(&self) -> bool {
         false
@@ -787,6 +787,10 @@ fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut P> {
 /// under a hold of the place taken for that ([`Self::hold_for_placing`]), never left as a change.
 /// Beside the place lie the facts of its link that are read with no lend of it ([`SiteFacts`]),
 /// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the facts end in the words each step reads,
+/// which the place follows.
+#[repr(C)]
 pub struct FaceSite<K: LockKind, P: WireParts> {
     /// The parts, and in its lock's word the next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and
     /// [`NEXT_TELL`], left as a note to the place's holder.
@@ -1761,25 +1765,31 @@ const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
 /// - what a wait on the link's input names: told once per link by the holder of the face's read
 ///   as it places the link ([`Self::tell_wait`]), cleared with the rest, and read whole or not at
 ///   all by a count of its own, as the node is.
+///
+/// Laid out as declared (`repr(C)`), the words each step reads or writes last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct SiteFacts {
-    /// The read's word ([`ReadFacts::word`]).
-    read: AtomicU32,
-    /// How many writes left bytes owed on the link.
-    #[cfg(wz_link_owes)]
-    written: AtomicU32,
-    /// The count of `written` the last writer that left nothing owed read as it began.
-    #[cfg(wz_link_owes)]
-    drained: AtomicU32,
-    /// Whether input of the link waits that the read's word does not tell of: [`SORT_UNHEARD`],
-    /// [`SORT_NONE`] or [`SORT_TOLD`].
-    #[cfg(feature = "udp-listen")]
-    sorted: AtomicU32,
     /// Even while the node's words are whole, odd while the read writes them.
     node_seq: AtomicU32,
     /// The node's length, 0 for none.
     node_len: AtomicU32,
     /// The node's bytes, zero past its length.
     node_bytes: [AtomicU32; NODE_WORDS],
+    /// Even while the wait's words are whole, odd while the holder of the read writes them.
+    wait_seq: AtomicU32,
+    /// What a wait on the link's input names, packed (`WaitOn::packed`) and cut in two, low word
+    /// first, both 0 for none: told as the link is placed and cleared as it goes, so a wait over
+    /// the rows reads it off the row and not off the session's record of the link.
+    wait_words: [AtomicU32; 2],
+    /// How long, in milliseconds, a message that may not be dropped waits for room on the link,
+    /// where one is stated for it, told as it is established: 0 for the session's.
+    #[cfg(feature = "link-times")]
+    send_wait_ms: AtomicU32,
+    /// How long, in microseconds, a message that may not be dropped waits on the link with
+    /// nothing of it going out, where one is stated for it, told as it is established: 0 for the
+    /// session's.
+    #[cfg(feature = "link-times")]
+    no_progress_us: AtomicU32,
     /// Whether this node dialled the link, told with its node.
     #[cfg(feature = "listen")]
     dialled: crate::atomic::AtomicBool,
@@ -1790,24 +1800,21 @@ pub struct SiteFacts {
     /// value's index among [`CrossingLinks`]'s.
     #[cfg(all(feature = "listen", feature = "link-settings"))]
     crossing: crate::atomic::AtomicU8,
-    /// How long, in milliseconds, a message that may not be dropped waits for room on the link,
-    /// where one is stated for it, told as it is established: 0 for the session's.
-    #[cfg(feature = "link-times")]
-    send_wait_ms: AtomicU32,
-    /// How long, in microseconds, a message that may not be dropped waits on the link with
-    /// nothing of it going out, where one is stated for it, told as it is established: 0 for the
-    /// session's.
-    #[cfg(feature = "link-times")]
-    no_progress_us: AtomicU32,
-    /// Even while the wait's words are whole, odd while the holder of the read writes them.
-    wait_seq: AtomicU32,
-    /// What a wait on the link's input names, packed (`WaitOn::packed`) and cut in two, low word
-    /// first, both 0 for none: told as the link is placed and cleared as it goes, so a wait over
-    /// the rows reads it off the row and not off the session's record of the link.
-    wait_words: [AtomicU32; 2],
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
+    /// Whether input of the link waits that the read's word does not tell of: [`SORT_UNHEARD`],
+    /// [`SORT_NONE`] or [`SORT_TOLD`].
+    #[cfg(feature = "udp-listen")]
+    sorted: AtomicU32,
+    /// The count of `written` the last writer that left nothing owed read as it began.
+    #[cfg(wz_link_owes)]
+    drained: AtomicU32,
+    /// How many writes left bytes owed on the link.
+    #[cfg(wz_link_owes)]
+    written: AtomicU32,
+    /// The read's word ([`ReadFacts::word`]).
+    read: AtomicU32,
 }
 
 impl SiteFacts {
@@ -3614,7 +3621,7 @@ enum NodeLinks {
 /// link stands, and what it did since. The answer of its dial, kept for the link it made, is
 /// written where the reader asked for it, so a step that reads an established face moves no
 /// room for a link it does not have.
-pub struct FaceRead {
+pub struct FaceNews {
     /// Which face it is: the dial role's, or one taken besides.
     pub role: LinkRole,
     /// What the face's link came to since it was last read, as its life's input.
@@ -5259,10 +5266,10 @@ impl<
         now_us: u64,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
-    ) -> FaceRead {
+    ) -> FaceNews {
         let role = faces.role_at(at);
         let Some(place) = faces.face_mut(at) else {
-            return FaceRead {
+            return FaceNews {
                 role,
                 input: LinkInput::Tick,
                 closed_by_peer: false,
@@ -5310,7 +5317,7 @@ impl<
             _ => None,
         };
         if let Some(input) = dialled {
-            return FaceRead {
+            return FaceNews {
                 role,
                 input,
                 closed_by_peer: false,
@@ -5330,7 +5337,7 @@ impl<
         let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
         let _ = over;
-        FaceRead {
+        FaceNews {
             role,
             input,
             closed_by_peer,
@@ -6596,7 +6603,7 @@ mod tests {
                 .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.owes_write()))
         }
 
-        fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
+        fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceNews {
             self.links
                 .read_face(&mut self.table, at, now_us, &self.texts, &mut InCell)
         }

@@ -1,8 +1,16 @@
-// SCE-MAP: declare:50 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 2d4fe6681df4d0b14fa2376173b13f33f116bb8a2894c38d49af6a2e73bb79c3
+// source: declare.scxml
+// SCE-MAP: declare.scxml:50 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x2d4fe6681df4d0b1;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -1516,8 +1524,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for DeclareWalk {
 
 impl<'f, H: DeclareHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for DeclareWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        DeclareView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        DeclareView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -1692,9 +1700,9 @@ impl<'a> DeclareView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, DECLARE_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1730,7 +1738,14 @@ impl<'a> DeclareView<'a> {
                     DeclSubscriberView::read_into_with(cursor, _b, _hook);
                 }
             }
-            3u8 => _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::read_with(cursor, _hook)),
+            3u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclSubscriber(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclSubscriber(_b) = &mut _out.body {
+                    UndeclSubscriberView::read_into_with(cursor, _b, _hook);
+                }
+            }
             4u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclQueryable(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclQueryable(DeclQueryableView::default());
@@ -1739,7 +1754,14 @@ impl<'a> DeclareView<'a> {
                     DeclQueryableView::read_into_with(cursor, _b, _hook);
                 }
             }
-            5u8 => _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::read_with(cursor, _hook)),
+            5u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclQueryable(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclQueryable(_b) = &mut _out.body {
+                    UndeclQueryableView::read_into_with(cursor, _b, _hook);
+                }
+            }
             6u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclToken(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclToken(DeclTokenView::default());
@@ -1748,7 +1770,14 @@ impl<'a> DeclareView<'a> {
                     DeclTokenView::read_into_with(cursor, _b, _hook);
                 }
             }
-            7u8 => _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::read_with(cursor, _hook)),
+            7u8 => {
+                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclToken(_)) {
+                    _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::default());
+                }
+                if let DeclareViewVariant::CodecZenohUndeclToken(_b) = &mut _out.body {
+                    UndeclTokenView::read_into_with(cursor, _b, _hook);
+                }
+            }
             26u8 => _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::read_with(cursor, _hook)),
             other => _out.body = DeclareViewVariant::Default {
                 tag: DeclareUnknownTag(other),

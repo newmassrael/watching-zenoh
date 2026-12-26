@@ -234,7 +234,8 @@ open item cannot be read, or an item ended between the two reads of the queue, t
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
 called, one added an import main had gained at another line of the same file, and two had added one dependency to
-a manifest. The compile after the landing finds that once main is red with it.
+a manifest. The integrator finds that of a default form when the second item's turn comes (gate 1p), and of any
+other form once main is red with it.
 So `land.sh` starts, once the item is submitted and apart from the call, a compile of the first forms
 the change asks for, at the commit that holds main and every open item. One runs at a time in a
 clone and one waits for it, so many submissions close together are one compile, of what is new since
@@ -289,7 +290,7 @@ preflight makes git's merge of the item onto main's tip, as the integrator does 
 holds, in a checkout of its own that goes with the call, and runs the hook's gates there against main's tip,
 side by side. Which gates is read off the hook of that merge: each `# ─── gate` section is asked by itself, on
 the ref line the landing pushes, unless a line under its `grades:` says why not (`# preflight: no -- <why>`:
-0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate). So a
+0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate, 1p compiles). So a
 gate added to the hook is asked at the submission with no second list to write it in, and the selftest holds
 that each section is asked, sets up what the others read, or says why it is neither.
 
