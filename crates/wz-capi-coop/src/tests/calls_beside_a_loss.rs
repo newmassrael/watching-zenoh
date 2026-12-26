@@ -296,6 +296,59 @@ fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
     }
 }
 
+/// A put its session's read may lose the link beside at any point, the session having decided it or
+/// not, is told sent only where its link was handed it, and as one decided after the loss otherwise:
+/// no lock is held from the decision to the send, so the read can take the link apart between the
+/// two. The CONTROL is that both answers come of the search. Turned red by a put that passes over
+/// the link it lost and is told sent.
+#[cfg(wz_send_lock)]
+#[test]
+fn a_put_beside_the_loss_is_told_sent_only_where_its_link_was_handed_it() {
+    let whole: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
+        |session, _| session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &blocking());
+    let publishers: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
+        |session, declared| match publishers_put(session, declared.publisher, b"lost") {
+            FilteredPut::Sent(sent) => sent,
+            other => panic!("the put's filter lets it through: {other:?}"),
+        };
+    for call in [whole, publishers] {
+        // The schedules whose put was told sent, and those whose put was told of the loss.
+        let told = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let counts = told.clone();
+        every_schedule(move |sim| {
+            let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
+            let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
+            let before = handed();
+            router.send(Command::Close);
+            drop(router);
+            let answer = scope(|threads| {
+                let calling = threads.spawn(|| call(&engine, declared));
+                sim.reads_until(&engine, "the read to let the lost link go", || {
+                    engine.faces_up() == 0
+                });
+                calling.join()
+            });
+            let sent = match answer {
+                Ok(_) => {
+                    assert_ne!(handed(), before, "told sent, and handed to no link");
+                    0
+                }
+                Err(error) => {
+                    assert_eq!(error, FanoutError::LinkLost);
+                    1
+                }
+            };
+            counts[sent].fetch_add(1, Ordering::SeqCst);
+        });
+        for (count, which) in told.iter().zip(["sent", "lost"]) {
+            assert!(
+                count.load(Ordering::SeqCst) > 0,
+                "CONTROL: none told {which}"
+            );
+        }
+    }
+}
+
 /// The set of the node at the far end of the session's link alone, for a put addressed to it.
 #[cfg(all(feature = "publish-targets", wz_promises))]
 fn the_router() -> [[u8; wz_session_core::peer_target::MAX_PEER_ID_BYTES]; 1] {
