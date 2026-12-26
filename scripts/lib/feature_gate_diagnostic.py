@@ -287,6 +287,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # alias rows: a crate-private alias (`bounded::KeyPlans`) and the bodies that read and
             # forget a plan, none an item with a path of its own.
             "rx-key-plans",
+            # `told-group-faces` counts the groups' places among those of a row's told set
+            # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
+            "told-group-faces",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.

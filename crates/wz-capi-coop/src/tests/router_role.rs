@@ -2287,30 +2287,12 @@ mod routed_queries {
             let c = client(&sim, 4, 0xc3, &hub_at);
             sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
             assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-            let slot = kept.clone();
-            let session = EngineHold::downgrade(hub.holder());
-            hub.declare_entity_on_wire(
-                ASKED,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    QueryableSink::shared(move |_query, row, _queryable| {
-                        let engine = session.upgrade().expect("the session answering its query");
-                        *slot.lock().unwrap() =
-                            engine.keep_query(row).expect("room to keep the query");
-                    }),
-                ),
-            )
-            .expect("the engine has queryables in this build");
+            let kept = keeping(&hub);
             answering_as(&c, "c", Locality::Any);
             sim.turns_to_rest();
             let (replies, ended) = asking(&b, ASKED);
             sim.turns_until("C's reply and the hub's keep", || {
-                !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
+                !replies.lock().unwrap().is_empty() && !kept.lock().unwrap().is_empty()
             });
             sim.turns_to_rest();
             assert_eq!(
@@ -2319,7 +2301,7 @@ mod routed_queries {
                 "CONTROL: C's reply is routed"
             );
             assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
-            let row = kept.lock().unwrap().take().expect("the kept query");
+            let row = kept.lock().unwrap().pop().expect("the kept query");
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
@@ -2335,6 +2317,154 @@ mod routed_queries {
             hub.release_query(row);
             sim.turns_until("the get to end", || *ended.lock().unwrap());
             assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+        });
+    }
+
+    /// A reply a program left bare, a Put's and a Del's alike, goes out stamped by its session's
+    /// clock with the session's id where `reply-auto-timestamp` is on, and so whether the query came
+    /// on the session's own link or from its router. The CONTROLs go out as they were made: a reply
+    /// that states its time, one the engine names the metadata of, an Err, and every reply where
+    /// the policy is off, where taking part in timestamps is opt-in, or where the clock does not
+    /// stamp for the session's role. Turned red by a reply handed on unstamped
+    /// (`Session::reply_query`), a stamp taken only on the way to a link, or a policy unread
+    /// (`timestamp_visibility::stamps_replies`).
+    #[test]
+    fn a_bare_reply_is_stamped_by_its_sessions_clock_where_the_policy_says() {
+        use wz_node_time::node_clock::{NodeClockLimits, TimestampingEnabled};
+        use wz_session_core::policy::{EntityTimestampOptIn, ReplyAutoTimestamp};
+        use wz_session_core::query_sink::{ErrParts, ReplyMeta};
+        use wz_session_core::sample::TimestampHint;
+        type Stamps = Arc<wz_host_sync::Mutex<Vec<(String, Option<Vec<u8>>)>>>;
+        let all = TimestampingEnabled::all(true);
+        let (on, off) = (ReplyAutoTimestamp::On, ReplyAutoTimestamp::Off);
+        let (opts_in, takes_part) = (EntityTimestampOptIn::On, EntityTimestampOptIn::Off);
+        for (auto, opt_in, enabled, stamps) in [
+            (on, takes_part, all, true),
+            (on, opts_in, all, false),
+            (off, takes_part, all, false),
+            (on, takes_part, TimestampingEnabled::default(), false),
+        ] {
+            for routed in [false, true] {
+                each_seed(|seed| {
+                    let config = hub_config().with(|config| CoopConfig {
+                        node_clock: Some(crate::NodeClockAsk {
+                            enabled,
+                            limits: NodeClockLimits::BUILD,
+                            max_delta_ms: None,
+                            drop_future_timestamp: false,
+                        }),
+                        ..config
+                    });
+                    let mut policy = crate::engine::resolve_policy(&config);
+                    if policy.select_reply_auto_timestamp(auto).is_err()
+                        || policy.select_entity_timestamp_opt_in(opt_in).is_err()
+                    {
+                        return;
+                    }
+                    let sim = Sim::new(seed);
+                    let opened = sim
+                        .open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                        .expect("the session opens");
+                    let (hub, hub_at) = handed_hub(&sim, opened);
+                    let b = client(&sim, 3, 0xb2, &hub_at);
+                    sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+                    if routed {
+                        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+                    }
+                    hub.declare_entity_on_wire(
+                        ASKED,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            crate::tests::answering(hub.holder(), move |_query, out| {
+                                let stated = TimestampHint::new(7, &[0x77]).expect("a short id");
+                                let bare = ReplyMeta::new();
+                                let timed = bare.with_timestamp(Some(&stated));
+                                for parts in [
+                                    AnswerParts::keyed_meta("demo/asked/put", b"v", bare)
+                                        .of_program(),
+                                    AnswerParts::keyed_del_meta("demo/asked/del", bare)
+                                        .of_program(),
+                                    AnswerParts::keyed_meta("demo/asked/stated", b"v", timed)
+                                        .of_program(),
+                                    AnswerParts::keyed_meta("demo/asked/engine", b"v", bare),
+                                ] {
+                                    out.send(parts).expect("a reply under the query's key");
+                                }
+                                out.send_err(ErrParts::new(None, None, b"err"))
+                                    .expect("an error");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+                    sim.turns_to_rest();
+                    let seen = Stamps::default();
+                    let into = seen.clone();
+                    let opts = QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None)
+                        .with_expose_timestamp(true);
+                    b.issue_get(
+                        &wz_capi_port::GetOrder::plain(
+                            ASKED,
+                            &WireKey::literal(),
+                            wz_capi_port::GetOf::Query(opts.ask()),
+                        ),
+                        None,
+                        ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                            let name = match reply.kind {
+                                ReplyKind::Err => "err",
+                                _ => reply.keyexpr.rsplit('/').next().unwrap_or_default(),
+                            };
+                            let stamp = reply.timestamp.map(|stamp| stamp.zid.to_vec());
+                            into.lock().push((name.to_owned(), stamp));
+                        }),
+                    )
+                    .expect("the engine asks a get");
+                    sim.turns_until("the five answers", || seen.lock().len() == 5);
+                    let own = stamps.then(|| wz_capi_port::SessionApi::zid(&*hub).to_vec());
+                    assert_eq!(
+                        *seen.lock(),
+                        [
+                            ("put".to_owned(), own.clone()),
+                            ("del".to_owned(), own),
+                            ("stated".to_owned(), Some(vec![0x77])),
+                            ("engine".to_owned(), None),
+                            ("err".to_owned(), None),
+                        ],
+                        "{auto:?} {opt_in:?} routed {routed}"
+                    );
+                });
+            }
+        }
+    }
+
+    /// A session that goes with a query the router handed still kept by the program lets go of it
+    /// and of its router: the query's Final is sent as the router goes, and the send takes the
+    /// asking face's place, which waits under nothing of the session. Turned red by a router let
+    /// go of under the mark of the session's lock (`Session::dropping` in the `Drop` of
+    /// `Session`), which a debug build refuses.
+    #[test]
+    fn a_routing_session_goes_with_a_routed_query_the_program_keeps() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let session = EngineHold::downgrade(hub.holder());
+            let kept = keeping(&hub);
+            sim.turns_to_rest();
+            let (_replies, _ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            drop(hub);
+            assert!(
+                session.upgrade().is_none(),
+                "the kept query holds no session"
+            );
         });
     }
 

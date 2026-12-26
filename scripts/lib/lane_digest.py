@@ -8906,7 +8906,7 @@ def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str
 
 #: The planner's lane tables beside its parting, by the key of `tables` that names each, and the
 #: table `runci_plan.plan` reads where that key names none.
-_LANE_TABLES = (("commands", runci_plan.lane_commands), ("packages", lambda: runci_plan.LANE_PACKAGES),
+_LANE_TABLES = (("commands", lambda: runci_plan.LANE_COMMANDS), ("packages", lambda: runci_plan.LANE_PACKAGES),
                 ("tools", lambda: runci_plan.LANE_TOOLS), ("modules", lambda: runci_plan.LANE_MODULES))
 
 

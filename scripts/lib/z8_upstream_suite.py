@@ -1649,6 +1649,11 @@ def failed_tests(log: pathlib.Path) -> list[str]:
     return re.findall(r"^test (\S+) \.\.\. FAILED", log.read_text(encoding="utf-8", errors="replace"), re.M)
 
 
+def named(tests: list[str], most: int = 8) -> str:
+    """The names of a row's failed tests, whole, and how many more there are."""
+    return ", ".join([*tests[:most], *([f"and {len(tests) - most} more"] if len(tests) > most else [])])
+
+
 def panic_reasons(text: str, limit: int = 3, place: bool = False) -> list[str]:
     """The distinct first lines of the panic messages of a run, most frequent first.
 
@@ -1968,7 +1973,7 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
     if rc == 0:
         return f"{name}\tpass\t{ran}"
     reasons = " || ".join(panic_reasons(text, place=bool(os.environ.get("Z8_PLACES"))))
-    return f"{name}\tfail\t{ran} [{', '.join(failed_tests(rlog))[:200]}] {reasons}"
+    return f"{name}\tfail\t{ran} [{named(failed_tests(rlog))}] {reasons}"
 
 
 def report_head(features: str, engine: str | None) -> list[str]:
@@ -2118,6 +2123,8 @@ def selftest_one_hung_test() -> None:
              "failures:\n    a\n    b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n")
     assert failure_texts(whole) == [("a", "thread 'a' panicked at src/x.rs:1:2:\nboom"), ("b", "said")], failure_texts(whole)
     assert failure_texts("test result: ok. 1 passed; 0 failed; 0 ignored\n") == []
+    # Red if a name is cut or the names left out are not counted.
+    assert named(["m::a", "m::b"], 2) == "m::a, m::b" and named(["m::a", "m::b", "m::c"], 1) == "m::a, and 2 more"
 
 
 def selftest_heard_twice() -> None:

@@ -101,7 +101,9 @@ pub enum StepRefused {
     /// task at the open, or started it since, does not step it as well.
     ReadTaskRuns,
     /// Another read of the session is under way, or the step was made inside a callback the
-    /// session runs: one read is made at a time, so this one read nothing.
+    /// session runs: one read is made at a time, so this one read nothing. So is a step of the
+    /// thread that keeps the hold of every link ([`SessionDrive::hold_transmit`]) refused: what it
+    /// wrote on a link would wait for that hold.
     ReadUnderWay,
     /// The session's engine runs the session on a thread of its own, so there is no step for the
     /// program to make.
@@ -197,7 +199,8 @@ pub trait SessionDrive: Send + Sync + 'static {
     /// another thread finds the link held, as one behind a slow writer does, and answers as its
     /// congestion control says. The take waits at most `most_ms` in all for a place another send
     /// holds (0: one try of each) and holds none when one was not taken; the hold is let go of by
-    /// the thread that took it, or by its close of the session. The provided answer is the closed
+    /// the thread that took it, or by its close of the session. While it holds, that thread's reads
+    /// and steps of the session read nothing ([`StepRefused::ReadUnderWay`]). The provided answer is the closed
     /// refusal for a closed session, else [`TransmitHoldRefused::Unsupported`].
     fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
         let _ = (hold, most_ms);

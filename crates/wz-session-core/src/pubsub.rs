@@ -791,6 +791,18 @@ mod kept_names;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use kept_names::KeptNames;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod placed_names;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -6624,7 +6636,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
-            type Told<K> = crate::session_tables::told::Untold<K>;
+            type Told = crate::session_tables::told::Untold;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }

@@ -49,7 +49,7 @@ use core::marker::PhantomData;
 use core::ptr;
 
 use crate::bounded::Storage;
-use crate::id_order::{halve, order_of};
+use crate::id_order::{halve, IdOrder};
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -1185,8 +1185,8 @@ impl<S: LimitIds> LimitEntry<S> {
         }
     }
 
-    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+    /// The places of `table`'s rows in the order of their ids.
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
         let mut ids: [&[u8]; N] = [&[]; N];
         let mut room: &mut [&[u8]] = &mut ids;
         let mut rest: &[Self] = table;
@@ -1195,22 +1195,16 @@ impl<S: LimitIds> LimitEntry<S> {
             room = after;
             rest = tail;
         }
-        order_of(&ids)
+        IdOrder::of(&ids)
     }
 
-    /// The place in `table` of the limit whose id is `id`, found by the `order`
-    /// [`Self::order_by_id`] made of it: an id's bytes are read only where the length its row holds
-    /// is the one asked for.
+    /// The place in `table` of the limit whose id is `id`, among `alike`, the places of the rows
+    /// whose id is as long ([`IdOrder::of_length`]).
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
-        halve(order, |place| {
-            let entry = table.get(place)?;
-            Some(
-                usize::from(entry.row.id_len)
-                    .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
-            )
+    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &str) -> Option<usize> {
+        halve(alike, |place| {
+            Some(table.get(place)?.id_bytes().cmp(id.as_bytes()))
         })
     }
 
@@ -1270,6 +1264,23 @@ impl<S: LimitIds> LimitEntry<S> {
             self.row
                 .select_at(ptr::from_mut(snapshot).cast::<usize>(), value)
         })
+    }
+
+    /// `value`, which the limit admits ([`Self::admits`]) and a reader of the snapshot reads
+    /// ([`Self::read_from_snapshot`]), in `snapshot`: judged by whoever holds it, so not again.
+    pub(crate) fn write_admitted(&self, snapshot: &mut S, value: LimitValue) {
+        debug_assert!(self.read_from_snapshot() && self.admits(value).is_ok());
+        if self.row.domain().is_singleton() {
+            return;
+        }
+        // SAFETY: as in `Self::select_placed`, for the word of a limit whose domain is wider than
+        // one value.
+        unsafe {
+            ptr::from_mut(snapshot)
+                .cast::<usize>()
+                .add(self.row.word())
+                .write(Quota::of_value(value).0);
+        }
     }
 
     /// The value `snapshot` holds.

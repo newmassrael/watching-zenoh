@@ -216,7 +216,7 @@ fn a_query_no_queryable_matches_is_ended_by_its_own_dispatch() {
 /// one, as upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
 /// `query.eid = eid;`). The queryable asked is the second, so an id counted from the first or
 /// from zero is not it. Turned red by a row its tables do not tell its id before it is written
-/// (`write_listener` in `wz_session_core::session_tables`), or a call that hands its callback
+/// (`write_row` in `wz_session_core::session_tables`), or a call that hands its callback
 /// another id than its row's (`ask` in `engine/query.rs`).
 #[test]
 fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
@@ -1784,10 +1784,10 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
 /// A query longer than any the session keeps, read while its link has no room, is not answered with
 /// its Final alone, which would tell its requester that nothing answers: its last fragment stays in
 /// the stream, and it reaches the callback once the link has room, after the queries read before it
-/// and before the one behind it, each with its reply and its Final. CONTROL: with no room the one
-/// query answered is the first, and the second is kept. Turned red by a query refused for its length
-/// (`DirectSink::leaves_long_request`), by a read that goes on past one left
-/// (`owed::Debts::leaves_long`), or by one handed before the queries kept.
+/// and before the one behind it, each with its reply and its Final. CONTROL: with no room the
+/// queries answered are those sent until the link owed, and the one after them is kept. Turned red
+/// by a query refused for its length (`DirectSink::leaves_long_request`), by a read that goes on past
+/// one left (`owed::Debts::leaves_long`), or by one handed before the queries kept.
 #[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
 #[test]
 fn a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn() {
@@ -1839,11 +1839,23 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
         });
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
+        // The answers the link's own buffers take leave it owing none, so the queries are sent one by
+        // one until it owes.
+        let mut answered = 0;
+        while !engine.owes_answers_room() {
+            assert!(answered < 8192, "a link of no room owes its answers");
+            answered += 1;
+            router.send(Command::Query(answered, "demo/long/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0 || engine.owes_answers_room()
+            });
+        }
+        let handed = vec![0; answered as usize];
         let long = crate::engine::KEPT_REQUEST_BYTES + 1;
-        router.send(Command::Query(1, "demo/long/a"));
-        router.send(Command::Query(2, "demo/long/a"));
-        router.send(Command::QueryLong(3, "demo/long/a", long));
-        router.send(Command::Query(4, "demo/long/a"));
+        router.send(Command::Query(answered + 1, "demo/long/a"));
+        router.send(Command::QueryLong(answered + 2, "demo/long/a", long));
+        router.send(Command::Query(answered + 3, "demo/long/a"));
         sim.steps_until(&engine, 0, "the read to stop at the long query", || {
             engine.reads_stopped_for_room()
         });
@@ -1854,15 +1866,15 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
         });
         assert_eq!(
             *asked.lock().unwrap(),
-            [0],
-            "CONTROL: the first query alone"
+            handed,
+            "CONTROL: the queries answered before the link owed alone"
         );
         assert_eq!(engine.queries_refused(), 0, "none is refused");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         assert_eq!(
             *asked.lock().unwrap(),
-            [0, 0, long, 0],
+            [&handed[..], &[0, long, 0]].concat(),
             "every query reaches the callback, the long one whole"
         );
         assert_eq!(engine.queries_refused(), 0);
@@ -1870,7 +1882,7 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
             let ids = s.answer_ids.iter().copied();
             s.answers.iter().copied().zip(ids).collect::<Vec<_>>()
         });
-        let whole = (1..=4).flat_map(|rid| [("reply", rid), ("final", rid)]);
+        let whole = (1..=answered + 3).flat_map(|rid| [("reply", rid), ("final", rid)]);
         assert_eq!(answers, whole.collect::<Vec<_>>(), "in the order asked");
         assert_eq!(engine.faces_up(), 1, "the link stays up");
     });

@@ -2603,6 +2603,32 @@ enum DispatchStage {
     /// ([`PushDeadline::to_the_end`]).
     #[cfg(wz_chain_to_end)]
     ToEnd(HeldRoom),
+    /// A message of the group this link sends to, sent under promised room
+    /// ([`FramesRoom::on_group`]): [`Self::ToEnd`] for a sender that comes back, holding the room
+    /// it states, and [`Self::ReservedChain`] for one that does not, but for what finds no room,
+    /// which is told its sender and closes nothing, as of [`Self::OfGroup`].
+    #[cfg(wz_group_promises)]
+    OfGroupUnder(#[cfg(wz_chain_to_end)] Option<HeldRoom>),
+    /// The last send of a message of [`Self::OfGroupUnder`], its sender's wait spent: what the
+    /// link takes now of the chain it keeps leaves, and the rest is cut and counted a congestion
+    /// drop, as the message of an [`Self::OfGroup`] send is.
+    #[cfg(wz_group_promises)]
+    OfGroupOver,
+}
+
+#[cfg(wz_group_promises)]
+impl DispatchStage {
+    /// The stage a group's message sent under promised room is dispatched at, once its group's
+    /// mark is read; any other stage as it is.
+    fn past_group(self) -> Self {
+        match self {
+            #[cfg(wz_chain_to_end)]
+            Self::OfGroupUnder(Some(held)) => Self::ToEnd(held),
+            Self::OfGroupUnder(..) => Self::ReservedChain,
+            Self::OfGroupOver => Self::OfGroup { waits: false },
+            stage => stage,
+        }
+    }
 }
 
 /// The room a [`DispatchStage::ToEnd`] send holds.
@@ -3036,6 +3062,43 @@ pub struct FramesRoom {
     permit: Option<crate::link::RoomPermit>,
     #[cfg(wz_chain_to_end)]
     whole: bool,
+    #[cfg(wz_group_promises)]
+    to: PromisedTo,
+}
+
+/// Whose message is sent under a [`FramesRoom`].
+#[cfg(wz_group_promises)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromisedTo {
+    /// The peer's of a link.
+    Peer,
+    /// A group's ([`FramesRoom::on_group`]).
+    Group,
+    /// A group's whose sender's wait is spent.
+    GroupOver,
+}
+
+#[cfg(wz_group_promises)]
+impl FramesRoom {
+    /// The message is sent to the group its link sends to: a frame the link lets go of for want of
+    /// room is the message's to send again and not a lost link, and nothing of it closes the group.
+    /// With `over` the sender comes back no more: its next send takes the message as far as the link
+    /// has room for it now, and cuts the rest of a chain its link keeps.
+    pub fn on_group(&mut self, over: bool) {
+        self.to = if over {
+            PromisedTo::GroupOver
+        } else {
+            PromisedTo::Group
+        };
+    }
+}
+
+#[cfg(wz_group_promises)]
+impl PushRoom {
+    /// [`FramesRoom::on_group`] of the room of the Push's frames.
+    pub fn on_group(&mut self, over: bool) {
+        self.frames.on_group(over);
+    }
 }
 
 /// Room a link promised for a Push its sender writes from its parts
@@ -6892,6 +6955,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_peer_whatami(|slot| *slot)
     }
 
+    /// Whether this link names keys to its peer by the ids every node holds
+    /// (`LinkKeys::names_by_ids`): such a peer is told no declaration of a key the dictionary
+    /// names. Settled once the handshake told the peer's role.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn names_by_shared_ids(&self) -> bool {
+        self.with_facts(|facts| {
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            facts.link_keys.names_by_ids(to_router).is_some()
+        })
+    }
+
     /// R311kd — the session's effective outbound frame budget: the
     /// negotiated-min batch size, zenoh-pico parity for
     /// `mtu = min(link MTU, negotiated batch_size)` where the
@@ -8697,12 +8771,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The rules this session judges its peers' extension chains by: as its link states them
-    /// (`LinkRxConf::chain_rules`), a Reply's chain read as its `reply-ext-chain` policy says.
+    /// (`LinkRxConf::chain_rules`).
     pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
-        self.params
-            .link_rx
-            .chain_rules
-            .reading_replies_by(self.params.policy.reply_ext_chain())
+        self.params.link_rx.chain_rules
     }
 
     /// This node's region identity, `None` when it has none: the one the session was opened with
@@ -11789,8 +11860,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let group = match stage {
             DispatchStage::OfGroup { waits } => Some(waits),
+            // Counted on the link where it finds no room, as one that waits.
+            #[cfg(wz_group_promises)]
+            DispatchStage::OfGroupUnder(..) | DispatchStage::OfGroupOver => Some(true),
             _ => None,
         };
+        // Observed with the first send of its message.
+        #[cfg(all(feature = "transport-stats", wz_group_promises))]
+        let observed = stage == DispatchStage::OfGroupOver;
+        #[cfg(all(feature = "transport-stats", not(wz_group_promises)))]
+        let observed = false;
+        #[cfg(wz_group_promises)]
+        let stage = stage.past_group();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let of_group = group.is_some();
         // A send that ends in its call waits for its room there, so it asks one way, a group's
@@ -11913,7 +11994,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A send whose wait was spent is the caller's own; a probe is observed once it is pushed
         // (`count_pushed`), since one that finds no room is the caller's to send again.
         #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage) {
+        if !observed && (stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage)) {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -14053,18 +14134,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The stage a message is sent at under `room`: to its end, the room of its first send with it,
     /// for a sender that comes back, and as [`Self::send_network_message_reserved_chain`] for one
-    /// that does not, which is promised no less than every frame.
+    /// that does not, which is promised no less than every frame; a group's as the room says
+    /// ([`FramesRoom::on_group`]).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     fn promised_stage(&self, room: &FramesRoom) -> DispatchStage {
         #[cfg(wz_chain_to_end)]
-        if self.chain_sender() != 0 {
-            return DispatchStage::ToEnd(match (&room.permit, room.whole) {
-                (None, _) => HeldRoom::Spent,
-                (Some(_), false) => HeldRoom::First,
-                (Some(_), true) => HeldRoom::Whole,
-            });
+        let held = (self.chain_sender() != 0).then_some(match (&room.permit, room.whole) {
+            (None, _) => HeldRoom::Spent,
+            (Some(_), false) => HeldRoom::First,
+            (Some(_), true) => HeldRoom::Whole,
+        });
+        #[cfg(wz_group_promises)]
+        match room.to {
+            PromisedTo::Peer => {}
+            #[cfg(wz_chain_to_end)]
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(held),
+            #[cfg(not(wz_chain_to_end))]
+            PromisedTo::Group => return DispatchStage::OfGroupUnder(),
+            PromisedTo::GroupOver => return DispatchStage::OfGroupOver,
         }
-        #[cfg(not(wz_chain_to_end))]
+        #[cfg(wz_chain_to_end)]
+        if let Some(held) = held {
+            return DispatchStage::ToEnd(held);
+        }
+        #[cfg(not(any(wz_chain_to_end, wz_group_promises)))]
         let _ = room;
         DispatchStage::ReservedChain
     }
@@ -14104,6 +14197,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(permit.map(|permit| FramesRoom {
                 permit: Some(permit),
                 whole,
+                #[cfg(wz_group_promises)]
+                to: PromisedTo::Peer,
             }))
         }
         #[cfg(not(wz_chain_to_end))]
@@ -14111,6 +14206,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .try_reserve_wire_frames(reliable, priority, frames)?
             .map(|permit| FramesRoom {
                 permit: Some(permit),
+                #[cfg(wz_group_promises)]
+                to: PromisedTo::Peer,
             }))
     }
 
@@ -14252,9 +14349,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let NetworkMessage::Response(response) = msg {
             return self.open_shm_tx_response(response, reliable);
         }
-        // A Request's descriptors are read off the message; a build without it routes nothing
-        // else here.
-        #[cfg(feature = "codec-request")]
+        // A Request's descriptors are its Query's value, read off the message; a build that reads
+        // no Query body routes nothing else here.
+        #[cfg(feature = "request-query")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
@@ -14262,7 +14359,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Priority,
             ) = match msg {
                 NetworkMessage::Request(request) => match &request.body {
-                    #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
                         crate::request_build::query_value_shm_descriptors(query),
                         crate::held_list::HeldList::entries(&request.extensions).unwrap_or(&[]),
@@ -14274,7 +14370,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(feature = "codec-request"))]
+        #[cfg(not(feature = "request-query"))]
         {
             let _ = (msg, reliable);
             None
@@ -14329,7 +14425,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "session-extshm",
         any(
             feature = "codec-push",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "codec-response"
         )
     ))]
@@ -15990,19 +16086,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
     /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
     /// withheld: the session records the declaration as it records any, so the key still resolves
-    /// by its id here and a replay to another peer judges it again.
+    /// by its id here and a replay to another peer judges it again. Asked by a link that keeps the
+    /// session's key expressions alone: a session that keeps them for its links hands a link no
+    /// declaration its peer holds already (`session_tables::told::ToldFace::hears`).
     #[cfg(feature = "declare-keyexpr")]
     fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs")))]
         {
             self.with_facts(|facts| {
                 let to_router = facts.handshake.peer_whatami == Some(0);
-                facts
-                    .link_keys
-                    .withholds_declaration(mapping_id, key, to_router)
+                facts.own_keyexprs.held().is_some()
+                    && facts
+                        .link_keys
+                        .withholds_declaration(mapping_id, key, to_router)
             })
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs"))))]
         {
             let _ = (mapping_id, key);
             false
@@ -16013,14 +16112,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::withholds_declaration`]).
     #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
     fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs")))]
         {
             self.with_facts(|facts| {
                 let to_router = facts.handshake.peer_whatami == Some(0);
-                facts.link_keys.withholds_retraction(mapping_id, to_router)
+                facts.own_keyexprs.held().is_some()
+                    && facts.link_keys.withholds_retraction(mapping_id, to_router)
             })
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs"))))]
         {
             let _ = mapping_id;
             false
@@ -20583,21 +20683,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = now_ms;
             true
-        }
-    }
-
-    /// How many times the set of declarations this session holds has changed
-    /// (`DeclarationCache::generation`): a wait for the declarations to be stable reads it before
-    /// and after, and a change meanwhile restarts the wait. R311g1 — signature-stability: always `0`
-    /// without `session-reconnect`.
-    pub fn declaration_generation(&self) -> u64 {
-        #[cfg(feature = "session-reconnect")]
-        {
-            R::with_own_lock(&self.declaration_cache, |cache| cache.generation())
-        }
-        #[cfg(not(feature = "session-reconnect"))]
-        {
-            0
         }
     }
 

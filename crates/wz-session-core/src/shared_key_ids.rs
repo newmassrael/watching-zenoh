@@ -673,13 +673,27 @@ impl KeyIds {
         self.entries.is_empty()
     }
 
+    /// The place of the entry of `id` among the entries, ascending by id: the same for as long as
+    /// anyone holds the dictionary, so one who keeps it reads the entry with no search
+    /// ([`Self::entry_at`]). Never `u16::MAX`: an id is one of 65,535, and no two entries have one.
+    pub fn place_of(&self, id: ExprId) -> Option<u16> {
+        let at = self
+            .entries
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()?;
+        // An id each, so no more entries than ids.
+        u16::try_from(at).ok()
+    }
+
+    /// The entry at the place `at`, its id and its key; `None` past the last.
+    pub fn entry_at(&self, at: u16) -> Option<(ExprId, &str)> {
+        let entry = self.entries.get(usize::from(at))?;
+        Some((entry.id, entry.key(&self.text)))
+    }
+
     /// The key `id` names, or `None` when the dictionary does not hold it.
     pub fn key_of(&self, id: ExprId) -> Option<&str> {
-        self.entries
-            .binary_search_by_key(&id, |entry| entry.id)
-            .ok()
-            .and_then(|at| self.entries.get(at))
-            .map(|entry| entry.key(&self.text))
+        self.entry_at(self.place_of(id)?).map(|(_, key)| key)
     }
 
     /// The id of `key`, or `None` when the dictionary does not hold it. The key is compared as it
@@ -1596,11 +1610,12 @@ impl LinkKeys {
     /// rows of the build. A count outside the domain is read as the nearest inside it.
     #[cfg(feature = "shared-key-ids")]
     pub fn new(ids: Option<SharedKeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
-        let kept = noted_requests.clamp(1, caps::LINK_NOTED_REQUESTS);
+        let bare = Self::of_form(form);
+        let kept = noted_requests.clamp(1, bare.requests.len());
         Self {
             ids,
             noted_requests: u16::try_from(kept).unwrap_or(u16::MAX),
-            ..Self::of_form(form)
+            ..bare
         }
     }
 
@@ -1694,7 +1709,7 @@ impl LinkKeys {
     /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
     /// it announced itself as: under `shared`, to a peer that is no router.
     #[cfg(feature = "shared-key-ids")]
-    fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
+    pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
         let names = self.form() == KeyWireForm::Shared && !peer_is_router;
         self.ids.as_deref().filter(|_| names)
     }
@@ -1874,6 +1889,32 @@ mod tests {
             .collect();
         assert_eq!(list, [1, 2, 3, 9]);
         assert_eq!(taken, [true, true, false, true, true, false]);
+    }
+
+    /// Each entry is read at its place, the one its id is found at, and none past the last; another
+    /// holder reads the same entries at the same places. Turned red by a place that names another
+    /// entry than the id it was asked for.
+    #[test]
+    fn an_entry_is_read_at_the_place_its_id_is_found_at() {
+        let ids = KeyIds::new([(9, "lab/a"), (3, "lab/e"), (5, "lab/c")]).expect("valid");
+        let other = ids.clone();
+        for held in [&ids, &other] {
+            let read: Vec<_> = (0..4).map(|at| held.entry_at(at)).collect();
+            assert_eq!(
+                read,
+                [
+                    Some((3, "lab/e")),
+                    Some((5, "lab/c")),
+                    Some((9, "lab/a")),
+                    None
+                ]
+            );
+            assert_eq!(
+                [3, 5, 9, 4].map(|id| held.place_of(id)),
+                [Some(0), Some(1), Some(2), None]
+            );
+        }
+        assert_eq!(ids.entry_at(u16::MAX), None, "the place of none");
     }
 
     /// A dictionary answers both ways whatever order its entries come in: every order of five, whose

@@ -240,11 +240,10 @@
 # does from its first client: a policy nobody reads there would be a value stated and not run.
 # `session`: the session itself, as before it, since the policy is of its links, its handshakes,
 # its entities or its program's doors. `router`: the router's crates, the node's clock and event
-# log among them, which read the value. `any`: the router in a way of its own, which no value asks
-# to be otherwise; the line above says why, or says `Owed` of a value the router has yet to read.
-# A list: the router does as those values say and as no other, so a peer that runs another one
-# stays without a router. Every policy states it, so one that is added is judged for a node as it
-# is added.
+# log among them, which read the value. `any`: the router in one way of its own whatever the value,
+# which the line above gives the reason for. A list: the router does as those values say and as no
+# other, so a peer that runs another one stays without a router. Every policy states it, so one
+# that is added is judged for a node as it is added.
 #
 # ## Images and their axes
 #
@@ -1369,7 +1368,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -1703,11 +1702,11 @@ abis = ["core", "pico"]
 implies = ["link-facts"]
 help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links, a wz-own door)."
 
-# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
-# `z_link_reliability`, `z_link_auth_identifier`, `z_link_priorities`) answer what the link said:
-# its NICs, the common name of the certificate a `tls/` or `quic/` peer presented and the band its
-# handshake settled, asked back of the session while the link stands, a member's group, a unicast
-# link's reliability. Off in the pico preset, where each answers as zenoh-pico's stub does; no door
+# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_reliability`,
+# `z_link_auth_identifier`, `z_link_priorities`) answer what the link said: its NICs, the common
+# name of the certificate a `tls/` or `quic/` peer presented and the band its handshake settled,
+# asked back of the session while the link stands, a unicast link's reliability. A member's group
+# (`z_link_group`) is answered with or without it. Off in the pico preset, where each answers as zenoh-pico's stub does; no door
 # is added, and the link value keeps nothing beyond zenoh-pico's layout. zenoh-c answers its
 # `z_link_auth_identifier` and `z_link_priorities` (`src/info.rs`), so its preset has them: the
 # link's value keeps the name and the band.
@@ -1720,7 +1719,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = ["connectivity"]
-help = "Each link's NICs, auth identifier, priorities, group and reliability, answered from the link's facts (z_link_interfaces, z_link_auth_identifier, z_link_priorities, z_link_group, z_link_reliability)."
+help = "Each link's NICs, auth identifier, priorities and reliability, answered from the link's facts (z_link_interfaces, z_link_auth_identifier, z_link_priorities, z_link_reliability)."
 
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
@@ -7755,8 +7754,8 @@ refused until a pending one ends. A query ends when its final arrives, its
 deadline passes, or its handle is unregistered. The bound is per querier,
 not per session, so one busy querier cannot starve another. 0 is no bound,
 which is upstream's behaviour. Unlike the other limits this one sizes no
-table: it only refuses the one more. It binds the queriers of the Rust session
-API and the replay subscriber of the zenoh-pico interface.
+table: it only refuses the one more. It binds the queriers of every interface
+and the replay subscriber of the zenoh-pico interface.
 '''
 
 [limit.pico]
@@ -8722,7 +8721,7 @@ wire = "none"
 help = '''
 How long, in milliseconds, a node waits for the peer's answer to an interest it
 sent before it counts the interest as unanswered and goes on. It bounds the
-wait of declarations_synced and wait_declarations_stable: a peer that never
+wait of declarations_synced: a peer that never
 answers an interest does not hold a node unsynced for ever. Under the lose-link
 value of declaration-sync-timeout it is also how long a peer's first sync may
 go with no declaration before its link is taken as lost. It is read whether or
@@ -8754,8 +8753,7 @@ wire = "timing"
 help = '''
 How long, in milliseconds, a paced declaration replay waits between two of its
 turns, when the declaration-sync-pacing policy is on. The session keeps being
-served during the wait. Waiting for the declarations to be stable steps by it
-whether or not that policy is on. Must be at least 1. The default is that 1: no
+served during the wait. Must be at least 1. The default is that 1: no
 upstream paces its declarations, so the step is the shortest wait a clock that
 counts in milliseconds makes, the step the engines' own looks take.
 '''
@@ -10007,24 +10005,23 @@ since = 2
 help = '''
 Whether a publish may ask to be delivered to all of the links it reaches or to
 none. Off, the call that asks is refused and a put goes out as upstream's does,
-to each link on its own terms. On, a publish that asks first reserves room in
-the outbound queue of every link it may use, without waiting. If every link
-promised room, each is sent the frame under its reservation, so none of them
-can find the room taken, and the session's own subscribers are then delivered
-to. If any link had no room, nothing is sent to any link or to any subscriber of
-the session, no sequence number is spent, every reservation is given back and the
-publish ends having delivered to nobody; it does not close the session and it
-counts no drop. A link that is down or was never told the key takes no part and
-does not stop the others. A payload too long to be sent whole reserves the room
-of every frame of its chain on every link before any frame is sent, links that
-share a queue counted together, and no frame of the chain asks for room again,
-so the chain reaches every link whole or no link at all. A multicast group is
-reserved as a link is: it promises room for every datagram of the chain in the
-same first phase, and a group that has none ends the publish for every link
-and every group; a group with no link takes no part. A link whose frames are
-written in slots of a pool may still wait for a slot. A publish from shared
-memory reserves nothing and is refused when it asks. Only the tokio engine
-reads this policy; the others refuse a publish that asks.
+to each link on its own terms. On, a publish that asks first asks every link it
+may use to promise room, without waiting. If every link promised room, each is
+sent the publish under its promise, and the session's own subscribers are then
+delivered to. If any link had no room, nothing is sent to any link or to any
+subscriber of the session, no sequence number is spent, every promise is given
+back and the publish ends having delivered to nobody; it does not close the
+session and it counts no drop. A link that is down or was never told the key
+takes no part and does not stop the others. A payload too long for a link's queue
+is promised the room of its first frame, and once begun it goes on to its end
+whatever the publish's own deadline. A link that then takes nothing of it for a
+whole lease is given up; on a multicast group the rest is cut and counted as a
+drop, the call answers that its wait ran out, and the group stays open. A
+multicast group is asked as a link is, and one with no link takes no part. A
+socket that queues nothing promises what it takes at that moment: when another
+sender fills it before the publish is written, the publish waits there until the
+socket takes it, so that link is sent the publish late and is not left out. A
+router session, and a build without the form, refuse a publish that asks.
 '''
 
 [policy.original_default]
@@ -12363,41 +12360,6 @@ only off.
 zenoh-pico = "off"
 
 [[policy]]
-id = "reply-ext-chain"
-kind = "choice"
-kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
-choices = ["refuse", "read-past"]
-default = "refuse"
-capability = "zenoh-session-rules"
-upstream = "Reads past an extension a Reply carries that is not mandatory, as every other zenoh body's reader does, and refuses the Reply only for a mandatory one."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "none"
-on_node = "session"
-since = 2
-help = '''
-What a node does with a Reply whose own extension chain carries an extension.
-No extension is declared on a Reply. `refuse` refuses the message for any
-extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
-the query is not handed that reply. `read-past` reads past one that is not
-mandatory, as zenoh does, and refuses the message only for a mandatory one.
-A build without the zenoh-session-rules capability has only refuse.
-'''
-
-[policy.original_default]
-# zenoh-pico's reader of a Reply's chain has no arm but the refusal, whatever the
-# entry's mandatory bit
-# (`vendor/zenoh-pico/src/protocol/codec/message.c` @
-# `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`).
-zenoh-pico = "refuse"
-# zenoh reads each entry as an unknown extension and refuses only a mandatory one
-# (`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`,
-# `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`).
-zenoh-c = "read-past"
-zenoh = "read-past"
-
-[[policy]]
 id = "tls-material-at-link"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
@@ -12616,6 +12578,11 @@ id = "dial-in-flight"
 kconfig = "WZ_POLICY_DIAL_IN_FLIGHT"
 reason = "every build begins a stream link's dial and asks it at later steps, which wait no longer than their caller allows"
 
+[[retired_policy]]
+id = "reply-ext-chain"
+kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
+reason = "a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
+
 [[policy]]
 id = "keyexpr-canonical-only"
 kind = "bool"
@@ -12730,8 +12697,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: an Err carries the query's key or none.
 wire = "visible"
-# Owed: the router does not read the value. The Err it writes always carries the query's key.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 Which key the Response that carries an Err names. `query-key` is zenoh's: the
@@ -12762,8 +12728,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Response that carries an Err states the QoS it goes at.
 wire = "visible"
-# Owed: the router does not read the value. The Err it writes always goes at the query's QoS.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 The QoS a session sends an Err at, in the Response that carries it and on the
@@ -12796,8 +12761,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
 wire = "visible"
-# Owed: the router does not read the value. It drops the reply and answers its queryable as sent.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 What a session does with a reply whose own bytes its codec cannot write: a
@@ -12903,8 +12867,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest carries the QoS extension or does not.
 wire = "visible"
-# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 Whether the Interest of a liveliness subscriber carries the QoS extension.
@@ -12969,8 +12932,7 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
 wire = "visible"
-# Owed: the router does not read the value in the interest it sends for the node's own subscriber.
-on_node = "any"
+on_node = "router"
 since = 2
 help = '''
 What the Interest of a liveliness subscriber and of a liveliness get asks the
@@ -13693,7 +13655,6 @@ router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
-reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -13821,7 +13782,6 @@ router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
 stale-sn-chain = "end"
-reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
