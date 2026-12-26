@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The no-heap fragment tests of the lwIP session ask the rule a stale fragment is read by now.
+3d97eb37a24 made a fragment behind its channel's last be dropped alone, the message under way standing; two tests of the lwIP leg still asserted that it ends the chain, and the leg rx-fragment-in-place was red after the landing. They assert now that the chain stands past the duplicate, takes the fragments after it, hands the message whole and gives its slot back. A gap still ends the chain.
+'''
+changes = '''
+- crates/wz-session-lwip/tests/rx_frame_allocations.rs: a_duplicate_leaves_the_chain_and_a_gap_ends_it_and_gives_its_slot_back and a_refused_fragment_is_reported_and_leaves_its_chain, renamed and rewritten.
+'''
+verification = '''
+- The module's fragment tests in the two legs' forms, the growable and the fixed: 5 passed in each. Clippy of the first form, the 18 static gates and land_preflight.py --tip: 0.
+'''
+carry = '''
+- None.
+'''
