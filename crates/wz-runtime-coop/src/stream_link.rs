@@ -2458,7 +2458,7 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED, NO_WAIT};
+    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED, NO_WAIT, WAITS_NO_MORE};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::Ordering;
@@ -2486,7 +2486,7 @@ mod stream_state {
         pub(in crate::stream_link) reads_through: bool,
         /// How long the link waits with the stream taking none of what it writes, in microseconds
         /// ([`Self::keep_waits`]): told by the session once it is established, and zero before,
-        /// when no queue of the session's stands to drain; [`NO_WAIT`] once it waits no more.
+        /// when no queue of the session's stands to drain; [`WAITS_NO_MORE`] once it waits no more.
         /// Told once, before any close reads it, so no order is asked of it.
         close_wait_us: C::Word,
         /// Whether the link's close has begun: its framing told, so its own closing unit is
@@ -2545,7 +2545,14 @@ mod stream_state {
 
         /// The link waits for its stream no more.
         pub(in crate::stream_link) fn wait_no_more(&self) {
-            self.store_wait(NO_WAIT);
+            self.store_wait(WAITS_NO_MORE);
+        }
+
+        /// Whether the link was told to wait for its stream no more ([`Self::wait_no_more`]).
+        pub(in crate::stream_link) fn waits_no_more(&self) -> bool {
+            self.close_wait_us
+                .load(core::sync::atomic::Ordering::Relaxed)
+                == WAITS_NO_MORE
         }
 
         fn store_wait(&self, wait_us: u64) {
@@ -2559,7 +2566,7 @@ mod stream_state {
                 .close_wait_us
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
-                NO_WAIT => 0,
+                NO_WAIT.. => 0,
                 wait_us => wait_us,
             }
         }
@@ -2573,7 +2580,7 @@ mod stream_state {
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
                 0 => wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
-                NO_WAIT => 0,
+                NO_WAIT.. => 0,
                 wait_us => wait_us,
             }
         }
@@ -2932,7 +2939,11 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 
 /// The wait a link keeps once it waits for its stream no more ([`StreamState::wait_no_more`]): its
 /// peer is gone, or its close was told to wait for nothing.
-const NO_WAIT: u64 = u64::MAX;
+const WAITS_NO_MORE: u64 = u64::MAX;
+
+/// The least word that stands for no wait: [`WAITS_NO_MORE`], or this one, the wait of nothing a
+/// session told its link, whose peer may be there.
+const NO_WAIT: u64 = WAITS_NO_MORE - 1;
 
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
@@ -5030,7 +5041,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else if WRITES_IN_CALL && !wrote.took {
-            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            self.took_nothing()
         } else {
             LinkSendOutcome::Sent
         }
@@ -5146,7 +5157,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if WRITES_IN_CALL && through.taken == Some(0) {
             // What was published behind it would wait on the stream again.
             self.discard(&tx);
-            return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+            return self.took_nothing();
         }
         self.settle(&tx, &through);
         if self.unwritable() {
@@ -5154,6 +5165,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             LinkSendOutcome::Sent
         }
+    }
+
+    /// What a send is answered whose frame the stream took no byte of within the link's wait: no
+    /// room, or the writer gone where the link was told its peer is, before the send waited or as it
+    /// did, since nothing makes room then.
+    fn took_nothing(&self) -> LinkSendOutcome {
+        let gone = self.stream().is_some_and(StreamState::waits_no_more);
+        LinkSendOutcome::Dropped(if gone {
+            LinkDropCause::WriterGone
+        } else {
+            LinkDropCause::NoRoom
+        })
     }
 
     // Out of line: the body's entry and the copying send's (`SlotLink`) call it.
