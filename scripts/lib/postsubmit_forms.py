@@ -72,29 +72,29 @@ The forms' set (`--plan`) compiles and runs no test, so whether main compiles wa
 those of the lanes of `LEG_LANES` and the parts of those of `WAITING_LANES`. Each of the two judges:
 
 1. What `BX_LAND_BASE..BX_LAND_TIP` asks for, the base being the commit the turn before asked at: the first `FRONT` forms
-   the rules of `leg_forms` name, the others waiting with those of 3; each leg built in one of those forms; each of a package that uses a changed one, which names a feature
-   around a changed line and turns it on (`leg_forms.users`); and each that runs every test of its package and owes an answer.
-2. Every unit that is red, and every one asked for before that got no answer, of those the tree still has.
-3. Units nothing asks for: `FILL` of the forms a turn, the one whose last answer is oldest first, so that none waits for ever
-   whatever the landings ask for, and `AHEAD` of the legs. The legs' are those that owe an answer, their package
-   having changed since the last one or none having been given (`Crates.owed`), and those that turn such a feature on by
-   another name, for what the last `LOOK_BACK` turns and this one read as changed. They go by how long they have waited, so one
-   that found no place is before those of the next landing, and a leg that owes an answer and got none when it was asked for
-   is one of them. What is left goes to the packages that have gone longest without an answer: the parts of
-   the lanes of `WAITING_LANES` are judged by this alone.
+   the rules of `leg_forms` name, the others waiting with those of 3.
+2. Every unit that is red, and every form asked for before that got no answer, of those the tree still has.
+3. Units that wait: `FILL` of the forms a turn, the one whose last answer is oldest first, so that none waits for ever
+   whatever the landings ask for, and `AHEAD` of the legs. Of these, first those a turn asked for that were never answered; then,
+   one of each at a time, those the landings reach and those that owe an answer all the same, their package
+   having changed since the last one or none having been given (`Crates.owed`). The landings reach the legs built in a form of
+   1, those of a changed package that owe an answer, and those of a package that uses a changed one and turn a feature around a
+   changed line on, by its name or another (`leg_forms.users`), for what the last `LOOK_BACK` turns and this one read as
+   changed. Either goes by how long it has waited. What is left goes to the packages that have gone longest without an answer: the
+   parts of the lanes of `WAITING_LANES` are judged by this alone.
 
 By night (`NIGHT`) a turn of the legs takes as many as a turn is measured to answer before the night ends: on 2026-12-25
-1,019 of the 1,201 legs had never been answered, and the places of the day reach thirty a landing.
+1,019 of the 1,201 legs had never been answered, and the places of the day are `AHEAD` a turn.
 
 Beside its units a plan says, on standard error, whether the turn before ended, with how long after its commit its last answer
-came, and that of the legs how many are those of a changed package's users, how many owe an answer, and the legs of the changed
+came, and that of the legs how many go first, how many the landings reach, how many owe an answer, and the legs of the changed
 packages that are asked for neither by it nor by one since the package changed.
 
 A unit whose last answer, a pass or a red, was of the same stamp is left out: the stamp is the digest of its command and
 of every file it reads (`leg_forms.read_key`, a lane's own digest), which its line carries and bx hands back. An answer
-of the whole tree (its run read past its inputs) is of no stamp. Neither a red nor a leg a landing asks for is ever cut: a
-change none of whose units is judged is what this tier exists against. The forms are, since a turn answers its landings
-together and the next one waits for its last unit.
+of the whole tree (its run read past its inputs) is of no stamp. A red is never cut. What
+a landing asks for is, since a turn answers its landings together and the next one waits for its last unit: a turn that asks for
+more than it has time for does not say which of them it answers.
 
 A plan nobody gives a turn's words (`bx --checks <set> --at <commit> --unit <name>`, a question asked by hand) is every unit of
 the set at the commit it runs in, since bx runs of a plan the units it is asked for by name and no other. `--unit` is that name
@@ -256,11 +256,10 @@ FILL = 40
 #: minutes on 2026-12-26: the forms eight breaks of main stood in were its 24th to its 574th answer, and the 3rd to the 12th by
 #: rank of five of them.
 FRONT = 40
-#: How many of `FILL` a turn of the legs' set takes, that of the forms' taking all, and how many turns before this one are looked back at
-#: for them. Over the seven landings of 2026-12-24 from 17:32 to 22:08 a change reached 0 to 115 such legs, 57 at the mean:
-#: of 30 a turn, three turns' changes read, one waited three turns and none longer; with no turn looked back at, one waited
-#: six; and with every place of `FILL` theirs, five of the seven turns judged nothing that waited longest.
-AHEAD, LOOK_BACK = 30, 2
+#: How many units a turn of the legs' set takes by day beside those that are red, and how many turns before this one are looked
+#: back at for what their changes reach. On 2026-12-26 two turns asked for 401 and 394 and ended, a newer landing waiting, with 111
+#: and 95 answers; some 30 units are red. By then 63 legs had been asked for and never answered.
+AHEAD, LOOK_BACK = 60, 2
 #: When a leg nothing ever answered for began to wait: before any that was answered once.
 NEVER = -1.0
 #: The hours of the night, from and to, on a clock this many seconds ahead of UTC (Korea's, where the machines stand), and how
@@ -614,18 +613,19 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         raise ValueError(f"no form of a package was found in {tip[:12]}, which is a tree not read and no answer that all is judged")
     read = bool(base) and base != tip
     asked = [form for _, form, _ in report_of(f"{base}..{tip}").part()] if read else []
-    users = users_of(f"{base}..{tip}") if read and LEGS_SET in of else no_users("")
-    sooner = set(users.others)
+    uses: set[str] = set()
     if read:
         since = looked_back(root, base, known)
-        if since != base and LEGS_SET in of:
-            sooner |= set(users_of(f"{since}..{base}").others)
+        if LEGS_SET in of:
+            for span in (f"{base}..{tip}", *([f"{since}..{base}"] if since != base else [])):
+                users = users_of(span)
+                uses |= {*users.named, *users.others}
         tell(turn_before(root, base, known))
     built = {(f.package, frozenset(f.tokens)) for f in asked}
     # A form is one of no group: each waits by its own last answer.
     packages = {unit: unit for unit in forms} if SET in of else {}
     called = [f.unit_id() for f in asked]
-    ahead: set[str] = set()
+    reached: set[str] = set()
     legs: dict[str, row_table.Leg] = {}
     lines: dict[str, dict] = {}
 
@@ -636,10 +636,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
     for unit, leg in (legs_of(tree) if LEGS_SET in of else {}).items():
         packages[unit] = f"{ledger.split_id(unit)[0]}:{leg.package}"
         legs[unit] = leg
-        if (leg.package, frozenset(leg.tokens)) in built or leg.name in users.named:
-            called.append(unit)
-        elif leg.name in sooner:
-            ahead.add(unit)
+        if (leg.package, frozenset(leg.tokens)) in built or leg.name in uses:
+            reached.add(unit)
     owed: dict[str, float] = {}
     own: list[str] = []
     if read:
@@ -647,18 +645,17 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         changed = crates.since(base) or frozenset()
         own = [unit for unit, leg in legs.items() if crates.of(leg.package) & changed]
         owed = crates.owed(legs, {unit: last.commit for unit, last in known.items()})
-        called += [unit for unit in owed if not legs[unit].filter]
-    by_name = len(ahead)
-    # What the landing reaches, or was asked for before, goes before what else has waited as long.
-    reached = ahead | set(own) | {unit for unit in owed if known.get(unit, Last()).asked}
-    # A leg asked for before that got no answer and owes one waits its turn among those that do; one that owes none was asked
-    # for by a change this turn does not read, and is asked for again.
-    known = {unit: last._replace(asked="") if unit in owed and not last.red else last for unit, last in known.items()}
-    waiting = in_turn(ahead | set(owed), owed, known, reached)
+    reached |= set(own) & set(owed)
     for lane in WAITING_LANES if LEGS_SET in of else ():
         packages.update({f"{lane}:{part}": f"{lane}:{part.split('.')[0]}" for part in parts(lane)})
     if whole is not None:
         whole.update(packages)
+    # What the turns before had no time for waits as the rest do, and does not come on top of a turn's places.
+    passed = {unit for unit, last in known.items() if last.asked and not last.red and unit in packages and unit not in forms}
+    known = {unit: last._replace(asked="") if unit in passed else last for unit, last in known.items()}
+    order = in_turn({*reached, *owed, *passed}, owed, known)
+    lost = [unit for unit in order if unit in passed and not known[unit].at]
+    waiting = [*lost, *by_turns([unit for unit in order if unit in reached], [unit for unit in order if unit not in reached])]
 
     def stamps(units: list[str]) -> dict[str, str]:
         unread = [u for u in units if u not in forms and u not in lines]
@@ -667,8 +664,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
 
     if legs and read:
-        tell(f"{len(users.named)} leg(s) of packages that use a changed one are asked for, and {by_name} more go before those "
-             f"that wait, {min(places, most)} a turn at most; {len(owed)} of {len(legs)} owe an answer")
+        tell(f"{len(lost)} unit(s) asked for and never answered go first, then the {len(reached)} leg(s) the landings reach by turns with those "
+             f"that waited longest, {min(places, most)} a turn at most beside what is red; {len(owed)} of {len(legs)} owe an answer")
     judged = to_judge(known, packages, called, stamps, most, waiting, places, front)
     if read and SET in of:
         now = sum(u in forms for u, _ in judged)
@@ -688,10 +685,15 @@ def night_left(now: float) -> float:
     return NIGHT[1] - hour if NIGHT[0] <= hour < NIGHT[1] else 0.0
 
 
-def in_turn(units: Iterable[str], owed: dict[str, float], known: dict[str, Last], reached: set[str]) -> list[str]:
+def in_turn(units: Iterable[str], owed: dict[str, float], known: dict[str, Last]) -> list[str]:
     """`units` by how long each has waited: one never answered first, then by when its answer came to be owed, or by its last
-    answer where it owes none; of those that waited as long the `reached` first."""
-    return sorted(units, key=lambda u: (owed.get(u, known.get(u, Last()).at), u not in reached, u))
+    answer where it owes none."""
+    return sorted(units, key=lambda u: (owed.get(u, known.get(u, Last()).at), u))
+
+
+def by_turns(one: list[str], other: list[str]) -> list[str]:
+    """The two, one of each at a time and the rest of the longer after, a unit once."""
+    return list(dict.fromkeys(unit for pair in itertools.zip_longest(one, other) for unit in pair if unit is not None))
 
 
 def places_of(name: str, now: float) -> int:
@@ -1570,9 +1572,9 @@ def selftest() -> int:
         expect("what goes before those that wait is in front of the oldest, in its order",
                in_front(old_first, "a1! b1! c1!", "b1! c1! zz", 3) == ["b1!", "c1!", "a1!"])
         # Red if the answered ones among them end the look, or all of them are looked at for a few places.
-        still = "\n".join(line(u, **pass_at(5)) for u in front_of(70))
-        expect("the answered are looked past, some at a time", in_front(still, " ".join([*front_of(70), "z1"]), " ".join([*front_of(70), "z1"]), 1) == ["z1"]
-               and [len(x) for x in looked[-2:]] == [2 * AHEAD, 71 - 2 * AHEAD], looked[-2:])
+        still = "\n".join(line(u, **pass_at(5)) for u in front_of(2 * AHEAD + 10))
+        expect("the answered are looked past, some at a time", in_front(still, *[" ".join([*front_of(2 * AHEAD + 10), "z1"])] * 2, 1) == ["z1"]
+               and [len(x) for x in looked[-2:]] == [2 * AHEAD, 11], looked[-2:])
         front = front_of(AHEAD + 5)
         rest_known = "\n".join([line("w1", **pass_at(1, "x")), *(line(u, **pass_at(5, "x")) for u in front)])
         expect("and leaves the rest of the places to them",
@@ -1629,9 +1631,9 @@ def selftest() -> int:
                 return leg_forms.Report([(f, 1) for u, f in forms_at(tip).items() if u in units], {}, set(), [], {}, [], 0)
             return report_of
 
-        planned = {u["name"]: u for u in plan(root, based, tip, {}, lane_rows, parts_of, called_by([extra]), 0)}
+        planned = {u["name"]: u for u in plan(root, based, tip, {}, lane_rows, parts_of, called_by([extra]), len(leg_units))}
         # Red if a leg of a form the landing asks for is not run with it, or one of another form is.
-        expect("a landing's forms, the legs built in them, those of a changed package that run its every test, and no lane", set(planned)
+        expect("a landing's forms, the legs built in them, those of a changed package, and no lane", set(planned)
                == {extra, *leg_units}, planned)
         # Where the form `--features advanced,tables-on-use` stood in what the landing bd451fe66a8 asked for; main got it not
         # compiling. Red if a turn's plan is cut where the compile of the queue's tip is.
@@ -1764,9 +1766,10 @@ def selftest() -> int:
         for unit in (every_lane[0], every_lane[-1]):
             expect(f"a search for {unit} finds it in the lanes' plan", unit in lanes_of(line(unit, asked={"commit": tip, "state": "unanswered"}))[0])
         for unit in (plain, app, next(iter(leg_units)), f"{WAITING_LANES[0]}:app.y"):
+            # A leg takes a place, the first of its turn; a form takes none.
             sought = known_units(line(unit, asked={"commit": tip, "state": "unanswered"}))
             expect(f"a search for {unit} finds it in the forms' plan, though no landing asks for it",
-                   unit in {u["name"] for u in plan(root, based, tip, sought, lane_rows, parts_of, called_by([]), 0)})
+                   unit in {u["name"] for u in plan(root, based, tip, sought, lane_rows, parts_of, called_by([]), int(unit not in (plain, app)))})
 
         def sought_alone(program: Callable[..., int], unit: str, *words: Callable) -> tuple[int, list[dict], str]:
             (root / "known").write_text(line(unit, asked={"commit": tip, "state": "unanswered"}), encoding="utf-8")
@@ -1800,8 +1803,8 @@ def selftest() -> int:
             got_alone = sought_alone(print_lanes, unit, lane_rows, lambda _: ["one", "two"])
             expect(f"and one that names {unit} in the lanes' plan is planned as a turn of it is",
                    got_alone[0] == EXIT_OK and len(got_alone[1]) == len(every_lane), got_alone)
-        # The legs of a package that uses what changed. Red if one that names the feature waits, if one that turns it on by
-        # another name is dropped or put behind the oldest, or if what the turns before read as changed is forgotten.
+        # The legs of a package that uses what changed. Red if one that turns the feature on, by its name or another, is dropped or
+        # put behind the oldest, if one is asked for past a turn's places, or if what the turns before read as changed is forgotten.
         by_leg = {leg.name: f"C1bnl:{row_table.leg_part(leg.name)}" for leg in row_table.legs(row_table.parse(legs_now))}
         one, two, three = by_leg
         chain = git(root, "rev-list", "--first-parent", based).decode().split()
@@ -1822,9 +1825,10 @@ def selftest() -> int:
             got = plan(root, base, tip, known_units(settled + known_text), lane_rows, parts_of, called_by([]), most, users_of, told.append)
             return [u["name"] for u in got], told
 
-        expect("a leg that names a feature around the change is asked for whatever the room",
-               planned_of("", used([one], [two], []), 0)[0] == [by_leg[one]])
-        expect("one that turns it on by another name is first of those that wait", planned_of("", used([], [two], []), 1)[0] == [by_leg[two]])
+        expect("the legs that turn a feature around the change on, by its name or another, go before those that wait",
+               planned_of("", used([one], [two], []), 2)[0] == sorted([by_leg[one], by_leg[two]]))
+        expect("and take a place as those do", planned_of("", used([one], [two], []), 0)[0] == [])
+        expect("one that turns it on by another name is first where it is alone", planned_of("", used([], [two], []), 1)[0] == [by_leg[two]])
         turned_at = [line("x", **pass_at(1, commit=chain[3])), line("y", asked={"commit": chain[2], "state": "unanswered"}),
                      line("z", **pass_at(2, commit=chain[1])), line("w", **pass_at(3, commit=based))]
         expect("so is one of what the turns before read as changed", planned_of("\n".join(turned_at), used([], [], [three]), 1)[0] == [by_leg[three]]
@@ -1832,8 +1836,8 @@ def selftest() -> int:
         expect("with no turn known before this one none is looked back at", planned_of(turned_at[-1], used([], [], []), 0) and len(spans) == 1, spans)
         expect("a turn over no change asks for no users", planned_of("", used([one], [two], []), 0, tip) == ([], []) and not spans, spans)
 
-        # The legs of a package that changed. Red if a narrowed one is neither asked for in its turn nor said to be left,
-        # or if one answered since its package changed goes before one that was not.
+        # The legs of a package that changed. Red if one is neither asked for in its turn nor said to be left, if one answered
+        # since its package changed is asked for, or if either of those reached and those that wait takes the places of both.
         tail = fx.commit({"w/engine/src/lib.rs": "//! five\n" + lib})
         narrow = by_leg[three]
 
@@ -1843,16 +1847,18 @@ def selftest() -> int:
                        most, tell=told.append)
             return [u["name"] for u in got], told[-1]
 
-        got_own = of_engine("", 0)
-        expect("the leg of every test of a changed package is asked for whatever the room, and what is left is named",
-               got_own == ([by_leg[one], by_leg[two]], f"of 2 leg(s) of the packages that changed 1 are asked for; 1 asked for neither now nor since "
-                                          f"their package changed: {three}"), got_own)
+        near, far = sorted([two, three], key=by_leg.__getitem__)
         got_own = of_engine("", 1)
-        expect("with room its others are too", got_own[0] == [by_leg[one], by_leg[two], narrow]
+        expect("a leg of a changed package is first, and one of it that finds no place is named",
+               got_own == ([by_leg[near]], f"of 2 leg(s) of the packages that changed 1 are asked for; 1 asked for neither now nor since "
+                                           f"their package changed: {far}"), got_own)
+        got_own = of_engine("", 3)
+        expect("those of it and those that wait go by turns", got_own[0] == [by_leg[near], by_leg[one], by_leg[far]]
                and got_own[1].endswith("0 asked for neither now nor since their package changed"), got_own)
-        expect("one answered since its package changed is not", of_engine(line(by_leg[two], **pass_at(1, "x", commit=tail)), 0)[0] == [by_leg[one]])
-        expect("they go by how long they waited, what the change reaches first of those as long",
-               in_turn("abcde", {"a": 9.0, "b": 5.0, "c": NEVER, "d": NEVER}, {"e": Last(at=7.0)}, {"d", "a"}) == ["d", "c", "b", "e", "a"])
+        expect("one answered since its package changed is not", of_engine(line(by_leg[two], **pass_at(1, "x", commit=tail)), 2)[0] == [narrow, by_leg[one]])
+        expect("they go by how long they waited",
+               in_turn("abcde", {"a": 9.0, "b": 5.0, "c": NEVER, "d": NEVER}, {"e": Last(at=7.0)}) == ["c", "d", "b", "e", "a"])
+        expect("the rest of the longer list is after, and one of both is there once", by_turns(["a", "b", "c"], ["d", "a"]) == ["a", "d", "b", "c"])
         crates, by_unit = Crates(root, tail, GitTree(root, tail)), {by_leg[leg.name]: leg for leg in row_table.legs(row_table.parse(legs_now))}
         got_owed = crates.owed(by_unit, {by_leg[one]: tip, by_leg[two]: tail, narrow: based})
         expect("a leg owes an answer from the first landing that changed its package after the last one it gave",
@@ -1886,17 +1892,18 @@ def selftest() -> int:
                and set(got_forms) == set(forms_at(tail)) and set(got_legs) == {*leg_units, *(f"{lane}:{p}" for lane in WAITING_LANES for p in listed_parts)},
                (got_forms, got_legs))
         expect("what the other set was asked for is not asked for by it", of_set(SET, 0, line(narrow, asked={"commit": tip, "state": "unanswered"})) == [extra])
-        # A leg asked for before with no answer. Red if one that owes an answer is taken whatever the room, or one that owes none
-        # is dropped; or if one no table names is asked for.
+        # A leg asked for before with no answer. Red if one never answered waits behind any other, if one is taken past a turn's
+        # places or dropped, if one no table names is asked for, or if a red waits for a place.
         lost_asks = "\n".join([line(by_leg[one], **pass_at(3, commit=tail), asked={"commit": tail, "state": "unanswered", "stamp": "x"}),
                                line(by_leg[two], **pass_at(3, commit=tail)), line("C1bnl:gone", asked={"commit": tip, "state": "unanswered"})])
         def quiet_legs(known_text: str, most: int) -> list[str]:
             return [u["name"] for u in plan(root, tip, tail, known_units(known_text), lane_rows, parts_of, called_by_any([]), most, of=(LEGS_SET,), places=most)]
 
-        expect("a leg asked for by a change before is asked for again, of those the tree has", quiet_legs(lost_asks, 0) == [by_leg[one]])
-        expect("and one that owes an answer waits its turn among them",
-               quiet_legs(lost_asks.replace(by_leg[one], "C1bnl:x") + "\n" + "\n".join([line(narrow, asked={"commit": tip, "state": "unanswered"}),
-                                                                                         line(by_leg[one], **pass_at(3, commit=tail))]), 0) == [])
+        expect("a leg asked for by a change before is asked for again, in its turn, of those the tree has",
+               (quiet_legs(lost_asks, 0), quiet_legs(lost_asks, 2)) == ([], [narrow, by_leg[one]]), quiet_legs(lost_asks, 2))
+        expect("one that never had an answer is before what the landing reaches",
+               quiet_legs(line(by_leg[one], asked={"commit": tail, "state": "unanswered"}), 1) == [by_leg[one]])
+        expect("and a red takes no place", quiet_legs(line(by_leg[two], **pass_at(3, commit=tail), red_since="x"), 0) == [by_leg[two]])
 
         midnight = 1_798_156_800.0 - NIGHT_ZONE_SECS
         expect("the night is its hours on Korea's clock", [night_left(midnight + h * 3600) for h in (0.99, 1, 6.5, 7, 13)] == [0.0, 6.0, 0.5, 0.0, 0.0])
@@ -1918,7 +1925,7 @@ def selftest() -> int:
                                  (done_at[-1], "nothing is known of it")):
             told = planned_of(known_text, used([one], [two], []), 0)[1]
             expect(f"the turn before {want}", told[0] in (f"the turn before, at {based[:12]}, {want}", f"the turn before, at {based[:12]}: {want}")
-                   and told[1].startswith("1 leg(s) of packages that use a changed one are asked for, and 1 more"), told)
+                   and told[1].startswith("0 unit(s) asked for and never answered go first, then the 2 leg(s) the landings reach by turns"), told)
         calls: list[int] = []
 
         class Reader:
