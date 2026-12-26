@@ -648,6 +648,11 @@ unsafe impl wz_host_sync::NotedRawMutex for UnnestedFlag {
     }
 
     #[inline]
+    fn leave_held(&self, _notes: u8) -> bool {
+        false
+    }
+
+    #[inline]
     unsafe fn unlock_noted(&self) -> u8 {
         // SAFETY: the caller holds the flag (the trait's contract).
         unsafe { self.0.unlock() };
@@ -1303,6 +1308,13 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         let hold = self.place.leave(notes)?;
         let rank = place_tried::<K, _>(&self.place);
         Some(PlaceHold { hold, _rank: rank })
+    }
+
+    /// Leave `notes` to the place's holder where one has it, the place never held by this call
+    /// ([`wz_host_sync::NotedRawMutex::leave_held`]): whether one had it.
+    #[inline]
+    pub fn leave_held(&self, notes: u8) -> bool {
+        self.place.leave_held(notes)
     }
 
     /// The hold `rank` marks, kept without its guard ([`PlaceHold::keep`]), as one again.
