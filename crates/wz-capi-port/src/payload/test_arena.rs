@@ -183,3 +183,36 @@ unsafe impl super::PayloadMemory for TestMemory {
         assert!(given.is_some(), "a block goes back to the arena it lies in");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::PayloadMemory;
+
+    /// Inside [`blocks_of_an_arena`] a block is the test's own arena's and goes back to it, a block
+    /// taken before is no block of it and goes back to the memory it came from, and a take is the
+    /// memory's own again after. Turned red by an arena that answers for a block it did not hand
+    /// out, or by a thread left with an arena once its test returned.
+    #[test]
+    fn a_block_is_given_back_to_the_arena_it_lies_in() {
+        let before = TestMemory::take(64, 0).expect("room");
+        blocks_of_an_arena(1 << 16, |room| {
+            let whole = room + HEAD;
+            assert_eq!(arena_free_bytes(), whole);
+            let own = taken(64, 0).flatten().expect("room");
+            assert!(arena_free_bytes() < whole);
+            // SAFETY: the first is a block of the shared arena, which this one is asked of and
+            // gives back nothing; the second is this one's, given back once.
+            unsafe {
+                assert!(!given_back(before), "another arena's");
+                assert!(given_back(own), "its own");
+            }
+            assert_eq!(arena_free_bytes(), whole);
+            assert_eq!(blocks_refused(|| taken(64, 0)), Some(None));
+        });
+        assert!(taken(64, 0).is_none(), "the memory's own again");
+        assert_eq!(arena_free_bytes(), 0, "and no arena left");
+        // SAFETY: the block taken first, given back once.
+        unsafe { TestMemory::give_back(before, 64) };
+    }
+}

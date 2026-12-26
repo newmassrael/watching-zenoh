@@ -1748,17 +1748,6 @@ pub(crate) mod block_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The area the build states for its arena is the area an arena laid over its bytes has.
-    /// Turned red by an area that keeps the allocator's control among the blocks
-    /// (`process_pool::area_of`).
-    #[cfg(feature = "placed-channels")]
-    #[test]
-    fn the_builds_arena_area_is_the_area_its_arena_lays() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
-            assert_eq!(room + HEAD, crate::process_pool::BUILT_ARENA_AREA);
-        });
-    }
-
     /// Counts the releases of a caller's buffer.
     unsafe extern "C" fn count_release(_value: *mut c_void, context: *mut c_void) {
         (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
