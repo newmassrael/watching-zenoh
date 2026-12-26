@@ -14572,7 +14572,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// input already taken from its stack or waits for a buffer or for the holder of its place, or it
     /// owes its stack a write. A chain staged in its Router is the pump's due (`Self::walk`). What the
     /// caller holds is asked first, and what the wait's entry names last. Where the read keeps no
-    /// waits, every step is owed.
+    /// waits, every step is owed. A face its session does not read now (`Self::gated`) is owed no step
+    /// for its input, which the step would leave where it is: a read that claimed it for that at
+    /// every pass would hold its slot from the session's own turn, which lets the face go
+    /// (`Self::become_node`).
     #[inline(always)]
     fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> (bool, bool) {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -14589,13 +14592,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let owes = || facts.owes_write();
             #[cfg(not(wz_runtime_link_owes))]
             let owes = || false;
-            due || pass.every
-                || pass.ready.contains(face.words.row)
-                || read.holds_input
-                || read.waits_for_buffer
-                || Self::waits_for_place(read)
-                || owes()
-                || facts.wait().is_none()
+            #[cfg(feature = "router")]
+            let reads = || !face.words.gated.load(Ordering::Acquire);
+            #[cfg(not(feature = "router"))]
+            let reads = || true;
+            let input = || {
+                pass.every
+                    || pass.ready.contains(face.words.row)
+                    || read.holds_input
+                    || read.waits_for_buffer
+                    || Self::waits_for_place(read)
+            };
+            due || (input() && reads()) || owes() || (facts.wait().is_none() && reads())
         };
         (due, owed)
     }
