@@ -5437,6 +5437,108 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8040": {
+      "decision_summary": "The judgement table states what each library does after a link is lost: a peer that dialled its link dials it no more on either library, and a client whose dial is refused once goes on dialling on wz while zenoh-pico gives up for good. One C program run on both libraries holds the two rows. No product code changes.",
+      "changes_bullets": [
+        "cells.toml: \"z_open 0 scene-lost-link-of-a-peer\" compared, \"z_open 0 scene-redial-refused\" pico-defect",
+        "pico_lost_link_redial_twice_and_diff.rs: one program, two modes, both libraries, its own listener counts the dials after the loss"
+      ],
+      "verification_bullets": [
+        "a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone: 1 passed on both libraries",
+        "clippy: wz-integration-tests in its default form, warnings refused; forms not run: the others",
+        "the static gates, the four gates of tools/wz-verify and land_preflight.py --tip exit 0; no image can move"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8041": {
+      "decision_summary": "A get of a node is asked again of every peer that may answer it, and the trees of a router mesh are computed a window after the first change. Since a get is asked only of the peers that may answer, a peer that told all it holds and named no answerer is left out. A client was read as such a peer whichever end stands south. A client that keeps a south tells what its north holds only where a querier asks for it, so its silence says nothing, and a get from south of it reached no queryable of the north. Only a client this session holds south of itself is read as having told all. The second repair is of time: a router computed its trees at whatever tick came next after a change, so links that came up together were split in two recomputes where a tick fell between them, and the far end was told one declaration by two neighbours. The trees are now due the upstream's delay after the first change that asked for them, wherever the tick stands.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: told_whole reads holds_client_south of the face, which every build that asks a get by its answerers now keeps, and not the role of the peer alone.",
+        "crates/wz-router-core/src/router_forward.rs: trees_due_us, the time the pending trees are due by the engine's clock, and tick_due, a tick that computes them only then; the trait's tick computes what is pending as it did.",
+        "crates/wz-capi-coop/src/engine/router_role.rs: a router's turn is due when its trees are, if that is before its period ends, and its tick is tick_due.",
+        "Tests: a get from south of a client gateway answered north of it (zenoh), the window of a burst on a scripted clock (router core), and a router that joins at four places of the tick's period (cooperative engine)."
+      ],
+      "verification_bullets": [
+        "Run by name on the two repairs. Upstream's own test of its regions, all 126 of it, passed once; before them the same run failed six, two of them each time. zenoh, the four tests of the regions in the simulated world. The router core, the 300 tests of its forwarder on scripted clocks. The cooperative engine, the 63 tests of its router role. Each promise was broken once on a branch that did not land and its test went red: a client read as having told all whichever end stands south, a window each change begins again, a tick that computes whatever is pending, and a turn that waits for the period's end with trees due before it. Clippy passes for the router core, for the cooperative engine in two forms and for zenoh."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four tests of upstream's scenario 5 count a fourth registration where the links of one region come up more than the window apart, as they would on upstream's own nodes: two neighbours tell one declaration, and the second is read as nothing new and told no further. The expectation row names them. Whether they can run on a clock the tests hold is asked next."
+      ]
+    },
+    "Round 8042": {
+      "decision_summary": "A turn's plan spent most of two of its steps on reading what it did not need, or on reading it slowly. The step that names the legs of the packages that use a changed one read every target of each changed package, though another package builds the library alone, and blanked the comments and literals of each source character by character, twice. The step that says since when a build owes an answer compared every changed path with the directories of every package of every lock. Each now reads once what it asks for: a source is blanked by its quotes and slashes, for both texts in one pass; the directories of the packages are listed once for all the paths asked; the targets beside a library are not opened.\n\nThe answers are the same. The reader of cfg attributes keeps its rule and its port, which reads none of this file's code; the register holds the new digest of the file.",
+      "changes_bullets": [
+        "scripts/lib/platform_surface_matrix.py: `masks` gives both blanked texts of a source in one pass, in place of `mask`; brackets, items and module words are found by patterns a search can skip by",
+        "scripts/lib/lane_graph.py: `owners_in(spaces)` lists the packages' directories once, in place of `owners`; a feature model says the names of its dependencies with it",
+        "scripts/lib/leg_forms.py: `users` reads the library's modules of a changed package and no target beside it",
+        "scripts/lib/postsubmit_forms.py: `Crates` asks the one listing of directories",
+        "scripts/lib/retired-scripts.tsv: the digest of platform_surface_matrix.py"
+      ],
+      "verification_bullets": [
+        "The landing preflight's --tip: exit 0 on the tip.",
+        "Selftests, exit 0: platform_surface_matrix.py, lane_graph.py (197 cases), leg_forms.py, postsubmit_forms.py (327). New cases: nine kinds of comment and literal, closed and not, blanked in both texts; a path beside a package's directory, whose name only begins alike, is not the package's.",
+        "Old and new code beside each other: both blanked texts of the 4,454 Rust sources of the tree and of 400,000 made texts are the same, and so are the ends of 59,247 items; the legs named for two ranges of landings, the modules of four packages and the answers owed over the account's record are the same to the byte.",
+        "Seconds on one workstation: the legs of the users of a change 60.2 to 10.3 and 28.8 to 6.8; the answers owed, under a profiler, 47.2 to 4.0; the blanking of every source 33.1 to 2.7.",
+        "The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0.",
+        "Not run: a whole turn's plan, whose time the next turns after the landing say."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8043": {
+      "decision_summary": "What a plan of an after-landing set costs was read off the time between a landing and the turn's first unit, which does not say where it goes. A plan's own words stay on the machine that planned, and bx keeps no output of an answer that passed: it keeps the unit's stamp. So a turn that asks for something has one unit more, which passes and whose stamp holds the seconds of the plan and of each of its steps, and the disk its records take. Every clone reads it in the account, and `--show` prints a line for each set.\n\nThe unit is judged by nothing and compared with nothing: a plan's time moves with the machine it runs on. A turn with nothing to ask still prints no line, since that is how bx takes a landing as read.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: `Steps` counts a plan's steps, `plan_line` is the unit that says them, `plans` the lines of `--show`; the lanes' reader is started here so that its words are heard as they pass",
+        "scripts/lib/lane_digest.py: the report of a run ends with its seconds by kind, whether or not it made an analysis",
+        "scripts/lib/plan_store.py: `kept_bytes` says what the records of every store take"
+      ],
+      "verification_bullets": [
+        "The landing preflight's --tip: exit 0 on the tip.",
+        "Selftests, exit 0: postsubmit_forms.py (337 cases), lane_digest.py (661), plan_store.py. New cases: a plan that says nothing has no such unit, and one bx knows of is not called gone; a turn that asks has it once, one that asks for nothing or for one unit has none; the lanes' reader keeps its exit code, output and words; a stamp too long loses its shortest steps; the records of every store are counted.",
+        "The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0.",
+        "Not run: a turn's plan by hand, and bx reading the new unit; the first turns after the landing do both."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8044": {
+      "decision_summary": "A message dropped for want of room part-way leaves its first fragments at the peer. A listening zenoh-pico answers the patch level it was offered and then reads its peer's fragments without the start marker, so a cut chain and the one behind it were read as one value that neither carried. Every cut now leaves exactly one number out, whatever the peer said of itself, and a fragment that carries nothing follows it: the stop of the cut chain where the build sends one, else a First that leads the next chain. A receive that ends its link at a gap of the reliable channel (reliable-gap-reconnect) judges the gap a drop, and not a loss, where exactly one number is missing and the fragment that shows it carries nothing.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: PlaceState::chain, cut_chain and owe_stop leave one number out for every peer",
+        "deleted: PlaceWire::reads_markers, LinkTx::reads_markers and settle_markers, the flag they kept and its settle at the establishment",
+        "crates/wz-session-core/src/drive.rs: refuse_frame passes one number missing before a fragment that carries nothing",
+        "deploy/wz-config.toml: the help of reliable-gap-reconnect says so",
+        "crates/wz-integration-tests/tests/system/files/pico_listener_reads_no_joined_chains.rs: a real zenoh-pico listens behind a narrow relay"
+      ],
+      "verification_bullets": [
+        "the system test before the fix: a value torn at 64482 of 148000 octets; after it, passed",
+        "wz-session-core unit tests of the send place, the gap and the cut chains: 86 passed",
+        "wz-runtime-tokio with transport-fragmentation, the two tests of an abandoned chain: 2 passed",
+        "clippy -D warnings: wz-session-core in three forms, wz-capi-coop, wz-session-mcu, wz-integration-tests, wz-runtime-tokio"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
