@@ -690,7 +690,7 @@ fn an_append_refused_halfway_lets_its_shares_go() {
         table.pieces_at().add(1).write(ByteBuf::lent(b"fg"));
         table.count_word().write(2);
     }
-    chain.extent = 4 | CHAIN;
+    chain.extent = 4 | MARKED;
     let first = |chain: &ByteBuf| chain.piece_bufs().first().map_or(0, ByteBuf::holders);
     assert_eq!(
         first(&chain),
@@ -929,4 +929,26 @@ fn a_strings_terminator_lies_past_its_payload() {
     assert_eq!(unsafe { *empty.start.as_ptr() }, 0);
     let slice = ByteBuf::copy_of_parts(&[b"te", b"xt"]).expect("room");
     assert_eq!(slice.as_slice(), b"text");
+}
+
+/// A chain is refused past the bytes a payload counts, the writer left as it was, though none of
+/// its pieces is: pieces that read one buffer sum past any object. The CONTROL is the append
+/// that reaches the bound. Turned red by a sum whose high bit is kept as the payload's mark,
+/// whose length is then another's.
+#[test]
+fn a_chain_past_what_a_payload_counts_is_refused() {
+    let source = *b"abc";
+    // SAFETY: the bytes past the array's are read by nobody: lengths alone are asked.
+    let standing = |len| unsafe { ByteBuf::standing(NonNull::from(&source).cast(), len) };
+    let mut writer = ChainWriter::new();
+    writer.append(standing(LEN_MAX - 3)).expect("the one piece");
+    writer
+        .append(standing(3))
+        .expect("CONTROL: the bound itself");
+    assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+    assert!(writer.append(standing(1)).is_err());
+    assert!(writer.append(standing(LEN_MAX)).is_err());
+    assert!(writer.write_all(b"a").is_err());
+    assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
+    assert_eq!(writer.piece(1), Some(&b"abc"[..]));
 }

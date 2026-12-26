@@ -596,7 +596,7 @@ impl<M: PayloadMemory> Drop for Block<M> {
 /// - One piece: `start` and the size, in the block it holds a share of, in its lender's bytes
 ///   ([`ByteBuf::lent`], [`ByteBuf::standing`]), or none. Every payload a door makes from the
 ///   caller's bytes, a received one and an empty one is this, as zenoh-pico's is one slice or none.
-/// - A chain (`CHAIN`): its block is its table (`Block::table_for`), a block of the payload
+/// - A chain ([`MARKED`]): its block is its table (`Block::table_for`), a block of the payload
 ///   pools holding the count of its pieces and the pieces, each a payload of one piece holding a
 ///   share of its own block. A writer's append moves a payload's pieces in
 ///   ([`ChainWriter::append`]), so three payloads appended are three pieces a program walks with
@@ -620,8 +620,8 @@ pub struct ByteBuf<M: PayloadMemory> {
     /// chain. Read with the size and nothing else, so reading a piece has no branch on where it is
     /// held.
     start: NonNull<u8>,
-    /// How many bytes the payload is, with `CHAIN` set for a chain, or `STANDING` where it
-    /// holds no block and its bytes stand: shorter than the block's room for a payload made over a
+    /// How many bytes the payload is, [`MARKED`] where it is a chain or holds no block and its bytes
+    /// stand: shorter than the block's room for a payload made over a
     /// string, whose terminator it does not carry, and for a writer's, which grows into it.
     extent: usize,
     /// The block the payload holds a share of, let go with it: its bytes', or a chain's table; none
@@ -629,16 +629,25 @@ pub struct ByteBuf<M: PayloadMemory> {
     block: Option<Block<M>>,
 }
 
-/// Set in `ByteBuf::extent` of a chain, whose block is its table.
-const CHAIN: usize = 1 << (usize::BITS - 1);
+/// Set in `ByteBuf::extent` of a payload whose block, or whose want of one, says more than its
+/// words do. One that holds a block is a chain, the block its table; one that holds none reads bytes
+/// that stand for as long as any holder reads them ([`ByteBuf::standing`]), where a lent one's stand
+/// until it is let go of. A chain always holds its table, so the two never meet in one payload.
+pub const MARKED: usize = 1 << (usize::BITS - 1);
 
-/// Set in `ByteBuf::extent` of a payload that holds no block when its bytes stand for as long as
-/// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
-pub const STANDING: usize = 1 << (usize::BITS - 2);
+/// The most bytes a payload counts beside its mark: the most any object has (`isize::MAX`). A longer
+/// length is refused where one is given or counted: kept, its high bit would read as the mark.
+pub const LEN_MAX: usize = !MARKED;
 
-/// The most bytes a payload counts beside its marks, more than any object has. A longer length is
-/// refused where one is given: kept, its high bits would read as the marks.
-pub const LEN_MAX: usize = !(CHAIN | STANDING);
+/// The bytes of two runs counted together, each at most [`LEN_MAX`]; refused past it, which the
+/// pieces of a chain can come to though no object is as long, since many may read one block.
+fn counted(first: usize, second: usize) -> Result<usize, NoRoom> {
+    let sum = first.wrapping_add(second);
+    if sum > LEN_MAX {
+        return Err(NoRoom);
+    }
+    Ok(sum)
+}
 
 /// The bytes of a table's count word, after which its pieces lie.
 const WORD: usize = core::mem::size_of::<usize>();
@@ -863,7 +872,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
     pub unsafe fn standing(start: NonNull<u8>, len: usize) -> Self {
         Self {
             start,
-            extent: len | STANDING,
+            extent: len | MARKED,
             block: None,
         }
     }
@@ -886,7 +895,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
     /// bytes no deleter releases, so it stands.
     pub fn taken_over(mut self) -> Self {
         if self.block.is_none() {
-            self.extent |= STANDING;
+            self.extent |= MARKED;
         }
         self
     }
@@ -956,7 +965,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
 
     /// How many bytes the payload is.
     fn size(&self) -> usize {
-        self.extent & !(CHAIN | STANDING)
+        self.extent & !MARKED
     }
 
     /// Read the payload's pieces in order with `reading`, until it is done: a chain's, or the one
@@ -973,13 +982,13 @@ impl<M: PayloadMemory> ByteBuf<M> {
 
     /// The table of a chain; none for a payload of one piece.
     fn table(&self) -> Option<&Block<M>> {
-        self.block.as_ref().filter(|_| self.extent & CHAIN != 0)
+        self.block.as_ref().filter(|_| self.extent & MARKED != 0)
     }
 
     /// Whether the payload's bytes stand for as long as any holder reads them, with no block to
-    /// share (`STANDING`).
+    /// share ([`MARKED`]).
     pub fn stands(&self) -> bool {
-        self.extent & STANDING != 0
+        self.block.is_none() && self.extent & MARKED != 0
     }
 
     /// The bytes of a payload of one piece.
@@ -1065,7 +1074,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
             self.table().is_none() || self.piece_bufs().len() > 1,
             "a payload's table holds two pieces or more"
         );
-        (self.extent & CHAIN == 0).then(|| self.one())
+        self.table().is_none().then(|| self.one())
     }
 
     /// The bytes of a payload of one piece or none, for a test that reads one.
@@ -1218,7 +1227,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
             unsafe { table.take_in(0, self)? };
             *self = Self {
                 start: NonNull::dangling(),
-                extent: size | CHAIN,
+                extent: size | MARKED,
                 block: Some(table),
             };
         }
@@ -1316,7 +1325,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
             return Ok(());
         }
         let before = self.chain.size();
-        let size = before.checked_add(bytes.len()).ok_or(NoRoom)?;
+        let size = counted(before, bytes.len())?;
         let (room, mut rest) = (self.room, bytes);
         while !rest.is_empty() {
             let take = self.own_room().min(rest.len());
@@ -1337,7 +1346,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
             rest = later;
         }
         if self.chain.table().is_some() {
-            self.chain.extent = size | CHAIN;
+            self.chain.extent = size | MARKED;
         }
         Ok(())
     }
@@ -1387,7 +1396,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
                     end.extent = end.extent.wrapping_sub(sum.wrapping_sub(size));
                     table.let_go_past(kept);
                 }
-                self.chain.extent = size | CHAIN;
+                self.chain.extent = size | MARKED;
             }
             Some(_) => {}
             None => {
@@ -1467,7 +1476,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
         if had == 0 {
             self.chain = other;
         } else {
-            let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
+            let size = counted(self.chain.size(), other.size())?;
             let want = had.checked_add(brought).ok_or(NoRoom)?;
             let table = self.chain.own_table(want)?;
             // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
@@ -1477,7 +1486,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
                 unsafe { table.let_go_past(had) };
                 return Err(NoRoom);
             }
-            self.chain.extent = size | CHAIN;
+            self.chain.extent = size | MARKED;
         }
         self.room = CLOSED;
         Ok(())

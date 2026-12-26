@@ -2645,7 +2645,7 @@ pub(crate) mod block_tests {
 mod slice_from_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use wz_capi_port::payload::STANDING;
+    use wz_capi_port::payload::MARKED;
 
     /// Counts the runs of a deleter in the counter its context points at.
     unsafe extern "C" fn counted(_value: *mut c_void, context: *mut c_void) {
@@ -2913,28 +2913,6 @@ mod slice_from_tests {
                 z_bytes_drop(z_bytes_move(made));
             }
         }
-    }
-
-    /// A chain is refused past the bytes a payload counts, the writer left as it was, though none of
-    /// its pieces is: pieces that read one buffer sum past any object. The CONTROL is the append
-    /// that reaches the bound. Turned red by a sum whose high bit is kept as the payload's mark,
-    /// whose length is then another's.
-    #[test]
-    fn a_chain_past_what_a_payload_counts_is_refused() {
-        let source = *b"abc";
-        // SAFETY: the bytes past the array's are read by nobody: lengths alone are asked.
-        let standing = |len| unsafe { ByteBuf::standing(NonNull::from(&source).cast(), len) };
-        let mut writer = ChainWriter::new();
-        writer.append(standing(LEN_MAX - 3)).expect("the one piece");
-        writer
-            .append(standing(3))
-            .expect("CONTROL: the bound itself");
-        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
-        assert!(writer.append(standing(1)).is_err());
-        assert!(writer.append(standing(LEN_MAX)).is_err());
-        assert!(writer.write_all(b"a").is_err());
-        assert_eq!((writer.size(), writer.pieces()), (LEN_MAX, 2));
-        assert_eq!(writer.piece(1), Some(&b"abc"[..]));
     }
 
     /// A payload that takes over a slice or a string made with no deleter reads the caller's buffer
