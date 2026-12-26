@@ -693,6 +693,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(rest);
         }
         let read = push.reads(rest, frame, &mut sample);
+        #[cfg(feature = "gossip")]
+        let read = read.filter(|read| !self.asks_name(read));
         let behind = read.and_then(|read| read.next(rest, &mut sample));
         #[cfg(wz_links_lent)]
         {
@@ -724,6 +726,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         behind
     }
 
+    /// Whether the Pushes read as `repeat` are asked one by one whether they came by another link first
+    /// (`EngineHalf::heard_again`), which the read of a whole Push asks.
+    #[cfg(feature = "gossip")]
+    #[inline(always)]
+    fn asks_name(&self, repeat: &FrameRepeat<'_>) -> bool {
+        self.gateways.hears_twice() && repeat.may_be_named()
+    }
+
     /// Hand the Pushes at the front of `left`, the first of which repeats the one `repeats` keeps, in
     /// one delivery of this thread's, `left` moved past those handed: it stands where none was. What the
     /// stretch stands on was asked after `cut_at` was read: the session open, no link joined, the rows
@@ -745,7 +755,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.link_peer = repeats.link_peer;
         }
-        let Some(frame) = repeats.push.reads(left, frame, &mut sample) else {
+        let read = repeats.push.reads(left, frame, &mut sample);
+        #[cfg(feature = "gossip")]
+        let read = read.filter(|read| !self.asks_name(read));
+        let Some(frame) = read else {
             cold_path();
             return;
         };
