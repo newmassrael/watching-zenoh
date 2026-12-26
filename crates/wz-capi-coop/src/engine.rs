@@ -22384,7 +22384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     registry::LOCAL_PLACE,
                     wz_session_core::get_legs::LegOwes::Final,
                 );
-                self.hand_known_tokens(*get, send.rid.get(), keyexpr, &own, true);
+                self.hand_known_tokens(*get, send.rid.get(), keyexpr, &own, false);
             }
             // The request leaves once the take is let go of, its wait for its links' room made with
             // nothing of the session held, as a put's legs are.
@@ -22453,15 +22453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if query.is_none() {
                 let known = answered_by_tables(&notes, &given_back, unsent.is_some());
                 #[cfg(wz_own_snapshot)]
-                let mut known = known;
-                #[cfg(wz_own_snapshot)]
-                let own = known.owes(registry::LOCAL_PLACE);
-                #[cfg(wz_own_snapshot)]
-                if own_first {
-                    let _ = known.take(registry::LOCAL_PLACE);
-                }
-                #[cfg(wz_own_snapshot)]
-                if own {
+                if known.owes(registry::LOCAL_PLACE) {
                     issued = issued.saturating_add(1);
                 }
                 if !known.is_empty() {
@@ -22473,7 +22465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         keyexpr,
                         &known,
                         #[cfg(wz_own_snapshot)]
-                        own,
+                        own_first,
                     );
                 }
             }
@@ -23534,12 +23526,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
-    /// was asked for, on this thread: those the peers of the faces at `places` declared, and the
-    /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`). One the
-    /// session's own answer (`beside_own`) is handed each key once, and of the session's own those
-    /// declared before it was asked. Its legs there are the issue's to end, once every token was
-    /// handed. Each token is read as a history's
-    /// is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
+    /// was asked for, on this thread: the session's own where `places` holds the session itself
+    /// (`registry::LOCAL_PLACE`), then those the peers of the faces at `places` declared. A
+    /// snapshot the session's own answer is handed each key once, of the tokens that stood as it
+    /// was asked; one they answered before its links were asked (`past_own`) reads on past them.
+    /// Its legs there are the issue's to end, once every token was handed. Each token is read as a
+    /// history's is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
     /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
     /// next is looked for past the last, so a token declared or retracted meanwhile is handed or
     /// passed over in its turn; a snapshot that ended meanwhile admits none, and a session closed
@@ -23554,19 +23546,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         interest_id: u32,
         keyexpr: &str,
         places: &registry::LinkLegs,
-        #[cfg(wz_own_snapshot)] beside_own: bool,
+        #[cfg(wz_own_snapshot)] past_own: bool,
     ) {
         #[cfg(wz_own_snapshot)]
-        use wz_session_core::get_legs::LegColumn;
+        let own = {
+            use wz_session_core::get_legs::LegColumn;
+            places.owes(registry::LOCAL_PLACE)
+        };
         let known = registry::KnownTokens {
             places: Some(places),
             #[cfg(wz_own_snapshot)]
-            own: places.owes(registry::LOCAL_PLACE),
+            own,
             #[cfg(wz_own_snapshot)]
-            beside_own: beside_own.then_some(interest_id),
+            keys_once: own,
+            #[cfg(wz_own_snapshot)]
+            given: if own { interest_id } else { EntityId::MAX },
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
         let interest_id = u64::from(interest_id);
+        #[cfg(wz_own_snapshot)]
+        let mut walk = registry::KnownWalk::at_cursor(if past_own {
+            registry::HistoryCursor::PAST_OWN
+        } else {
+            registry::HistoryCursor::START
+        });
+        #[cfg(not(wz_own_snapshot))]
         let mut walk = registry::KnownWalk::new();
         while let Some(mut held) = self.live() {
             let core = &mut held.0;

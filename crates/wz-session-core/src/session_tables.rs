@@ -3501,6 +3501,17 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .map(|(handle, row)| (handle.tag(), row))
     }
 
+    /// The next token standing at or after `cursor`, the cursor moved past it, so a walk goes on in
+    /// a later hold: one that stands all along is read once ([`SessionTables::next_entity`]).
+    pub fn next_from(&self, cursor: &mut usize) -> Option<&Subscriber<F, P>> {
+        while let Some((_, row)) = self.0.next_entity(cursor) {
+            if row.callback.kind() == ListenerKind::Token {
+                return Some(row);
+            }
+        }
+        None
+    }
+
     /// Whether the table still holds the row `handle` names in a slot.
     pub fn holds_slot(&self, handle: TokenHandle) -> bool {
         self.0.subscribers().holds_slot(handle.tag())
