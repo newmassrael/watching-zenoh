@@ -21,18 +21,19 @@ pub const fn packed_len(names: &[&str]) -> usize {
     len
 }
 
-/// `N` names: their `LEN` bytes of text, one name after another, and the start of each in the
-/// text. `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C
+/// `N` names: their `LEN` bytes of text, one name after another, and where each starts in the text
+/// and how long it is, so that a name is found by its own entry. `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C
 /// string where it lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedNames<const N: usize, const LEN: usize, const ENDS: usize = 0> {
     text: [u8; LEN],
     starts: [u16; N],
+    lens: [u8; N],
 }
 
 impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, ENDS> {
     /// `names` packed in their order. A `LEN` that is not their [`packed_len`] and `ENDS` for each,
-    /// or a text past what a `u16` start counts, is refused where the table is made, which a
+    /// a text past what a `u16` start counts or a name past what a `u8` does, is refused where the table is made, which a
     /// `static` makes when the library is compiled.
     pub const fn new(names: [&str; N]) -> Self {
         assert!(
@@ -45,12 +46,15 @@ impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, EN
         );
         let mut text = [0u8; LEN];
         let mut starts = [0u16; N];
+        let mut lens = [0u8; N];
         let mut at = 0;
         let mut i = 0;
         while i < N {
             // At most `LEN`, which the first assertion holds to a `u16`.
             starts[i] = at as u16;
             let bytes = names[i].as_bytes();
+            assert!(bytes.len() <= u8::MAX as usize, "a name is past a byte");
+            lens[i] = bytes.len() as u8;
             let mut j = 0;
             while j < bytes.len() {
                 text[at] = bytes[j];
@@ -60,7 +64,7 @@ impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, EN
             at += ENDS;
             i += 1;
         }
-        Self { text, starts }
+        Self { text, starts, lens }
     }
 
     /// How many names there are.
@@ -76,11 +80,8 @@ impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, EN
     /// The bytes of the name at `index`, `None` past the last.
     pub fn bytes(&self, index: usize) -> Option<&[u8]> {
         let start = usize::from(*self.starts.get(index)?);
-        let next = match self.starts.get(index.wrapping_add(1)) {
-            Some(next) => usize::from(*next),
-            None => LEN,
-        };
-        self.text.get(start..next.wrapping_sub(ENDS))
+        let len = usize::from(*self.lens.get(index)?);
+        self.text.get(start..start.wrapping_add(len))
     }
 
     /// The text from the name at `index` on, `None` past the last: the name, and past it the
@@ -123,7 +124,7 @@ mod tests {
 
     /// Each name reads back as the list wrote it, an empty one and one of more than a byte a
     /// character among them, and nothing past the last. Turned red by a start written after its
-    /// name, or a last name read to anywhere but the text's end.
+    /// name, or a length that is another's.
     #[test]
     fn each_name_reads_back_as_written() {
         assert_eq!(NAMES.len(), LIST.len());
