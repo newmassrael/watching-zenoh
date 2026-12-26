@@ -178,6 +178,14 @@ impl PolicyStatements {
         None
     }
 
+    /// Whether the document states what the open has a question about: a config handed no document
+    /// states nothing.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn document_asks_at_open(&self) -> bool {
+        false
+    }
+
     /// No transport: a config handed no document states none.
     #[cfg(feature = "app-transport")]
     pub(crate) fn document_transport(
@@ -466,6 +474,44 @@ impl PolicyStatements {
             feature = "config-document",
             any(feature = "key-wire-forms", feature = "session-groups")
         )))]
+        false
+    }
+
+    /// Whether the document `zext_config_apply_document` was handed states what the open has a
+    /// question about (`crate::session::read_asked`). Its profile and its limits are composed with
+    /// no question of their own, and what it states of gossip is a peer's.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn document_asks_at_open(&self) -> bool {
+        #[cfg(feature = "config-document")]
+        {
+            // Every row is named, so one added is judged here.
+            let DocumentRows {
+                profile: _,
+                limits: _,
+                transport,
+                owned_address,
+                #[cfg(feature = "gossip")]
+                    gossip: _,
+                #[cfg(any(
+                    feature = "key-wire-forms",
+                    feature = "entity-link-table",
+                    feature = "session-groups",
+                    feature = "config-e2e"
+                ))]
+                tables,
+            } = &self.document;
+            let asks = transport.is_some() | owned_address.is_some();
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            let asks = asks | tables.is_some();
+            asks
+        }
+        #[cfg(not(feature = "config-document"))]
         false
     }
 
