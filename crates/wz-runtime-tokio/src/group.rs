@@ -143,7 +143,7 @@ pub struct GroupOptions {
     ///
     /// A wz addition for the reason [`Self::get_locality`] is one: a wz
     /// session is ONE peer, so a caller presenting several of them as one
-    /// logical session (`wz-capi-core::faces`) joins the group once per wz
+    /// logical session joins the group once per wz
     /// session and must say which half each copy serves. Each face copy
     /// passes [`Locality::Remote`] and the local-plane copy
     /// [`Locality::SessionLocal`]. With `Any` on every copy, each face would
@@ -329,11 +329,10 @@ where
     /// `join` followed by [`Self::subscribe`] leaves a window in which the
     /// subscriber is live and the user channel is not: an event dispatched
     /// there updates the view and is dropped, so a consumer that MIRRORS the
-    /// view from the events (the C ABIs' cross-face aggregate in
-    /// `wz-capi-core`) would hold a member it never heard join, and would
-    /// then drop that member's `Leave` as unknown. Upstream has the same
-    /// window and no consumer that needs it closed; wz has one, so the
-    /// channel is created first and the window does not exist.
+    /// view from the events would hold a member it never heard join, and
+    /// would then drop that member's `Leave` as unknown. Upstream has the
+    /// same window; here the channel is created first and the window does
+    /// not exist.
     ///
     /// A later [`Self::subscribe`] still replaces this receiver, as upstream's
     /// does.

@@ -750,7 +750,7 @@ pub(super) fn liveliness_sink(
     notifier: Option<SyncGroupNotifier>,
 ) -> wz_capi_port::LivelinessSink {
     let ordered = Ordered::new(callback, notifier);
-    wz_capi_port::LivelinessSink::per_key(move |change: LivelinessSample<'_>| {
+    wz_capi_port::LivelinessSink::shared(move |change: LivelinessSample<'_>| {
         match liveliness_sample_of(&change) {
             Ok(sample) => ordered.deliver(sample),
             Err(error) => {

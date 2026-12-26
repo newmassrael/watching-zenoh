@@ -7166,14 +7166,14 @@
 "wz-capi-port:declare_request::tests:::b328d40d" = "wz-capi-port|hook|declare_request::tests::|"
 "wz-capi-port:declare_request::tests:::b328d40d liveliness" = ""
 
-# A group's profile and the port two groups share, in a build of one group dialect (no
+# A group's profile, in a build of one group dialect (no
 # `group-dialects`), which tells a group as zenoh-pico's default does.
 "wz-capi-port:group::tests:::8c0048c7" = "wz-capi-port|hook|group::tests::|"
 "wz-capi-port:group::tests:::8c0048c7 -default" = ""
 "wz-capi-port:group::tests:::8c0048c7 std" = ""
 
-# How an Interest names its key on a link of each key-wire form, the rule both engines take
-# from the port (`interest_on_link`): its unit tests compile only with `key-wire-forms`.
+# How a key is named on a link of each key-wire form, the rule the engine takes from the port
+# (`names_on_link`): its unit test compiles only with `key-wire-forms`.
 "wz-capi-port:link_form_tests:::643275c1" = "wz-capi-port|hook|link_form_tests::|"
 "wz-capi-port:link_form_tests:::643275c1 key-wire-forms" = ""
 

@@ -603,7 +603,7 @@ impl<E: FanCanceller> ReachEngine<E> {
     /// engine's row: nothing of the engine is kept standing, and a link that ends past the
     /// session's close reaches nothing.
     pub(crate) fn canceller(self) -> Canceller {
-        Canceller::Engine {
+        Canceller {
             at: self.at,
             ends: Self::fan_ended,
         }
