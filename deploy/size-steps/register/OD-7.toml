@@ -9,5 +9,7 @@ cases = ["*"]
 owner = "one-owner"
 # About 4,235 instructions of a second session's prepare under a profile, estimated.
 estimate = [0, 250]
+# No image holds the document's reader but the packages': nostd gives back what the step before cost.
+measured = ["nostd=-16", "pdef=+0", "api=+0", "ship=+0"]
 deletes = ["the second reading of a document whose dictionary a session holds"]
 after = ["OD-6"]
