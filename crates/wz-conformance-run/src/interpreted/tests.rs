@@ -11,6 +11,7 @@ use sce_rust_runtime::test::{
     Instant, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
 };
 use wz_codegen_build::data_dir;
+use wz_conformance_lt::adapter::Asked;
 use wz_conformance_lt::clock::instant_of;
 use wz_conformance_lt::stream_link::Closed;
 use wz_conformance_suite::expected;
@@ -96,10 +97,14 @@ faults! {
     DropsUnnamedMode,
     /// It takes no Request that leaves its target unsaid.
     DropsUntargeted,
+    /// It gives up no message in the middle: one its link has no room for whole, it drops.
+    DropsWhole,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
+    EndsCutMessage,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
@@ -139,6 +144,8 @@ faults! {
     IgnoresMarkers,
     /// It sends a message larger than its peer takes in one Frame.
     IgnoresSize,
+    /// It gives the number of the Fragment it gave up a message at to the next message.
+    JoinsCutMessage,
     /// It rejoins what came of a message a Fragment of which is missing.
     JoinsOverGap,
     /// It rejoins the Fragments of all the priorities of a channel as those of one.
@@ -245,6 +252,8 @@ faults! {
     PriorityPassesResolution,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// It tells its user that a put it gave up in the middle failed.
+    RefusesCutMessage,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It gives every entity the id of its first.
@@ -357,6 +366,8 @@ faults! {
     UndeclaresUnsaid,
     /// It undeclares an entity it had not declared to its peer.
     UndeclaresUntold,
+    /// It answers a put its link has no room for once it has.
+    WaitsForRoom,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
 }
@@ -410,6 +421,12 @@ struct Implementation {
     fragments: [[Vec<u8>; PRIORITIES]; 2],
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
+    /// What its link still takes while its peer reads nothing, in batches. None while it reads.
+    room: Option<usize>,
+    /// The batches the link holds while its peer reads nothing.
+    line: Vec<Vec<u8>>,
+    /// The number of the command it answers once its peer reads again.
+    owed: Option<u16>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
@@ -471,7 +488,30 @@ impl Implementation {
     fn puts(&mut self, now: Instant, message: &[u8]) {
         let mut batch = u16::try_from(message.len()).unwrap().to_le_bytes().to_vec();
         batch.extend_from_slice(message);
-        self.says(self.link, now, batch);
+        match &mut self.room {
+            Some(room) => {
+                *room = room.saturating_sub(1);
+                self.line.push(batch);
+            }
+            None => self.says(self.link, now, batch),
+        }
+    }
+
+    /// Its peer reads nothing of the link from here on, or reads on.
+    fn held(&mut self, held: bool, now: Instant) {
+        /// A put of 2000 bytes in batches of 256, and the first Fragments of another.
+        const ROOM: usize = 11;
+        if held {
+            self.room = Some(ROOM);
+            return;
+        }
+        self.room = None;
+        for batch in std::mem::take(&mut self.line) {
+            self.says(self.link, now, batch);
+        }
+        if let Some(number) = self.owed.take() {
+            self.confirms(now, number, 0);
+        }
     }
 
     /// The upper tester's message of the variant `of`, whose record is the CBOR `record`.
@@ -482,7 +522,7 @@ impl Implementation {
         self.says("ut", now, octets);
     }
 
-    fn confirms(&mut self, now: Instant, number: u8, result: u8) {
+    fn confirms(&mut self, now: Instant, number: u16, result: u8) {
         let (of, to) = (text("result"), text("sequence_number"));
         self.answers(
             now,
@@ -491,14 +531,14 @@ impl Implementation {
         );
     }
 
-    fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
+    fn confirms_made(&mut self, now: Instant, number: u16, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
         let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
         self.answers(now, "confirm", &record);
     }
 
     /// Confirms the command `number` with an entity it makes.
-    fn makes(&mut self, now: Instant, number: u8) -> bool {
+    fn makes(&mut self, now: Instant, number: u16) -> bool {
         if self.fault == Fault::MakesNoEntity {
             self.confirms(now, number, 5);
             return false;
@@ -548,6 +588,10 @@ impl Implementation {
     /// Fragments where its peer takes no batch that large.
     fn frames_of(&mut self, priority: usize, now: Instant, messages: &[u8]) {
         const EXTENDED: u8 = 0x80;
+        // Every message of its own while the link takes no more is one it may drop.
+        if self.room == Some(0) {
+            return;
+        }
         let priority = if self.of_priorities { priority } else { DATA };
         let says = priority != DATA && self.fault != Fault::LeavesPriorityUnsaid;
         let said = [SAID, u8::try_from(priority).unwrap()];
@@ -567,11 +611,27 @@ impl Implementation {
         if self.fault == Fault::EndsFragmentsEarly {
             parts.pop();
         }
+        if self.fault == Fault::DropsWhole && self.room.is_some_and(|room| room < parts.len()) {
+            self.room = Some(0);
+            return;
+        }
         let apart = self.fault == Fault::CountsFragments;
         if apart {
             std::mem::swap(&mut self.numbered, &mut self.cut);
         }
         for (at, part) in parts.iter().enumerate() {
+            if self.room == Some(0) {
+                return match self.fault {
+                    Fault::JoinsCutMessage => {}
+                    // A last Fragment of no bytes, which has room of its own.
+                    Fault::EndsCutMessage => {
+                        let number = self.number(priority);
+                        self.puts(now, &[&[0x26], &number[..]].concat());
+                    }
+                    // The number of the Fragment that did not leave.
+                    _ => drop(self.number(priority)),
+                };
+            }
             let number = self.number(priority);
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
             let first = match self.fault {
@@ -617,7 +677,13 @@ impl Implementation {
         // One id for one text, whichever key expressions it named before.
         let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
-        if self.fault == Fault::NamesWhole {
+        // Whole, too, where nothing may come between two messages.
+        let whole = [
+            Fault::NamesWhole,
+            Fault::JoinsCutMessage,
+            Fault::EndsCutMessage,
+        ];
+        if whole.contains(&self.fault) {
             return (0x20, of_text(0, key));
         }
         self.frames(now, &declares(id, before));
@@ -1006,8 +1072,9 @@ impl Implementation {
         };
         let holds = |of: &str| after(of).is_some();
         let number = after("sequence_number").map_or(0, |rest| match rest[0] {
-            0x18 => rest[1],
-            short => short,
+            0x18 => u16::from(rest[1]),
+            0x19 => u16::from_be_bytes([rest[1], rest[2]]),
+            short => u16::from(short),
         });
         if self.fault == Fault::NoUpperTester {
             return;
@@ -1072,7 +1139,15 @@ impl Implementation {
                 self.frames(now, &[0x79, 1, 0x32, 0, 3, b'a', b'/', b'b']);
             }
         } else if holds("SESSION_PUT") {
-            self.confirms(now, number, 0);
+            if self.fault == Fault::WaitsForRoom && self.room == Some(0) {
+                self.owed = Some(number);
+                return;
+            }
+            // Told once it is seen how much of the put left.
+            let told_after = self.fault == Fault::RefusesCutMessage && self.room.is_some();
+            if !told_after {
+                self.confirms(now, number, 0);
+            }
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
             // Its quality of service, where the command gives a priority: that, and block.
@@ -1086,6 +1161,10 @@ impl Implementation {
             let encoding = encoding.map_or(Vec::new(), |of| self.encoded(&of));
             if let Some((keyexpr, payload)) = staged {
                 self.puts_on(now, &keyexpr, qos, (ENCODED, &encoding), &payload);
+            }
+            if told_after {
+                let failed = if self.room == Some(0) { 5 } else { 0 };
+                self.confirms(now, number, failed);
             }
         } else if holds("SESSION_CLOSE") {
             if self.fault != Fault::ClosesUnsaid {
@@ -1186,7 +1265,7 @@ impl Implementation {
     }
 
     /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
-    fn declares(&mut self, now: Instant, number: u8, kind: u8, keyexpr: String) {
+    fn declares(&mut self, now: Instant, number: u16, kind: u8, keyexpr: String) {
         let made = self.makes(now, number);
         let id = match self.fault {
             Fault::RepeatsId => 1,
@@ -1830,10 +1909,11 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
 }
 
 /// `number` as an unsigned integer in CBOR.
-fn uint(number: u8) -> Vec<u8> {
-    match number {
-        0..24 => vec![number],
-        _ => vec![0x18, number],
+fn uint(number: u16) -> Vec<u8> {
+    match number.to_be_bytes() {
+        [0, few @ 0..24] => vec![few],
+        [0, number] => vec![0x18, number],
+        [high, low] => vec![0x19, high, low],
     }
 }
 
@@ -2025,8 +2105,13 @@ impl SystemAdapter for Implementation {
                     system_port, "ac",
                     "a message of a codec crosses as its octets"
                 );
-                let split = (control::control("ac".to_string()).split_of)(message);
-                self.first_write = Some(usize::from(split.expect("a split").first_octets));
+                let asked = (control::control("ac".to_string()).asked_of)(message);
+                match asked.expect("a message of the port") {
+                    Asked::Split(split) => {
+                        self.first_write = Some(usize::from(split.first_octets));
+                    }
+                    Asked::Hold(held) => self.held(held, now),
+                }
                 return;
             }
         };
@@ -2116,6 +2201,9 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         taken: [[0; PRIORITIES]; 2],
         fragments: Default::default(),
         staged: None,
+        room: None,
+        line: Vec::new(),
+        owed: None,
         first_write: None,
         closed: false,
     };
@@ -2243,7 +2331,12 @@ fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
     for (id, faults) in &verdicts() {
         let prepared = prepared(id);
         let links = prepared.links().iter();
-        let accepted = links.filter(|link| link.end == ComponentEnd::Accepts);
+        let accepted = links.filter(|link| {
+            matches!(
+                link.end,
+                ComponentEnd::Accepts | ComponentEnd::AcceptsNarrow
+            )
+        });
         // A component names its port as the configuration names the link's.
         let accepted: Vec<&str> = accepted.map(|link| link.name.as_str()).collect();
         for (fault, _) in faults {
