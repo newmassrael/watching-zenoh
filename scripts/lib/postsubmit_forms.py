@@ -339,7 +339,7 @@ def to_judge(known: dict[str, Last], packages: dict[str, str], called: list[str]
              places: int = AHEAD, front: int = sys.maxsize) -> list[tuple[str, str]]:
     """The units a turn judges, each with its stamp, in the order asked for ("The plan of a turn bx takes"):
     `packages` is every unit of the tree with its package, `called` those the landing asks for, `ahead` those that wait in
-    front of the others, in their order, up to `places`. Of the called whose answer is due the first `front` are judged, and one past
+    front of the others, in their order, up to `places`, a unit named twice there once. Of the called whose answer is due the first `front` are judged, and one past
     them waits as any other unit does, by its own last answer. `stamps` is asked for the units looked at alone, and for those that only wait a few packages at a
     time."""
     made: dict[str, str] = {}
@@ -358,7 +358,7 @@ def to_judge(known: dict[str, Last], packages: dict[str, str], called: list[str]
     first = [u for u in dict.fromkeys(first) if u in packages]
     out = moved(first)
     held = set(first)
-    sooner, places, placed = [u for u in ahead if u in packages and u not in held], min(places, most), []
+    sooner, places, placed = [u for u in dict.fromkeys(ahead) if u in packages and u not in held], min(places, most), []
     batch_of = max(2 * AHEAD, places)
     while sooner and len(placed) < places:
         placed += moved(sooner[:batch_of])[:places - len(placed)]
@@ -1903,6 +1903,16 @@ def selftest() -> int:
                (quiet_legs(lost_asks, 0), quiet_legs(lost_asks, 2)) == ([], [narrow, by_leg[one]]), quiet_legs(lost_asks, 2))
         expect("one that never had an answer is before what the landing reaches",
                quiet_legs(line(by_leg[one], asked={"commit": tail, "state": "unanswered"}), 1) == [by_leg[one]])
+        # bx refuses the whole plan where a unit stands in it twice, so the turn judges nothing. Red if a leg that is both never
+        # answered and reached by the landing is given a line for each.
+        for n, known_text in enumerate(("", lost_asks, "\n".join(line(unit, asked={"commit": tail, "state": "unanswered"}) for unit in by_leg.values()),
+                                        "\n".join(line(unit, **pass_at(3, commit=tail), red_since="x", asked={"commit": tail, "state": "unanswered"})
+                                                  for unit in by_leg.values()))):
+            for most in (1, 2, 3, sys.maxsize):
+                got_once = quiet_legs(known_text, most)
+                expect(f"a unit is in the plan once: account {n}, {most} place(s)", len(set(got_once)) == len(got_once), got_once)
+        expect("a unit that waits for two reasons takes one place", quiet_legs(line(by_leg[one], asked={"commit": tail, "state": "unanswered"}), 2)
+               in ([by_leg[one], by_leg[two]], [by_leg[one], narrow]))
         expect("and a red takes no place", quiet_legs(line(by_leg[two], **pass_at(3, commit=tail), red_since="x"), 0) == [by_leg[two]])
 
         midnight = 1_798_156_800.0 - NIGHT_ZONE_SECS
