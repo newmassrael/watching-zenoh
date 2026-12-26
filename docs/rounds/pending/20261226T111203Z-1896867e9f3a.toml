@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Since the tokio engine left the zenoh package, its default names the cooperative engine, whose host form states single-context: each runtime's cells are reached by one context at a time, under the session's lock. The gate of the crate layers reads that as a choice a library makes for its program, and refuses it for zenoh and for zenoh-ext. Neither can leave the choice to its program. Upstream's program opens a session with zenoh's defaults, and an engine without the feature would take a critical section that program does not link; upstream's zenoh-ext turns zenoh's defaults on by its own default, so a program that names zenoh with none of them counts on that. Both are held as findings of debt D1, which four rows held already.
+'''
+changes = '''
+- deploy/crate_layers.toml: two accepted rows, zenoh -> default and zenoh-ext -> default, each with why the choice stands there and what repays it.
+- docs/design/crate-layers-and-hooks.md: D1 counts six findings, names who turns the feature on, and names the cells the repayment makes generic.
+'''
+verification = '''
+- On the commit of the first row alone the gate of the crate layers, run by the coordinating session, took zenoh's row and named zenoh-ext as its one finding left, with 32 accepted and none stale. The second row holds that finding; the gate was not run on the tip that has both. The door's --tip on that tip: rc 0. Upstream's default was read in its manifest at the pinned version. No code changed; nothing was built and no test was run.
+'''
+carry = '''
+- Debt D1: the section the runtime's cells are guarded by becomes a type each runtime is made with, named by its owner, through the tasks' cells, the timers, the held gates and the links, and single-context is removed; the six rows of D1 go with it. It is taken up once the tokio engine is gone.
+'''
