@@ -3244,8 +3244,10 @@ impl Default for PeerEndsAsksOnPeers {
 /// a link that sent just after an interval began is silent for up to two intervals; that
 /// stays within the peer's lease where the lease holds more than two. after-last-send: one
 /// interval after the link last sent anything, as zenoh does, so the link is never silent
-/// for longer than an interval, whatever the lease's division. A build without the
-/// keep-alive-after-send capability has only tick.
+/// for longer than an interval, whatever the lease's division. A blocking send waits for a
+/// full link within what the lease leaves past that silence, and at least one interval:
+/// where the pace alone uses the lease up, a wait of nothing would keep no lease and only
+/// fail the send. A build without the keep-alive-after-send capability has only tick.
 /// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
 /// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.

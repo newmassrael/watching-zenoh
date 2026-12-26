@@ -6849,14 +6849,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
-    /// caller.
+    /// caller. A write that waits for its stream keeps the link's KeepAlive behind it as any
+    /// blocking send does, so it waits within what the lease leaves ([`Self::lease_left_us`]).
     fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
-        self.params.tx_queue.shape(
+        let mut shape = self.params.tx_queue.shape(
             self.negotiated_qos(),
             batch,
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
-        )
+        );
+        let write_wait_us = &mut shape.pipeline.write_wait_us;
+        *write_wait_us = self.lease_left_us().min(*write_wait_us);
+        shape
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -17814,14 +17818,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_of`]), leaves past two of its keep-alive intervals
-    /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
+    /// its peer for ([`Self::paced_lease_of`]), leaves past the intervals
+    /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a message that may not be dropped keeps the
     /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]). Read on every such
     /// send, from one reading of the terms.
     pub fn lease_left_us(&self) -> u64 {
         let terms = self.lease_terms();
         let paced = self.paced_lease_of(terms.own_ms);
-        crate::lease::lease_left_us(paced, terms.keep_alive.interval_ms(terms.own_ms, paced))
+        crate::lease::lease_left_us(
+            paced,
+            terms.keep_alive.interval_ms(terms.own_ms, paced),
+            self.params.policy.keep_alive_pace(),
+        )
     }
 
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's

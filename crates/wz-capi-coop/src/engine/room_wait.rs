@@ -353,7 +353,7 @@ impl SendWait {
     }
 
     /// The message's deadline under the session's queue `conf`, lease `lease_ms` and keep-alive
-    /// `keep_alive`, before any of its wait is spent or any fragment of it left: a blocking
+    /// `keep_alive`, paced by `pace`, before any of its wait is spent or any fragment of it left: a blocking
     /// message's whole wait bounded by what the lease leaves its KeepAlive
     /// (`super::blocking_wait_us`), its no-progress window as `conf` names it.
     #[cfg(wz_send_waits)]
@@ -362,6 +362,7 @@ impl SendWait {
         conf: &TxQueueConf,
         lease_ms: u64,
         keep_alive: &KeepAliveConf,
+        pace: wz_session_core::policy::KeepAlivePace,
     ) -> PushDeadline {
         #[cfg(wz_promises)]
         self.turned.set(false);
@@ -379,7 +380,12 @@ impl SendWait {
             return PushDeadline::new(true, conf);
         }
         let within_lease = TxQueueConf {
-            wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms, keep_alive),
+            wait_before_close_us: blocking_wait_us(
+                conf.wait_before_close_us,
+                lease_ms,
+                keep_alive,
+                pace,
+            ),
             ..*conf
         };
         PushDeadline::new(false, &within_lease)
@@ -742,7 +748,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let spending = spending.get_or_insert_with(|| {
             Spending::new(
-                wait.deadline(&config.tx_queue, config.lease_ms, &config.keep_alive),
+                wait.deadline(
+                    &config.tx_queue,
+                    config.lease_ms,
+                    &config.keep_alive,
+                    core.0.engine.policy.keep_alive_pace(),
+                ),
                 now_us,
             )
         });

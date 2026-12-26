@@ -565,11 +565,11 @@ impl KeepAliveConf {
     }
 
     /// What a session whose lease is `lease_ms` leaves a message that may not be dropped to keep its
-    /// KeepAlive behind ([`crate::lease::lease_left_us`]), its keep-alive dividing that lease
-    /// before any peer advertised one: a link's own, once it holds a peer, is
+    /// KeepAlive behind under `pace` ([`crate::lease::lease_left_us`]), its keep-alive dividing
+    /// that lease before any peer advertised one: a link's own, once it holds a peer, is
     /// `SessionLinkActions::lease_left_us`.
-    pub const fn lease_left_us(&self, lease_ms: u64) -> u64 {
-        crate::lease::lease_left_us(lease_ms, self.interval_ms(lease_ms, lease_ms))
+    pub const fn lease_left_us(&self, lease_ms: u64, pace: crate::policy::KeepAlivePace) -> u64 {
+        crate::lease::lease_left_us(lease_ms, self.interval_ms(lease_ms, lease_ms), pace)
     }
 
     /// The interval, in milliseconds, for a session whose own lease is
