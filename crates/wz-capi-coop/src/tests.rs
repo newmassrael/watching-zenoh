@@ -8330,7 +8330,7 @@ mod in_place;
     any(feature = "query", all(feature = "advanced", feature = "ticker"))
 ))]
 mod joins_host;
-// The closed key set a session asks its declarations of (`Session::hold_key_set`).
+// The closed key set a session asks its declarations of (`Prepared::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
