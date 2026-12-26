@@ -141,7 +141,9 @@ are recorded because their author records them.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
+import io
 import json
 import pathlib
 import os
@@ -2603,6 +2605,7 @@ def selftest() -> int:
     ):
         if records_pico(moved, pending) != want:
             failures.append(f"--added, the range's records, {what}: expected {want}")
+    failures += _range_selftest(same, stronger)
 
     # The mutations of the real tables the check must turn red: one line taken out of the list,
     # one export added to the inventory, and one function said to be lacked by wz.
@@ -2678,6 +2681,50 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
                      "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators")
+
+
+def _range_selftest(same: str, stronger: str) -> list[str]:
+    """What `--added` answers of a range as git holds it: a cell parts, then a record says so, then the
+    register takes the record's place."""
+    failures: list[str] = []
+    row = '# The cells.\n\n"z_put 0 call" = "{}"\n'.format
+    # git asks the environment for a repository first, which a commit hook's names the committer's by.
+    saved = {name: os.environ.pop(name) for name in list(os.environ) if name.startswith("GIT_")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="pico-differential-range-") as tmp:
+            root = pathlib.Path(tmp)
+
+            def commit(files: dict[str, str | None]) -> None:
+                for path, text in files.items():
+                    at = root / path
+                    at.parent.mkdir(parents=True, exist_ok=True)
+                    if text is None:
+                        at.unlink()
+                    else:
+                        at.write_text(text, encoding="utf-8")
+                for args in (("add", "-A"), ("commit", "-q", "-m", "a step")):
+                    _git(root, "-c", "user.name=s", "-c", "user.email=s@invalid", "-c", "core.hooksPath=/dev/null",
+                         "-c", "commit.gpgsign=false", *args)
+
+            _git(root, "init", "-q")
+            record = f"{PENDING_RECORDS}/parts.toml"
+            commit({CELLS: row(same), REGISTER: "revision = 1\n"})
+            commit({CELLS: row(stronger)})
+            commit({record: 'change = "meaning"\n'})
+            commit({record: None, REGISTER: "revision = 2\n"})
+            for what, range_, want in (
+                ("an answer that parts", "HEAD~3..HEAD~2", 1),
+                ("one a record says", "HEAD~3..HEAD~1", 0),
+                ("one the register says", "HEAD~3..HEAD", 0),
+            ):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    got = run_added(root, range_)
+                if got != want or (want == 1) != ("z_put 0 call: `compared` at the base" in said.getvalue()):
+                    failures.append(f"--added over a range, {what}: ended {got}, expected {want}: {said.getvalue()!r}")
+    finally:
+        os.environ.update(saved)
+    return failures
 
 
 def _runner_selftest() -> list[str]:
