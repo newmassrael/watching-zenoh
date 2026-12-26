@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The lane of the non-default test legs was judged after a landing a leg at a time: 1,225 units, of which 383 share a package and a set of tokens with another leg, so one build was made up to eight times. A unit is now the legs of one build, those of one package and one set of tokens, the environment words among them: 990 units. It is named by the first of its legs, by the rule a leg was named by, so a leg that shares its build with none keeps its name. The key of a unit reads the rows of all its legs, in both planners. The number of units a day turn takes is set by arithmetic to the largest whose day costs no more than the 3,520 core-minutes a day of legs was planned at, 59 for 60; for the same minutes the oldest answer is then 14 hours old where it was 17.
+'''
+changes = '''
+- scripts/lib/row_table.py: names_by_part and legs_by_part, the legs of each part of a lane parted by its table.
+- scripts/lib/nondefault_legs.py: parts lists one part a build, and a run of one part runs that build's legs.
+- scripts/lib/lane_digest.py, tools/wz-verify/wz-plan (row_table.rs, digest.rs): a part's key holds the rows of each of its legs.
+- scripts/lib/postsubmit_forms.py: a unit is reached by any of its legs; AHEAD is 59.
+- scripts/lib/verdict_ledger.py: a receipt of a part is each of its legs'; a failed one of several legs judges none of them.
+- docs/design/test-fixtures.md, lane_units.toml, runci_plan.py, run-ci.sh, nondefault-tests-gate.sh: the words for a part.
+'''
+verification = '''
+- Selftests, exit 0: row_table.py (109 cases), nondefault_legs.py, lane_digest.py (662), postsubmit_forms.py (327), verdict_ledger.py, runci_plan.py (130). New cases: a part holds the legs of one build and of no other, a change of any leg of a build moves that build's key alone, a leg that is not the first of its build brings its unit, a failed receipt of several legs judges none of them.
+- cargo test -p wz-plan leg (tools/wz-verify): 9 passed, 0 failed. Clippy of wz-plan, all targets, warnings denied: exit 0. Both on the commit before main was merged; the merge changes no file of that crate.
+- On the merged tip the fourteen static gates, the four gates of tools/wz-verify a lane runs and the landing preflight's --tip: exit 0.
+- Not run: a turn of the set in the queue, and the cost of one. A unit's 99 seconds of a core is six measured legs scaled by the weight tables, not a measured turn.
+'''
+carry = '''
+- None.
+'''
