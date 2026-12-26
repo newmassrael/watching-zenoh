@@ -5928,6 +5928,143 @@ impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> 
 }
 
 #[cfg(test)]
+mod any_memory_tests {
+    use super::{AnyMemory, ArenaMemory, StaticBlocks};
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+
+    /// One block, of a memory that answers yes to every question the trait answers no to by itself.
+    struct Says {
+        blocks: StaticBlocks<1, 32>,
+    }
+
+    impl ArenaMemory for Says {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.blocks.reserve(layout)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            true
+        }
+
+        #[cfg(feature = "commit-rows")]
+        fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<super::CommitDoor>)> {
+            Some((self.blocks.reserve(layout)?, Some(door)))
+        }
+
+        #[cfg(feature = "host-pages")]
+        fn takes_ahead(&self) -> bool {
+            true
+        }
+
+        #[cfg(feature = "app-transport")]
+        fn link_queues(&self) -> Option<super::AnyQueueMemory> {
+            Some(super::AnyQueueMemory::of(&QUEUES))
+        }
+
+        #[cfg(wz_reads_out_beside)]
+        fn goes_back_at_the_drop(&self) -> bool {
+            true
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.blocks.release(base, layout) };
+        }
+    }
+
+    #[cfg(feature = "commit-rows")]
+    unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+        bytes == 7
+    }
+
+    /// A memory of queues that gives each block at one address and takes back that one alone.
+    #[cfg(feature = "app-transport")]
+    struct Queues(core::sync::atomic::AtomicUsize);
+
+    #[cfg(feature = "app-transport")]
+    static QUEUES: Queues = Queues(core::sync::atomic::AtomicUsize::new(0));
+
+    #[cfg(feature = "app-transport")]
+    impl super::LinkQueueMemory for Queues {
+        fn reserve(&self, bytes: usize) -> Option<NonNull<u8>> {
+            self.0.store(bytes, core::sync::atomic::Ordering::Relaxed);
+            Some(NonNull::from_ref(&self.0).cast())
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, bytes: usize) {
+            assert_eq!(base, NonNull::from_ref(&self.0).cast());
+            self.0
+                .fetch_sub(bytes, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// One block, of a memory that states nothing of itself.
+    struct Silent(StaticBlocks<1, 32>);
+
+    impl ArenaMemory for Silent {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.0.reserve(layout)
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.0.release(base, layout) };
+        }
+    }
+
+    /// A memory held as a value answers each call as its type does: the blocks it gives and refuses
+    /// and takes back, and each question, where the type says yes and where it says nothing. Turned
+    /// red by an ask of the value answered by another call of the memory.
+    #[test]
+    fn a_memory_held_as_a_value_answers_as_its_type() {
+        static SAYS: Says = Says {
+            blocks: StaticBlocks::new(),
+        };
+        static SILENT: Silent = Silent(StaticBlocks::new());
+        let layout = Layout::new::<[u8; 32]>();
+        for (memory, says) in [
+            (AnyMemory::of(&SAYS), true),
+            (AnyMemory::of(&SILENT), false),
+        ] {
+            let block = memory.reserve(layout).expect("the one block");
+            assert_eq!(memory.reserve(layout), None, "it is held");
+            // SAFETY: the block was given for the layout, and is given back once.
+            unsafe { memory.release(block, layout) };
+            assert_eq!(memory.reserves_zeroed(), says);
+            #[cfg(feature = "commit-rows")]
+            {
+                let (late, commits) = memory.reserve_late(layout).expect("it was given back");
+                assert_eq!(late, block);
+                assert_eq!(commits.is_some(), says);
+                if let Some(commits) = commits {
+                    // SAFETY: the test's door reads nothing at the place.
+                    assert!(unsafe { commits(late, 7) }, "the memory's own door");
+                }
+                // SAFETY: as above.
+                unsafe { memory.release(late, layout) };
+            }
+            #[cfg(feature = "host-pages")]
+            assert_eq!(memory.takes_ahead(), says);
+            #[cfg(wz_reads_out_beside)]
+            assert_eq!(memory.goes_back_at_the_drop(), says);
+            #[cfg(feature = "app-transport")]
+            {
+                let queues = memory.link_queues();
+                assert_eq!(queues.is_some(), says);
+                if let Some(queues) = queues {
+                    let queue = queues.reserve(9).expect("a queue");
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 9);
+                    // SAFETY: the queue was given for the bytes, and is given back once.
+                    unsafe { queues.release(queue, 9) };
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod static_blocks_tests {
     use super::{ArenaMemory, StaticBlocks, STATIC_BLOCK_ALIGN};
     use core::alloc::Layout;
