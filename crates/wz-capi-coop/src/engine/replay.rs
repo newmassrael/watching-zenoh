@@ -1377,11 +1377,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        // The groups were told a key told by match with the first link that was.
+        // The groups were told a key told by match with the first link that was: asked where the
+        // operation does not know it was told none before (`Legs::judged`).
         #[cfg(feature = "group")]
         let groups_know = {
             let tables = super::tables(&self.app);
             tables.tells_by_match()
+                && !legs.names_to_all()
                 && declared.table == DeclaredTable::Keyexprs
                 && !tables.told_to(declared).is_empty()
         };
@@ -4275,6 +4277,13 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if let Some(made) = self.made.as_deref_mut() {
             (made.met, made.named) = (meets, named);
         }
+    }
+
+    /// Whether the operation declares an entity whose key was told no link in part before
+    /// ([`Self::judged`]).
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn names_to_all(&self) -> bool {
+        self.made.as_deref().is_some_and(|made| made.named)
     }
 
     /// Keep the rows the operation declares in `made`, which it tells once it has decided

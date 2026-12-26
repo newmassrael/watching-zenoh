@@ -1199,10 +1199,11 @@ pub type KeyexprHolds = u16;
 /// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
 /// `OnWire` ([`SessionTables::tell_keyexpr`]), a write filter's under `at-first-match` only once a
 /// peer declares what it names ([`SessionTables::held_back_for`]), and only to `Matched` where the
-/// session tells it to the peers that do alone ([`SessionTables::tells_by_match`]); and one moved for a declaration no peer is told yet
-/// is held back again until it is ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps an
-/// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
-/// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
+/// session tells it to the peers that do alone ([`SessionTables::tells_by_match`]); and one moved
+/// for a declaration no peer is told yet is held back again until it is
+/// ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps a told one
+/// `Retired` as `declared-key-retire` says, until the next declaration of its key holds it again
+/// (`SessionTables::stage_held`). Only a declaration past `Local` names a key on the wire
 /// ([`KeyDeclarationRow::told`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyexprStage {
@@ -1217,6 +1218,15 @@ pub enum KeyexprStage {
     /// Told to the peers and held by no one: still declared to them, its id kept from every other
     /// key, until the session closes or the table needs its row.
     Retired,
+}
+
+impl KeyexprStage {
+    /// Whether a declaration here was told by match where the session tells its keys so
+    /// ([`SessionTables::tells_by_match`]): one the peers keep past its last holder was told as it
+    /// was, to whichever links.
+    fn told_by_match(self) -> bool {
+        matches!(self, Self::Matched | Self::Retired)
+    }
 }
 
 /// Whether a told declaration is ever kept `Retired` in this build: where `declared-key-retire`
@@ -1354,15 +1364,20 @@ impl<Key> KeyDeclarationRow<Key> {
         HOLDS_FOR_MATCH && self.stage() == KeyexprStage::Matched
     }
 
-    /// Whether a link that stands may lack the declaration though it was told: it was told by match,
-    /// and is none the dictionary names where every peer that stands holds that
-    /// ([`KeyIdRule::held_by_peers`]).
-    fn told_in_part(&self, held_by_peers: bool) -> bool {
+    /// Whether every peer that stands holds it by the dictionary: it is one the dictionary names, and
+    /// each of them holds that ([`KeyIdRule::held_by_peers`]).
+    fn held_by_all(&self, held_by_peers: bool) -> bool {
         #[cfg(feature = "shared-key-ids")]
         let held = self.in_dictionary && held_by_peers;
         #[cfg(not(feature = "shared-key-ids"))]
         let held = held_by_peers;
-        self.by_match() && !held
+        held
+    }
+
+    /// Whether a link that stands may lack the declaration though it was told: it was told by match,
+    /// and is none every peer holds ([`Self::held_by_all`]).
+    fn told_in_part(&self, held_by_peers: bool) -> bool {
+        self.by_match() && !self.held_by_all(held_by_peers)
     }
 }
 
@@ -6020,7 +6035,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // is told nothing.
             Some((handle, row)) if RETIRES && row.stage() == KeyexprStage::Retired => {
                 // Which links hold it is each face's to say where some may not.
-                row.stage.set(self.stage_of_match());
+                row.stage
+                    .set(self.stage_held(row.held_by_all(held_by_peers)));
                 row.count().first_hold(handle);
                 return Ok(KeyexprDeclared {
                     handle,
@@ -6071,13 +6087,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } = self
             .mint_expr(key, usable)
             .ok_or(RegisterError::IdsExhausted)?;
-        // A key no peer is to be told waits for none: it is made as one told for a match is.
+        // A key no peer is to be told waits for none: it is made as one declared at once is.
         #[cfg(feature = "shared-key-ids")]
         let waits = self.holds_for_match() && !(in_dictionary && held_by_peers);
         #[cfg(not(feature = "shared-key-ids"))]
         let waits = self.holds_for_match();
         let stage = if self.holds_for_match() && !waits {
-            self.stage_of_match()
+            KeyexprStage::OnWire
         } else {
             self.keyexpr_rules.made()
         };
@@ -6257,9 +6273,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Self::TOLD_KEPT && self.holds_for_match() && self.declare_rules.filters_by_link()
     }
 
-    /// The stage of a declaration told for a match, or of one no peer is to be told.
-    fn stage_of_match(&self) -> KeyexprStage {
-        if self.tells_by_match() {
+    /// The stage of a declaration the peers keep, held again: told by match where the session tells
+    /// it so, but for one every peer holds by the dictionary (`held`), which no link lacks.
+    fn stage_held(&self, held: bool) -> KeyexprStage {
+        if self.tells_by_match() && !held {
             KeyexprStage::Matched
         } else {
             KeyexprStage::OnWire
@@ -6271,9 +6288,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// held by no one that the peers keep is told as it was.
     pub fn told_by_match(&self, handle: KeyexprHandle) -> bool {
         self.tells_by_match()
-            && self.keyexpr(handle).is_some_and(|row| {
-                matches!(row.stage(), KeyexprStage::Matched | KeyexprStage::Retired)
-            })
+            && self
+                .keyexpr(handle)
+                .is_some_and(|row| row.stage().told_by_match())
     }
 
     /// The first declaration at or after place `from` that waits for a peer to declare what it
@@ -6288,12 +6305,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !self.holds_for_match() {
             return None;
         }
+        let by_match = self.tells_by_match();
         loop {
             let found = self
                 .keyexprs
                 .next_headed_from_in(self.keyexprs_lend(), from)?;
             let (handle, row) = KeyexprRow::of(found);
-            if (!row.told() || self.told_by_match(handle)) && reached(handle, row.key()) {
+            if (!row.told() || by_match && row.stage().told_by_match())
+                && reached(handle, row.key())
+            {
                 return Some(handle);
             }
         }
@@ -6737,7 +6757,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .and_then(|handle| self.kept_write_filter(handle))
             .and_then(|filter| self.keyexpr(filter.own?))
             .is_none_or(|own| {
-                !matches!(own.stage(), KeyexprStage::Matched | KeyexprStage::Retired)
+                !own.stage().told_by_match()
                     || own.row().faces.has(at)
                     || !face.hears(own.told_on())
             })

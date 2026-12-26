@@ -1547,12 +1547,13 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
-/// Under `at-first-match` a key the dictionary names is made as one told for a match is, by
-/// link or to all as the writes go, where every peer that stands holds the dictionary, and held back
-/// where one does not; a key outside it is held back either way. One told by match may be lacked by
-/// the peer that does not hold the dictionary alone. Turned red by a row whose stage is read off the
-/// policy alone, or a dictionary's key said to be lacked where each peer holds it
-/// (`KeyDeclarationRow::told_in_part`).
+/// Under `at-first-match` a key the dictionary names is made as `at-declare` makes it, in as many
+/// looks for a row, where every peer that stands holds the dictionary, and held back where one does
+/// not; a key outside it is held back either way. A peer's declaration, read against the keys that
+/// wait, looks for the row of none. One told by match is lacked by some link where a peer does not
+/// hold the dictionary, and by none where each does. Turned red by a row whose stage is read off the
+/// policy alone, a walk that looks for the row it stands on (`SessionTables::held_back_for`), or a
+/// dictionary's key said to be lacked where each peer holds it (`KeyDeclarationRow::told_in_part`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_key_every_peer_holds_waits_for_no_match() {
@@ -1569,13 +1570,8 @@ fn a_key_every_peer_holds_waits_for_no_match() {
             .expect("every value");
         let mut tables = of_build::<Calls>();
         tables.rule(&policy);
-        let settled = if tables.tells_by_match() {
-            KeyexprStage::Matched
-        } else {
-            KeyexprStage::OnWire
-        };
         for (key, held, stage) in [
-            ("lab/a", true, settled),
+            ("lab/a", true, KeyexprStage::OnWire),
             ("lab/b", false, KeyexprStage::Local),
             ("lab/x", true, KeyexprStage::Local),
         ] {
@@ -1587,12 +1583,40 @@ fn a_key_every_peer_holds_waits_for_no_match() {
             assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
             assert!(!made.in_part, "{scope:?}, {key}");
         }
-        // Held once more while a peer that does not hold the dictionary stands.
-        let rule = OwnIds::beside(Some(&ids)).where_peers_hold(false);
-        let again = tables
-            .declare_keyexpr_where("lab/a", false, rule)
-            .expect("a hold");
-        assert_eq!(again.in_part, settled == KeyexprStage::Matched, "{scope:?}");
+        // Matched for a peer that does not hold the dictionary, then held again.
+        let b = tables.declare_keyexpr("lab/b").expect("a hold").handle;
+        assert_eq!(tables.tell_matched_keyexpr(b), Some(b));
+        for held in [false, true] {
+            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(held);
+            let again = tables
+                .declare_keyexpr_where("lab/b", false, rule)
+                .expect("a hold");
+            let lacked = !held && tables.tells_by_match();
+            assert_eq!(again.in_part, lacked, "{scope:?}, {held}");
+        }
+        use crate::slot_map::finds;
+        let walked = finds::of(|| tables.held_back_for(&mut 0, |_, key| key == "lab/none"));
+        assert_eq!(walked, (0, None), "{scope:?}");
+
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtDeclare)
+            .expect("every value");
+        let mut plain = of_build::<Calls>();
+        plain.rule(&policy);
+        let mut fresh = of_build::<Calls>();
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+            .expect("every value");
+        fresh.rule(&policy);
+        let made = |tables: &mut Tables| {
+            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(true);
+            finds::of(|| {
+                tables
+                    .declare_keyexpr_where("lab/a", false, rule)
+                    .map(|made| made.id)
+            })
+        };
+        assert_eq!(made(&mut fresh), made(&mut plain), "{scope:?}");
     }
 }
 

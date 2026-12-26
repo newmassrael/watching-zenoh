@@ -661,6 +661,111 @@ fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
     });
 }
 
+/// A publisher's key of the dictionary, declared where each peer holds it, is told to a router that
+/// comes up later as its link does, and asked for as there, as under `at-declare`. Turned red by
+/// such a key left for the router to match (`SessionTables::declare_keyexpr_on`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_dictionarys_key_is_told_a_router_that_comes_up_later() {
+    let ran = |seed, scope, announce| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(announce);
+        policy.select_write_filter_scope(scope).expect(EVERY);
+        let ids = key_ids(Before::InDictionary, &mut policy);
+        let (listener, to) = listening_with(&sim, policy, ids);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        publishes(&listener, "lab/x");
+        sim.rest(&listener);
+        let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
+        (told(&peer).0, told(&router).0, interests(&router))
+    };
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch);
+            assert_eq!(here.0, [], "{scope:?}: a peer that holds the dictionary");
+            assert_eq!(here.1, [u64::from(DICTIONARY_ID)], "{scope:?}");
+            let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare);
+            assert_eq!(here, there, "{scope:?}");
+        }
+    });
+}
+
+/// A group told the session's keys is told one with the first link whose peer matches it, and not
+/// again as another link's peer does, nor as an entity of the session's own names it, whose
+/// declaration alone goes there. CONTROL: under `at-declare` it is told the key as it is held.
+/// Turned red by a group told a key once for each link (`Replays::announce`), or an entity's
+/// declaration that takes every key for told to none before (`Legs::names_to_all`).
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+#[test]
+fn a_group_is_told_a_key_once_with_the_first_link_that_matches() {
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::{open_member_under, GROUP_AT};
+    use wz_capi_port::group::GroupDeclarations;
+    let second_at = SocketAddr::new(host(3), 7447);
+    let ran = |seed, announce| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(second_at, 0xc4, CatchAll::None);
+        let engine = open_member_under(
+            &sim,
+            SESSION_HOST,
+            0xa1,
+            |config| {
+                config.set_dial([format!("udp/{STAND_IN_AT}")]);
+                config.groups[0].declarations = GroupDeclarations::Mapped;
+            },
+            |policy| {
+                policy.select_declared_key_announce(announce).expect(EVERY);
+                policy
+                    .select_write_filter_scope(WriteFilterScope::Link)
+                    .expect(EVERY);
+            },
+        );
+        engine
+            .attach_face(&format!("udp/{second_at}"))
+            .expect("the second router is dialled");
+        sim.reads_until(&engine, "both links to be up", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        let sent = |step: &dyn Fn()| {
+            let before = sim.sent_to_group(GROUP_AT);
+            step();
+            sim.rest(&engine);
+            sim.sent_to_group(GROUP_AT) - before
+        };
+        let hold = core::cell::RefCell::new(None);
+        let steps = [
+            sent(&|| *hold.borrow_mut() = engine.acquire_keyexpr("lab/x").ok()),
+            sent(&|| first.send(Command::DeclareSubscriber(1, "lab/**"))),
+            sent(&|| second.send(Command::DeclareSubscriber(1, "lab/x"))),
+            sent(&|| {
+                let hold = hold.borrow();
+                let hold = hold.as_ref().expect("a session with ids left declares");
+                let wire = WireKey::aliased(crate::tests::held_mapping(hold), None);
+                let made = engine.declare_entity_on_wire(
+                    "lab/x",
+                    wire.at_row(hold.row()),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Remote,
+                        wz_capi_port::SubscriberSink::shared(|_| {}),
+                    ),
+                );
+                assert!(made.is_ok());
+            }),
+        ];
+        assert_eq!((told(&first).0.len(), told(&second).0.len()), (1, 1));
+        steps
+    };
+    each_seed(|seed| {
+        assert_eq!(ran(seed, DeclaredKeyAnnounce::AtFirstMatch), [0, 1, 0, 1]);
+        assert_eq!(
+            ran(seed, DeclaredKeyAnnounce::AtDeclare),
+            [1, 0, 0, 1],
+            "CONTROL"
+        );
+    });
+}
+
 /// A get that goes to every link names its key by its id to the link that was told it and whole to
 /// the other. Turned red by a get that reads whether a link owes the key and not whether it was told
 /// it (`Replays::names_on`).
