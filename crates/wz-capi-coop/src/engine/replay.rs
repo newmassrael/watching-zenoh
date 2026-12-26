@@ -1285,7 +1285,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 }
 
 /// Whether the session whose table `faces` is joined a group.
-#[cfg(not(wz_told_at_once))]
+#[cfg(any(not(wz_told_at_once), feature = "shared-key-ids"))]
 #[inline(always)]
 pub(super) fn joins_a_group<
     C: ClockSource + 'static,

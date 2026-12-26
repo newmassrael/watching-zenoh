@@ -1547,6 +1547,46 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
+/// Under `at-first-match` a key the dictionary names is made as one told for a match is, by
+/// link or to all as the writes go, where every peer that stands holds the dictionary, and held back
+/// where one does not; a key outside it is held back either way. Turned red by a row whose stage is
+/// read off the policy alone.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_every_peer_holds_waits_for_no_match() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, WriteFilterScope};
+    let ids = crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
+    for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+        let mut policy = keys_policy(
+            DeclaredKeyAnnounce::AtFirstMatch,
+            DeclaredKeyRetire::AtUndeclare,
+            crate::policy::RedeclaredKeyAnnounce::Once,
+        );
+        policy
+            .select_write_filter_scope(scope)
+            .expect("every value");
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        let settled = if tables.tells_by_match() {
+            KeyexprStage::Matched
+        } else {
+            KeyexprStage::OnWire
+        };
+        for (key, held, stage) in [
+            ("lab/a", true, settled),
+            ("lab/b", false, KeyexprStage::Local),
+            ("lab/x", true, KeyexprStage::Local),
+        ] {
+            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(held);
+            let made = tables
+                .declare_keyexpr_where(key, false, rule)
+                .expect("room");
+            assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
+            assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
+        }
+    }
+}
+
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {

@@ -80,8 +80,20 @@ fn dials(
     last: u8,
     faces: usize,
 ) -> StandIn {
+    dials_as(sim, listener, to, last, faces, WhatAmI::Peer)
+}
+
+/// [`dials`], the node announcing itself a `whatami`.
+fn dials_as(
+    sim: &Sim,
+    listener: &EngineHold<IpEngine>,
+    to: SocketAddr,
+    last: u8,
+    faces: usize,
+    whatami: WhatAmI,
+) -> StandIn {
     let zid = 0xc0 | last;
-    let node = sim.tcp_stand_in_dialling_with(host(last), to, zid, WhatAmI::Peer, CatchAll::None);
+    let node = sim.tcp_stand_in_dialling_with(host(last), to, zid, whatami, CatchAll::None);
     sim.reads_until(listener, "CONTROL: the node's face", || {
         sim.turn();
         listener.faces_up() == faces
@@ -496,6 +508,80 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
                     }
                 }
             }
+        }
+    });
+}
+
+/// A publisher on a key the dictionary of both nodes names asks its peer as often as under
+/// `at-declare`, and tells it nothing, whether or not the peer's subscriber meets the key: there is
+/// nothing to tell, so nothing is looked for. Turned red by a key of the dictionary made to wait for
+/// a match no link is told of (`OwnIds::held_by_peers`).
+#[cfg(all(feature = "std", feature = "shared-key-ids"))]
+#[test]
+fn a_key_of_the_dictionary_is_declared_with_no_look_for_a_match() {
+    use crate::engine::FACES_ASKED;
+    let ran = |seed, scope, announce, subscribes| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(announce);
+        policy.select_write_filter_scope(scope).expect(EVERY);
+        let ids = key_ids(Before::InDictionary, &mut policy);
+        let (listener, to) = listening_with(&sim, policy, ids);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        // The final it answers this filter's Interest with makes the peer one that answers them.
+        publishes(&listener, "lab/first");
+        sim.rest(&listener);
+        declares(&sim, &listener, &peer, 1, subscribes);
+        let (keys, before) = (told(&peer).0, FACES_ASKED.get());
+        publishes(&listener, "lab/x");
+        let asked = FACES_ASKED.get() - before;
+        sim.rest(&listener);
+        assert_eq!(told(&peer).0, keys, "a key both hold is told to none");
+        asked
+    };
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            for subscribes in ["lab/x", "lab/**", "other/**"] {
+                let [here, there] = [
+                    DeclaredKeyAnnounce::AtFirstMatch,
+                    DeclaredKeyAnnounce::AtDeclare,
+                ]
+                .map(|announce| ran(seed, scope, announce, subscribes));
+                assert_eq!(here, there, "{scope:?}, {subscribes}");
+            }
+        }
+    });
+}
+
+/// A key the dictionary names waits for a match all the same where a peer that stands does not hold
+/// the dictionary, as a router does not: that peer is told it as it declares what meets it, and not
+/// before, and a peer that holds it never. The CONTROL is `at-declare`, which tells the router at the
+/// declaration. Turned red by a session that asks one face alone whether it holds the dictionary
+/// (`dictionary_held_by_peers`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
+    let ran = |seed, scope, announce| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(announce);
+        policy.select_write_filter_scope(scope).expect(EVERY);
+        let ids = key_ids(Before::InDictionary, &mut policy);
+        let (listener, to) = listening_with(&sim, policy, ids);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
+        publishes(&listener, "lab/x");
+        sim.rest(&listener);
+        let before = told(&router).0;
+        declares(&sim, &listener, &router, 1, "lab/**");
+        assert_eq!(told(&peer).0, [], "a peer that holds the dictionary");
+        (before, told(&router).0)
+    };
+    let id = vec![u64::from(DICTIONARY_ID)];
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch);
+            assert_eq!(here, (vec![], id.clone()), "{scope:?}");
+            let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare);
+            assert_eq!(there, (id.clone(), id.clone()), "CONTROL: {scope:?}");
         }
     });
 }

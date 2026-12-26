@@ -7009,8 +7009,13 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &mut EngineState<L, C, Abi>,
     step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
+    // Asked only where a key may wait for a match.
     #[cfg(feature = "shared-key-ids")]
-    let ids = OwnIds::beside(core.key_ids.as_ref());
+    let ids = OwnIds::beside(core.key_ids.as_ref()).where_peers_hold(
+        core.key_ids.is_some()
+            && tables(&core.app).holds_for_match()
+            && dictionary_held_by_peers(&core.faces),
+    );
     #[cfg(not(feature = "shared-key-ids"))]
     let ids = OwnIds::any();
     let side = TakeSide {
@@ -7086,6 +7091,29 @@ fn router_among<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
         .placed()
         .filter_map(|(_, place)| FaceRec::facts(place))
         .any(|facts| facts.whatami == Some(0))
+}
+
+/// Whether every peer of the session holds the dictionary: some face stands, each that does names
+/// keys to its peer by the dictionary's ids, and no group is joined.
+#[cfg(feature = "shared-key-ids")]
+fn dictionary_held_by_peers<
+    C: ClockSource + 'static,
+    L: CoopLinks + 'static,
+    Abi: EngineCallbacks,
+>(
+    faces: &FaceTable<FaceRec<C, L, Abi>>,
+) -> bool {
+    let mut held = false;
+    for facts in faces
+        .placed()
+        .filter_map(|(_, place)| FaceRec::facts(place))
+    {
+        if !facts.names_by_shared_ids {
+            return false;
+        }
+        held = true;
+    }
+    held && !replay::joins_a_group(faces)
 }
 
 /// A key step's refusal as the port answers it, by the step that refused.

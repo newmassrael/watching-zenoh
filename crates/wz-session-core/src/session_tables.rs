@@ -4920,6 +4920,12 @@ pub trait KeyIdRule {
     fn own_id(&self, _key: &str) -> Option<ExprId> {
         None
     }
+
+    /// Whether every peer that stands holds the keys declared under their own ids
+    /// ([`Self::own_id`]), so a declaration of one is told to none of them and waits for no match.
+    fn held_by_peers(&self) -> bool {
+        false
+    }
 }
 
 /// The ids a key expression declaration of a session's own may take beside the key ids its
@@ -4931,6 +4937,9 @@ pub trait KeyIdRule {
 pub struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
+    /// Whether every peer that stands holds the dictionary ([`KeyIdRule::held_by_peers`]).
+    #[cfg(feature = "shared-key-ids")]
+    held_by_peers: bool,
     #[cfg(not(feature = "shared-key-ids"))]
     shared: core::marker::PhantomData<&'a ()>,
 }
@@ -4939,7 +4948,19 @@ impl<'a> OwnIds<'a> {
     /// Beside the dictionary `ids`, `None` for a session that holds none.
     #[cfg(feature = "shared-key-ids")]
     pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
-        Self { shared: ids }
+        Self {
+            shared: ids,
+            held_by_peers: false,
+        }
+    }
+
+    /// The same, `held` whether every peer that stands holds the dictionary.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn where_peers_hold(self, held: bool) -> Self {
+        Self {
+            held_by_peers: held,
+            ..self
+        }
     }
 
     /// Of a session that holds no dictionary: any id.
@@ -4947,6 +4968,8 @@ impl<'a> OwnIds<'a> {
         Self {
             #[cfg(feature = "shared-key-ids")]
             shared: None,
+            #[cfg(feature = "shared-key-ids")]
+            held_by_peers: false,
             #[cfg(not(feature = "shared-key-ids"))]
             shared: core::marker::PhantomData,
         }
@@ -4965,6 +4988,11 @@ impl KeyIdRule for OwnIds<'_> {
     #[cfg(feature = "shared-key-ids")]
     fn own_id(&self, key: &str) -> Option<ExprId> {
         self.shared.and_then(|ids| ids.id_of(key))
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn held_by_peers(&self) -> bool {
+        self.held_by_peers
     }
 }
 
@@ -5957,11 +5985,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // is told nothing.
             Some((handle, row)) if RETIRES && row.stage() == KeyexprStage::Retired => {
                 // Which links hold it is each face's to say where some may not.
-                row.stage.set(if self.tells_by_match() {
-                    KeyexprStage::Matched
-                } else {
-                    KeyexprStage::OnWire
-                });
+                row.stage.set(self.stage_of_match());
                 row.count().first_hold(handle);
                 return Ok(KeyexprDeclared {
                     handle,
@@ -6003,6 +6027,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
+        #[cfg(feature = "shared-key-ids")]
+        let held_by_peers = usable.held_by_peers();
         let MintedId {
             id,
             #[cfg(feature = "shared-key-ids")]
@@ -6010,6 +6036,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } = self
             .mint_expr(key, usable)
             .ok_or(RegisterError::IdsExhausted)?;
+        // A key no peer is to be told waits for none: it is made as one told for a match is.
+        #[cfg(feature = "shared-key-ids")]
+        let waits = self.holds_for_match() && !(in_dictionary && held_by_peers);
+        #[cfg(not(feature = "shared-key-ids"))]
+        let waits = self.holds_for_match();
+        let stage = if self.holds_for_match() && !waits {
+            self.stage_of_match()
+        } else {
+            self.keyexpr_rules.made()
+        };
         // The first hold is taken on the row where it is put, with no second look at the table.
         let lend = self.keyexprs_lend();
         let vacant = self
@@ -6021,14 +6057,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         unsafe { KeyexprHead::put(head, id, key_len, links, table) };
         let (handle, row) = vacant.insert(KeyDeclarationRow {
             key: kept,
-            stage: core::cell::Cell::new(self.keyexpr_rules.made()),
+            stage: core::cell::Cell::new(stage),
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
             faces: RowTold::default(),
         });
         // A peer's declaration is read against the held-back keys too
         // ([`Self::held_back_reached`]).
-        if self.keyexpr_rules.waits_for_match() {
+        if waits {
             self.filter_moves.moved();
         }
         let (_, row) = KeyexprRow::of((handle, row, head));
@@ -6197,6 +6233,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(always)]
     pub fn tells_by_match(&self) -> bool {
         Self::TOLD_KEPT && self.holds_for_match() && self.declare_rules.filters_by_link()
+    }
+
+    /// The stage of a declaration told for a match, or of one no peer is to be told.
+    fn stage_of_match(&self) -> KeyexprStage {
+        if self.tells_by_match() {
+            KeyexprStage::Matched
+        } else {
+            KeyexprStage::OnWire
+        }
     }
 
     /// Whether the key expression `handle` names is told by match ([`Self::tells_by_match`]) and
