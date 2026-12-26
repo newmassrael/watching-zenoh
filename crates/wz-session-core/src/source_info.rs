@@ -26,7 +26,8 @@ use crate::vle::read_vle_u64;
 pub struct SourceInfo {
     /// The zid, and zeros past its end.
     zid: [u8; ZID_MAX],
-    /// As [`SourceRef`]'s.
+    /// The entity id and the sequence number, in the order the body says them: its writer lays
+    /// them off here.
     numbers: [u32; 2],
     /// The bytes of the zid.
     len: NonZeroU8,
@@ -87,6 +88,11 @@ impl SourceInfo {
         self.numbers[1]
     }
 
+    /// The entity id and the sequence number, as the body says them.
+    pub(crate) const fn numbers(&self) -> &[u32; 2] {
+        &self.numbers
+    }
+
     /// The identity the sequence number is attached to, as [`SourceRef::source_id`].
     pub fn source_id(&self) -> EntityGlobalId {
         self.view().source_id()
@@ -105,8 +111,7 @@ impl core::fmt::Debug for SourceInfo {
 pub struct SourceRef<'a> {
     /// 1 to 16 bytes.
     zid: &'a [u8],
-    /// The entity id and the sequence number, in the order the body says them: its writer lays
-    /// them off here.
+    /// As [`SourceInfo`]'s.
     numbers: [u32; 2],
 }
 
@@ -170,11 +175,6 @@ impl<'a> SourceRef<'a> {
         self.numbers[1]
     }
 
-    /// The entity id and the sequence number, as the body says them.
-    pub(crate) const fn numbers(&self) -> &[u32; 2] {
-        &self.numbers
-    }
-
     /// The identity the number is attached to: the node's zid and the entity's id, upstream's
     /// `zenoh/src/api/sample.rs` @ `pub fn source_id(&self) -> &EntityGlobalId {`.
     pub fn source_id(self) -> EntityGlobalId {
@@ -217,7 +217,7 @@ mod tests {
     fn body_of(source: SourceRef<'_>) -> Vec<u8> {
         let mut room = [0; 1 + 1 + ZID_MAX + 2 * 5];
         let mut out = crate::lent_layout::Layout::window(&mut room);
-        out.source(source);
+        out.source(&source.to_info());
         let len = out.stored().expect("room for the longest");
         room[1..len].to_vec()
     }

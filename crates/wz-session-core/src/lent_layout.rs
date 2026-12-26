@@ -257,7 +257,7 @@ impl<'w> Layout<'w> {
 
     /// The body of a source-info extension, after its length: the one writer of it.
     #[cfg(feature = "storage-profile")]
-    pub fn source(&mut self, source: crate::source_info::SourceRef<'_>) {
+    pub fn source(&mut self, source: &crate::source_info::SourceInfo) {
         self.identity(source.zid(), source.numbers());
     }
 

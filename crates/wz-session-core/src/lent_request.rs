@@ -524,7 +524,7 @@ mod tests {
                                 consolidation: Some(ConsolidationMode::Latest),
                                 timeout_ms: 2_000,
                                 value,
-                                source_info: source_info.map(SourceInfo::view),
+                                source_info,
                                 attachment,
                                 ..QueryParts::PLAIN
                             },
@@ -685,7 +685,7 @@ mod tests {
                 target: Some(QueryTarget::All),
                 timeout_ms: 10_000,
                 qos: QOS_DECLARE,
-                source_info: Some(short.view()),
+                source_info: Some(&short),
                 attachment: b"att",
                 value: Some((
                     EncodingParts {

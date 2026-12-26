@@ -1237,7 +1237,7 @@ impl<'a> QueryOptionsOf<'a> {
                     payload.as_deref().unwrap_or(&[]),
                 )),
             },
-            source_info: self.source_info.as_ref().map(SourceInfo::view),
+            source_info: self.source_info.as_ref(),
             attachment: self.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.as_ref().or(self.ts_stack.as_ref()),
@@ -1339,7 +1339,7 @@ impl QueryAsk<'_> {
             attachment: (!parts.attachment.is_empty())
                 .then(|| Cow::Owned(parts.attachment.to_vec())),
             parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
-            source_info: parts.source_info.map(crate::sample::SourceRef::to_info),
+            source_info: parts.source_info.cloned(),
             timeout_ms: parts.timeout_ms,
             // Left unset only where it is the default the options read for none, so a query
             // that states `Drop` keeps it.

@@ -11,9 +11,7 @@
 
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
-#[cfg(feature = "alloc")]
-use crate::sample::SourceInfo;
-use crate::sample::{QosLevel, SourceRef};
+use crate::sample::{QosLevel, SourceInfo};
 use crate::wire_key::WireKey;
 use sce_forge_runtime::codec::CodecError;
 
@@ -42,7 +40,7 @@ pub struct QueryParts<'a> {
     /// the zero encoding is no value.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<SourceRef<'a>>,
+    pub source_info: Option<&'a SourceInfo>,
     /// The attachment.
     pub attachment: &'a [u8],
     /// The timestamp stack the query starts.
@@ -244,7 +242,7 @@ impl<'a> QueryParts<'a> {
                 .value
                 .as_ref()
                 .map(|(encoding, payload)| (EncodingParts::of(encoding), payload.as_slice())),
-            source_info: meta.source_info.as_ref().map(SourceInfo::view),
+            source_info: meta.source_info.as_ref(),
             attachment: meta.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: meta.ts_stack.as_ref(),
@@ -274,7 +272,7 @@ impl<'a> QueryParts<'a> {
             consolidation: self.consolidation,
             attachment: (!self.attachment.is_empty()).then(|| self.attachment.to_vec()),
             parameters: self.sent_parameters(),
-            source_info: self.source_info.map(SourceRef::to_info),
+            source_info: self.source_info.cloned(),
             value: self.value.map(|(encoding, payload)| {
                 (
                     crate::sample::EncodingHint {
@@ -317,7 +315,7 @@ pub struct CarriedQuery<'a> {
     /// encoding is none, as zenoh-pico's `.body` predicate reads it.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<SourceRef<'a>>,
+    pub source_info: Option<&'a SourceInfo>,
     /// The attachment; none when it is empty.
     pub attachment: Option<&'a [u8]>,
 }
@@ -553,7 +551,7 @@ mod tests {
         let full = QueryParts {
             parameters: b"a=1",
             value: Some((zero, b"v")),
-            source_info: Some(info.view()),
+            source_info: Some(&info),
             attachment: b"att",
             ..QueryParts::PLAIN
         };
@@ -571,10 +569,7 @@ mod tests {
             VALUE_RIDES.then_some((no_schema, &b"v"[..])),
             "the low bit stated with no schema is not written"
         );
-        assert_eq!(
-            carried.source_info,
-            SOURCE_INFO_RIDES.then_some(info.view())
-        );
+        assert_eq!(carried.source_info, SOURCE_INFO_RIDES.then_some(&info));
         assert_eq!(carried.attachment, ATTACHMENT_RIDES.then_some(&b"att"[..]));
         let schema = QueryParts {
             value: Some((

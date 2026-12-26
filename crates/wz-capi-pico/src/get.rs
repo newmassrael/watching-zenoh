@@ -1251,7 +1251,7 @@ fn lend_value<'a>(
     attachment: &'a MovedBytes,
     encoding: &'a Option<crate::encoding::OwnedEncoding>,
     fallback: Option<EncodingRef<'a>>,
-    source_info: Option<wz_session_core::sample::SourceRef<'a>>,
+    source_info: Option<&'a wz_session_core::sample::SourceInfo>,
 ) {
     let lent = |slot: &'a MovedBytes| match slot {
         Ok(Some(bytes)) => bytes.flat().unwrap_or_default(),
@@ -1383,9 +1383,7 @@ impl Moved {
             &self.attachment,
             &self.encoding,
             fallback,
-            self.source_info
-                .as_ref()
-                .map(wz_session_core::sample::SourceInfo::view),
+            self.source_info.as_ref(),
         );
     }
 }
@@ -3042,9 +3040,7 @@ mod tests {
         let none: MovedBytes = Ok(None);
         let mut query = stated;
         write_query(&mut query, b"a=1");
-        let lent = source_info
-            .as_ref()
-            .map(wz_session_core::sample::SourceInfo::view);
+        let lent = source_info.as_ref();
         lend_value(&mut query, &none, &none, &None, None, lent);
         assert_eq!(query.allowed_destination, Locality::SessionLocal);
         assert_eq!(query.parts.target, Some(QueryTarget::AllComplete));
@@ -3164,7 +3160,7 @@ mod tests {
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_get_lends_the_source_its_options_name() {
-        use wz_session_core::sample::{SourceInfo, SourceRef};
+        use wz_session_core::sample::SourceInfo;
 
         let mut source = crate::pubsub::z_source_info_t::empty();
         let asked = |source: &crate::pubsub::z_source_info_t| {
@@ -3176,7 +3172,7 @@ mod tests {
             let moved = unsafe { Moved::take(at) };
             let mut query = QueryAsk::PLAIN;
             Moved::lend(&moved, &mut query, None);
-            query.parts.source_info.map(SourceRef::to_info)
+            query.parts.source_info.cloned()
         };
         assert_eq!(asked(&source), None, "the null source names none");
         source._source_id.zid.id[0] = 0x21;
