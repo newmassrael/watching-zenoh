@@ -620,6 +620,16 @@ fn a_kept_name_is_not_read_past_what_it_stands_on() {
         told.push((b'a', "demo/seven".to_owned(), b"last".to_vec()));
         turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
         turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
+        // The frame that names 7's key by the id takes it back and gives it another: twice, so that the
+        // second learns the name in the frame that ends it.
+        for (key, says) in [
+            ("demo/other", &[None, Some("demo/third")]),
+            ("demo/third", &[None, Some("demo/fourth")]),
+        ] {
+            router.send(Command::PushThenName(7, says));
+            told.extend([0, 1].map(|place| (b'a', key.to_owned(), vec![place])));
+        }
+        turns(&mut told, [(b"a", "demo/fourth"), (b"a", "demo/eight")]);
     });
 }
 
@@ -1485,7 +1495,8 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
 /// nothing for, have each key told once, and then are handed with none told again, as many as the names a
 /// link's read keeps, each heard on the key the list gives its id by the subscriber on `all`: a subscriber
 /// more on one of them has every key told anew and reaches both rows, and once it is gone the names stand
-/// as before. An id its peer declares another key is read by that one from there on. The CONTROL is that
+/// as before. An id its peer declares another key is read by that one from there on, and one it lets go of
+/// by the list, in the frame that learned its name as well. The CONTROL is that
 /// each was handed as a repeat. Red on an id of the list told at each message, on a name kept past a move
 /// of the rows or past a declaration, and on a row read at another's place.
 #[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
@@ -1564,6 +1575,31 @@ pub(super) fn listed_ids_take_turns(
         again,
         "a declared id is read by its plan"
     );
+    // A frame that learns a name ends what it stands on, its id declared a key, let go of, or both behind
+    // the Pushes: the next frame's are read by what was said last. No name is kept as each but the first
+    // begins, so each learns its own.
+    let (third, own) = ids[2];
+    let frames: [(&[Option<&str>], _, _); 4] = [
+        (&[Some("demo/d")], b'a', own),
+        (&[None], b'd', "demo/d"),
+        (&[Some("demo/none")], b'a', own),
+        (&[None, Some("demo/d")], b'z', "demo/none"),
+    ];
+    for (says, row, key) in frames {
+        router.send(Command::PushThenName(third, says));
+        told.extend([(row, key.to_owned()), (row, key.to_owned())]);
+    }
+    sim.reads_until(engine, "the frames that name", || {
+        heard.lock().unwrap().len() >= told.len()
+    });
+    let last = |id: ExprId, key: &str| {
+        if id == third {
+            vec![(b'd', "demo/d".to_owned())]
+        } else {
+            other(id, key)
+        }
+    };
+    turn(&mut told, &last);
 }
 
 /// The list a session is handed at its open is one whose ids are kept so. Its ids are none its peer declared
