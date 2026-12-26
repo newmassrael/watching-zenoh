@@ -262,6 +262,7 @@
 "api-compat-pico wz-integration-tests/tests/system/files/pico_bytes_alias_twice_and_diff.rs::payload_constructors_on_wz_capi_pico_alias_and_release_as_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_close_told_twice_and_diff.rs::a_close_is_told_to_the_peer_by_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_close_unread_twice_and_diff.rs::a_close_with_the_peers_bytes_unread_loses_the_last_put_on_zenoh_pico_alone" = ""
+"api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::a_sessions_own_liveliness_tokens_are_told_to_it_by_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::a_timestamp_stated_on_an_advanced_publishers_write_arrives_from_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::an_attachment_of_z_query_reply_del_arrives_from_wz_alone" = ""
 "api-compat-pico wz-integration-tests/tests/system/files/pico_key_past_session_twice_and_diff.rs::an_entity_kept_past_its_session_lends_its_key_on_both_libraries" = ""

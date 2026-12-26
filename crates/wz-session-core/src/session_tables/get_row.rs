@@ -179,6 +179,10 @@ pub struct GetRow<Key, Cb, L> {
     /// The one node whose replies and Final the get takes; `None` for every face it owes a leg.
     #[cfg(feature = "addressed-gets")]
     pub(super) answerer: Option<crate::session_zid::SessionZid>,
+    /// Whether a snapshot is answered by the session's own tokens too; false for one addressed to
+    /// another node, and for a query.
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub(super) own_tokens: bool,
     /// What completes the timestamp stack of each reply as it is admitted, ahead of the
     /// consolidation that may hold it, when the get's options state it.
     #[cfg(feature = "pubsub-ts-stack")]
@@ -233,6 +237,8 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+            own_tokens: false,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
             owner: None,
@@ -336,6 +342,13 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// Whether a reply is handed with its timestamp.
     pub fn exposes(&self) -> bool {
         self.expose || !crate::timestamp_visibility::HIDES
+    }
+
+    /// Whether the session's own tokens answer the get too, a snapshot's
+    /// (`SessionTables::answer_by_own_tokens`).
+    #[cfg(all(feature = "liveliness-get", feature = "addressed-gets"))]
+    pub fn answered_by_own_tokens(&self) -> bool {
+        self.own_tokens
     }
 
     /// The Interest id a snapshot is asked under, 0 for a query.

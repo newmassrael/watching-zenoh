@@ -295,6 +295,66 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     });
 }
 
+/// A peer's query reaches its queryable under its whole key whether the key came as a literal, as
+/// an id the peer declared, or as such an id with a suffix, the one form composed in a buffer of
+/// this engine's, and each is answered and ended, none of them by an owned projection. Turned red by
+/// a key composed for the callback in a room let go of before it runs, or by a composed form taken
+/// for a whole one, which is projected or handed to no queryable (`DirectSink::request`).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_shows_its_whole_key_however_the_peer_named_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = seen.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/h/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, out| {
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"r",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::DeclareKeyexpr(7, "demo/h/base"));
+        router.send(Command::Query(3, "demo/h/literal"));
+        router.send(Command::QueryById(4, 7, None));
+        router.send(Command::QueryById(5, 7, Some("/more")));
+        sim.reads_until(&engine, "each query's reply and Final", || {
+            router.seen(|s| s.answers.len()) >= 6
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["demo/h/literal", "demo/h/base", "demo/h/base/more"]
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final", "reply", "final"]
+        );
+        assert_eq!(
+            engine.takes.projected_queries.load(Ordering::SeqCst),
+            0,
+            "each was handed where its frame lies"
+        );
+    });
+}
+
 /// A query's callback runs while its session holds the datagram the query came in, as a sample's
 /// does, and a read it makes reads nothing: every query of the peer is handed once, in order, by
 /// the read that was under way, and answered. Turned red by a take that gives a unit back that left

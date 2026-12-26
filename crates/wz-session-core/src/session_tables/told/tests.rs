@@ -4,6 +4,8 @@
 use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
+#[cfg(feature = "declare-queryable")]
+use crate::session_tables::EntityAsk;
 use crate::session_tables::{
     kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, KeyexprStage, Plane, Present, TableRows,
     Unpublished, Watching, RETIRES,
@@ -790,6 +792,65 @@ fn a_kinds_slots_kept_for_its_retractions_count_under_its_own_bound() {
             .is_ok(),
         "the retractions told give the room back"
     );
+}
+
+/// A queryable's slot kept until its retraction is told counts as the queryable did, a history
+/// cache's under the share kept for caches and an application's under the common bound: what it
+/// leaves no room for is refused as waiting on retractions, and an application is refused as by a
+/// full table where the slot that waits is a cache's, which would never be its own. Turned red by
+/// a kept slot left out of either count, by one of a cache counted against the common bound within
+/// the share, or by a refusal that names the other cause.
+#[cfg(feature = "declare-queryable")]
+#[test]
+fn a_queryables_slot_kept_for_its_retraction_counts_as_the_queryable_did() {
+    let mut tables = faces_up();
+    tables.limit_to(&TableRows {
+        queryables: 1,
+        history_queryables: 1,
+        ..TableRows::default()
+    });
+    fn ask(tables: &mut Tables, key: &str, cache: bool) -> Result<DeclaredRow, RegisterError> {
+        let ask = EntityAsk::queryable(Locality::Any, false, cache, 0);
+        let row = tables
+            .declare_entity(key, KeyForm::default(), ask)
+            .map(|declared| declared.row)
+            .map_err(|refused| refused.why)?;
+        owe(tables, row);
+        Ok(row)
+    }
+    let cache = ask(&mut tables, "h/c1", true).expect("the row kept for caches");
+    let app = ask(&mut tables, "h/a1", false).expect("the common row");
+    assert_eq!(
+        ask(&mut tables, "h/a2", false),
+        Err(RegisterError::TableFull),
+        "CONTROL"
+    );
+    tell_all(&mut tables, 3);
+
+    assert!(tables.undeclare_entity(app).is_some());
+    for of_cache in [false, true] {
+        assert_eq!(
+            ask(&mut tables, "h/x", of_cache),
+            Err(RegisterError::RetractionsOwed),
+            "the common row waits on its retraction, for a cache past the share too: {of_cache}"
+        );
+    }
+    tell_all(&mut tables, 3);
+    ask(&mut tables, "h/a2", false).expect("the retraction told gives the common row back");
+    tell_all(&mut tables, 3);
+
+    assert!(tables.undeclare_entity(cache).is_some());
+    assert_eq!(
+        ask(&mut tables, "h/a3", false),
+        Err(RegisterError::TableFull),
+        "the slot that waits is of the caches' share"
+    );
+    assert_eq!(
+        ask(&mut tables, "h/c2", true),
+        Err(RegisterError::RetractionsOwed)
+    );
+    tell_all(&mut tables, 3);
+    ask(&mut tables, "h/c2", true).expect("the retraction told gives the share back");
 }
 
 /// A write filter's slot kept for its Interest's end counts under the bound of its owner and plane:
