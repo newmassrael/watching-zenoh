@@ -399,7 +399,7 @@ fn counted_by<T>(
     sim.steps_until(&engine, 0, "the first filter to open", || {
         !engine.write_filter_active(first)
     });
-    let before = count(&engine);
+    let before = count(&*engine);
     for command in declared {
         router.send(command);
     }
@@ -407,5 +407,5 @@ fn counted_by<T>(
     sim.steps_until(&engine, 0, "the second filter to open", || {
         !engine.write_filter_active(second)
     });
-    (before, count(&engine))
+    (before, count(&*engine))
 }
