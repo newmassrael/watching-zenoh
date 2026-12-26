@@ -14589,31 +14589,16 @@ _c1cn_stand_in_build() {
     }
 }
 
-# ─── Layer C1cn — every crate LINTS CLEAN behind its non-default ────
-#                 features
+# ─── Layer C1cn — the tests only a feature build reaches, and the ────
+#                 builds no clippy of a member makes
 #
-# R2133, unregistered open-debt item 176. C1cf's mirror: that lane asks whether
-# a crate survives its defaults being turned OFF, and nothing asked whether the
-# code behind a feature that is off BY DEFAULT is handed to rustc at all. It is
-# not — pre-push gate 3 is `cargo test -p <pkg>` with default features — so a
-# crate's non-default modules are not merely untested, they are never compiled.
-#
-# R2243 widened the verb from `cargo check` to `cargo clippy … -- -D warnings`
-# after measuring that the lint half of this blind spot cost FIVE of the eight
-# red jobs in run 33468082489, on two lines. The gate's own header carries the
-# measurement; nothing about the population or the tiers moved.
-#
-# The class has now fired THREE times at the same shape, twice at the same two
-# fixtures in `wz-ap-demo`:
-#   R2095 added `PeerOpts.offer` and missed the `cfg(all(test, routing-peer,
-#         quic))` fixtures; R2096 repaired it after the fact.
-#   R2112 added `PeerOpts.timestamping` and missed the SAME two; it was still
-#         broken when this lane was written, and this lane is what found it.
-#   y839  is the instance item 176 was filed on — a probe reported green
-#         because the dissector was never compiled.
-#
-# Like C1cf it is a LANE and not only a pre-push arm, for the same reason: a
-# changed-crate filter cannot see a crate broken by a change elsewhere.
+# Whether the code behind a feature that is off by default compiles, and lints
+# clean, is Layer C1bf's: it clippies every member with every target at its
+# largest feature sets. This layer held a clippy of each member with such a
+# feature too, each command one of C1bf's, and that was 1434 s of the 1625 s its
+# builds took on nightly run 52006432981. What is left here is what C1bf does not
+# answer: which test of that code no leg runs (the census), the facade's domain
+# bundles, the builds the lifecycle guard refuses, and the stand-in build.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards what the crates hold (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see
     # nondefault-tests-census.sh); with the layer unsplit, the builds
@@ -14625,9 +14610,9 @@ layer_c1cn_nondefault_features() {
     # `census` runs the census slice and none of the builds, `builds` runs the
     # builds and no census, and unset (or `all`) is the layer as it always was,
     # with the builds in the last shard. The last shard read 1689 s of its 1800 s
-    # (93 percent) on run 40429162789 against 880 s for the first: the builds are
-    # about 1400 s of it and the census slice is the rest, so moving census
-    # positions between shards cannot balance them, and the builds get a job of
+    # (93 percent) on run 40429162789 against 880 s for the first: the builds were
+    # about 1400 s of it and the census slice the rest, so moving census
+    # positions between shards could not balance them, and the builds got a job of
     # their own. `join` runs the census's verdict alone, over the units the census
     # shards wrote and the names Layer C1bnl's shards listed, which the job gathered into
     # `WZ_CENSUS_JOIN_DIR`: no other part builds a leg, so none says which leg runs a test.
@@ -14649,10 +14634,7 @@ layer_c1cn_nondefault_features() {
             ;;
     esac
     _runci_legs_open C1cn || return 1
-    if [[ $_shard0 -eq 1 ]]; then
-        _runci_leg nondefault-features-gate -- bash scripts/lib/nondefault-features-gate.sh
-    fi
-    # R2156 (unregistered open-debt item 543) — the CENSUS half. The gate above
+    # R2156 (unregistered open-debt item 543) — the CENSUS half. Layer C1bf
     # asks whether feature-gated code COMPILES; the census asks whether anything RUNS
     # it, and refuses a test that only a feature build reaches when no leg runs
     # it and no SKIPS row excuses it by name. This leg lists what each crate holds and
@@ -14660,8 +14642,7 @@ layer_c1cn_nondefault_features() {
     # so the leg is named for what it judges.
     #
     # It lives here rather than in pre-push because it builds every crate twice
-    # (`-- --list` at default features and again at `--all-features`), which is
-    # the cost this lane is already paying on the check side.
+    # (`-- --list` at default features and again at `--all-features`).
     #
     # Its FIRST run put a number on what item 542 shipped without: 2519 tests in
     # 11 crates that only a feature build reaches, of which the table then ran
