@@ -4386,7 +4386,7 @@ mod tests {
             (PaceRule::PICO, &[100, 250]),
         ] {
             let mut slot = MaybeUninit::uninit();
-            let (again, over_ms, end) = dialled(made(&mut slot, bounded(pace), 2));
+            let (again, over_ms, end) = dialled(made(&mut slot, bounded(pace), 1));
             assert_eq!(again, dials, "{pace:?}");
             assert_eq!(over_ms, 250, "{pace:?}: its whole time is waited out");
             assert!(end.ends_session() && end.dial().is_none(), "{pace:?}");
