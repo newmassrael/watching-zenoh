@@ -1,11 +1,8 @@
 title = "the values an open reads are rows of one table"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "withdrawn"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
-# About 90 of the code lines a prepare touches, estimated.
-estimate = [-800, 0]
-deletes = ["read_open_in's and assemble_read's straight code of one value after another"]
-after = ["OD-9"]
+reason = "of the 948 instructions read_open_in and assemble_read run in a second session's prepare at 65c63f53d6f, about 40 look a value up; the rest carry answers and refusals, which a table does not shorten"
