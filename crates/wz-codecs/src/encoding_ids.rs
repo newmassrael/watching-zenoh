@@ -163,15 +163,15 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
 /// Whether two texts of eight bytes or more are one, a word at a time: a name is too short for a
 /// call to compare it by.
 fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
-    /// The words of a text from its start, and its last, which begins inside the word before it
-    /// where the length is no whole number of words.
-    fn words(text: &[u8]) -> impl Iterator<Item = [u8; 8]> + '_ {
-        text.chunks_exact(8)
-            .filter_map(|word| word.first_chunk::<8>().copied())
-    }
+    // The last word begins inside the word before it where the length is no whole number of words.
     name.len() == candidate.len()
         && name.last_chunk::<8>() == candidate.last_chunk::<8>()
-        && words(name).eq(words(candidate))
+        && name
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(candidate.as_chunks::<8>().0)
+            .all(|(named, given)| u64::from_ne_bytes(*named) == u64::from_ne_bytes(*given))
 }
 
 /// The table index for `candidate`, or `None`.
