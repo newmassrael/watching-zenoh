@@ -1495,6 +1495,10 @@ mod tests {
         assert!(keyexpr_intersects("pre$*post", "pre$*post"));
         assert!(keyexpr_intersects("a$*", "$*b"));
         assert!(!keyexpr_intersects("x$*", "y$*"));
+        // Their ends are asked as their fronts are.
+        assert!(!keyexpr_intersects("a$*x", "a$*y"));
+        assert!(!keyexpr_intersects("$*xy", "$*xz"));
+        assert!(keyexpr_intersects("$*xy", "$*y"));
     }
 
     #[cfg(all(feature = "keyexpr-includes", feature = "keyexpr-wildcard-double"))]
