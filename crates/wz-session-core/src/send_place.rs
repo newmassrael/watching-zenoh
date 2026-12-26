@@ -748,9 +748,9 @@ struct PlaceState {
     /// Whether the link failed a batch since a push or a flush last began: what it answers
     /// ([`PlaceState::pushed`]).
     lost: bool,
-    /// A batch a write left to its sender to send ([`SendPlace::write_riding`]), and whether its
-    /// link may be waited on for it, as the write asked it of the message's deadline.
-    filled: Option<bool>,
+    /// Whether the link may be waited on for a batch a write left to its sender to send
+    /// ([`SendPlace::write_riding`]), as the write asked it of the message's deadline.
+    waits: bool,
     /// The lane of the batch where it is one message of the lean transport, which nothing joins:
     /// a lean peer reads one message a batch.
     #[cfg(feature = "transport-lowlatency")]
@@ -1002,7 +1002,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 head: None,
                 open: false,
                 lost: false,
-                filled: None,
+                waits: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
                 #[cfg(wz_place_keeps)]
@@ -1630,10 +1630,12 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         }
     }
 
-    /// Whether the place holds a batch a write left to its sender ([`Self::write_riding`]).
+    /// Whether the place holds a batch a write left to its sender ([`Self::write_riding`]): one
+    /// nothing joins, which no socket refused. Every other body that closes a batch sends it before
+    /// it returns.
     #[inline(always)]
     pub fn filled(&self) -> bool {
-        self.state.filled.is_some()
+        !self.state.open && self.state.len != 0 && !self.state.held()
     }
 
     /// Send the batch a write filled ([`Self::write_riding`]), whose message its body lays out as
@@ -1646,7 +1648,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     {
         let Self { lend, state, .. } = self;
         let io = &mut IoOf { lend, wire };
-        let may_wait = state.filled.take().unwrap_or(false);
+        let may_wait = L::OFFERS_FULL && state.waits;
         let given_up = state.send_batch(io, may_wait, rides.messages());
         state.pushed(io, given_up)
     }
@@ -2201,7 +2203,9 @@ impl PlaceState {
         let leaves = message.express || !in_window || !io.lend.keeps_open();
         if leaves {
             self.open = false;
-            self.filled = Some(L::OFFERS_FULL && may_wait());
+            if L::OFFERS_FULL {
+                self.waits = may_wait();
+            }
             return PushOutcome::Pushed;
         }
         self.pushed(io, false)
@@ -6398,6 +6402,14 @@ mod tests {
             PushOutcome::Pushed
         );
         assert_eq!(socket.seen().len(), 1, "both in one frame");
+        // One its socket refused is the place's, kept for the next write.
+        #[cfg(wz_place_keeps)]
+        {
+            let full = Socket::with_room(0);
+            let mut keeps = place(64, true);
+            assert_eq!(push(&mut keeps, &full, held, b"ab"), PushOutcome::Pushed);
+            assert!(!keeps.filled(), "kept, not its sender's to send");
+        }
     }
 
     /// Of the messages lost, those told apart as data a frame had taken: the data messages of a
