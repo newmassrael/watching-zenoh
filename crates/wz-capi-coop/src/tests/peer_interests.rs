@@ -310,13 +310,13 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 /// zenoh-pico preset builds a peer), or with it under the session's policy of that name off, the
 /// default. No `DeclareFinal` names the Interest, and a subscriber declared after it reaches the
 /// peer as a declaration and not as an answer. The CONTROLs are that declaration, and that the
-/// session was handed the Interest, which a stand-in that announces itself a router asks no
+/// session read the Interest and passed it, which a stand-in that announces itself a router asks no
 /// client. It runs where the
 /// session listens, joins groups or its core answers, which another crate of the graph turns on:
-/// there the link drops the Interest unread where the core answers (`lent_interest`) and has no
+/// there the link's read passes the Interest where the core answers (`lent_interest`) and has no
 /// answer where it does not. The absence is read once the world rests with the session, the
 /// Interest sent before the declaration. Turned red by an answer reaching a link that answers none
-/// (the policy not read, or the drop taken out of the link's dispatch, `DirectSink::on_record`).
+/// (the policy not read, `DirectSink::passes_interests`).
 /// Run under each seed of `SEEDS`.
 #[cfg(wz_initial_final)]
 #[test]
@@ -338,9 +338,12 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
         });
         sim.rest(&engine);
         assert_eq!(
-            engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
-            1,
-            "CONTROL: seed {seed:#x}: the session was handed the Interest"
+            (
+                engine.takes.interests_passed.load(Ordering::SeqCst),
+                engine.takes.record_hands[RecordKind::Interest as usize].load(Ordering::SeqCst),
+            ),
+            super::PASSED_AND_HANDED,
+            "CONTROL: seed {seed:#x}: the session's read passed the Interest"
         );
         assert!(
             !peer.seen(|s| s.interest_finals.contains(&INTEREST)),

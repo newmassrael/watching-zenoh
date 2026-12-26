@@ -1212,9 +1212,7 @@ Each lands whole with its surface lines, tests and faults in one round.
     - **Open:** `routing` (the two above) and `open_time` (its tests are ignored upstream).
     - **The hosted lane (Layer Z8, in `nightly.yml`: the job `z8-upstream`, a matrix of six
       shards of the tests' rows, and the job `z8-examples`, the examples bridge's scenarios) and
-      the table it holds the report to.** Layer Z8c is the same shards on the cooperative engine
-      (the job `z8c-upstream`), held to `docs/z8-expected-coop.tsv`
-      (`docs/design/router-on-coop-engine.md`, R9). `docs/z8-expected.tsv` names, for each file of upstream's `zenoh/tests`, the outcome
+      the table it holds the report to.** `docs/z8-expected.tsv` names, for each file of upstream's `zenoh/tests`, the outcome
       it has, the fewest tests that pass and whether the lane runs it; `scripts/lib/z8_expectation_gate.py`
       compares the report of the harness with it. A file below its row fails the lane, a file
       above it is a line to raise. The first measurement with the table caught a regression in

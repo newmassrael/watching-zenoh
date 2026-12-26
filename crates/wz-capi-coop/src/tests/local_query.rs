@@ -461,6 +461,46 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     });
 }
 
+/// A get for any destination on a session that delivers locally and declared no queryable is the
+/// link's alone: it takes the session once, as one with the policy off, and ends with the peer's
+/// Final. The CONTROL is the same get once a queryable stands, on a key it does not reach, which
+/// issues a leg of the session's own and takes the session again for it. Turned red by a get
+/// owed a leg of the session's own whether or not a queryable stands (`Session::issue_order`).
+#[test]
+fn a_get_on_a_session_with_no_queryable_owes_no_leg_of_its_own() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::Answer("demo/lq/**", b"peer"),
+        );
+        let get = |legs: usize| {
+            let before = engine.takes.core.load(Ordering::SeqCst);
+            let (issued, leg) = ask(&engine, "demo/lq/a", &get_unconsolidated(), None);
+            let held = engine.takes.core.load(Ordering::SeqCst) - before;
+            assert_eq!(issued, Ok(legs), "seed {seed:#x}");
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(leg.lock().unwrap().replies.len(), 1, "seed {seed:#x}");
+            held
+        };
+        assert_eq!(
+            get(1),
+            1,
+            "seed {seed:#x}: one leg in one hold, the issue's"
+        );
+        answering(&engine, "demo/elsewhere", Locality::Any, b"own");
+        assert!(
+            get(2) > 1,
+            "CONTROL: seed {seed:#x}: a queryable that stands is looked for"
+        );
+        wz_capi_port::SessionDrive::close(&*engine);
+    });
+}
+
 /// A get for any destination that consolidates `Latest` hands its callback one reply of a key over
 /// its two legs, the peer's and the session's own, at its end, as zenoh consolidates a query over
 /// every Final; each leg consolidating apart handed one reply of the key from each. The CONTROL is

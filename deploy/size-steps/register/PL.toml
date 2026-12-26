@@ -1,0 +1,14 @@
+title = "the walk of a face's debts hands each change back and sends none"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.9"
+status = "branch"
+branch = "told-wait-form-1226"
+change = "Ic601aeb76af57b06002e55e98b750ca44f24c6ab"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the stack of the two sessions, not for the images: none of the four compiles the walk.
+estimate = [-350, 0]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["write_owed", "OwedSink", "write_face"]
+adds = ["OwedWalk"]

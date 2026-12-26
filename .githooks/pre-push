@@ -26,7 +26,8 @@
 # its port), 1j (no capability macro a profile turned on without a record), 1k (each non-default
 # feature decided in the feature-gate tables), 1m (each value a landing declares has a basis or an
 # owed row), 1n (a test on the host waits through one guard, and no crate gains a site that does
-# not), 1o (no count of what the tree owes rises past main's) and 2 (SSOT):
+# not), 1o (no count of what the tree owes rises past main's), 2 (SSOT) and 1p (what the landing
+# changes compiles):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -874,8 +875,39 @@ if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
     _prepush_refuse
 fi
 
+# ─── gate 1p — what the landing changes compiles ───
+# grades: pushed-range
+# preflight: no -- it compiles, in the fleet and for minutes (scripts/lib/land_compiles.py)
+# Only what compiles enters main (owner, 2026-12-26). The library that ships, where the landing moved what it is
+# built by, and the packages it changed, each with `cargo check` in its default form, in the fleet
+# (`[checks.land-compiles]` of bx.toml, `land_compiles.py`). It is the one compile a landing waits for: no test, no lint
+# and no other form is asked here, and those run after it.
+#
+# It is the last gate and is not asked where one above refused or could not judge: it takes minutes and they take
+# seconds. The integrator starts the same command beside the derive and this hook (`[land.ahead]` of bx.toml, word for
+# word: `push_verdict_gate.py`), so what is waited for here is what that has not answered yet, and it is said in seconds.
+if [[ $pushes_main -eq 1 ]]; then
+    if ((prepush_refused + prepush_unjudged > 0)); then
+        echo "pre-push: [gate 1p] a gate above did not pass this push, so what it changes was NOT" >&2
+        echo "          compiled: that is asked once they pass." >&2
+    elif [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1p] main has no tip on origin to read the landing's changes from;" >&2
+        echo "          they were NOT compiled." >&2
+        _prepush_refuse 2
+    else
+        compiles_from=$SECONDS
+        if ! _prepush_judged python3 -I -B scripts/lib/land_compiles.py --ahead "${main_base}" "${main_sha}"; then
+            echo "pre-push: [gate 1p] a package the landing changes, or the library that ships, does not" >&2
+            echo "          compile, or was not compiled (above: the build and the compiler's error)." >&2
+            echo "          Fix it on the item: bx -- cargo check -p <package>." >&2
+            _prepush_refuse
+        fi
+        echo "pre-push: [gate 1p] the landing waited $((SECONDS - compiles_from)) s for its builds."
+    fi
+fi
+
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1m, 1n, 1o and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1m, 1n, 1o, 2 and 1p record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

@@ -16,7 +16,7 @@
 \* for each atomic state in document order. The
 \* module TransportChartLeaseClose instantiates AppendixD.tla over the same tables and checks
 \* that every step of this one is Appendix D's (Refines).
-\* sce-semantics-sha256: 8097d9cddc7f5905206794242fc9c04b75e92ddff71a82f0bf22b684a42d9e67
+\* sce-semantics-sha256: 28ebf1c2ffd509cf29df81ac447575929d00cf4b0e476e8d8a44820dd0db2631
 EXTENDS DocumentTables, Effects, TransportChartLeaseCloseAssumptions
 
 (*
@@ -139,8 +139,9 @@ DocDataSaved == TRUE
                           intq: $fqueue, extq: $fqueue, delayed: $fdelayed, armed: $fdelayed,
                           event: $event, phase: Str, calls: Seq($call), cut: Bool,
                           made: Seq($made), inv: Set(Str)};
-  @typeAlias: fanswer = {intq: Seq($event), extq: Seq($event), services: $services,
-                         kept: Bool, cut: Bool};
+  @typeAlias: fawaited = {state: Str, events: Seq($event)};
+  @typeAlias: fanswer = {intq: Seq($event), extq: Seq($event), wait: Seq($fawaited),
+                         services: $services, kept: Bool, cut: Bool};
   @typeAlias: ftold = {exited: Seq(Str), fired: Seq(Int), entered: Seq(Str), called: Seq($call)};
   @typeAlias: fresult = {m: $fmachine, told: $ftold};
   @typeAlias: fselection = {pick: Seq(Int), raise: Seq($event), cut: Bool};
@@ -185,10 +186,14 @@ VARIABLES
     invoking,
     \* the state of the seams the document calls
     \* @type: $services;
-    services
+    services,
+    \* the completions of the calls that wait, each with the state that made
+    \* its call
+    \* @type: Seq($fawaited);
+    awaited
 
 vars == <<active, recorded, datamodel, internalQueue, externalQueue, delayed,
-          currentEvent, phase, told, arrived, outcome, invoking, services>>
+          currentEvent, phase, told, arrived, outcome, invoking, services, awaited>>
 
 \* The states a configuration may hold, and the histories.
 \* @type: Set(Str);
@@ -278,13 +283,13 @@ historyValue == HistSets(recorded)
 
 \* AppendixD.tla's NoAnswer.
 \* @type: $services => $fanswer;
-NoAnswer(sv) == [intq |-> <<>>, extq |-> <<>>, services |-> sv, kept |-> TRUE, cut |-> FALSE]
+NoAnswer(sv) == [intq |-> <<>>, extq |-> <<>>, wait |-> <<>>, services |-> sv, kept |-> TRUE, cut |-> FALSE]
 
 \* AppendixD.tla's AnswerAfter.
 \* @type: ($fanswer, $fanswer) => $fanswer;
 AnswerAfter(a, b) ==
-    [intq |-> a.intq \o b.intq, extq |-> a.extq \o b.extq, services |-> b.services,
-     kept |-> a.kept /\ b.kept, cut |-> a.cut \/ b.cut]
+    [intq |-> a.intq \o b.intq, extq |-> a.extq \o b.extq, wait |-> a.wait \o b.wait,
+     services |-> b.services, kept |-> a.kept /\ b.kept, cut |-> a.cut \/ b.cut]
 
 \* @type: Set(Str);
 DocStates == {"Idle", "Dialing", "Opening", "SentInitSyn", "GotInitAck",
@@ -577,6 +582,9 @@ DocDone == [s \in DocStates |->
       [] s = "MemberExpired" -> Variant("Ev_done_2estate_2eMemberExpired", UNIT)
       [] s = "Closed" -> Variant("Ev_done_2estate_2eClosed", UNIT)
       [] OTHER -> DocNoEvent]
+
+\* @type: Str -> Set(Str);
+DocTakers == [t \in {} |-> {}]
 
 \* @type: $event => Bool;
 DocEventOK(e) == VariantTag(e) \in DocEventTags
@@ -1843,6 +1851,15 @@ Microstep(sel, m) ==
         told |-> [exited |-> ms_exitSeq, fired |-> Fired(sel), entered |-> ms_entrySeq,
                   called |-> ms_entered.calls]]
 
+\* The calls of the document that wait, the most completions held at once.
+\* @type: Int;
+WaitingCalls == 0
+
+\* AppendixD.tla's NotCancelled: no call of the document waits, so none is
+\* held.
+\* @type: (Seq($fawaited), Seq(Str)) => Seq($fawaited);
+NotCancelled(nc_aw, nc_exited) == nc_aw
+
 \* AppendixD.tla's TakeEvent.
 \* @type: $fmachine => $fresult;
 TakeEvent(m) ==
@@ -1898,6 +1915,7 @@ Becomes(r) ==
     /\ told' = r.told
     /\ invoking' = r.m.inv
     /\ services' = services
+    /\ awaited' = NotCancelled(awaited, r.told.exited)
 
 \* AppendixD.tla's Init.
 \* @type: Bool;
@@ -1915,6 +1933,7 @@ Init ==
     /\ outcome = None
     /\ invoking = Unstarted.inv
     /\ services \in DocServicesStart
+    /\ awaited = <<>>
 
 \* The stage st_nd1 of StartFrom.
 \* @type: $fmachine => $fmachine;
@@ -2240,6 +2259,11 @@ InvokeAnswers ==
 \* @type: Bool;
 InvokeCut == \E a \in InvokeAnswers : a.cut
 
+\* AppendixD.tla's Handed.
+\* @type: $event => Bool;
+Handed(e) ==
+    VariantTag(e) \in DOMAIN DocTakers => DocTakers[VariantTag(e)] \cap configuration # {}
+
 \* AppendixD.tla's CutHere.
 \* @type: Bool;
 CutHere ==
@@ -2299,6 +2323,7 @@ Call ==
     /\ \E a \in InvokeAnswers :
            /\ internalQueue' = QueueCat(internalQueue, a.intq)
            /\ externalQueue' = QueueCat(externalQueue, a.extq)
+           /\ awaited' = awaited \o a.wait
            /\ services' = a.services
     /\ invoking' = {}
     /\ told' = NoTold
@@ -2332,19 +2357,45 @@ Due(i) ==
         /\ datamodel' \in IF du_send.out = <<>> THEN TurnOpened ELSE {datamodel}
         /\ told' = [NoTold EXCEPT !.called = du_send.out]
         /\ UNCHANGED <<active, recorded, currentEvent, phase, arrived, outcome, invoking,
-                       services>>
+                       services, awaited>>
 
 \* AppendixD.tla's Arrive.
 \* @type: $event => Bool;
 Arrive(e) ==
     /\ phase = "loop"
+    /\ Handed(e)
     /\ IF ArriveSettled THEN Settled ELSE arrived < MaxOutside
     /\ externalQueue' = QueueCat(externalQueue, <<e>>)
     /\ arrived' = IF ArriveSettled THEN arrived ELSE arrived + 1
     /\ datamodel' \in TurnOpened
     /\ told' = NoTold
     /\ UNCHANGED <<active, recorded, internalQueue, delayed,
-                   currentEvent, phase, outcome, invoking, services>>
+                   currentEvent, phase, outcome, invoking, services, awaited>>
+
+\* AppendixD.tla's CompleteReady.
+\* @type: Bool;
+CompleteReady == phase = "loop" /\ (ArriveSettled => Settled)
+
+\* AppendixD.tla's Complete, of a place i the completions held hold.
+\* @type: Int => Bool;
+Complete(i) ==
+    /\ CallsComplete
+    /\ CompleteReady
+    /\ i <= Len(awaited)
+    /\ externalQueue' = QueueCat(externalQueue, awaited[i].events)
+    /\ awaited' = SubSeq(awaited, 1, i - 1) \o SubSeq(awaited, i + 1, Len(awaited))
+    /\ datamodel' \in TurnOpened
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, internalQueue, delayed,
+                   currentEvent, phase, arrived, outcome, invoking, services>>
+
+\* AppendixD.tla's CanComplete.
+\* @type: Bool;
+CanComplete == CallsComplete /\ CompleteReady /\ awaited # <<>>
+
+\* AppendixD.tla's Completes.
+\* @type: Bool;
+Completes == \E i \in 1..WaitingCalls : Complete(i)
 
 \* The machine's own steps, which LiveSpec's fairness is of.
 \* @type: Bool;
@@ -2362,6 +2413,7 @@ Next ==
     \/ Call
     \/ \E i \in 1..DelayedCapacity : Due(i)
     \/ \E e \in Outside : Arrive(e)
+    \/ \E i \in 1..WaitingCalls : Complete(i)
 
 \* @type: Bool;
 Spec == Init /\ [][Next]_vars
@@ -2385,6 +2437,7 @@ LiveSpec ==
     /\ Spec
     /\ []<>(~StepEnabled) \/ []<><<Step>>_vars
     /\ []<>(~CanInvoke) \/ []<><<Call>>_vars
+    /\ []<>(~CanComplete) \/ []<><<Completes>>_vars
 
 \* AppendixD.tla's CallsKeepPreconditions.
 \* @type: Bool;
@@ -2477,6 +2530,14 @@ QueueTyped(q) ==
     /\ q.over \in BOOLEAN
     /\ DocEventOK(q.s1)
 
+\* The completions held of the calls that wait: each of a state of the
+\* document, its events the document's.
+\* @type: Seq($fawaited) => Bool;
+AwaitedTyped(aw) ==
+    \A i \in DOMAIN aw :
+        /\ aw[i].state \in FlatStates
+        /\ \A k \in DOMAIN aw[i].events : DocEventOK(aw[i].events[k])
+
 \* The delayed sends, held as a queue holds its events.
 \* @type: $fdelayed => Bool;
 DelayedTyped(q) ==
@@ -2536,6 +2597,9 @@ TypedInvoking == invoking \subseteq DocInvokers
 \* @type: Bool;
 TypedServices == services \in DocServices
 
+\* @type: Bool;
+TypedAwaited == AwaitedTyped(awaited)
+
 \* Every variable holds a value of its type.
 \* @type: Bool;
 VariablesTyped ==
@@ -2555,6 +2619,7 @@ VariablesTyped ==
     /\ TypedOutcome
     /\ TypedInvoking
     /\ TypedServices
+    /\ TypedAwaited
 
 \* No queue of events holds more than its capacity.
 \* @type: Bool;

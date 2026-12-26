@@ -1,6 +1,7 @@
 # Z8: what each file of upstream's zenoh/tests must still do against the patched graph.
 # Graded by scripts/lib/z8_expectation_gate.py against the report of scripts/lib/z8_upstream_suite.py.
-# Columns: name <TAB> status <TAB> min_passed <TAB> lane <TAB> reason. Measured 2026-10-30 on the tree of round 3931.
+# Columns: name <TAB> status <TAB> min_passed <TAB> lane <TAB> reason.
+# Measured 2026-12-13 on pc2, those of `acl`, `adminspace`, `authentication`, `liveliness`, `regions` and `session` twice; the rows of `authentication`, `liveliness`, `regions` and `session` read again by the nightly 51663364264, on the tree of d930f3885dd. `empty` is a file that builds and runs no test, every one of its tests being ignored upstream.
 # `lane` says whether the hosted lane runs the file (`yes`) or only a person does (`no`).
 # A file that does better than its row is a line to raise in the commit that made it better.
 # The rows that begin with `zenoh-ext.` are upstream's ecosystem crate built over the family in a workspace of its own:
@@ -8,7 +9,7 @@
 # `unmeasured` is a row declared and not yet measured: a measurement of it is a note that says what to set, never a failure.
 acl	pass	10	yes	all of it
 adminspace	pass	6	yes	all of it
-atexit	pass	4	yes	4 tests are ignored upstream (the mains each runs in a process of its own); run with `internal`, which compiles in the close that runs in the background
+atexit	pass	4	yes	all of it; 4 tests are ignored upstream
 attachments	pass	2	yes	all of it
 authentication	pass	7	yes	all of it
 bytes	pass	1	yes	all of it
@@ -20,26 +21,26 @@ events	pass	1	yes	all of it
 formatters	pass	1	yes	all of it
 handler	pass	2	yes	all of it
 interceptors	pass	7	yes	all of it
-interest_undeclare	pass	1	yes	all of it; the file arrived with 1.10.2 (measured on the tree of round 3976)
-keyexpr	pass	16	yes	all of it; run with `internal`, which compiles in the test of the dummy key expression
-liveliness	pass	46	yes	4 tests are ignored upstream; test_liveliness_regression_3 needs a peer's open to return only after the peers it dialled have replayed their declarations, as upstream's open.return_conditions.declares does: a peer face is now sent the end of its initial declarations and the open waits for it, so a token declared before the subscriber is no longer learnt after it
+interest_undeclare	pass	1	yes	all of it
+keyexpr	pass	16	yes	all of it
+liveliness	pass	46	yes	all of it; 4 tests are ignored upstream
 low_pass	pass	4	yes	all of it
 matching	pass	24	yes	all of it
 namespace	pass	12	yes	all of it
-open_time	empty	0	yes	its 6 tests are ignored upstream
+open_time	empty	0	yes	its 6 tests are ignored upstream, so the file builds and runs none: `empty` is what it does
 qos	pass	2	yes	all of it
 qos_overwrite	pass	10	yes	all of it
 queryable	pass	3	yes	all of it
-regions	pass	126	yes	measured with a process per test, as upstream's CI runs them (each scenario module installs a process-global subscriber, so one process over the file records only scenario 1): 126 of 126 pass in two runs of the whole file on 2026-11-02, where 124 passed in the run before the repairs of the link admission, whose two failures were tests of scenario 7; scenario 1 passes since a client that listens, is told its router and keeps a south apart (`gateway/south`) is a node that numbers its declarations for its router, brokers the interest of its south north and holds the tokens it learns as answers; scenario 2 passes since a peer that scouts and keeps a south apart is a node that scouts and dials what it finds; the file is in the hosted lane with a bound of 1800 seconds, because one run takes ten minutes on a build host of thirty-two cores and the hosted runner has not measured it
-routing	pass	8	yes	2 tests are ignored upstream; three_node_combination lost a recipe in about one run in four until a probe stopped waiting for the lock of a lane a blocking send holds (round 4017), and passed in 8 of 8 runs after
+regions	fail	125	yes	125 of 126: test_regions_scenario7_order2_pubsub, where at least one of the nine peers hears one sample twice; the peers start before the two routers of each peer region; owed
+routing	pass	8	yes	all of it; 2 tests are ignored upstream
 scouting	pass	3	yes	all of it
-session	pass	9	yes	all of it; run with `internal`, which compiles in the tests that make sessions on a runtime and close in the background
+session	pass	9	yes	all of it
 shm	pass	10	yes	all of it
 source_info	pass	4	yes	all of it
 tcp_buffers	pass	4	yes	all of it
 timestamp_instrumentation	pass	48	yes	all of it
 unicity	pass	2	yes	all of it
-zenoh-ext.lib	pass	9	yes	the unit tests of the library with its unstable half, as upstream's CI runs them; measured 2026-11-26 on a build host: 9 of 9 pass, once the two `internal` conversions of a publisher's publication builder into a `Sample` joined the top crate (`src/api/builders/sample.rs`), which the unstable half names
-zenoh-ext.lib-stable	pass	8	yes	the unit tests of the library without its unstable half: the serialization alone, over the family's `ZBytes`, its reader and its writer; measured 2026-11-26 on a build host: 8 of 8 pass
-zenoh-ext.advanced	pass	12	yes	the advanced publisher and subscriber (history, recovery, miss detection) of the unstable half; measured 2026-11-26 on a build host: 12 of 12 pass
-zenoh-ext.liveliness	pass	4	yes	the fetching subscriber over liveliness, of the unstable half; measured 2026-11-26 on a build host: 4 of 4 pass
+zenoh-ext.lib	pass	9	yes	all of it
+zenoh-ext.lib-stable	pass	8	yes	all of it
+zenoh-ext.advanced	pass	12	yes	all of it
+zenoh-ext.liveliness	pass	4	yes	all of it

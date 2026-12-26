@@ -16,8 +16,11 @@
 # (upstream_citation_anchor_gate), a module declared twice in one file (duplicate_module_lint), a
 # read of the checkout a program does not declare (runtime_read_gate), a build script with a way
 # that tells cargo nothing (build_script_rerun_gate), a removal nothing counts
-# (discard_site_lint), and a comment that says its own work is undone (self_report_lint). On one
-# day (2026-12-13) five landings broke the first; nothing asked it before the landing.
+# (discard_site_lint), a comment that says its own work is undone (self_report_lint), a table that
+# reads a limit from the build (limit_read_gate), a document revision the C consumer does not pin
+# (doc_revision_consumer_pin), and a cache restored that nothing saves or a workflow step without
+# its interpreter (workflow_cache_save_gate). On one day (2026-12-13) five landings broke the
+# first; nothing asked it before the landing.
 #
 # Sourced, not run, but for `--selftest`. The shebang is for shellcheck.
 

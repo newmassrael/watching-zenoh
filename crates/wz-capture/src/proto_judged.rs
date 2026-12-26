@@ -9,7 +9,9 @@
 //! message apart and copy it into the one around it, once per level. Here the
 //! values are judged once, into a flat list that borrows them, and the length of
 //! every message is known when its last value is judged; writing is then one walk
-//! of the list, into a place whose size is known, that can refuse nothing.
+//! of the list, into a place whose size is known, that can refuse nothing: the
+//! message's [`Plan`], which owns what the values gave and names, by number, the
+//! bytes its caller lends.
 //!
 //! The spelling of a value on the wire is the workspace's one protobuf writer's
 //! ([`wz_app_frame::proto_write`]), whose [`Count`] measures a step by the body
@@ -20,7 +22,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use wz_app_frame::proto_write::{put_field, put_tag, put_varint, Count, Out, Wire, WIRE_LEN};
+use wz_app_frame::proto_write::{put_field, put_head, Count, Out, Wire};
 
 /// The field number of a value that has no tag of its own: an element of a
 /// packed run. No field has the number zero.
@@ -33,6 +35,8 @@ pub(crate) enum Value<'v> {
     Wire(Wire<'v>),
     /// Bytes whose text is decoded where they are written.
     Base64(Base64<'v>),
+    /// Bytes the caller lends, by their number among those lent, and how many.
+    Lent { at: usize, bytes: usize },
 }
 
 impl Value<'_> {
@@ -42,6 +46,7 @@ impl Value<'_> {
         match self {
             Self::Wire(wire) => wire.is_default(),
             Self::Base64(text) => text.len() == 0,
+            Self::Lent { bytes, .. } => *bytes == 0,
         }
     }
 }
@@ -71,37 +76,27 @@ impl Step<'_> {
                 number,
                 value: Value::Base64(text),
             } => {
-                put_head(*number, text.len(), out);
-                text.put(out);
+                if put_head(out, *number, text.len()) {
+                    text.put(out);
+                }
             }
-            Self::Open { number, bytes } => put_head(*number, *bytes, out),
-        }
-    }
-
-    /// How many bytes [`Self::put`] puts. A base64 text knows its own length, so
-    /// it is not decoded to be counted.
-    fn len(&self) -> usize {
-        let mut count = Count::default();
-        match self {
+            // What follows is not this step's: the caller's bytes, the next steps.
             Self::Value {
                 number,
-                value: Value::Base64(text),
-            } => {
-                put_head(*number, text.len(), &mut count);
-                count.0.saturating_add(text.len())
+                value: Value::Lent { bytes, .. },
             }
-            _ => {
-                self.put(&mut count);
-                count.0
+            | Self::Open { number, bytes } => {
+                put_head(out, *number, *bytes);
             }
         }
     }
-}
 
-/// The tag of a length-delimited field and the length of its value.
-fn put_head<O: Out + ?Sized>(number: u64, bytes: usize, out: &mut O) {
-    put_tag(out, number, WIRE_LEN);
-    put_varint(out, bytes as u64);
+    /// How many bytes the step is on the wire, those it opens or names included.
+    fn len(&self) -> usize {
+        let mut count = Count::default();
+        self.put(&mut count);
+        count.0
+    }
 }
 
 /// A message, map entry or packed run that is still being judged.
@@ -118,6 +113,8 @@ pub(crate) struct Opened {
 pub(crate) struct Judged<'v> {
     steps: Vec<Step<'v>>,
     bytes: usize,
+    /// How many of them the caller lends.
+    lent: usize,
 }
 
 impl<'v> Judged<'v> {
@@ -127,14 +124,19 @@ impl<'v> Judged<'v> {
         self.bytes
     }
 
-    fn step(&mut self, step: Step<'v>) {
-        self.bytes = self.bytes.saturating_add(step.len());
-        self.steps.push(step);
+    /// Of [`Self::len`], the bytes that are not lent: what a [`Plan`] holds.
+    pub(crate) fn own(&self) -> usize {
+        self.bytes - self.lent
     }
 
     /// `value` as field `number`, or without a tag when that is [`UNTAGGED`].
     pub(crate) fn value(&mut self, number: u64, value: Value<'v>) {
-        self.step(Step::Value { number, value });
+        let step = Step::Value { number, value };
+        self.bytes = self.bytes.saturating_add(step.len());
+        if let Value::Lent { bytes, .. } = value {
+            self.lent = self.lent.saturating_add(bytes);
+        }
+        self.steps.push(step);
     }
 
     /// Begin the length-delimited field `number`: what is judged until
@@ -155,7 +157,7 @@ impl<'v> Judged<'v> {
             if let Step::Open { bytes, .. } = step {
                 *bytes = inside;
             }
-            self.bytes = self.bytes.saturating_add(step.len());
+            self.bytes = opened.before.saturating_add(step.len());
         }
     }
 
@@ -176,18 +178,72 @@ impl<'v> Judged<'v> {
         }
     }
 
-    /// Write the message: [`Self::len`] bytes.
-    pub(crate) fn put<O: Out + ?Sized>(&self, out: &mut O) {
+    /// The message, which no longer needs the values.
+    pub(crate) fn plan(&self) -> Plan {
+        let mut own = Vec::with_capacity(self.own());
+        let mut cuts = Vec::new();
         for step in &self.steps {
-            step.put(out);
+            step.put(&mut own);
+            if let Step::Value {
+                value: Value::Lent { at: lent, .. },
+                ..
+            } = *step
+            {
+                let at = own.len();
+                cuts.push(Cut { at, lent });
+            }
+        }
+        Plan {
+            own,
+            cuts,
+            length: self.bytes,
         }
     }
+}
 
-    /// The message's bytes.
-    pub(crate) fn to_vec(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len());
-        self.put(&mut out);
-        out
+/// Where lent bytes stand in a message: before the byte `at` of the plan's own.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    at: usize,
+    lent: usize,
+}
+
+/// A message ready to be written: its length known, nothing left to refuse.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    /// Every byte of the message that is not lent, in order.
+    own: Vec<u8>,
+    /// Where the lent ones stand, in order.
+    cuts: Vec<Cut>,
+    length: usize,
+}
+
+impl Plan {
+    /// How many bytes the message is.
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
+    /// The message as the pieces it is made of, in order: the plan's own bytes and
+    /// the lent ones where they stand. `lent` gives the bytes of a number, as many
+    /// as the plan was made for.
+    pub fn pieces<'a>(
+        &'a self,
+        lent: impl Fn(usize) -> &'a [u8] + 'a,
+    ) -> impl Iterator<Item = &'a [u8]> + 'a {
+        let last = self.cuts.last().map_or(0, |cut| cut.at);
+        let mut from = 0;
+        let up_to_last = self.cuts.iter().flat_map(move |cut| {
+            let own = &self.own[from..cut.at];
+            from = cut.at;
+            [own, lent(cut.lent)]
+        });
+        up_to_last.chain(core::iter::once(&self.own[last..]))
+    }
+
+    /// The bytes of a message to which nothing was lent.
+    pub(crate) fn into_own(self) -> Vec<u8> {
+        self.own
     }
 }
 

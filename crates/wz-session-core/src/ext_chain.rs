@@ -217,6 +217,40 @@ impl StagedExt {
 #[cfg(all(not(feature = "session-fixed-storage"), feature = "session-unicast"))]
 pub type ExtChainBuf = Vec<ExtEntryOwned>;
 
+/// A value whose drop is one body wherever it is kept: a session keeps a staged chain for each
+/// message of the handshake, and the drop of each, its entries' bytes given back, would be laid out
+/// at every one of them. A value with nothing to give back is dropped with no call.
+#[cfg(any(test, all(feature = "session-unicast", wz_ext_chains)))]
+#[repr(transparent)]
+pub(crate) struct OneDrop<T>(core::mem::ManuallyDrop<T>);
+
+#[cfg(any(test, all(feature = "session-unicast", wz_ext_chains)))]
+impl<T> OneDrop<T> {
+    /// The value.
+    pub(crate) fn get(&self) -> &T {
+        &self.0
+    }
+}
+
+#[cfg(any(test, all(feature = "session-unicast", wz_ext_chains)))]
+impl<T> Drop for OneDrop<T> {
+    #[inline]
+    fn drop(&mut self) {
+        /// # Safety
+        ///
+        /// `value` is not read again.
+        #[inline(never)]
+        unsafe fn let_go<T>(value: &mut core::mem::ManuallyDrop<T>) {
+            // SAFETY: the caller's contract.
+            unsafe { core::mem::ManuallyDrop::drop(value) }
+        }
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: the drop of the value's one owner, after which nothing reads it.
+            unsafe { let_go(&mut self.0) }
+        }
+    }
+}
+
 /// See the growable form of this alias.
 ///
 /// `repr(C)`: its places are laid out in the order they are declared with nothing between them,
@@ -1315,6 +1349,32 @@ pub(crate) fn encode_ext_chain(entries: &[ExtEntryOwned]) -> Vec<u8> {
 // Every staged chain, on both forms. The fixed form holds the kinds the build stages, so the tests
 // that run on it stage the one every build has, the patch level. A build that stages no handshake
 // extension holds no chain, so there is none to test.
+#[cfg(test)]
+mod one_drop_tests {
+    use super::OneDrop;
+    use core::cell::Cell;
+    use core::mem::ManuallyDrop;
+
+    struct Counted<'a>(&'a Cell<u32>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// A kept value is read where it lies and dropped once, with its keeper. Turned red by a
+    /// keeper that forgets its value, or one that drops it beside the drop of its field.
+    #[test]
+    fn a_kept_value_is_dropped_once_with_its_keeper() {
+        let drops = Cell::new(0);
+        let kept = [(); 2].map(|()| OneDrop(ManuallyDrop::new(Counted(&drops))));
+        assert_eq!(kept[0].get().0.get(), 0, "CONTROL: nothing dropped yet");
+        drop(kept);
+        assert_eq!(drops.get(), 2);
+    }
+}
+
 #[cfg(all(test, feature = "session-unicast", wz_ext_chains))]
 mod canonical_order_tests {
     use super::*;

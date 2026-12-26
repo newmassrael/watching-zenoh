@@ -14,12 +14,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
-// derivative and a modified one, a module of this crate's `session.rs`: what a session hands an
-// engine and reads back from it in either engine's build, which was this crate's `session.rs`
-// until it was read apart from the engines.
+// derivative and a modified one, a module of this crate's `session.rs`: what a session hands its
+// engine and reads back from it, which was this crate's `session.rs`
+// until it was read apart from the engine.
 
-//! What a session of this crate hands an engine through the port (`wz-capi-port`) and reads back
-//! from it, in either engine's build: a publication made into the engine's options and the name the
+//! What a session of this crate hands its engine through the port (`wz-capi-port`) and reads back
+//! from it: a publication made into the engine's options and the name the
 //! wire gives its key, a subscription's sink, and a sample the engine delivers made into this
 //! crate's. The engines name the same types (`wz-session-core`, `wz-capi-port`), so the one
 //! reading serves both.
@@ -220,7 +220,7 @@ pub(super) fn publish_options<'a>(
 }
 
 /// The buffer of shared memory a put of `publication` is sent from (`query_glue::shm_buffer_of`,
-/// promoted as a put), the one reading either engine's put asks.
+/// promoted as a put), the one reading a put asks.
 #[cfg(feature = "shared-memory")]
 pub(super) fn put_buffer(
     publication: &Publication<'_>,
@@ -354,9 +354,11 @@ pub(super) fn source_info_hint_of(info: &SourceInfo) -> EngineSourceInfo {
 #[cfg(feature = "unstable")]
 pub(super) fn source_info_from(info: EngineSourceRef<'_>) -> Option<SourceInfo> {
     let zid = zenoh_protocol::core::ZenohIdProto::try_from(info.zid()).ok()?;
-    let (eid, sn) = info.eid_and_sn();
-    let id = zenoh_protocol::core::EntityGlobalIdProto { zid, eid };
-    Some(SourceInfo::new(id.into(), sn))
+    let id = zenoh_protocol::core::EntityGlobalIdProto {
+        zid,
+        eid: info.eid(),
+    };
+    Some(SourceInfo::new(id.into(), info.sn()))
 }
 
 /// The name the wire gives the key of `publication`: the literal, or a declaration and what
@@ -554,7 +556,6 @@ pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
 #[cfg(all(
     test,
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"
@@ -738,10 +739,10 @@ pub(super) fn publish_error(
     }
 }
 
-// What a liveliness subscription is handed by either engine: a callback told of keys, and the
+// What a liveliness subscription is handed by the engine: a callback told of keys, and the
 // sample a key coming alive or going is made into.
 
-/// What either engine hands the changes of a liveliness subscription to: a callback told of a key,
+/// What the engine hands the changes of a liveliness subscription to: a callback told of a key,
 /// a put when it comes alive and a delete when nothing holds a token on it any longer, from
 /// whichever thread the engine delivers on. The notifier is let go with it.
 pub(super) fn liveliness_sink(
@@ -782,7 +783,7 @@ fn liveliness_sample_of(change: &LivelinessSample<'_>) -> ZResult<Sample> {
     })
 }
 
-// What a face watch is handed by either engine: the face a snapshot of the engine describes, as
+// What a face watch is handed by the engine: the face a snapshot of it describes, as
 // the Rust API reports it.
 
 /// The face a snapshot of the engine describes, as the Rust API reports it, or `None` for a

@@ -102,9 +102,12 @@ pub trait FaceRx {
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
-    /// Whether the link holds input the next take reads with no wait: what it already took from
-    /// its stack, or the rest of a unit its stack holds behind a read that filled its buffer. Asked
-    /// once after each take, and the walk's end tells the last answer ([`Walked`]), so what a wait is told of the link is no second ask.
+    /// Whether the link held input as the last take ended, which the next one reads with no wait: what
+    /// it already took from its stack, or the rest of a unit its stack holds behind a read that filled
+    /// its buffer. Asked once after each take, and by a walk that serves its face's time and takes
+    /// nothing, whose answer is the link's as it stands; the walk's end tells the last answer
+    /// ([`Walked`]), so what a wait is told of the link is no second ask. Input that came in behind
+    /// the take is the next walk's, which the link's own word of it makes due.
     fn holds_input(&self) -> bool;
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
@@ -149,10 +152,14 @@ pub trait HandedRx: FaceRx {
 /// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
 /// receive, and the takes of the link's input its walks made, counted modulo `usize` so the
 /// difference of two readings is the takes made between them.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the count beside what lies ahead of the
+/// read in its row, and the receive, whose end each step reads, beside the start of the records.
+#[repr(C)]
 pub struct FaceRead<R, B = ()> {
+    taken: usize,
     rx: R,
     beside: B,
-    taken: usize,
 }
 
 impl<R> FaceRead<R> {
@@ -381,6 +388,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 
     fn takes_another(&mut self) -> bool {
         self.0.takes_another()
+    }
+
+    fn passes_interests(&self) -> bool {
+        self.0.passes_interests()
     }
 
     fn leaves_request(&mut self) -> bool {

@@ -1,0 +1,13 @@
+title = "a matching listener's first call is begun where it is declared"
+design = "docs/size/steps/session-declares.md"
+section = "9"
+status = "branch"
+branch = "drx-first-call-1226"
+change = "I6e221fce61ec4735af3d510df94c0a706be6c1d4"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-23"]
+# A step for the first level of the cache.
+estimate = [-32, 96]
+deletes = ["the walk that looks for the matching listener just declared"]

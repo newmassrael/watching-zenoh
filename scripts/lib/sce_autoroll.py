@@ -34,7 +34,7 @@ off each commit after the pin, both of SCE's own making:
   `Cargo.toml`, whose workspace keys those packages inherit.
 
 Each such commit is a stop. A commit that changes only what wz GENERATES from
-(a package only `xtask/Cargo.lock` names, such as the generator, or the
+(a package SCE's own `Cargo.lock` puts under the generator and `Cargo.lock` does not name, or the
 templates under `tools/codegen/templates/` outside another backend's subtree)
 is crossed with the next stop: SCE's guide gate holds that such a change moves
 no API a consumer calls, and the regeneration at the stop reads it anyway.
@@ -72,7 +72,7 @@ from pathlib import Path
 
 GUIDE = "docs/SCE_CODEC_CONSUMER_MIGRATION.md"
 COMPILE_LOCK = "Cargo.lock"
-GENERATE_LOCK = "xtask/Cargo.lock"
+GENERATOR_PACKAGE = "sce-build"
 SUBMODULE = "vendor/sce"
 TEMPLATES = "tools/codegen/templates/"
 # The template subtrees of a backend wz does not generate, under `templates/`
@@ -140,6 +140,29 @@ def path_packages(lock_text: str) -> set[str]:
         if name and not sourced:
             names.add(name)
     return names
+
+
+def lock_closure(lock_text: str, root: str) -> set[str]:
+    """Every package `root` reaches in a Cargo.lock, itself among them. A lock names what a
+    package's tests link beside what its build does, so this is never short of the build."""
+    deps: dict[str, set[str]] = {}
+    for block in lock_text.split("[[package]]")[1:]:
+        name = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+        if name is None:
+            continue
+        listed = re.search(r"^dependencies\s*=\s*\[(.*?)\]", block, re.S | re.M)
+        # An entry is `name`, or `name version` where the lock holds two of the name.
+        found = re.findall(r'"([^" ]+)[^"]*"', listed.group(1)) if listed else []
+        deps.setdefault(name.group(1), set()).update(found)
+    if root not in deps:
+        raise Refused(f"SCE's Cargo.lock names no package {root}: what the generator is built of is unknown")
+    seen = {root}
+    stack = [root]
+    while stack:
+        for dep in deps.get(stack.pop(), set()) - seen:
+            seen.add(dep)
+            stack.append(dep)
+    return seen
 
 
 def workspace_members(manifest: str) -> list[str]:
@@ -347,7 +370,6 @@ def make_plan(
     pin: str,
     target_ref: str,
     compiled_packages: set[str],
-    generator_packages: set[str],
 ) -> Plan | None:
     """The next landing after `pin` toward `target_ref`, or None at the target."""
     resolved_pin = git(sce, "rev-parse", "--verify", "--quiet", f"{pin}^{{commit}}", check=False)
@@ -362,6 +384,10 @@ def make_plan(
             f"the pin {pin[:10]} is not an ancestor of {target_ref} ({target[:10]}): SCE keeps "
             "no branch for an old pin (ADR 0078 section 4), so there is no line to roll along"
         )
+    lock = show(sce, pin, "Cargo.lock")
+    if lock is None:
+        raise Refused(f"SCE has no Cargo.lock at the pin {pin[:10]}: what the generator is built of is read from it")
+    generator_packages = lock_closure(lock, GENERATOR_PACKAGE)
     dirs = package_dirs(sce, [pin, target])
     compiled = {d for name in compiled_packages & dirs.keys() for d in dirs[name]}
     generated = {
@@ -525,8 +551,7 @@ def cmd_plan(argv: list[str]) -> int:
     try:
         pin = opts["--pin"] or wz_pin(root)
         compiled = wz_lock_packages(root, COMPILE_LOCK)
-        generator = wz_lock_packages(root, GENERATE_LOCK)
-        plan = make_plan(sce, pin, opts["--target"], compiled, generator)
+        plan = make_plan(sce, pin, opts["--target"], compiled)
         if plan is None:
             print(f"sce-autoroll: the pin {pin[:10]} is {opts['--target']}; nothing to roll")
             return 0
@@ -568,6 +593,14 @@ def _commit(repo: Path, message: str, files: dict[str, str]) -> str:
 GUIDE_HEAD = "# Codec API changes a downstream consumer makes\n\nPreamble.\n\n"
 
 
+SCE_LOCK = (
+    'version = 3\n\n[[package]]\nname = "sce-build"\nversion = "0.1.0"\ndependencies = [\n'
+    ' "sce-forge-runtime",\n "syn 2.0.1",\n]\n\n[[package]]\nname = "sce-forge-runtime"\n'
+    'version = "0.1.0"\n\n[[package]]\nname = "sce-rust-lua"\nversion = "0.1.0"\ndependencies = [\n'
+    ' "sce-build",\n]\n\n[[package]]\nname = "syn"\nversion = "2.0.1"\nsource = "registry"\n'
+)
+
+
 def _fixture(repo: Path) -> dict[str, str]:
     git(repo, "init", "-q")
     # Named outright: the machine's `init.defaultBranch` is not the fixture's to depend on.
@@ -589,6 +622,7 @@ def _fixture(repo: Path) -> dict[str, str]:
             "backends/rust/lua/src/lib.rs": "",
             "sce-build/Cargo.toml": '[package]\nname = "sce-build"\n\n[dependencies]\nname = "x"\n',
             "sce-build/src/lib.rs": "",
+            "Cargo.lock": SCE_LOCK,
             GUIDE: GUIDE_HEAD + "## Old section (ADR 1)\n\nBody.\n",
         },
     )
@@ -644,6 +678,15 @@ def selftest() -> bool:
     )
     check(path_packages(lock) == {"sce-forge-runtime", "wz-codecs"}, "a lock's path packages")
     check(
+        lock_closure(SCE_LOCK, GENERATOR_PACKAGE) == {"sce-build", "sce-forge-runtime", "syn"},
+        "what the generator is built of, a package that only reads it aside",
+    )
+    try:
+        lock_closure(lock, GENERATOR_PACKAGE)
+        check(False, "a lock without the generator is refused")
+    except Refused as refusal:
+        check("names no package sce-build" in str(refusal), f"the refusal names the generator: {refusal}")
+    check(
         workspace_members('[workspace]\nmembers = [\n  "a", # x "y"\n  "b",\n]\n') == ["a", "b"],
         "a workspace's members, a comment and a trailing comma aside",
     )
@@ -686,9 +729,8 @@ def selftest() -> bool:
         repo.mkdir()
         s = _fixture(repo)
         compiled = {"sce-forge-runtime", "wz-codecs"}
-        generator = {"sce-build", "sce-forge-runtime", "xtask"}
 
-        first = make_plan(repo, s["c0"], "main", compiled, generator)
+        first = make_plan(repo, s["c0"], "main", compiled)
         check(first is not None and first.landing.sha == s["c4"], "from c0 the runtime commit is the stop")
         if first is not None:
             check([c.sha for c in first.crossed] == [s[k] for k in ("c1", "c2", "c3", "c4")], "c1..c4 crossed")
@@ -704,7 +746,7 @@ def selftest() -> bool:
             check("bisect over the 1 generator commit(s)" in text, "the plan offers the bisect of c2")
             check(json.loads(as_json(first))["landing"] == s["c4"], "the json names the landing")
 
-        second = make_plan(repo, s["c4"], "main", compiled, generator)
+        second = make_plan(repo, s["c4"], "main", compiled)
         check(second is not None and second.landing.sha == s["c6"], "from c4 the section for every backend is the stop")
         if second is not None:
             check(second.crossed[0].label() == INERT, "what wz does not build is inert")
@@ -715,26 +757,26 @@ def selftest() -> bool:
                   "the amended section")
             check(second.landings_left == 2, "two landings left from c4")
 
-        tail = make_plan(repo, s["c6"], "main", compiled, generator)
+        tail = make_plan(repo, s["c6"], "main", compiled)
         check(tail is not None and tail.tail and tail.landing.sha == s["c7"], "from c6 the target is the tail")
         check(tail is not None and tail.landings_left == 1, "one landing left from c6")
 
-        check(make_plan(repo, s["c7"], "main", compiled, generator) is None, "at the target nothing is rolled")
+        check(make_plan(repo, s["c7"], "main", compiled) is None, "at the target nothing is rolled")
 
         # The control: the stop at c4 comes from wz's lock, not from the path alone. A wz that
         # compiles no SCE package crosses c4 as the generator's and stops at c6.
-        control = make_plan(repo, s["c0"], "main", set(), generator)
+        control = make_plan(repo, s["c0"], "main", set())
         check(control is not None and control.landing.sha == s["c6"], "without the runtime in the lock, c6")
         if control is not None:
             check(GENERATOR in control.crossed[3].classes, "c4 is the generator's when only it builds the runtime")
 
         try:
-            make_plan(repo, s["s1"], "main", compiled, generator)
+            make_plan(repo, s["s1"], "main", compiled)
             check(False, "a pin off the line is refused")
         except Refused as refusal:
             check("not an ancestor" in str(refusal), f"the refusal says why: {refusal}")
         try:
-            make_plan(repo, "0" * 40, "main", compiled, generator)
+            make_plan(repo, "0" * 40, "main", compiled)
             check(False, "a pin the checkout lacks is refused")
         except Refused as refusal:
             check("fetch it first" in str(refusal), f"the refusal says to fetch: {refusal}")

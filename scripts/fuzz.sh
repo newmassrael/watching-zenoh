@@ -136,7 +136,8 @@ build() {
     local channel
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$fuzz_dir/rust-toolchain.toml")"
     [[ -n "$channel" ]] || { echo "fuzz.sh: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
-    rustup toolchain install "$channel" --profile minimal >/dev/null
+    # Without rustup updating itself: a lane does not change the machine it runs on.
+    rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
     local selected=("$@")
     ((${#selected[@]})) || mapfile -t selected < <(targets)
     # One cargo invocation for each package of the fuzz workspace: cargo unifies

@@ -7,6 +7,11 @@
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x5f937ef6cd787f0d;
+
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
 // exist where the runtime is built with its `alloc` feature (see

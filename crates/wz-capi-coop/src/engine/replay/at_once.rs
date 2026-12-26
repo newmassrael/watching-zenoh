@@ -52,6 +52,8 @@ enum Sent {
     /// It took it, or the face has no link to take it, or the link was ended for it, for the
     /// replay of the next link to tell ([`resynced`]).
     Took,
+    /// It is told nothing of it, and holds it as told ([`super::tells_nothing`]).
+    Untold,
     /// It refused it, or made no room for it within its wait.
     Refused,
     /// Its stream's sends had ended, which its receive ends the link by ([`super::ended_stream`]).
@@ -148,6 +150,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
+        untold: Cell::new(false),
     };
     let took = super::super::send_through(&wire, legs.tx, &asked);
     if asked.no_room.get() {
@@ -158,7 +161,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         return Sent::Refused;
     }
     // A link lent to no send here has ended, and the next one is told what stands.
-    if took != Some(false) {
+    if asked.told_nothing() {
+        Sent::Untold
+    } else if took != Some(false) {
         Sent::Took
     } else if asked.ended.get() {
         Sent::SendsEnded
@@ -187,11 +192,16 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
+        untold: Cell::new(false),
     };
     let mut due_us = None;
     loop {
         if SendTo::<C, SinkOf<L>>::send_to(&asked, &wire.actions) {
-            return Sent::Took;
+            return if asked.told_nothing() {
+                Sent::Untold
+            } else {
+                Sent::Took
+            };
         }
         if !asked.no_room.get() {
             return if asked.ended.get() {
@@ -261,6 +271,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             }
             match send(core, at, legs, Some(change), push_id) {
                 Sent::Took => left = left.saturating_sub(1),
+                Sent::Untold => {}
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
             }
@@ -318,7 +329,7 @@ pub(super) fn tell<
                     }
                 }
             }
-            refused |= !matches!(sent, Sent::Took);
+            refused |= !matches!(sent, Sent::Took | Sent::Untold);
         }
     }
     refused
@@ -368,7 +379,10 @@ pub(super) fn ahead<
                 continue;
             };
             // The entity is named by a key expression its peer was not told.
-            if !matches!(send(core, at, legs, Some(change), push_id), Sent::Took) {
+            if !matches!(
+                send(core, at, legs, Some(change), push_id),
+                Sent::Took | Sent::Untold
+            ) {
                 break;
             }
         }

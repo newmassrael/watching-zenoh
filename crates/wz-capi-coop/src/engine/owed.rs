@@ -111,6 +111,9 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
+///
+/// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
+#[repr(C)]
 pub(super) struct OwesMark {
     word: MarkCell,
     /// The Finals of the Requests the face's reads refused for want of a row, in the order

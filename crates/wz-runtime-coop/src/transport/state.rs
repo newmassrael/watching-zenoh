@@ -130,20 +130,25 @@ pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 
 /// The session of a link as its owner's row keeps it: the cell of the link's actions, and apart
 /// from it the session's kernel the actions reach by a reference that counts nothing
-/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
-/// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
-/// joins is held by both links' actions and may outlive the cell of the link the face came up on,
-/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
-/// `RowSession::drop_kernel`).
+/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared:
+/// the kernel holds nothing of the cell, and the actions' drop reaches no kernel. Laid out so too
+/// (`repr(C)`; `peer_row`, "Lines"): the kernel ends in what each send reads and the cell starts
+/// with it. The kernel of a face a second link joins is held by both links' actions and may
+/// outlive the cell of the link the face came up on, so with `transport-multilink` the two are
+/// dropped apart as well (`RowSession::drop_cell`, `RowSession::drop_kernel`).
+#[repr(C)]
 pub struct RowSession<R: SessionRuntime, T: TimeSource> {
-    cell: ActionsCell<R, T>,
     kernel: SessionCore<R, T>,
+    cell: ActionsCell<R, T>,
 }
 
 /// What the cell of a link's actions holds: the actions, and beside them the link's own state,
 /// which the actions reach by a reference that counts nothing, as they reach the session's kernel
 /// beside the cell ([`RowSession`]). The cell's drop drops the two in the order they are
 /// declared, the actions first, whose drop reaches no half.
+///
+/// Laid out as declared (`repr(C)`), the actions first (`peer_row`, "Lines").
+#[repr(C)]
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,

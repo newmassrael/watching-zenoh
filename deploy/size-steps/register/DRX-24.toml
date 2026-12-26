@@ -1,0 +1,13 @@
+title = "a told row read once as it is written"
+design = "docs/size/steps/decl-receive.md"
+section = "22"
+status = "branch"
+branch = "drx-told-read-1226"
+change = "I01f9042961af595e499f1248aa2a8b0030690c71"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-20"]
+# A step for instructions.
+estimate = [-256, 128]
+deletes = ["the second lookup of a row whose told set was just written", "the search by its text for a key held under its shared id"]

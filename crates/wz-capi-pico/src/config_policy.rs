@@ -157,6 +157,17 @@ impl PolicyStatements {
         Ok(Default::default())
     }
 
+    /// No table: a config handed no document states none.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[inline(always)]
+    pub(crate) fn document_states_tables(&self) -> bool {
+        false
+    }
+
     /// No address of the node's own: a config handed no document states none, and only
     /// `config-document`, which brings the doors, hands one.
     #[inline(always)]
@@ -257,7 +268,7 @@ impl PolicyStatements {
     /// moves, so a door that changes a profile or a limit asks it, and composes nothing.
     fn check_key_ids(&self) -> Result<(), ZResult> {
         #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
-        if let Some(ids) = &self.document.key_ids.ids {
+        if let Some(ids) = &self.document.tables().key_ids.ids {
             let quota = self
                 .document
                 .limits
@@ -350,7 +361,10 @@ impl PolicyStatements {
         &self,
     ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ZResult> {
         #[cfg(feature = "config-document")]
-        let stated = self.document.key_ids.clone();
+        let stated = match &self.document.tables {
+            Some(tables) => tables.key_ids.clone(),
+            None => Default::default(),
+        };
         #[cfg(not(feature = "config-document"))]
         let stated = Default::default();
         Ok(stated)
@@ -360,21 +374,21 @@ impl PolicyStatements {
     /// states, in its order, which its door read; none when the config was handed no document.
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     pub(crate) fn document_link_sets(&self) -> &[crate::link_table::StatedSet] {
-        &self.document.link_sets
+        &self.document.tables().link_sets
     }
 
     /// The group rows the `zext/groups` of the document `zext_config_apply_document` was handed
     /// states, which its door read, in its order.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
-        self.document.groups.rows()
+        self.document.tables().groups.rows()
     }
 
     /// The groups the `listen/endpoints` of the document `zext_config_apply_document` was handed
     /// names beside the one its listen key takes, each an unnamed row, in the list's order.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
-        self.document.listened_groups.rows()
+        self.document.tables().listened_groups.rows()
     }
 
     /// See the twin with the document door: a build without it hands no document, so it states
@@ -402,7 +416,7 @@ impl PolicyStatements {
     /// its door read and judged, or none when the config was handed no document or one without it.
     #[cfg(feature = "config-e2e")]
     pub(crate) fn document_e2e(&self) -> Option<&crate::config_e2e::E2eStatement> {
-        self.document.e2e.as_deref()
+        self.document.tables().e2e.as_deref()
     }
 
     /// See the twin with the document door: a build without it hands no document, so it states
@@ -424,6 +438,29 @@ impl PolicyStatements {
     #[cfg(all(feature = "gossip", not(feature = "config-document")))]
     pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
         Default::default()
+    }
+
+    /// Whether a member of the document `zext_config_apply_document` was handed made its tables
+    /// ([`DocumentRows::tables`]).
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[inline]
+    pub(crate) fn document_states_tables(&self) -> bool {
+        #[cfg(all(
+            feature = "config-document",
+            any(feature = "key-wire-forms", feature = "session-groups")
+        ))]
+        return self.document.tables.is_some();
+        // Without a document, or with one that states neither key ids nor groups, no table of it is
+        // the open's to admit.
+        #[cfg(not(all(
+            feature = "config-document",
+            any(feature = "key-wire-forms", feature = "session-groups")
+        )))]
+        false
     }
 
     /// What the `zext/transport` of the document `zext_config_apply_document` was handed states the
@@ -504,15 +541,38 @@ struct DocumentRows {
     /// What `zext/transport` states, which the open judges; a session's statement, so a runtime's
     /// document that states it is refused.
     transport: Option<DocumentTransport>,
-    #[cfg(feature = "key-wire-forms")]
-    key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
-    /// The sets `zext/link-sets` states, in its order: what `zext_config_set_link_sets` lends.
-    #[cfg(feature = "entity-link-table")]
-    link_sets: alloc::vec::Vec<crate::link_table::StatedSet>,
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
+    /// The tables it states, none until a member states one: a config that is made, copied and
+    /// dropped asks once ([`Self::tables`]).
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    ))]
+    tables: Option<DocumentTables>,
+}
+
+/// The tables a document states, which its rows own.
+#[cfg(all(
+    feature = "config-document",
+    any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    )
+))]
+#[derive(Clone, Default)]
+struct DocumentTables {
+    #[cfg(feature = "key-wire-forms")]
+    key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
+    /// The sets `zext/link-sets` states, in its order: what `zext_config_set_link_sets` lends.
+    #[cfg(feature = "entity-link-table")]
+    link_sets: alloc::vec::Vec<crate::link_table::StatedSet>,
     /// The rows `zext/groups` states, in its order: what `zext_config_group` adds.
     #[cfg(feature = "session-groups")]
     groups: crate::session_groups::StatedGroups,
@@ -958,7 +1018,9 @@ impl DocumentRows {
             }
             rows.state(row).map_err(|_| Refused)
         })?;
-        self.groups = rows;
+        if !rows.is_empty() {
+            self.tables_mut().groups = rows;
+        }
         Ok(())
     }
 }
@@ -977,6 +1039,44 @@ impl DocumentRows {
     #[cfg(feature = "config-e2e")]
     const E2E_CATALOG_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
 
+    /// The tables the document states, each empty where it states none.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    ))]
+    fn tables(&self) -> &DocumentTables {
+        const NONE: &DocumentTables = &DocumentTables {
+            #[cfg(feature = "key-wire-forms")]
+            key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen {
+                #[cfg(feature = "shared-key-ids")]
+                ids: None,
+                links: alloc::vec::Vec::new(),
+            },
+            #[cfg(feature = "entity-link-table")]
+            link_sets: alloc::vec::Vec::new(),
+            #[cfg(feature = "session-groups")]
+            groups: crate::session_groups::StatedGroups::NONE,
+            #[cfg(feature = "session-groups")]
+            listened_groups: crate::session_groups::StatedGroups::NONE,
+            #[cfg(feature = "config-e2e")]
+            e2e: None,
+        };
+        self.tables.as_ref().unwrap_or(NONE)
+    }
+
+    /// The tables for a member to write, made on the first call.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    ))]
+    fn tables_mut(&mut self) -> &mut DocumentTables {
+        self.tables.get_or_insert_default()
+    }
+
     /// Whether the rows state nothing, so a config resolves as one handed no document but for the
     /// policies one states, which are composed apart ([`PolicyStatements::stated`]).
     fn states_nothing(&self) -> bool {
@@ -985,16 +1085,16 @@ impl DocumentRows {
             || self.owned_address.is_some()
             || self.transport.is_some();
         #[cfg(feature = "key-wire-forms")]
-        let stated =
-            stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
+        let stated = stated
+            || self.tables().key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
-        let stated = stated || !self.link_sets.is_empty();
+        let stated = stated || !self.tables().link_sets.is_empty();
         // A group a session joins: a runtime's document that states one is refused by it. The
         // entries of `listen/endpoints` are zenoh's key, which a runtime's document steps over.
         #[cfg(feature = "session-groups")]
-        let stated = stated || !self.groups.is_empty();
+        let stated = stated || !self.tables().groups.is_empty();
         #[cfg(feature = "config-e2e")]
-        let stated = stated || self.e2e.is_some();
+        let stated = stated || self.tables().e2e.is_some();
         !stated
     }
 
@@ -1005,7 +1105,7 @@ impl DocumentRows {
         #[cfg(feature = "gossip")]
         let nothing = nothing && self.gossip == crate::gossip::DocumentGossip::default();
         #[cfg(feature = "session-groups")]
-        let nothing = nothing && self.listened_groups.is_empty();
+        let nothing = nothing && self.tables().listened_groups.is_empty();
         nothing
     }
 
@@ -1027,7 +1127,8 @@ impl DocumentRows {
         let resolved = policy_document::resolve_layers_under(base, layers, overrides)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         #[cfg(feature = "shared-key-ids")]
-        self.key_ids
+        self.tables()
+            .key_ids
             .check_limits(&resolved.limits.session)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         Ok(resolved)
@@ -1109,7 +1210,9 @@ impl DocumentRows {
             sets.push(set);
             Ok(())
         })?;
-        self.link_sets = sets;
+        if !sets.is_empty() {
+            self.tables_mut().link_sets = sets;
+        }
         Ok(())
     }
 
@@ -1140,7 +1243,7 @@ impl DocumentRows {
             return Err(Refused);
         };
         let statement = crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused)?;
-        self.e2e = Some(alloc::sync::Arc::new(statement));
+        self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }
 
@@ -1322,12 +1425,13 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             // other ABIs read it with.
             #[cfg(feature = "key-wire-forms")]
             RowsForm::KeyIds => {
-                self.rows.key_ids = wz_session_core::shared_key_ids::read_member_in(
+                let key_ids = wz_session_core::shared_key_ids::read_member_in(
                     lex,
                     DocumentRows::EXT_MEMBER_DEPTH,
                     crate::key_ids::DICTIONARY_DOOR,
                     wz_session_core::shared_key_ids::form_in_domain,
                 )?;
+                self.rows.tables_mut().key_ids = key_ids;
                 Ok(())
             }
             RowsForm::OwnedAddress => self.rows.read_owned_address(lex),
@@ -1588,7 +1692,8 @@ fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     };
     #[cfg(feature = "session-groups")]
     match listened_rows(written.listened_beside()) {
-        Ok(rows) => state.policies.document.listened_groups = rows,
+        Ok(rows) if rows.is_empty() => {}
+        Ok(rows) => state.policies.document.tables_mut().listened_groups = rows,
         Err(code) => return code,
     }
     // The all-or-none write walks the values several times: they are read once here, the
@@ -2468,11 +2573,12 @@ mod tests {
                 .as_ref()
                 .map(|transport| format!("transport {transport:?}")),
         );
-        if rows.key_ids.holds_dictionary() {
+        if rows.tables().key_ids.holds_dictionary() {
             said.push(String::from("a dictionary of key ids"));
         }
         said.extend(
-            rows.key_ids
+            rows.tables()
+                .key_ids
                 .links
                 .iter()
                 .map(|(link, form)| format!("keys of {link} {form:?}")),
@@ -2481,7 +2587,7 @@ mod tests {
             rows.owned_address
                 .map(|own| format!("owned address {}", core::net::Ipv4Addr::from(own))),
         );
-        for set in &rows.link_sets {
+        for set in &rows.tables().link_sets {
             said.push(format!("link set {:#b}", set.slots));
             #[cfg(feature = "named-link-sets")]
             said.extend(
@@ -2509,7 +2615,7 @@ mod tests {
                     .map(|how| format!("gossip strategy of a {mode:?} = {how:?}")),
             );
         }
-        for row in rows.groups.rows() {
+        for row in rows.tables().groups.rows() {
             let id = row.id.as_ref().map_or("-", |id| id.as_str());
             let options = &row.options;
             said.push(format!(
@@ -2517,7 +2623,7 @@ mod tests {
                 row.endpoint, options.loopback, options.members, options.batch_bytes
             ));
         }
-        if rows.e2e.is_some() {
+        if rows.tables().e2e.is_some() {
             said.push(String::from("e2e"));
         }
         said
@@ -2680,10 +2786,11 @@ mod tests {
         assert_eq!(*config.state().policies.policy(), OPENING_POLICY);
     }
 
-    /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight` and
-    /// `reply-ext-chain` are names no policy has: the policy door refuses each with the code it gives
-    /// any unknown policy and records nothing. The CONTROL is the same of a name no policy ever had.
-    /// Turned red by a policy brought back under one of the names.
+    /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
+    /// `reply-ext-chain` and `consolidation-numbering` are names no policy has: the policy door
+    /// refuses each with the code it gives any unknown policy and records nothing. The CONTROL is
+    /// the same of a name no policy ever had. Turned red by a policy brought back under one of the
+    /// names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2691,6 +2798,7 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "consolidation-numbering",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2698,9 +2806,10 @@ mod tests {
             "congestion-control-check",
             "dial-in-flight",
             "reply-ext-chain",
+            "consolidation-numbering",
             "no-such-policy",
         ] {
-            for value in ["on", "off", "read-past", "refuse"] {
+            for value in ["on", "off", "read-past", "refuse", "none-at-zero"] {
                 let mut config = Config::new();
                 assert_eq!(
                     config.policy(name, value),
@@ -2809,7 +2918,7 @@ mod tests {
             use wz_session_core::shared_key_ids::KeyIds;
             let two = KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("two keys");
             let document = &mut config.state_mut().policies.document;
-            document.key_ids.ids = Some(two);
+            document.tables_mut().key_ids.ids = Some(two);
             document
                 .limits
                 .admit("MAX_SHARED_KEY_IDS", LimitValue::Integer(1))
@@ -3159,6 +3268,38 @@ mod tests {
             runtime_limits_of(r#"{ zext: { "owned-address": "127.0.0.1" } }"#).err(),
             Some(Z_ERR_CONFIG_INVALID_VALUE),
             "a runtime's document states no address of a session"
+        );
+    }
+
+    /// A document that states no table leaves the config none, one that states an empty table too,
+    /// and one that states a set makes them, until the next document replaces it. The one answer
+    /// costs the rows no byte beside the tables. Turned red by a reader that makes the tables for a
+    /// member that states nothing, or a document whose tables outlive it.
+    #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
+    #[test]
+    fn a_document_holds_tables_only_where_it_states_one() {
+        let mut config = Config::new();
+        let held = |config: &Config| config.state().policies.document.tables.is_some();
+        for (text, tables) in [
+            (r#"{ mode: "peer" }"#, false),
+            (r#"{ zext: { "link-sets": [] } }"#, false),
+            (r#"{ zext: { "link-sets": [ { links: [1] } ] } }"#, true),
+            (r#"{ mode: "client" }"#, false),
+        ] {
+            assert_eq!(config.document(text), Z_OK, "{text}");
+            assert_eq!(held(&config), tables, "{text}");
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            assert_eq!(config.state().states_tables(), tables, "{text}");
+            let sets = config.state().policies.document_link_sets();
+            assert_eq!(sets.len(), usize::from(tables), "{text}");
+        }
+        assert_eq!(
+            size_of::<Option<DocumentTables>>(),
+            size_of::<DocumentTables>()
         );
     }
 

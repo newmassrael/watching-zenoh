@@ -332,7 +332,7 @@ def every_count(base: str, head: str) -> tuple[dict[str, Held], dict[str, Held]]
     def of_the_gates() -> tuple[dict[str, Held], dict[str, Held]]:
         began = time.monotonic()
         found = rust_counts(base, head)
-        print(f"held-counts: the gates of tools/wz-verify, their binary found or made: {time.monotonic() - began:.1f} s")
+        print(f"held-counts: the gates of tools/wz-verify, both trees counted by their binary: {time.monotonic() - began:.1f} s")
         return found
 
     # The one thread waits on the gates' program while this one counts.

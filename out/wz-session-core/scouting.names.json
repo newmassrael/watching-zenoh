@@ -1,0 +1,19 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "scouting",
+  "source_hash": "345beda32337f2445f6398517d838470ba2860b7f85e2903918bd590b1fbc36c",
+  "states": [
+    "Idle",
+    "Sending",
+    "AwaitingHello"
+  ],
+  "events": [
+    "hello.received",
+    "link.tx_failed",
+    "scout.timer.elapsed",
+    "scout.tx.done",
+    "session_open.requested",
+    ""
+  ]
+}

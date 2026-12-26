@@ -1678,7 +1678,7 @@ pub(crate) enum PublicationBody<'a, 'f> {
 /// delivery of a Push, of a Request that carries one, and of a Reply hands of its body, and what a
 /// reply left past its read holds. Each is a value of its own or a range of the frame, so the view
 /// may go once this is read. The attachment and the source info are the entries the body's view
-/// kept as its read decoded the chain, so no chain is walked again; the source info is decoded by
+/// kept as its read decoded the chain, so no chain is walked again; the source info is handed by
 /// its delivery, under the feature that delivery reads it under.
 #[cfg(all(
     feature = "storage-profile",
@@ -1707,9 +1707,9 @@ pub(crate) struct LentBody<'f> {
     /// The encoding's schema.
     schema: Option<&'f [u8]>,
     pub(crate) attachment: Option<&'f [u8]>,
-    /// The body of the source-info entry.
+    /// The source, as the body's view judged it.
     #[cfg(wz_lent_source_info)]
-    pub(crate) source_info: Option<&'f [u8]>,
+    pub(crate) source_info: Option<crate::sample::SourceRef<'f>>,
 }
 
 #[cfg(all(
@@ -1861,9 +1861,8 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
     pub(crate) fn lent(self, said: &mut LentBody<'f>) -> Result<bool, ()> {
-        #[cfg(wz_lent_source_info)]
-        use crate::ext_view::ExtEntryBytes;
-        *said = match self {
+        // What the two say apart, and then what each says alike, read once for both.
+        let (payload, encoding, timestamp, attachment, source_info) = match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
                 let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
@@ -1871,64 +1870,59 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 else {
                     return Err(());
                 };
-                #[cfg(feature = "pubsub-timestamp")]
-                let timestamp = put.timestamp.as_option().map(timestamp_parts);
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                let timestamp = None;
                 #[cfg(feature = "pubsub-encoding")]
                 let encoding = put.encoding.as_option().map(encoding_parts);
                 #[cfg(not(feature = "pubsub-encoding"))]
                 let encoding = None;
-                let payload = Some(payload.into_inner().as_slice());
-                LentBody {
-                    #[cfg(feature = "pubsub-attachment")]
-                    attachment: crate::ext_view::kept_zbuf(
+                (
+                    Some(payload.into_inner().as_slice()),
+                    encoding,
+                    put.timestamp.as_option(),
+                    (
                         put.attachment.as_option(),
-                        crate::attachment::attachment_eid(
-                            crate::attachment::ATTACHMENT_EXT_ID_PUSH,
-                        ),
+                        crate::ext_header::body_ext_id::PUT_ATTACHMENT,
                     ),
-                    #[cfg(not(feature = "pubsub-attachment"))]
-                    attachment: None,
-                    #[cfg(wz_lent_source_info)]
-                    source_info: put
-                        .source_info
-                        .as_option()
-                        .and_then(ExtEntryBytes::plain_zbuf_in),
-                    ..LentBody::new(payload, timestamp, encoding)
-                }
+                    put.source_info.as_option(),
+                )
             }
+            // Encoding is Put-only on the wire.
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
-            Self::Del(del) => {
-                // A build that keeps none of a DEL's parts reads nothing of it.
-                #[cfg(not(any(
-                    feature = "pubsub-timestamp",
-                    feature = "pubsub-attachment",
-                    wz_lent_source_info
-                )))]
-                let _ = del;
-                #[cfg(feature = "pubsub-timestamp")]
-                let timestamp = del.timestamp.as_option().map(timestamp_parts);
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                let timestamp = None;
-                LentBody {
-                    #[cfg(feature = "pubsub-attachment")]
-                    attachment: crate::ext_view::kept_zbuf(
-                        del.attachment.as_option(),
-                        crate::attachment::attachment_eid(crate::attachment::ATTACHMENT_EXT_ID_DEL),
-                    ),
-                    #[cfg(not(feature = "pubsub-attachment"))]
-                    attachment: None,
-                    #[cfg(wz_lent_source_info)]
-                    source_info: del
-                        .source_info
-                        .as_option()
-                        .and_then(ExtEntryBytes::plain_zbuf_in),
-                    // Encoding is Put-only on the wire.
-                    ..LentBody::new(None, timestamp, None)
-                }
-            }
+            Self::Del(del) => (
+                None,
+                None,
+                del.timestamp.as_option(),
+                (
+                    del.attachment.as_option(),
+                    crate::ext_header::body_ext_id::DEL_ATTACHMENT,
+                ),
+                del.source_info.as_option(),
+            ),
             Self::Other => return Ok(false),
+        };
+        #[cfg(feature = "pubsub-timestamp")]
+        let timestamp = timestamp.map(timestamp_parts);
+        #[cfg(not(feature = "pubsub-timestamp"))]
+        let timestamp = {
+            let _ = timestamp;
+            None
+        };
+        #[cfg(feature = "pubsub-attachment")]
+        let attachment = {
+            let (entry, id) = attachment;
+            crate::ext_view::kept_zbuf(entry, crate::attachment::attachment_eid(id))
+        };
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let attachment = {
+            let _ = attachment;
+            None
+        };
+        #[cfg(not(wz_lent_source_info))]
+        let _ = source_info;
+        *said = LentBody {
+            attachment,
+            #[cfg(wz_lent_source_info)]
+            source_info: crate::sample::kept_source_info(source_info),
+            ..LentBody::new(payload, timestamp, encoding)
         };
         Ok(true)
     }
@@ -2033,11 +2027,11 @@ pub struct ResponseRead<'f> {
 ))]
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ResponseExts<'f> {
-    pub(crate) responder: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    pub(crate) responder: Option<(&'f [u8], u32)>,
     pub(crate) qos: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
     pub(crate) ts_stack: bool,
     pub(crate) attachment: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
-    pub(crate) source_info: Option<wz_codecs::ext_entry::ExtEntryView<'f>>,
+    pub(crate) source_info: Option<crate::sample::SourceRef<'f>>,
 }
 
 #[cfg(all(
@@ -2065,11 +2059,13 @@ impl<'f> ResponseExts<'f> {
             ResponseViewVariant::CodecZenohErr(_) => None,
         };
         Self {
-            responder: view.responder.as_option().cloned(),
+            responder: crate::reply::kept_responder(view.responder.as_option()),
             qos: view.qos.as_option().cloned(),
             ts_stack: view.ts_stack.is_some(),
             attachment: body.and_then(|(attachment, _)| attachment.as_option().cloned()),
-            source_info: body.and_then(|(_, source_info)| source_info.as_option().cloned()),
+            source_info: body.and_then(|(_, source_info)| {
+                crate::sample::kept_source_info(source_info.as_option())
+            }),
         }
     }
 
@@ -2081,11 +2077,11 @@ impl<'f> ResponseExts<'f> {
         let own = || walked(view.extensions.as_option());
         let (attachment, source_info) = response_body_entries(view);
         Self {
-            responder: last_by_eid_in(own(), network_eid::RESPONDER),
+            responder: crate::reply::response_responder(own()),
             qos: last_by_eid_in(own(), network_eid::QOS),
             ts_stack: last_by_eid_in(own(), network_eid::TS_STACK).is_some(),
             attachment,
-            source_info,
+            source_info: crate::sample::extract_source_info_in(source_info),
         }
     }
 }
@@ -2732,6 +2728,16 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.leave_undecoded(undecoded);
     }
 
+    // One a gate judges or a counter counts is handed, for it to be seen.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
+    #[inline(always)]
+    fn passes_interest(&mut self) -> bool {
+        self.ingress.is_none() && self.each.passes_interest()
+    }
+
     fn admit(
         &mut self,
         ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
@@ -2875,6 +2881,15 @@ pub(crate) trait EachRecord<'f> {
     /// another and of each Request: of the first of any other kind a walk asks nothing.
     fn takes(&mut self, _follows: bool, _request: bool) -> bool {
         true
+    }
+
+    /// Whether the consumer does nothing with the Interest the walk reads next: it is read and judged
+    /// as any other, and taken by nobody ([`Self::take_record`]). Asked before it is read, of each
+    /// Interest. A consumer around another that counts or changes what it hands on answers `false`,
+    /// as this defaults to.
+    #[cfg(feature = "rx-control")]
+    fn passes_interest(&mut self) -> bool {
+        false
     }
 
     /// The read of a record a consumer may keep to hand under none of its view has returned, a
@@ -6107,6 +6122,66 @@ mod record_walk_tests {
                 "{read:?}"
             );
             assert_eq!(seen, vec![('s', 7)], "the record before it, and none after");
+        }
+
+        /// An Interest its consumer passes is read and judged as one it is handed, and taken by
+        /// nobody: the pull reads on to the record behind it, and one with a mandatory extension it
+        /// does not know, or cut short, ends the pull with the error a handed one ends it with. The
+        /// CONTROL is a consumer that passes none. Turned red by an Interest handed all the same, by
+        /// one passed unread, or by one passed unjudged.
+        #[test]
+        fn an_interest_passed_is_read_and_judged_and_taken_by_nobody() {
+            struct Passes {
+                passes: bool,
+                taken: Vec<(char, u64)>,
+            }
+            impl<'f> EachRecord<'f> for Passes {
+                fn take_record(
+                    &mut self,
+                    one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken.push(tag(one));
+                    Ok(())
+                }
+                fn passes_interest(&mut self) -> bool {
+                    self.passes
+                }
+            }
+            let asks = build_interest_subscribers(3, true, true, 0, Some("k/**")).expect("build");
+            let plain = interest_bytes(&asks);
+            let refused = {
+                let mut asks = asks;
+                asks.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
+                asks.header |= wire_const::FLAG_N_Z;
+                interest_bytes(&asks)
+            };
+            let cut = plain[..plain.len() - 1].to_vec();
+            let handed_whole = vec![('s', 7), ('i', 3), ('s', 8)];
+            for (passes, taken) in [(false, handed_whole), (true, vec![('s', 7), ('s', 8)])] {
+                let pull_of = |payload: &[u8]| {
+                    let mut each = Passes {
+                        passes,
+                        taken: Vec::new(),
+                    };
+                    let rules = crate::ext_admit::ChainRules::BUILD;
+                    let read = pull::hand_records(rules, payload, &mut each);
+                    (read, each.taken)
+                };
+                let whole = [subscriber(7), plain.clone(), subscriber(8)].concat();
+                let (read, seen) = pull_of(&whole);
+                assert_eq!(read.ok(), Some((whole.len(), false)), "passes: {passes}");
+                assert_eq!(seen, taken, "passes: {passes}");
+                for (broken, name) in [(&refused, "unknown"), (&cut, "cut")] {
+                    let (read, seen) = pull_of(&[subscriber(7), broken.clone()].concat());
+                    let error = read.expect_err(name);
+                    assert_eq!(
+                        matches!(error, InboundParseError::Codec(_)),
+                        name == "cut",
+                        "passes: {passes}: {error:?}"
+                    );
+                    assert_eq!(seen, vec![('s', 7)], "{name}, passes: {passes}");
+                }
+            }
         }
 
         /// A record that does not decode ends the pull with its error, after the records before it
