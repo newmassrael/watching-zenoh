@@ -948,6 +948,48 @@ mod tests {
         assert_eq!(value(&scope_holding(&doc, "containers"), "messages"), "3");
     }
 
+    /// THE BYTE CEILING TAKES A SERIAL MESSAGE WITH ITS ENVELOPE: a byte short of
+    /// what the line holds, the oldest body goes, what it leaves is past the half
+    /// that may stay, and its message goes whole and counted. Every one left still
+    /// names the wire, the header and the packet it came in.
+    #[test]
+    fn the_byte_ceiling_takes_a_serial_message_with_its_envelope() {
+        use crate::serial::{line_packets, FIXTURE_LINK_TYPE};
+
+        let read = |ceiling: Option<usize>| {
+            let mut d = Dissection::with_limits(DissectionLimits {
+                stream_bytes_total: ceiling,
+                ..DissectionLimits::default()
+            });
+            d.declare_serial_linktypes(&[FIXTURE_LINK_TYPE]);
+            for (index, (interface, _, bytes)) in line_packets(2, true).iter().enumerate() {
+                d.push_packet_on(FIXTURE_LINK_TYPE, index, *interface, None, bytes);
+            }
+            d
+        };
+        let origins = |d: &Dissection| -> Vec<(u32, u8, usize)> {
+            d.serial_messages()
+                .map(|(origin, _)| (origin.interface, origin.header, origin.packet_index))
+                .collect()
+        };
+        let whole = read(None);
+        let all = origins(&whole);
+        let ceiling = Retention::of(&whole).body_bytes - 1;
+        let kept = read(Some(ceiling));
+        let left = origins(&kept);
+        assert!(!left.is_empty() && left.len() < all.len(), "{left:?}");
+        let gone = all.len() - left.len();
+        let wires = |of: &[(u32, u8, usize)]| -> Vec<u32> { of.iter().map(|o| o.0).collect() };
+        assert_ne!(
+            wires(&all[..left.len()]),
+            wires(&all[gone..]),
+            "the fixture must tell an envelope left behind from its message's own"
+        );
+        assert_eq!(left, all[gone..]);
+        assert_eq!(kept.drops().frames, gone);
+        assert!(Retention::of(&kept).body_bytes <= ceiling);
+    }
+
     /// A RELEASE TAKES A QUIC STREAM'S MESSAGES BY THE PACKET THEIR FIRST BYTE
     /// CAME IN: fed with no carrier named, each offer is carried by the last
     /// packet read, so two keep-alives and an InitSyn whose first bytes came in

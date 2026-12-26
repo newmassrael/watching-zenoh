@@ -2195,6 +2195,21 @@ fn discard_oldest_recovered(
     discard_oldest(list, source, taken, |_, _| None)
 }
 
+/// [`discard_oldest`] of the serial line, whose rows keep one envelope each in
+/// `origins`, appended with them: the two go together, and the row into `census`.
+/// `None` when the line holds none.
+fn discard_oldest_serial(
+    frames: &mut messages::MessageList,
+    origins: &mut wz_session_core::chunk_log::ChunkLog<SerialEnvelope>,
+    taken: &mut taken_ids::TakenIds,
+    census: &mut DroppedFrameCensus,
+) -> Option<()> {
+    let receipt = discard_oldest(frames, &messages::NoBytes, taken, |_, _| None)?;
+    origins.pop_front();
+    census.absorb(receipt);
+    Some(())
+}
+
 /// The two directions' plaintext as a list's source, beside the list.
 struct Plaintexts<'a> {
     bytes: &'a [Plaintext; 2],
@@ -10872,7 +10887,7 @@ impl Dissection {
             ) else {
                 continue;
             };
-            // The two lists move together, here and in a release of containers,
+            // The two lists move together, here and in `discard_oldest_serial`,
             // which pops both, and nowhere else: that is what keeps the index
             // correspondence a local invariant rather than a convention.
             self.serial_ingest.observe_unit(&unit.frames);
@@ -11501,36 +11516,41 @@ impl Dissection {
     /// Discard the oldest message of the list at `at` for a ceiling, with what
     /// only it was read from, and account for it. `false` when there is none.
     fn discard_oldest_of(&mut self, at: HeldList) -> bool {
-        let receipt = match at {
-            HeldList::Stream(i) => self.flows.row_mut(i).discard_oldest_frame(),
-            HeldList::Datagram(i) => self.datagram_flows.row_mut(i).discard_oldest_frame(),
-            HeldList::QuicDatagram(i) => self
-                .datagram_flows
-                .row_mut(i)
-                .discard_oldest_quic_datagram(),
+        let census = &mut self.dropped_frames;
+        let gone = match at {
+            HeldList::Stream(i) => {
+                let receipt = self.flows.row_mut(i).discard_oldest_frame();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::Datagram(i) => {
+                let receipt = self.datagram_flows.row_mut(i).discard_oldest_frame();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::QuicDatagram(i) => {
+                let flow = self.datagram_flows.row_mut(i);
+                let receipt = flow.discard_oldest_quic_datagram();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
             HeldList::QuicStream(i, k) => {
                 let stream = &mut self.datagram_flows.row_mut(i).quic_streams[k];
                 let source = Plaintexts {
                     bytes: &stream.plaintext,
                     carried: &stream.carried,
                 };
-                discard_oldest_recovered(&mut stream.frames, &source, &mut stream.taken)
+                let receipt =
+                    discard_oldest_recovered(&mut stream.frames, &source, &mut stream.taken);
+                receipt.map(|receipt| census.absorb(receipt))
             }
-            HeldList::Serial => discard_oldest(
+            HeldList::Serial => discard_oldest_serial(
                 &mut self.serial_frames,
-                &messages::NoBytes,
+                &mut self.serial_origins,
                 &mut self.serial_taken,
-                |_, _| None,
+                census,
             ),
         };
-        let Some(receipt) = receipt else {
+        if gone.is_none() {
             return false;
-        };
-        if at == HeldList::Serial {
-            // One envelope a row, appended together.
-            self.serial_origins.pop_front();
         }
-        self.dropped_frames.absorb(receipt);
         self.drops.frames += 1;
         match at {
             HeldList::Stream(i) => {
@@ -12592,16 +12612,15 @@ impl Dissection {
             if anchor.saturating_sub(back) >= first_packet {
                 break;
             }
-            let Some(receipt) = discard_oldest(
+            let gone = discard_oldest_serial(
                 &mut self.serial_frames,
-                &messages::NoBytes,
+                &mut self.serial_origins,
                 &mut self.serial_taken,
-                |_, _| None,
-            ) else {
+                census,
+            );
+            if gone.is_none() {
                 break;
-            };
-            self.serial_origins.pop_front();
-            census.absorb(receipt);
+            }
             now.fold(Released::of_messages(1));
         }
         // Frames the line holds undecoded until its direction is settled: not
