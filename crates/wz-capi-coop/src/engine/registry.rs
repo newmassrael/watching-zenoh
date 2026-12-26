@@ -57,6 +57,8 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::face_table::Strided;
 use wz_session_core::key_arena::KeySpace;
+#[cfg(feature = "liveliness")]
+use wz_session_core::keyexpr_match::AskedKey;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_face_spans)]
 use wz_session_core::peer_row::PeerRow;
@@ -3283,8 +3285,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy)]
 pub(super) struct KnownTokens<'a> {
-    /// The key a token read meets.
-    pub(super) pattern: &'a str,
+    /// The key a token read meets, with what its reader's row knows of it.
+    pub(super) pattern: AskedKey<'a>,
     /// The links whose faces' tokens are read.
     pub(super) links: wz_session_core::link_restriction::RowLinks,
     /// The last entity id handed out before the reader's own: a token bound after a later one, a
@@ -3308,7 +3310,7 @@ pub(super) struct KnownTokens<'a> {
 impl<'a> KnownTokens<'a> {
     /// The tokens on `pattern` of every face `links` admits.
     pub(super) const fn of_faces(
-        pattern: &'a str,
+        pattern: AskedKey<'a>,
         links: wz_session_core::link_restriction::RowLinks,
     ) -> Self {
         Self {
@@ -3350,7 +3352,7 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     if from & OWN_TOKENS != 0 {
         let mut row = from & !OWN_TOKENS;
         if known.own {
-            if let Some((token, key)) = next_own_token(app, known.pattern, known.given, &mut row) {
+            if let Some((token, key)) = next_own_token(app, &known.pattern, known.given, &mut row) {
                 cursor.place = OWN_TOKENS | row;
                 cursor.after = Some(token);
                 return Some(key);
@@ -3372,7 +3374,7 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         }
         let after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
-        if let Some((token, key)) = tokens.next_known_token(known.pattern, known.given, after) {
+        if let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
             cursor.place = place;
             cursor.after = Some(token);
             return Some(key);
@@ -3391,13 +3393,13 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
 #[inline(never)]
 fn next_own_token<'a, Abi: EngineCallbacks>(
     app: &'a App<Abi>,
-    pattern: &str,
+    pattern: &AskedKey<'_>,
     given: wz_session_core::wire_id::EntityId,
     row: &mut usize,
 ) -> Option<(u64, &'a str)> {
     while let Some(token) = app.tables.tokens().next_from(row) {
         let key = token.key().as_str();
-        if token.id() <= given && wz_session_core::keyexpr_match::keyexpr_intersects(key, pattern) {
+        if token.id() <= given && pattern.meets(key) {
             return Some((u64::from(token.id()), key));
         }
     }
@@ -3419,7 +3421,7 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     key: &str,
 ) -> bool {
     let on_key = KnownTokens {
-        pattern: key,
+        pattern: AskedKey::new(key),
         own: true,
         ..known
     };
@@ -3441,7 +3443,7 @@ pub(super) fn own_token_stood<Abi: EngineCallbacks>(
     key: &str,
 ) -> bool {
     let mut row = 0;
-    while let Some((_, own)) = next_own_token(app, key, asked, &mut row) {
+    while let Some((_, own)) = next_own_token(app, &AskedKey::new(key), asked, &mut row) {
         if own == key {
             return true;
         }
@@ -4137,6 +4139,7 @@ mod tests {
             PeerPoolRows {
                 aliases: 16,
                 remote_decls: 16,
+                shared_decls: 0,
                 interests: 16,
             },
         )
@@ -4259,6 +4262,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(1, pools);
@@ -4278,6 +4282,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let stride =
@@ -4341,6 +4346,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(3, pools);
@@ -4416,7 +4422,7 @@ mod tests {
             made.source
                 .pool_counts()
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used
         };
         assert_eq!(
@@ -4518,7 +4524,7 @@ mod tests {
                 let mut read = Vec::new();
                 let known = KnownTokens {
                     given: FOUND,
-                    ..KnownTokens::of_faces("demo/**", RowLinks::ANY)
+                    ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
                 };
                 while read.len() < told && walk.step(&held.state.app, &held.state.faces, known) {
                     read.push(walk.key().to_owned());
@@ -4615,8 +4621,13 @@ mod tests {
                 "face {id} holds its peer's tokens"
             );
         }
-        let tokens_used =
-            |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
+        let tokens_used = |made: &Sets| {
+            made.source
+                .pool_counts()
+                .expect("shared pools")
+                .declarations
+                .used
+        };
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             held.state.departed.lose_tokens(&mut held.state.faces, id);

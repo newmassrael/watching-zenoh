@@ -416,84 +416,86 @@ INTEROP_DATA_PROMOTED: dict[tuple[str, str], tuple[int, int]] = {
 # ─── Rust text: comments and literals masked, offsets kept ──────────────────
 
 
-def _ident_char(c: str) -> bool:
-    return c.isalnum() or c == "_"
+_OPEN = re.compile(r"""["'/]""")
+_COMMENT_MARK = re.compile(r"/\*|\*/")
+_STRING_BODY = re.compile(r'(?:[^"\\]+|\\.|\\\Z)*', re.S)
+_RAW_PREFIX = re.compile(r"(?<!\w)(?:br|rb|r)\Z")
 
 
-_RAW_OPEN = re.compile(r'(?:br|rb|r)(#*)"')
+def _spaces(text: str) -> str:
+    return "\n".join([" " * len(row) for row in text.split("\n")])
 
 
-def mask(text: str, literals: bool = True) -> str:
-    """`text` with every comment and every literal's body blanked to spaces.
+def _raw_hashes(text: str, i: int, quote: int) -> str | None:
+    """The hashes of the raw string that opens at `quote`, its prefix not before `i`; None for a plain string."""
+    a = quote
+    while a > i and text[a - 1] == "#":
+        a -= 1
+    head = max(a - 3, 0)
+    m = _RAW_PREFIX.search(text[head:a])
+    return None if m is None or head + m.start() < i else text[a:quote]
 
-    Newlines survive and nothing moves, so an offset found in the mask indexes
+
+def masks(text: str) -> tuple[str, str]:
+    """`text` with every comment and every literal's body blanked to spaces, and with the comments alone.
+
+    Newlines survive and nothing moves, so an offset found in either indexes
     the original. A `#[cfg(` inside a doc comment or a string is therefore not a
-    site. `literals=False` blanks the comments only, which is the text a cfg
-    predicate is PARSED from: its strings are its feature names, and a comment
-    between two of its arms (config.rs carries one) is not part of it.
+    site. The second is the text a cfg predicate is PARSED from: its strings are
+    its feature names, and a comment between two of its arms (config.rs carries
+    one) is not part of it.
     """
-    out = list(text)
+    masked: list[str] = []
+    code: list[str] = []
     n = len(text)
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, min(b, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
-    def blank_literal(a: int, b: int) -> None:
-        if literals:
-            blank(a, b)
-
-    i = 0
-    while i < n:
-        c = text[i]
-        if c == "/" and text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-            continue
-        if c == "/" and text.startswith("/*", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            blank(i, j)
-            i = j
-            continue
-        if c in "rb" and (i == 0 or not _ident_char(text[i - 1])):
-            m = _RAW_OPEN.match(text, i)
-            if m:
-                close = '"' + m.group(1)
-                j = text.find(close, m.end())
-                j = n if j < 0 else j + len(close)
-                blank_literal(m.end(), j - len(close))
-                i = j
+    at = i = 0
+    while m := _OPEN.search(text, i):
+        a = m.start()
+        literal = True
+        if text[a] == "/":
+            if text.startswith("//", a):
+                b = text.find("\n", a)
+                i = b = n if b < 0 else b
+            elif text.startswith("/*", a):
+                depth, i = 1, a + 2
+                while depth:
+                    mark = _COMMENT_MARK.search(text, i)
+                    if mark is None:
+                        i = n
+                        break
+                    depth, i = depth + (1 if mark.group() == "/*" else -1), mark.end()
+                b = i
+            else:
+                i = a + 1
                 continue
-        if c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            blank_literal(i + 1, j)
-            i = j + 1
+            literal = False
+        elif text[a] == '"':
+            hashes = _raw_hashes(text, i, a)
+            a += 1
+            if hashes is None:
+                b = _STRING_BODY.match(text, a).end()  # type: ignore[union-attr]
+                i = b + 1
+            else:
+                end = text.find('"' + hashes, a)
+                b = max(a, n - 1 - len(hashes)) if end < 0 else end
+                i = n if end < 0 else end + 1 + len(hashes)
+        elif text.startswith("\\", a + 1):
+            a += 1
+            b = text.find("'", a + 2)
+            b = n if b < 0 else b
+            i = b + 1
+        elif text.startswith("'", a + 2):
+            a += 1
+            b, i = a + 1, a + 2
+        else:
+            # A lifetime.
+            i = a + 1
             continue
-        if c == "'":
-            if i + 1 < n and text[i + 1] == "\\":
-                j = text.find("'", i + 3)
-                j = n if j < 0 else j
-                blank_literal(i + 1, j)
-                i = j + 1
-                continue
-            if i + 2 < n and text[i + 2] == "'":
-                blank_literal(i + 1, i + 2)
-                i += 3
-                continue
-        i += 1
-    return "".join(out)
+        kept, blank = text[at:a], _spaces(text[a:b])
+        masked += (kept, blank)
+        code += (kept, text[a:b] if literal else blank)
+        at = b
+    return "".join((*masked, text[at:])), "".join((*code, text[at:]))
 
 
 # ─── cfg predicates ──────────────────────────────────────────────────────────
@@ -647,23 +649,25 @@ _KEYWORD_ITEM = re.compile(
     r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:fn|mod|impl|struct|enum|trait|const|static|type|use|"
     r"extern|unsafe|async|union|macro_rules|let)\b"
 )
-_MOD_DECL = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_]\w*)\s*;")
-_MOD_INLINE = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_]\w*)\s*\{")
+# The word first and the letter before it after: a pattern that opens with a literal is searched for by it.
+_MOD_DECL = re.compile(r"mod(?<!\wmod)\s+(?:r#)?([A-Za-z_]\w*)\s*;")
+_MOD_INLINE = re.compile(r"mod(?<!\wmod)\s+(?:r#)?([A-Za-z_]\w*)\s*\{")
 _PATH_ATTR = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
-_MACRO_RULES = re.compile(r"\bmacro_rules!\s*[A-Za-z_]\w*\s*([({\[])")
+_MACRO_RULES = re.compile(r"macro_rules!(?<!\wmacro_rules!)\s*[A-Za-z_]\w*\s*([({\[])")
+_BRACKET = re.compile(r"[()\[\]{}]")
+_BRACKET_OR_STOP = re.compile(r"[()\[\]{},;]")
 
 
 def _close_bracket(masked: str, i: int) -> int:
     """Offset just past the bracket that closes the one at `i`."""
     depth = 0
-    for j in range(i, len(masked)):
-        c = masked[j]
-        if c in "([{":
+    for m in _BRACKET.finditer(masked, i):
+        if m.group() in "([{":
             depth += 1
-        elif c in ")]}":
+        else:
             depth -= 1
             if depth == 0:
-                return j + 1
+                return m.end()
     return len(masked)
 
 
@@ -691,8 +695,8 @@ def item_span(masked: str, i: int) -> tuple[int, int]:
     start = _skip_attrs(masked, i)
     keyword = bool(_KEYWORD_ITEM.match(masked, start))
     depth = 0
-    for j in range(start, len(masked)):
-        c = masked[j]
+    for m in _BRACKET_OR_STOP.finditer(masked, start):
+        c, j = m.group(), m.start()
         if c in "([{":
             depth += 1
         elif c in ")]}":
@@ -701,7 +705,7 @@ def item_span(masked: str, i: int) -> tuple[int, int]:
             depth -= 1
             if depth == 0 and c == "}":
                 return start, j + 1
-        elif depth == 0 and (c == ";" or (c == "," and not keyword)):
+        elif depth == 0 and (c == ";" or not keyword):
             return start, j + 1
     return start, len(masked)
 
@@ -709,13 +713,12 @@ def item_span(masked: str, i: int) -> tuple[int, int]:
 def _block_rest(masked: str, i: int) -> tuple[int, int]:
     """From `i` to the end of the block enclosing it (an inner attribute's reach)."""
     depth = 0
-    for j in range(i, len(masked)):
-        c = masked[j]
-        if c in "([{":
+    for m in _BRACKET.finditer(masked, i):
+        if m.group() in "([{":
             depth += 1
-        elif c in ")]}":
-            if depth == 0:
-                return i, j
+        elif depth == 0:
+            return i, m.start()
+        else:
             depth -= 1
     return i, len(masked)
 
@@ -729,17 +732,17 @@ class Site:
     inner: bool
 
 
-def cfg_sites(text: str, masked: str) -> list[Site]:
-    """Every cfg attribute that gates compiled code.
+def cfg_sites(masked: str, code: str) -> list[Site]:
+    """Every cfg attribute that gates compiled code, of the two texts `masks` gives.
 
     One inside a `macro_rules!` body is a TEMPLATE (`feature = $feat` is not a
     predicate until the macro expands), so it is not a site.
     """
-    code = mask(text, literals=False)
     templates = [
         (m.end() - 1, _close_bracket(masked, m.end() - 1)) for m in _MACRO_RULES.finditer(masked)
     ]
     sites: list[Site] = []
+    line, at = 1, 0
     for m in _ATTR.finditer(masked):
         if any(a < m.start() < b for a, b in templates):
             continue
@@ -748,7 +751,8 @@ def cfg_sites(text: str, masked: str) -> list[Site]:
         if close < 0:
             raise ValueError("cfg attribute never closes")
         span = _block_rest(masked, close + 1) if m.group(1) else item_span(masked, close + 1)
-        sites.append(Site(text.count("\n", 0, m.start()) + 1, tree, span, bool(m.group(1))))
+        line, at = line + masked.count("\n", at, m.start()), m.start()
+        sites.append(Site(line, tree, span, bool(m.group(1))))
     return sites
 
 
@@ -768,9 +772,9 @@ class SourceFile:
 
 
 def source(text: str, path: pathlib.Path) -> SourceFile:
-    masked = mask(text)
+    masked, code = masks(text)
     try:
-        sites = cfg_sites(text, masked)
+        sites = cfg_sites(masked, code)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return SourceFile(path, text, masked, sites)
@@ -833,7 +837,7 @@ def walk(
             name = m.group(1)
             run = src.text[_attr_run_start(src.masked, m.start()) : m.start()]
             explicit = _PATH_ATTR.search(run)
-            nested = [n for n, a, b in sorted(inline, key=lambda t: t[1]) if a < m.start() < b]
+            nested = [n for n, a, b in inline if a < m.start() < b]
             here = base.joinpath(*nested) if nested else base
             if explicit:
                 cands = [path.parent / explicit.group(1)]
@@ -2421,6 +2425,20 @@ def selftest() -> int:
     expect("masked site count", len(s.sites), 2)
     expect("masked site line", s.sites[0].line, 6)
     expect("a commented predicate", render(s.sites[1].tree), 'all(unix, feature = "on")')
+
+    # each kind of literal and comment, closed and not: `_` is a blank
+    for what, given, masked, code in (
+        ("a nested comment", "a /* b /* c */ d */ e", "a _________________ e", "a _________________ e"),
+        ("a comment that never closes", "a /* b */ /* c\nd", "a _______ ____\n_", "a _______ ____\n_"),
+        ("an escaped quote", r'"a\"b" c', '"____" c', r'"a\"b" c'),
+        ("a string of two lines", '"a\nb" // c', '"_\n_" ____', '"a\nb" ____'),
+        ("a string that never closes", '"a // b', '"______', '"a // b'),
+        ("a raw string", r'r#"a\"b"# // c', 'r#"____"# ____', r'r#"a\"b"# ____'),
+        ("a raw byte string", 'br"a\\" b', 'br"__" b', 'br"a\\" b'),
+        ("a word that ends in r", 'for"a\\"b"', 'for"____"', 'for"a\\"b"'),
+        ("characters and lifetimes", r"&'a '/' '\'' b'\\' 'b", r"&'a '_' '__' b'__' 'b", r"&'a '/' '\'' b'\\' 'b"),
+    ):
+        expect(what, masks(given), (masked.replace("_", " "), code.replace("_", " ")))
 
     # spans: an inner attribute reaches the file; a gated mod reaches its body
     s = _src('#![cfg(unix)]\nfn a() {}\n#[cfg(windows)]\nmod m {\n    fn b() {}\n}\nfn c() {}\n')
