@@ -17,9 +17,9 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
 | R1 | a batch read in its stream's place, by the receive that reads a buffer | 64 in the lent form (`placed-reads`) alone (M) | built (section 6) |
 | R2-1 | the copy of a program's stream bytes from its link's queue to the link's buffer, where nothing is lent | 58 (E, section 8) | built, not measured |
-| R2-2 | the two places of the lent form, which read as the queue does | - | not begun (section 8) |
+| R2-2 | the two places of the lent form, which read as the queue does, and the three bodies a batch handed in passed | 134, and 8 to 14 lines of L1 (E, section 8.4) | built, not measured |
 
-B2, B4-2 and R2-2 are what this table still owes. R1 and R2 change no body of a build without a program's
+B2 and B4-2 are what this table still owes. R1 and R2 change no body of a build without a program's
 transport, so none of the cells below moves by them.
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
@@ -210,4 +210,40 @@ is 79 and the bytes (M, `link-reads-into-the-place.md` section 1); the hold and 
 | a stream with no bound, a datagram | nothing | 0 |
 
 The four images build no program's transport or hold its text at 0 growth; no session holds a byte more, and the
-queue's storage is what it was. The first measurement checks the 58, and R2-2 is not begun on the estimate.
+queue's storage is what it was. The first measurement checks the 58.
+
+### 8.4 R2-2: one ring, one free run, two doors
+
+A run of free bytes lies behind what the ring holds (`RxRing::behind`). The copying door writes the program's bytes
+there and the lending door hands the program's stack the run; both count the bound and the free storage by
+`Link::room`, and the reader takes the oldest run by `HeldTable::hold_stream` whichever door brought it.
+
+| rule | what holds it |
+|---|---|
+| a run lent is a quarter of the bound or more, as the header promises | `Link::lend_next`; the state walk of `a_run_lent_lies_behind_what_is_held_after_any_calls` |
+| where less is left behind, the storage's front is lent and the rest passed over until the reader comes by it | `RxRing::end`, the one word the ring gained |
+| a stream read down to half has such a run, so the drained of a refused program is told there and nowhere else is room asked for | `Link::note_read`; the model's `ReadDownHasRun` |
+| a call that copies is refused as it was: too long for the bound, beside a loan, or with no room now | `Link::take_in` |
+
+**What a batch handed in passes** (instructions and lines of L1, one thread, the deployment profile, at 7164e81da2b
+for the keys and fa15374d30a for the segments, M; the form after, E):
+
+| body | instructions | gathered-keys-4 | gathered-segments-ts |
+|---|---:|---:|---:|
+| `zext_transport_received` | 60 | 4.0 | 5.4 |
+| `HeldTable::received_meta` | 99 | 5.7 | 7.5 |
+| `Link::admit` | 34 | 3.6 | 4.0 |
+| `Link::push` | 51 | 4.9 | 6.0 |
+| `RxRing::push` | 65 | 4.5 | 5.1 |
+| sum | 309 | 22.7 | 28.0 |
+| after: the door and `received_meta`, the room and the copy in its own body | 175 | 14 | 14 to 16 |
+
+**What the ring costs where a stack is lent its receive.** With two places a reader that keeps up was lent the same
+two fronts. The ring lends behind the last byte, and a loan is out whenever the reader is done, so the ring does not
+start over: the receives of such a stack go through the whole storage, `C` / 64 lines a lap, one line and the bytes'
+own of L1 a batch where the two fronts were warm. A stack that hands its bytes in by the copying door starts over at
+each batch read to its end and stays at the front. The cells of the lent form read this in their L1 data misses; no
+official cell lends. Preferring the front once the head is past a quarter would bound the walk, and is not built.
+
+**State.** A link of a build that lends holds the ring's `end` and the loan's name and length where it held two
+places of two words each, their order and their loan; one that does not lend holds what it held.

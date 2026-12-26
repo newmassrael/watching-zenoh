@@ -768,7 +768,7 @@ each other take a place each by their low bits. Past either the key is told unde
   put out the shorter names their texts are written over, which are told again once;
 - a longer key is never kept, and its messages are read whole, as before.
 
-### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b)
+### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b, made)
 
 The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
 
@@ -794,7 +794,7 @@ cell to read it by is a gathered turn of one key whose puts and deletions take t
 
 17b. For the ids of a list every node holds, the one a session is handed at its open and the build's own (`static-key-ids`), a link of
 one thread keeps no text and no id: the list's entry holds both and keeps its place for as long as the list is held. Sixteen places of an
-entry and of a row, 3 B each, name the key and its row in one look and one compare (`ListedNames`). A name is learned in the hold
+entry and of a row, 3 B each, name the key and its row in one look and one compare (`PlacedNames`). A name is learned in the hold
 that found its row, where a key told by the id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has
 its plan in the peer's alias's row, so none is kept of it, and a build of neither list keeps none.
 
@@ -819,3 +819,22 @@ RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and i
 kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
 less a session (**E**, another step's): 32 less in all with one link, 8 more with two, and 40 more with each link after. The count of the
 rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+
+### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
+
+A declared id's plan names its row, but reading it is the whole of `name_repeat`: the parts resolved, the peer's class and link read, the
+plan judged against the rows' count, the row asked whether it hears. 259 instructions a message **M** (section 9.8), of which a name that
+stands leaves the hold, one look for the text and the row by its place.
+
+So the place of a name says one more thing, in the high bit of its row's byte: that it is the declared id itself and not a place of a
+list. The text is still not kept: it is read off the peer's row of the id in the hold that begins the call (`declared_key`). A name is
+learned where the plan named one row and its call began, and stands on what the others stand on: a declaration, an undeclaration, any
+record that is no Push and any move of the rows forget it. The row's byte tells 127 places in place of 256; a row past them has
+no name kept and is read by its plan, as before. RAM: none.
+
+| the default's cells, one thread, a gathered turn of sixteen | at 17b **M** | here **E** | target **M** |
+|---|---:|---:|---:|
+| instructions | 18,488 | 16,500 | 19,040 to 19,808 |
+| L1 misses | 220 to 230 | 210 to 220 | 179 to 197 |
+
+It does not win the lines alone. The rest is of the bodies every received message passes, named in the register's row of the step.
