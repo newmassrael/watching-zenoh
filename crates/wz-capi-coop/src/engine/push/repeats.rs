@@ -375,7 +375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let known = false;
                 if !known {
                     let Some(after) =
-                        self.name_repeat(repeats, &mut run, (left, frame), named, of, runs)
+                        self.name_repeat(repeats, &mut run, (left, frame), &named, of, runs)
                     else {
                         break;
                     };
@@ -503,6 +503,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
+    /// Keep that `id` names `key`, which the row of `call` alone hears, reached in the hold `live` when the
+    /// rows had moved `reached_at` times: `names` are those reached when they had `names_at`, and are
+    /// forgotten where they moved since.
+    // Out of line: a key its peer spells out passes none of it.
+    #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+    #[inline(never)]
+    fn learn_name(
+        &self,
+        live: &LiveCore<'_, L, C, Abi>,
+        (names, names_at): (&mut KeptNames, &mut usize),
+        (id, key): (ExprId, &str),
+        call: &SubscriberCall<Abi>,
+        reached_at: usize,
+    ) {
+        if *names_at != reached_at {
+            names.forget();
+            *names_at = reached_at;
+        }
+        names.keep(key_lists(&live.0.key_ids), id, key, || {
+            let mut next = 0;
+            loop {
+                let (_, row) = tables(&live.0.app).next_entity(&mut next)?;
+                if NonNull::from(row.callback()).cast() == call.place() {
+                    return next.checked_sub(1);
+                }
+            }
+        });
+    }
+
     /// The Push kept is on the key the record at the front of `rest` names from here, where it says all
     /// else the same (`named`, [`RepeatedPush::renamed_by`]): what the key names and the rows that hear it
     /// are read together, a call begun on each. The call of a row alone is `run`'s, for the record and those
@@ -521,7 +550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         repeats: &mut PushRepeats<Abi>,
         run: &mut PushRun<'_, L, C, Abi>,
         (rest, frame): Unread<'f>,
-        (parts, front): (ViewedParts<'f>, &'f [u8]),
+        (parts, front): &(ViewedParts<'f>, &'f [u8]),
         of: (HeldFace, bool, Priority),
         runs: bool,
     ) -> Option<&'f [u8]> {
@@ -533,14 +562,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if push.repeated_by(rest, of.1, of.2)
                 || (parts.id == 0 && push.rename(parts.suffix?, front))
             {
-                return self.hand_named(repeats, run, (rest, frame), &parts, (came, None), runs);
+                return self.hand_named(repeats, run, (rest, frame), parts, (came, None), runs);
             }
         }
         let mut live = self.live()?;
         #[cfg(test)]
         self.takes.keys_named.fetch_add(1, Ordering::Relaxed);
         let told = |key: &str| push.rename(key, front);
-        if !live.0.hand().push_key(of.0, &parts, &mut came, told)? {
+        if !live.0.hand().push_key(of.0, parts, &mut came, told)? {
             return None;
         }
         #[cfg(feature = "link-peer")]
@@ -556,18 +585,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(call) = alone {
                 let reached_at = self.rows_moves();
                 live.into_guard().let_go_read();
-                self.reached_alone(repeats, run, &parts, call, reached_at);
+                self.reached_alone(repeats, run, parts, call, reached_at);
                 return Some(rest);
             }
         }
-        self.hand_named(
-            repeats,
-            run,
-            (rest, frame),
-            &parts,
-            (came, Some(live)),
-            runs,
-        )
+        self.hand_named(repeats, run, (rest, frame), parts, (came, Some(live)), runs)
     }
 
     /// The Push kept is on a key `call`'s row alone hears, reached when the rows had moved `reached_at`
@@ -583,6 +605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(wz_names_kept)]
         if repeats.reached_at != reached_at {
+            cold_path();
             repeats.names.forget();
         }
         #[cfg(wz_pushes_apart)]
@@ -632,25 +655,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // An id of a list is learned here, in the hold that found its row: one its peer declared
                 // has its plan, and its row was found by that (`Self::name_repeat`).
                 #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
-                if let (true, true, Some(reached_at), Some(call), None) =
-                    (runs, whole, reached_at, calls.only(), parts.suffix)
-                {
-                    if repeats.reached_at != reached_at {
-                        repeats.names.forget();
-                        repeats.reached_at = reached_at;
+                if parts.suffix.is_none() {
+                    if let (true, true, Some(at), Some(call)) =
+                        (runs, whole, reached_at, calls.only())
+                    {
+                        let kept = (&mut repeats.names, &mut repeats.reached_at);
+                        self.learn_name(&held, kept, (parts.id, sample.keyexpr), call, at);
                     }
-                    let lists = key_lists(&held.0.key_ids);
-                    repeats
-                        .names
-                        .keep(lists, parts.id, push.sample().keyexpr, || {
-                            let mut next = 0;
-                            loop {
-                                let (_, row) = tables(&held.0.app).next_entity(&mut next)?;
-                                if NonNull::from(row.callback()).cast() == call.place() {
-                                    return next.checked_sub(1);
-                                }
-                            }
-                        });
                 }
                 (whole, reached_at)
             }
