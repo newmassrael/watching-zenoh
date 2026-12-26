@@ -818,7 +818,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 30] = [
+        const MOVED: [(&str, &str); 29] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -850,7 +850,7 @@ mod tests {
             ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 12] = [
+        const ZENOH_SESSION_RULES: [&str; 11] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
