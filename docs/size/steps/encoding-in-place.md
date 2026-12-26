@@ -62,10 +62,11 @@ The handle word says which:
 |---|---|
 | zero | the null encoding |
 | bit 0 clear | the address of a state: a slot of the pool, or a sample's, reply's or query's own state |
-| bit 0 set | here: bits 1 to 16 are the id, bits 17 to 22 the schema's length, 0 for none |
+| bit 0 set | here: bits 1 to 16 are the id, then where the schema splits (section 4) and, last, its length, 0 for none |
 
 A well-known constant is the third with a length of 0, the word it has now. No state lies at an odd
-address, and the 23 bits fit a word of either width.
+address, and the bits, 29 of them on a target of 64-bit words and 27 on one of 32-bit words, fit a word
+of either width.
 
 What each way of handling an encoding does with the two forms:
 
@@ -95,3 +96,53 @@ word too: the clone copies the words, and the equality a callback asks compares 
 
 Deleted: `OwnedEncoding::Held`, `HandleWord`, `encoding_held`,
 `held_by`, and the second making of an owned encoding in the schema's setter.
+
+## 4. EN-3: where a text splits, kept from its making
+
+`zext_encoding_get_parts` reads a text whose MIME the table does not name as the bytes before its first
+`;` and those after it. The maker of the encoding looked for that `;` once, and the door looked for it
+again at every read, a byte at a time. The place is now a part of the encoding:
+
+| the encoding | where the place is kept | when it is written |
+|---|---|---|
+| held here | the handle's bits between the id and the length | as the encoding is made of a text |
+| in a slot of the pool | the state's fourth word, zero until now | the same |
+| a sample's, a reply's or a query's own state | the same word | at the first read, by the door |
+| one whose schema was set apart, held here | nowhere, zero | the door looks at each read |
+
+Zero is a place nobody looked for, so the receive writes nothing and looks at nothing. No struct grows:
+the bits and the word were there. Two threads that read one received encoding for the first time both
+look and write the same word, which is an atomic one of the relaxed order.
+
+The door writes the parts where the program holds its struct, and makes no copy of them on its stack.
+
+Deleted: the splitting of a schema byte by byte in `parts_of`, and the copy of the parts for a struct of
+this build's size.
+
+## 5. EN-4: the name alone
+
+`zext_encoding_name` answers the text of the id and nothing else: the handle's word, one read of the
+table of starts. The table keeps where each name starts in place of where it ends, and in a build with
+the capability a zero byte after each, 53 bytes; a name's length is the next one's start less that byte.
+A build without it has neither the byte nor the function.
+
+## 6. ET: a text made and let go
+
+| step | before | after |
+|---|---|---|
+| ET-1 | a schema copied into the encoding's words by a call of `memmove`, one of no byte too | one of no byte not copied, one of four to eight by its first and its last four, a longer or shorter one by the call |
+| ET-2 | the one name a text may be compared by a call of `memcmp` | by words of eight bytes, and the last eight |
+| ET-3 | a drop reads the encoding as a view of its id and schema | the handle's word alone, or the id of the state |
+
+## 7. What the steps are to come to
+
+The instructions of a cell of the measured matrix, the program that asks included. The first two columns
+are measured, on main `821653940d6`; the last is counted off the code, plus or minus a fifth, until the
+measuring lane reads it.
+
+| cell | wz | zenoh-pico | wz after |
+|---|---:|---:|---:|
+| encoding-name, asked by `zext_encoding_name` | 180 | 78 | 76 |
+| encoding-parts | 250 | 154 | 130 |
+| encoding-text | 293 | 262 | 239 to 245 |
+| encoding-join | 304 | 303 | 250 to 254 |

@@ -1,0 +1,13 @@
+title = "a declaration handed on in one frame"
+design = "docs/size/steps/decl-receive.md"
+section = "19"
+status = "branch"
+branch = "drx-row-take-1226"
+change = "Ic0e17ab74407354463b3e36deae6178dab1fd76f"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-17"]
+# A step for instructions.
+estimate = [-96, 64]
+deletes = ["the frame between the engine's declare and the observer's", "a kept key's compare of its kind apart from its length"]

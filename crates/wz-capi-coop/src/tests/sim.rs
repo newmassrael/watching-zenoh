@@ -1649,10 +1649,9 @@ impl SessionDatagramLink for SimEnd {
     }
 
     // A datagram is a receive of its own: what a session answers is counted alone.
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
-        self.unit_over(unit, AfterUnit::Passed);
-        None
+        Err(self.unit_over(unit, AfterUnit::Passed))
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the

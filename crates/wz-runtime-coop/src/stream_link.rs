@@ -495,10 +495,12 @@ pub trait StreamSocket: Sized {
     }
 
     /// The link reads nothing of what it held ([`Self::hold_input`]) any more: its first `read`
-    /// bytes are read, and the next hold begins behind them.
+    /// bytes are read, and the next hold begins behind them. Whether the stream holds more unread
+    /// ([`Self::holds_unread`]), as it stood when it had them back.
     #[cfg(feature = "placed-reads")]
-    fn let_go_input(&self, read: usize) {
+    fn let_go_input(&self, read: usize) -> bool {
         let _ = read;
+        false
     }
 
     /// Where the read the stream last posted ([`Self::read_posted_by`]) stands. The provided answer
@@ -3766,8 +3768,34 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         not(feature = "session-slot")
     ))]
     fn stream_holds_unread(&self) -> bool {
+        self.reads_unread(self.stream_socket().holds_unread())
+    }
+
+    /// Whether the link can read now what its stream says it holds `unread`
+    /// ([`Self::stream_holds_unread`]).
+    #[cfg(all(
+        any(feature = "secure-stream", feature = "app-link"),
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[inline(always)]
+    fn reads_unread(&self, unread: bool) -> bool {
         // The stream first: a plain socket holds none, and its link's buffer is not asked.
-        self.stream_socket().holds_unread() && !self.starved()
+        unread && !self.starved()
+    }
+
+    /// Never, as [`Self::stream_holds_unread`] of the same build.
+    #[cfg(all(
+        feature = "placed-reads",
+        not(all(
+            any(feature = "secure-stream", feature = "app-link"),
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))
+    ))]
+    #[inline(always)]
+    fn reads_unread(&self, _unread: bool) -> bool {
+        false
     }
 
     /// Never: the build links no stream that tells of input it holds.
@@ -4226,12 +4254,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return None;
                 }
                 cut => {
-                    self.stream_socket().let_go_input(start);
+                    let more = self.stream_socket().let_go_input(start);
                     self.rx.behind.set(Behind::Unread);
                     drop(reading);
                     // The place of a session that reads on ends here: the rest of the batch is taken
                     // now where the stream has it, by a later receive else.
-                    if reads_on && !self.input_held() {
+                    if reads_on && !self.reads_unread(more) {
                         return None;
                     }
                     let need = match cut {
@@ -4342,11 +4370,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The session is done with `unit` and reads on (`SessionDatagramLink::unit_after`): the next one
-    /// where the link holds input. A place of the stream's own stays the link's while it holds more
-    /// past the unit, the front there read once, as the next unit's.
+    /// where the link holds input, and else whether it holds any. A place of the stream's own stays the
+    /// link's while it holds more past the unit, the front there read once, as the next unit's.
     // Laid out for a batch that ends its place, as most do: `unit_over`, which asks what only a
     // buffer or a kept unit has, is not run for it.
-    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         #[cfg(feature = "placed-reads")]
         if self.rx.place.get().is_some() {
             let start = self.rx.spent.get().wrapping_add(unit.used());
@@ -4360,18 +4388,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     self.rx.spent.set(0);
                     self.rx.held.set(0);
                     self.rx.behind.set(Behind::Part);
-                    self.stream_socket().let_go_input(start);
-                    if !self.input_held() {
-                        return None;
+                    // The stream's answer to the let go stands for the walk's end too: what comes
+                    // in behind it is marked for the next one.
+                    if !self.reads_unread(self.stream_socket().let_go_input(start)) {
+                        return Err(false);
                     }
                 }
-                return self.receive_placed();
+                return self.receive_placed().ok_or_else(|| self.input_held());
             }
         }
         if !self.unit_over(unit, AfterUnit::Passed) {
-            return None;
+            return Err(false);
         }
-        self.next_unit()
+        self.next_unit().ok_or_else(|| self.input_held())
     }
 
     /// What a read of the socket takes, where no receive holds it and the session no unit: a posted
@@ -7492,7 +7521,7 @@ mod tests {
         while let Some(unit) = next {
             // SAFETY: the link stands, and the unit is over below.
             read.push(unsafe { unit.bytes() }.to_vec());
-            next = link.unit_after(unit);
+            next = link.unit_after(unit).ok();
         }
         read
     }
@@ -8690,10 +8719,12 @@ mod tests {
             Ok(Some(unsafe { HeldInput::over(run) }))
         }
 
-        fn let_go_input(&self, read: usize) {
+        fn let_go_input(&self, read: usize) -> bool {
             assert!(self.held.replace(false), "let go of nothing held");
             self.let_go.set(self.let_go.get() + 1);
             self.spend(read);
+            // It tells of nothing unread, as the provided `holds_unread`.
+            false
         }
 
         fn shutdown(&self) {}
@@ -9592,7 +9623,7 @@ mod tests {
                     assert!(!stream.held.get(), "batch {at}: the walk ended");
                     next = link.next_unit();
                 } else {
-                    next = link.unit_after(unit);
+                    next = link.unit_after(unit).ok();
                     if at < 2 {
                         assert_eq!(link.rx.fronts.get(), fronts + 1, "batch {at}");
                     }
@@ -9620,7 +9651,7 @@ mod tests {
         stream.put(&batch(b"one"));
         let unit = link.next_unit().expect("a whole batch");
         assert!(stream.held.get(), "CONTROL: the unit's");
-        assert!(link.unit_after(unit).is_none());
+        assert_eq!(link.unit_after(unit).err(), Some(false));
         assert!(!stream.held.get());
         assert_eq!(stream.let_go.get(), 1);
         assert!(!link.holds_input());

@@ -97,11 +97,16 @@ pub const ENCODING_ID_TO_STR: [&str; 53] = [
 ];
 
 /// [`ENCODING_ID_TO_STR`] packed ([`crate::packed_names`]): what a reader at run time reads an id's
-/// text from, so the library holds no table of the texts' addresses.
+/// text from, so the library holds no table of the texts' addresses. Each text ends in a zero byte
+/// in a build that hands one out as a C string (`encoding-names-ended`).
 pub static ENCODING_NAMES: PackedNames<
     { ENCODING_ID_TO_STR.len() },
-    { packed_len(&ENCODING_ID_TO_STR) },
+    { packed_len(&ENCODING_ID_TO_STR) + ENCODING_ID_TO_STR.len() * NAME_ENDS },
+    NAME_ENDS,
 > = PackedNames::new(ENCODING_ID_TO_STR);
+
+/// How many zero bytes end each text of [`ENCODING_NAMES`].
+const NAME_ENDS: usize = cfg!(feature = "encoding-names-ended") as usize;
 
 /// zenoh-pico's `ENCODING_SCHEMA_SEPARATOR` (`src/api/encoding.c:25`).
 pub const SCHEMA_SEPARATOR: char = ';';
@@ -155,6 +160,20 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
     ids
 };
 
+/// Whether two texts of eight bytes or more are one, a word at a time: a name is too short for a
+/// call to compare it by.
+fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
+    // The last word begins inside the word before it where the length is no whole number of words.
+    name.len() == candidate.len()
+        && name.last_chunk::<8>() == candidate.last_chunk::<8>()
+        && name
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(candidate.as_chunks::<8>().0)
+            .all(|(named, given)| u64::from_ne_bytes(*named) == u64::from_ne_bytes(*given))
+}
+
 /// The table index for `candidate`, or `None`.
 ///
 /// zenoh-pico compares with `strncmp(schema, TABLE[i], len)` — a PREFIX compare
@@ -172,7 +191,8 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
 /// separator is kept whole.
 pub fn lookup_id(candidate: &[u8]) -> Option<u16> {
     if let Some(id) = place_of(candidate).and_then(|place| NAMED_AT.get(place)) {
-        if ENCODING_NAMES.bytes(usize::from(*id)) == Some(candidate) {
+        let named = ENCODING_NAMES.bytes(usize::from(*id));
+        if named.is_some_and(|name| is_same_name(name, candidate)) {
             return Some(u16::from(*id));
         }
     }
@@ -217,8 +237,8 @@ mod tests {
     }
 
     /// A candidate has the id a compare with every name in turn gives it, the first it begins, for each
-    /// name, each start of one and each name with a byte more. Turned red by a name at another's place,
-    /// or by a name that begins one before it.
+    /// name, each start of one, each name with a byte more and each with one byte another. Turned red by a
+    /// name at another's place, by a name that begins one before it, or by a byte no compare reads.
     #[test]
     fn a_look_up_answers_as_a_compare_with_each_name_in_turn() {
         let in_turn = |candidate: &[u8]| {
@@ -237,6 +257,13 @@ mod tests {
             let longer = &longer[..name.len() + 1];
             assert_eq!(lookup_id(longer), None);
             assert_eq!(in_turn(longer), None);
+            for at in 0..name.len() {
+                let mut other = [0; 64];
+                let other = &mut other[..name.len()];
+                other.copy_from_slice(name);
+                other[at] ^= 1;
+                assert_eq!(lookup_id(other), in_turn(other), "{name:?} at {at}");
+            }
         }
     }
 }
