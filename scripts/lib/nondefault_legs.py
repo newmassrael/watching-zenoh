@@ -119,6 +119,10 @@ prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is 
 units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
 landing's forms are compiled.
 
+`command` prints what a unit judged after a landing builds, by its name, which is a digest: the `cargo test` of a build of
+legs, or the command of a form. The line a red of a build of legs ends in says the rows of the table its features stand in
+(`rows_said`), since the line is too short for them.
+
 ## What `leg_run.py plan` refuses
 
 Its own plan, when a leg is in no key or in two, when a leg disagrees with its key on what cargo
@@ -155,6 +159,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
+import leg_words  # noqa: E402  (a sibling: the lines a run says of its legs, and who reads them)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
@@ -1396,6 +1401,10 @@ def selftest() -> int:
     assert hung == (HUNG, "FAIL: ended, having stood still for 300 s, in a::y; it waits in: a-1 --format pretty\ntest a::y ... "), hung
     passed, _, err = judge(legs[0], read_leg([(*hung, "a::y: test\n", ["x"])]), 300)
     assert not passed and err.splitlines()[1] == hung[1].splitlines()[0], err
+    # Red if a run of one build does not say its rows as the reader of a red takes them.
+    red = leg_words.RedReader("C1bnl")
+    red.feed(rows_said(legs) + "\n")
+    assert (red.rows, red.said()) == (f", rows 1 of {Path(row_table.LEGS_TABLE).name}", ""), (red.rows, red.said())
     # Red if a build's or a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run
     # given no tier says one, or a plan does not weigh by what the record gives back of what a run said.
     import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need
@@ -1611,6 +1620,19 @@ def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
     return ask(HERE.parents[1], args.range, args.files, first=args.first, after=args.after, units=args.units)
 
 
+def command_mode(unit: str) -> int:
+    """The mode `command` over this checkout (`leg_forms.command_of`)."""
+    import git_tree  # noqa: PLC0415 -- as `form_units_mode`
+    import leg_forms  # noqa: PLC0415
+
+    said = leg_forms.command_of(git_tree.GitTree(HERE.parents[1], "HEAD"), unit)
+    if not said:
+        print(f"nondefault-legs: FAIL -- HEAD has no unit {unit} of legs or of a form", file=sys.stderr)
+        return 1
+    print("\n".join(said))
+    return 0
+
+
 def form_units_mode(words: list[str]) -> int:
     """The plan of bx.toml's `[checks.land-forms]`: the units its caller hands it, one JSON line each
     (`leg_forms.plan_units`)."""
@@ -1663,6 +1685,8 @@ def arguments() -> argparse.ArgumentParser:
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
     planned_units = sub.add_parser("form-units", help="the plan of [checks.land-forms]: the units it is given")
     planned_units.add_argument("units", nargs="+", help="a unit a form's leg_forms.unit printed, as JSON")
+    named = sub.add_parser("command", help="what a unit judged after a landing builds, by its name in the red's line")
+    named.add_argument("unit", help="as C1bnl:<package>.<digits> or form:<package>.<digits>")
     return parser
 
 
@@ -1682,6 +1706,8 @@ def main(argv: list[str]) -> int:
         if said := tool_memory.most_held():
             print(f"nondefault-legs: forms {said}", file=sys.stderr)
         return rc
+    if args.mode == "command":
+        return command_mode(args.unit)
     if args.mode == "form-units":
         return form_units_mode(args.units)
     try:
@@ -1698,6 +1724,12 @@ def is_shard(shard: int, shards: int) -> bool:
     return 0 <= shard < shards
 
 
+def rows_said(legs: list[Leg]) -> str:
+    """Where the features of the build that is `legs` stand in the table: at the digits its first leg's name ends in, which
+    stand before each of its tokens."""
+    return leg_words.ROWS_SAID.format(legs[0].key.rpartition(":")[2], Path(row_table.LEGS_TABLE).name)
+
+
 def legs_mode(args: argparse.Namespace) -> int:
     """The mode `plan`, `shard` or `run` of `run_arguments`."""
     if not is_shard(args.shard, args.shards):
@@ -1711,6 +1743,8 @@ def legs_mode(args: argparse.Namespace) -> int:
     if guessed and args.mode != "shard":
         print(f"nondefault-legs: {guessed}", file=sys.stderr)
     if args.mode == "run":
+        if args.only_part:
+            print(rows_said(legs), flush=True)
         try:
             if args.names is not None:
                 args.names.parent.mkdir(parents=True, exist_ok=True)

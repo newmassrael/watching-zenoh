@@ -400,7 +400,7 @@ nor the implementor's type, so each is read again there:
   parameter, the plan's walk would be copied for each.
 - `ReplyOut`: an implementor in each crate that answers a query, several in one build.
 - `PieceOut`: a blanket implementation over every `TextOut` beside two of its own.
-- `ArenaMemory`: the arena keeps its memory as a trait object chosen at the open, by the program.
+- `ArenaMemory`: the arena keeps its memory as a value chosen at the open, by the program (3.6.6).
 - `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
@@ -428,12 +428,12 @@ the caller once per implementor:
 | `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
 | `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
-| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | its calls in a value (3.6.6) | RL-8d2 |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
 | `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
 | `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
 | `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
-| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | its calls in a value (3.6.6) | RL-8d2 |
 | `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
 | `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
@@ -496,6 +496,24 @@ closed key set: a table of link sets asks for one (`entity-link-table`).
   table (`KeyCatalogue::cell`), and this one has none, so nothing asked the row it held.
 - **zenoh-pico** has no key set.
 - **Deleted.** The row of offsets of the table of no key.
+
+#### 3.6.6 A session's memory, held as its place and its function (RL-8d2)
+
+A borrow of a trait's object points at a table of the type's calls, a constant that names their
+addresses: `.data.rel.ro`, whatever it is made from. The same borrow as a value of a place and the
+function its reader calls is made by code, which takes a function's address relative to itself, so
+the library holds no table.
+
+- **The memory of an arena** (`ArenaMemory`, a table for the host's pages and one for a program's
+  region, 128 B) and **of a link's queue** (`LinkQueueMemory`, the host's pages, 40 B). Each is asked
+  at an open, at a link's start or end past the first, and at a session's end: no message passes one.
+- **The form.** `AnyMemory` and `AnyQueueMemory`: the memory's place, and one function that answers
+  what is asked of it. Two words, as the borrow was.
+- **No static holds one**, for a static that names a function is relocated in turn: the C ABI's
+  constant of an open (`PRESET_OPEN`) no longer names its memory, which each open names.
+- **zenoh-pico** calls `z_malloc` where it needs memory, and has no other to choose.
+- **Deleted.** Every `&'static dyn ArenaMemory` and `&'static dyn LinkQueueMemory`, and
+  `PresetOpen::memory`.
 
 ### 3.7 Generated tables (RL-7)
 
@@ -833,6 +851,27 @@ So past the config, no door takes a value of its size. The largest left are the 
 program's link row, each made on the stack and moved into a row that is already there, and
 `of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
 statements (624 B) and writes them back; that is the config's door, before the open.
+
+### 3.11 The C the library hides, and the statics that start at zero (RL-26, RL-27)
+
+Read on the shared library at `da8726c649a`: neither is a trait's table, and both are bytes the file
+carries as written data.
+
+- **RL-26.** The C of the TLS channel and of Mbed TLS was compiled with its functions visible, so the
+  library held an entry of its offset table for each of the fifteen `wz_tls_*` functions its own Rust
+  calls: 120 B of `.got`, written by the loader. They are compiled hidden on a Unix
+  (`c_hides_its_symbols`), and the calls are direct.
+- **RL-27.** A static that does not start at zero lies in `.data`; one that does lies in `.bss`, and the
+  file carries none of it.
+
+| static | B | why it was not zero | now |
+|---|---:|---|---|
+| the TLS arena, its made roots and its open identities | 96 | a tag the compiler chose, and an empty `Vec`, which names an address | the tag is `repr(u8)` with the empty state first; a table is absent until its first entry |
+| the process's runtime limits | 96 | the build's rows | the rows a statement left, none while the build's stand |
+
+RAM is what it was: the same bytes lie in `.bss`.
+
+**Deleted.** The process's copy of the build's rows.
 
 ## 4. What does not change
 
@@ -1412,11 +1451,14 @@ the whole line is gone.
   kept, nor one a door states a policy over. 4,235 instructions of a second session's prepare under
   a profile. A first session pays for the keeping, about 35 code lines.
 - **OD-21, a document with no dictionary is known by its config's place.** A config's place goes back
-  to its pool with a text room past its values, and the next config takes the lowest free place, the
-  same one. The text and OD-7's rows lie past the values, and the pool keeps one word that says so;
-  the word goes when the place is taken by anything else. No memory is added but the word. A text
-  with no room is not kept. 1,900 instructions of the plain cell. OD-7's reader is the one reader of
-  the rows.
+  to its pool with a text room past its values, and the next config takes the place given back last,
+  the same one. The document and OD-22's record lie at a fixed place of that room, 512 B in, and one
+  word names the slot that holds them. Only the config in a slot reads or writes the word for it: it
+  is taken out before a value, or a copy's values, reach that far, and when the pools are given up. No
+  memory is added but the word. A document past 1,024 B with its record, or of a config whose values
+  reach there, is not kept. The record is written and read back by the one body the dictionary's
+  place uses (`kept_text`). 2,070 instructions of the plain cell (E); a build whose cells hand no
+  document gains nothing.
 - **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
   pass: it searched the text for the list its reader had just read, moved the place of each key, and
   wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a

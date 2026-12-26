@@ -843,7 +843,7 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
                 SessionPolicy::defaults(),
                 crate::OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &crate::arena::AllocatorMemory,
+                    memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )

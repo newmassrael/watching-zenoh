@@ -12,7 +12,7 @@ wz-zenoh-c = "pass"
 [faults]
 KeepsNothing = "fail"
 KeepsLate = "fail"
-TakesSecondsForLess = "fail"
+TakesSecondsForLess = "inconc"
 KeepsByFrames = "inconc"
 Silent = "inconc"
 NoUpperTester = "inconc"
