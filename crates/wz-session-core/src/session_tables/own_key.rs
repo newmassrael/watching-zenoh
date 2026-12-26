@@ -30,9 +30,9 @@ use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane,
-    Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
+    KeyexprGone, KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration,
+    Plane, Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -616,6 +616,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
         let given = match named == own {
+            true => {
+                own_row.map(|(handle, _, told, in_part, covers)| (handle, told, in_part, covers))
+            }
             // The id `0` names no declaration, so none is looked for.
             false if named.id == 0 => None,
             false => self.keyexpr_row_at(named).map(|(handle, row)| {
@@ -771,26 +774,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // filter's Interest names its key whole as well, so its key waits where the session holds
         // one for a peer's match, which the caller asks for as it judges the filter.
         let untold = || {
-            own_row.is_some_and(|(_, _, told, _)| !told) || given.is_some_and(|(_, told, _)| !told)
+            own_row.is_some_and(|(_, _, told, ..)| !told)
+                || given.is_some_and(|(_, told, ..)| !told)
         };
         let waits = OfMatch::new(self.holds_for_match() && filters && untold());
         let in_part = OfMatch::new(
-            own_row.is_some_and(|(.., in_part)| in_part.get())
-                || given.is_some_and(|(.., in_part)| in_part.get()),
+            own_row.is_some_and(|(.., in_part, _)| in_part.get())
+                || given.is_some_and(|(.., in_part, _)| in_part.get()),
         );
-        let own_told = own_row.and_then(|(own, _, told, _)| match told {
+        let own_told = own_row.and_then(|(own, _, told, ..)| match told {
             true => made.then_some(own),
             false if waits.get() => Some(own),
             false => self.tell_keyexpr(own),
         });
-        let own_stands = own_told.is_some() || own_row.is_some_and(|(_, _, told, _)| told);
+        let own_stands = own_told.is_some() || own_row.is_some_and(|(_, _, told, ..)| told);
         let own_covers = own_row.and_then(|(.., covers)| covers);
         let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
             .filter(|_| taken.is_some())
             .filter(|_| own_told.is_none() && !waits.get() && self.tells_again());
         let given_told = given
-            .filter(|&(given, told, _)| !told && Some(given) != own_row)
+            .filter(|&(given, told, ..)| !told && Some(given) != own_row)
             .and_then(|(given, ..)| match waits.get() {
                 true => Some(given),
                 false => self.tell_keyexpr(given),
@@ -805,7 +809,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // the key it covers, and whether the entity's row holds it, so it stands as long.
             let (id, stands, covers, held) = match (stated.announced, given) {
                 (false, _) => (own.id, own_stands, own_covers, true),
-                (true, Some((given, told, covers))) => {
+                (true, Some((given, told, _, covers))) => {
                     let own = Some(given) == own_row;
                     let stands = told || given_told.is_some() || (own && own_stands);
                     (named.id, stands, covers, own || own_row.is_none())

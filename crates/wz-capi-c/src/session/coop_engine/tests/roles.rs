@@ -203,7 +203,6 @@ const NO_INTERFACE: &str = "\"no-such-interface\"";
 #[test]
 fn a_router_hands_what_one_client_puts_to_the_other() {
     let south = super::pair::SOUTH_OF_CLIENTS;
-    let answers = usize::from(cfg!(feature = "interest-answer"));
     for (which, at_node, handed) in [
         ("a router", vec![("mode", "\"router\"".to_owned())], 1),
         (
