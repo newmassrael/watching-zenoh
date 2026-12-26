@@ -3294,13 +3294,16 @@ pub(super) struct OwedAnswer {
 /// (`TableViewMut::owe_link_interest`), hold their quota (`full`). The read goes on past an
 /// Interest while one is owed, and stops only where one more could not be kept: the peer's
 /// Interests do not stop its data.
+///
+/// Laid out as declared (`repr(C)`), the two marks each step reads first (`peer_row`, "Lines").
 #[cfg(feature = "interest-answer")]
 #[derive(Default)]
+#[repr(C)]
 pub(super) struct OwedAnswers {
-    pub(super) head: Option<OwedAnswer>,
     pub(super) full: bool,
     /// Whether the frame the face reads put off answers its end writes ([`PutOff`]).
     pub(super) put_off: PutOff,
+    pub(super) head: Option<OwedAnswer>,
 }
 
 #[cfg(feature = "interest-answer")]

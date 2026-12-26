@@ -190,7 +190,7 @@ impl<'f> AskedQuery<'f> {
             #[cfg(not(feature = "query-attachment"))]
             attachment: None,
             #[cfg(feature = "query-source-info")]
-            source_info: crate::sample::source_info_of_entry(query.source_info.as_option()),
+            source_info: crate::sample::kept_source_info(query.source_info.as_option()),
             #[cfg(not(feature = "query-source-info"))]
             source_info: None,
             #[cfg(all(feature = "alloc", feature = "query-value"))]
