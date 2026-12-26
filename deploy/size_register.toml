@@ -501,7 +501,7 @@ about = "an encoding's name found at its place in the table and a short schema k
 
 [[document]]
 path = "docs/size/steps/token-state-one-look.md"
-about = "TKS: a token's row, links and told faces read by one look at its slot, and the faces walked in the reader's own loop (diet step)"
+about = "TKS: a token's row, links and told faces read by one look at its slot, and the faces walked in the reader's own loop (diet step); TKS-2: the answer kept in the token's row"
 
 [[document]]
 path = "docs/size/steps/codec-one-form.md"
@@ -890,6 +890,10 @@ about = "A peer's declaration and undeclaration received, stage by stage against
 [[document]]
 path = "docs/size/steps/decl-say.md"
 about = "A session's own token declared: what of it is said a second time, and the steps that take it back (steps SAY)"
+
+[[document]]
+path = "docs/size/steps/decl-untold.md"
+about = "A session's own declarations that tell no peer anything: whom a row is told to, asked before it is told (replacement DRX)"
 
 [[document]]
 path = "docs/size/steps/session-declares.md"

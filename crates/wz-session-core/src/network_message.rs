@@ -1756,8 +1756,8 @@ impl<'f> LentBody<'f> {
         }
     }
 
-    /// A body of a payload and its encoding alone, as an error reply's is.
-    #[cfg(feature = "codec-response")]
+    /// A body of a payload and its encoding alone, as an error reply's is, and what a body is read
+    /// over ([`PublicationBody::lent`]).
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,
@@ -1854,15 +1854,16 @@ fn timestamp_parts<'f>(
     allow(dead_code)
 )]
 impl<'a, 'f> PublicationBody<'a, 'f> {
-    /// The body as its delivery hands it, `Ok(None)` for one it drops (`Other`), and `Err` for a
-    /// Put whose payload is a list of slices, which only the owned projection delivers.
+    /// Read the body into `said` as its delivery hands it: `Ok(false)` for one it drops (`Other`),
+    /// and `Err` for a Put whose payload is a list of slices, which only the owned projection
+    /// delivers, `said` being as it was for both.
     // Out of line where a reply's delivery reads a body too, so both share one; with a
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
-    pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+    pub(crate) fn lent(self, said: &mut LentBody<'f>) -> Result<bool, ()> {
         #[cfg(wz_lent_source_info)]
         use crate::ext_view::ExtEntryBytes;
-        match self {
+        *said = match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
                 let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
@@ -1879,7 +1880,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 #[cfg(not(feature = "pubsub-encoding"))]
                 let encoding = None;
                 let payload = Some(payload.into_inner().as_slice());
-                Ok(Some(LentBody {
+                LentBody {
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         put.attachment.as_option(),
@@ -1895,7 +1896,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                         .as_option()
                         .and_then(ExtEntryBytes::plain_zbuf_in),
                     ..LentBody::new(payload, timestamp, encoding)
-                }))
+                }
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
             Self::Del(del) => {
@@ -1910,7 +1911,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 let timestamp = None;
-                Ok(Some(LentBody {
+                LentBody {
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         del.attachment.as_option(),
@@ -1925,10 +1926,11 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                         .and_then(ExtEntryBytes::plain_zbuf_in),
                     // Encoding is Put-only on the wire.
                     ..LentBody::new(None, timestamp, None)
-                }))
+                }
             }
-            Self::Other => Ok(None),
-        }
+            Self::Other => return Ok(false),
+        };
+        Ok(true)
     }
 }
 
@@ -7525,10 +7527,7 @@ mod mandatory_extension_rule_tests {
             response.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Response(Box::new(response))
         });
-        // A Reply's own chain is read by the build's `reply-ext-chain`, whose `refuse` refuses
-        // every entry of it.
-        let rules = crate::ext_admit::ChainRules::BUILD;
-        for header in headers() {
+        every_header("reply envelope", &[], |header| {
             let mut response = reply();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => {
@@ -7536,16 +7535,8 @@ mod mandatory_extension_rule_tests {
                 }
                 other => panic!("a reply carries a Reply, got {other:?}"),
             }
-            assert_eq!(
-                NetworkMessage::Response(Box::new(response)).ext_admission(rules),
-                match rules.reply() {
-                    crate::policy::ReplyExtChain::Refuse =>
-                        ExtAdmission::UnknownMandatory { eid: header },
-                    crate::policy::ReplyExtChain::ReadPast => expected(&[], header),
-                },
-                "reply envelope: {header:#04x}"
-            );
-        }
+            NetworkMessage::Response(Box::new(response))
+        });
         every_header("reply put body", SHM, |header| {
             let mut response = reply();
             match &mut response.body {

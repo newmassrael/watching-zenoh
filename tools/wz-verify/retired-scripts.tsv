@@ -7,7 +7,7 @@
 # a lane adds a row there as it always did. Any other edit reds retired_script_gate until it
 # is carried into the port and the digest written here in the same commit.
 script	data	digest
-scripts/lib/armed_oracle_census.py	-	c28ecf0bf827d09e4e02103d39ffdb935a47253527771995f0921b277e51d4c3
+scripts/lib/armed_oracle_census.py	-	e5508c22cae745076640c96bf3d8a8c4d6cdac75e928c022a06b536c200fb839
 scripts/lib/artifact_root.py	-	a99722cd20d19464ec4efe504848cbfb33c4bfd490eca08e07c9db89833a3971
 scripts/lib/atom_test_graph.py	-	da13cec7b7144fb0f87c4d23731457ccd8cf95cc1a7c697b2f965fc6ab93d5e4
 scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
@@ -41,7 +41,7 @@ scripts/lib/upstream_citation_anchor_gate.py	-	9e669bda58415ebad08f4161382dd1f81
 scripts/lib/upstream_feature_census.py	-	d612643d1b7ab92d49414bf5af7a46a0f0d81395be7307cbd2c228dabf5e135b
 scripts/lib/upstream_link_axis_gate.py	-	e5caf1b7aba1c4eb5206e88e962ae76853976ce76d6255edda37c8123196f6e6
 scripts/lib/verdict_reason_lint.py	-	53abcdc5eafd97eba42803eb44cd64cb571a099db0a4292671c85db1f05305ab
-scripts/lib/z8_expectation_gate.py	-	8e337baf924d40dd1b620951b7c24f25fdd5a40e5879744d628947d903efa299
+scripts/lib/z8_expectation_gate.py	-	9460de25897aa5d7c6aa9724d51cc9f7336a89d9d77e63a41caa8a172a4f056c
 scripts/lib/zenoh_c_archive_arm.py	CAPABILITY_FEATURES,ENGINE_FEATURES	b8d870b15bdaa338ab39c23453d495d56c6dae1b556134e52f3c1f529daeddf4
 scripts/lib/zenoh_c_oracle_arms.py	-	9228763a341880f253f7e81af0950e3b7d3c83fbde55fe5753b2e4c10a63e59e
 scripts/lib/zenoh_stats_golden.py	-	2759a9ae1c7f528af1c1cdfb1d80d48717838633e1ba8e727271fcd39a8c6a34

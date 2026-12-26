@@ -130,7 +130,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple
+from types import MappingProxyType
+from typing import Callable, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
@@ -599,6 +600,14 @@ def _hook(event, args, _out=_out, _os=os):
         _out.write("spawn " + _os.path.basename(_os.fsdecode(args[0] or "?")) + "\n")
         _out.flush()
 sys.addaudithook(_hook)
+if os.environ.get("WZ_ARM_LOOKS"):
+    # No audit event tells of a look, and what asks whether a file is there asks os.stat for it.
+    def _look(path, *args, _stat=os.stat, _out=_out, _os=os, **kwargs):
+        if isinstance(path, (str, bytes, _os.PathLike)):
+            _out.write("look " + _os.path.abspath(_os.fsdecode(path)) + "\n")
+            _out.flush()
+        return _stat(path, *args, **kwargs)
+    os.stat = _look
 _module, _arm = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.dirname(os.path.abspath(_module)))
 sys.argv = [_module, _arm]
@@ -616,7 +625,7 @@ def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[
         if line.startswith("spawn "):
             spawned.add(line[len("spawn "):])
             continue
-        path = os.path.normpath(line)
+        path = os.path.normpath(line.removeprefix("look "))
         if not path.startswith(prefix):
             continue
         rel = path[len(prefix):]
@@ -629,14 +638,25 @@ def tracked_reads(lines: list[str], root: str, tracked: set[str], gitlinks: set[
     return reads, spawned
 
 
-def audit_arm(tree: Checkout, rel: str, arm: str) -> tuple[int, set[str], set[str], str]:
+def audited(rel: str, arm: str, python: str, env: Mapping[str, str], out: str, looks: bool = False
+            ) -> tuple[list[str], dict[str, str]]:
+    """The command and the environment of an arm run under the audit, which writes what it opened to `out`, and
+    with `looks` what it asked the presence, the kind or the size of too."""
+    return ([python, "-B", "-c", AUDIT, rel, arm],
+            {**os.environ, **env, "WZ_ARM_READS_OUT": out, "WZ_ARM_LOOKS": "1" if looks else ""})
+
+
+def audit_arm(tree: Checkout, rel: str, arm: str, python: str = sys.executable,
+              env: Mapping[str, str] = MappingProxyType({}), looks: bool = False) -> tuple[int, set[str], set[str], str]:
     """The arm run in `tree` under the audit: its status, what it read of the tree, the programs it
-    started, and what it printed."""
+    started, and what it printed. `python` runs it, with `env` added to this process's own: a reading of what an
+    arm reads where another program starts it names both as that program does. With `looks` a file it only looked at is
+    read, as it is to bx, which refuses an action's run that looks at a file it does not declare."""
     with tempfile.TemporaryDirectory(prefix="wz-arm-reads-") as held:
         out = Path(held, "reads")
-        result = subprocess.run([sys.executable, "-B", "-c", AUDIT, rel, arm], cwd=tree.root, capture_output=True,
-                                text=True, stdin=subprocess.DEVNULL, check=False,
-                                env={**os.environ, "WZ_ARM_READS_OUT": str(out)})
+        argv, given = audited(rel, arm, python, env, str(out), looks)
+        result = subprocess.run(argv, cwd=tree.root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                check=False, env=given)
         lines = out.read_text(encoding="utf-8").splitlines() if out.is_file() else []
     reads, spawned = tracked_reads(lines, str(tree.root), set(tree.oids) - tree.gitlinks, tree.gitlinks)
     return result.returncode, reads, spawned, result.stdout + result.stderr
@@ -907,13 +927,22 @@ def selftest() -> int:
 
     # The audit's reading of its lines.
     root = "/w/tree"
+    argv, given = audited("scripts/lib/a.py", "--arm", "/tools/python", {"WHERE": "there"}, "/scratch/reads")
+    # Red when an arm another program starts is read with this process's interpreter or without that one's words.
+    expect("an arm is audited by the interpreter and with the environment it is asked with",
+           (argv[0], argv[-2:], given["WHERE"], given["WZ_ARM_READS_OUT"])
+           == ("/tools/python", ["scripts/lib/a.py", "--arm"], "there", "/scratch/reads"), (argv[0], argv[-2:]))
+    # Red when every audit takes a look for a read, or none can.
+    expect("a look is told where it is asked for alone", (given["WZ_ARM_LOOKS"], audited(
+        "scripts/lib/a.py", "--arm", "python3", {}, "/scratch/reads", True)[1]["WZ_ARM_LOOKS"]) == ("", "1"))
     reads, spawned = tracked_reads(
         ["/w/tree/deploy/a.toml", "/w/tree/./configs/p.conf", "/usr/lib/python3/json/__init__.py",
          "/w/tree/scripts/lib/__pycache__/x.pyc", "/w/tree/vendor/sub/include/a.h", "/w/treeish/deploy/a.toml",
-         "spawn cargo"],
-        root, {"deploy/a.toml", "configs/p.conf"}, {"vendor/sub"})
-    expect("an audit reads the tracked paths below the root, a submodule's file as its gitlink, and the "
-           "programs started", (reads, spawned) == ({"deploy/a.toml", "configs/p.conf", "vendor/sub"}, {"cargo"}),
+         "look /w/tree/configs/looked.toml", "look /w/tree/configs", "spawn cargo"],
+        root, {"deploy/a.toml", "configs/p.conf", "configs/looked.toml"}, {"vendor/sub"})
+    expect("an audit reads the tracked paths below the root, looked at or opened, a submodule's file as its gitlink, and "
+           "the programs started",
+           (reads, spawned) == ({"deploy/a.toml", "configs/p.conf", "configs/looked.toml", "vendor/sub"}, {"cargo"}),
            (reads, spawned))
     expect("a read neither the globs nor the closure name is undeclared, and only that",
            undeclared({"deploy/a.toml", "scripts/lib/helper.py", "configs/p.conf"}, {"scripts/lib/helper.py"},

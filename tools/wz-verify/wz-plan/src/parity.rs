@@ -7,7 +7,9 @@
 //! compared: the Python ends every command with where its analyses came from and how long they
 //! took (`report`), which no two runs share.
 //!
-//!     wz-plan [--root DIR] parity [-- ARGS...]
+//! ```text
+//! wz-plan [--root DIR] parity [-- ARGS...]
+//! ```
 //!
 //! Without ARGS it compares the units of HEAD (`--lanes`) and the digest of each (`--digests`),
 //! what a plan selects by and a verdict is keyed by. The Python's plan store is a directory of

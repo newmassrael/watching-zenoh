@@ -88,6 +88,10 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It answers an Interest with the asker's own declarations too.
+    EchoesOwn,
+    /// It ends the Request of a face once one of those it sent it to has.
+    EndsAtOne,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
@@ -131,6 +135,8 @@ faults! {
     KeepsFirst,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
+    /// It takes a Close of the link alone for none.
+    KeepsLinkAlone,
     /// It sends no KeepAlive.
     KeepsNothing,
     /// It keeps the last link it took, and no other.
@@ -163,6 +169,8 @@ faults! {
     MarksEvery,
     /// It marks no Fragment as the first of its message.
     MarksNone,
+    /// A `$*` of its key expressions matches text past its chunk.
+    MatchesAcross,
     /// A chunk `**` of its key expressions ends them.
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
@@ -213,6 +221,10 @@ faults! {
     RepeatsRequestId,
     /// It sends a Push back on the face it came from.
     RoutesBack,
+    /// It sends on to the first of the faces that match, and to no other.
+    RoutesToOne,
+    /// It sends a Push on twice to each face.
+    RoutesTwice,
     /// It sends a Push on to a face that declared nothing the Push matches.
     RoutesUnmatched,
     /// It confirms and sends nothing.
@@ -261,6 +273,8 @@ faults! {
     TakesGivenUp,
     /// It takes a Frame half of the sequence numbers on from the last one.
     TakesHalfOn,
+    /// It sends a Request to all complete to a queryable that is not complete.
+    TakesIncomplete,
     /// It gives a reply that comes after the end of its get.
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
@@ -269,6 +283,8 @@ faults! {
     TakesOtherCookie,
     /// It answers an InitSyn of another version as one of its own.
     TakesOtherVersion,
+    /// It sends a Request to all complete to a queryable that matches a part of it.
+    TakesPartial,
     /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
     TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
@@ -325,6 +341,8 @@ struct Implementation {
     cut: u8,
     /// The largest sequence number of its session.
     largest: u64,
+    /// The initial sequence number it states in a session of 8 bits.
+    begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// Whether both sides of the session stated the patch 1.
@@ -407,12 +425,16 @@ impl Implementation {
 
     fn confirms(&mut self, now: Instant, number: u8, result: u8) {
         let (of, to) = (text("result"), text("sequence_number"));
-        self.answers(now, "confirm", &[&[0xa2], &of, &[result], &to, &[number]]);
+        self.answers(
+            now,
+            "confirm",
+            &[&[0xa2], &of, &[result], &to, &uint(number)],
+        );
     }
 
     fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
-        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &[number]];
+        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
         self.answers(now, "confirm", &record);
     }
 
@@ -805,6 +827,18 @@ impl Implementation {
     }
 
     fn matches(&self, subscribed: &str, key: &str) -> bool {
+        if let Some((before, after)) = subscribed.split_once("$*") {
+            let Some(rest) = key.strip_prefix(before) else {
+                return false;
+            };
+            return match (self.fault, rest.strip_suffix(after)) {
+                (Fault::MatchesAnyEnd, _) => true,
+                (_, None) => false,
+                (Fault::MatchesAcross, _) => true,
+                (Fault::MatchesNotNone, Some("")) => false,
+                (_, Some(text)) => !text.contains('/'),
+            };
+        }
         let Some((before, after)) = subscribed.split_once("**") else {
             return subscribed == key;
         };
@@ -824,7 +858,10 @@ impl Implementation {
             Some(&octets[at + of.len()..])
         };
         let holds = |of: &str| after(of).is_some();
-        let number = after("sequence_number").map_or(0, |rest| rest[0]);
+        let number = after("sequence_number").map_or(0, |rest| match rest[0] {
+            0x18 => rest[1],
+            short => short,
+        });
         if self.fault == Fault::NoUpperTester {
             return;
         }
@@ -934,7 +971,7 @@ impl Implementation {
                 &[0x1b],
                 &made,
                 &to,
-                &[number],
+                &uint(number),
             ];
             self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
@@ -1472,7 +1509,13 @@ impl Implementation {
         const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
-            CLOSE if self.handle > 0 => return self.ends_link(now),
+            CLOSE if self.handle > 0 => {
+                const SESSION: u8 = 0x20;
+                if message[0] & SESSION == 0 && self.fault == Fault::KeepsLinkAlone {
+                    return;
+                }
+                return self.ends_link(now);
+            }
             CLOSE => return self.confirms(now, 1, 5),
             KEEP_ALIVE => {
                 match self.fault {
@@ -1531,9 +1574,8 @@ impl Implementation {
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
         self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
         if self.largest == 0x7f {
-            // Near the largest, so that a few Frames pass it.
-            self.numbered = 120;
-            self.cut = 120;
+            self.numbered = self.begins;
+            self.cut = self.begins;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
         let extension = message.get(cookie + COOKIE);
@@ -1577,6 +1619,14 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
         .rev()
         .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
     (value, rest)
+}
+
+/// `number` as an unsigned integer in CBOR.
+fn uint(number: u8) -> Vec<u8> {
+    match number {
+        0..24 => vec![number],
+        _ => vec![0x18, number],
+    }
 }
 
 /// What follows the chain of extensions that begins `octets`.
@@ -1768,6 +1818,13 @@ fn recorded(id: &str, fault: Fault) -> (TestCaseResult, Record) {
 }
 
 fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
+    // Near the largest of 8 bits, so that a few Frames pass it.
+    recorded_from(prepared, fault, 120)
+}
+
+/// The run of a case over an implementation that states the initial sequence number `begins` in a
+/// session of 8 bits.
+fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResult, Record) {
     let case = executable(prepared).unwrap();
     let implementation = Implementation {
         fault,
@@ -1782,6 +1839,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
         numbered: 5,
         cut: 5,
         largest: 0,
+        begins,
         peer_takes: 0,
         patched: false,
         declared: None,
@@ -1795,7 +1853,7 @@ fn recorded_of(prepared: &Prepared, fault: Fault) -> (TestCaseResult, Record) {
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
-        "CF-ROUTER-TWO" => Box::new(Router::above(implementation)),
+        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => Box::new(Member::above(implementation)),
         _ => Box::new(implementation),
@@ -1870,6 +1928,26 @@ fn every_fault_is_judged_by_a_case_and_stands_in_the_order_of_the_names() {
     for (name, fault) in FAULTS {
         let mut judged = verdicts.iter().flat_map(|(_, faults)| faults);
         assert!(judged.any(|(of, _)| of == fault), "{name}");
+    }
+}
+
+/// A library picks its initial number at random, and the first message passes the largest number
+/// where it begins near it.
+#[test]
+fn a_skipped_number_is_found_wherever_the_numbers_begin() {
+    let prepared = prepared("TP-FRAG-6");
+    for begins in 121..=127 {
+        for (fault, verdict) in [
+            (Fault::None, Verdict::Pass),
+            (Fault::CountsFragments, Verdict::Fail),
+        ] {
+            let (result, _) = recorded_from(&prepared, fault, begins);
+            assert_eq!(
+                result.verdict, verdict,
+                "{fault:?} from {begins}: {:#?}",
+                result.log
+            );
+        }
     }
 }
 

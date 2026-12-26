@@ -336,6 +336,18 @@ when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps
 then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
 
 [[purpose]]
+id = "TP-CLOSE-4"
+asks = [
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on", "The reason changes nothing of this."] },
+    { of = "B-CLOSE-1", words = ["S (bit 5, ... clear, only the link)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason generic (0x00) with S clear, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },
@@ -502,7 +514,7 @@ configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states sequence numbers of 8 bits, and a batch size of 512 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
-then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, and a Fragment is of 0 after 127."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, whichever of the two that was, a Fragment is of 0 after 127, and the Fragments of one put follow those of another."
 
 [[purpose]]
 id = "TP-FRAG-7"
