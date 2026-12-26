@@ -1,0 +1,14 @@
+title = "where a token stands, kept in its row with what it was read at"
+design = "docs/size/steps/token-state-one-look.md"
+section = "3"
+status = "branch"
+branch = "declare-one-body-1226"
+change = "Ib1b5a4d103d76f71a927cd6427b5a8307a7856da"
+families = ["liveliness"]
+cases = ["*"]
+owner = "relocation"
+# Of a read's 251 instructions on one thread 166 to 176 are expected to be left (an estimate, not a
+# reading). A row is made with the note's empty form, a few stores in a build of link sets.
+estimate = [0, 60]
+deletes = []
+after = ["TKS-1"]
