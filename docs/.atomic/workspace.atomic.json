@@ -12607,6 +12607,92 @@
       "carry_forward_bullets": [
         "The session's peak was read as 4,968 at S2Q-17 and is to come under 3,096; send_reply, reply_query, dispatch and call_pinned are the frames left under a query's callback."
       ]
+    },
+    "Round 7875": {
+      "decision_summary": "A submission no longer holds its caller for the build of the gates' binary. An item that changes tools/wz-verify is judged by a binary of sources nobody had before, and of 1389 submissions read on 26 December 51 waited 90 seconds or more for it, seven until the 600 seconds after which nothing was submitted. The call now asks what needs no build and hands the item to a process of its own, which makes the binary, asks everything on the same tip of main and submits the item. No gate is passed over.",
+      "changes_bullets": [
+        "wz-verify.sh --at-hand says whether the binary is kept here or placed by bx, and builds nothing",
+        "land_preflight.py --later hands on an item whose gates need a binary nobody made; a refusal known without it ends the call",
+        "land_making.py --judge asks the whole preflight once, on the main the call met, and submits what it takes",
+        "land.sh runs main's land_making.py from the door, which the maker holds against the sweep",
+        "A making that was killed stays in --status with the call that goes on with it, until it is submitted again, cancelled or in main",
+        "land_preflight.py --tip starts the build of a missing binary, still ends NOT JUDGED, and is answered when asked again",
+        "The land.sh fixture copies the modules land.sh runs and what they import, not all of scripts"
+      ],
+      "verification_bullets": [
+        "land_making.py --selftest: rc 0, with main moving during the judgment, a maker killed in it and a record that cannot be read",
+        "land_preflight.py --selftest: 318 cases, rc 0, the same driven through land.sh",
+        "wz-verify.sh --selftest: rc 0, asked by gate arms of land_preflight.py --tip",
+        "land_preflight.py --tip: rc 0 onto 2d2b2881108a, nothing NOT JUDGED"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No real submission has met a missing binary with this yet; the first one is to be read from its log",
+        "A branch that left main before this runs its own land.sh, which passes --apart and waits for the build as before",
+        "A maker that is killed leaves its temporary checkout behind; nothing removes it before the machine's own cleaning"
+      ]
+    },
+    "Round 7876": {
+      "decision_summary": "A publisher's node is stated the same way in every build. Two places named the node and took every other member from the default; in a build without publisher-metadata the node is the only member, so the update had no effect and clippy refused the form. One constructor now names the node.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/door.rs: PublisherStated::of names a publisher's node and nothing else",
+        "crates/wz-capi-pico/src/publication.rs: the declaration states its node through it"
+      ],
+      "verification_bullets": [
+        "clippy of wz-capi-pico, all targets, warnings denied, with the profile features and without publisher-metadata: passes; it was refused there before",
+        "wz-capi-pico in the same form, the door tests: 12 passed",
+        "the landing preflight: passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "no test was added: the behaviour does not change, and the lint is what refused the form"
+      ]
+    },
+    "Round 7877": {
+      "decision_summary": "The tokio engine's writes that take a caller's time and sign it with the node's identity are deleted, and wz has no write of that kind on either engine",
+      "changes_bullets": [
+        "Publisher::put_at and delete_at, StampedPutError, NodeStamp (reply_at), StampedReplyError, Session::queryable_stamp, PublishOptions::with_stamp_timestamp, stamp_timestamp and stamp_timestamp_by, and timestamp_visibility::ntp64_from_unix_ms are gone. Nothing called them but their own tests, and the cooperative engine has no body for them.",
+        "What is lost is a promise, not a used path: a program that gives a publisher, or a queryable's reply, a time alone has no way to have the session fill in the node's identity. A write that states a whole timestamp is as before.",
+        "The help of the policy entity-timestamp-opt-in and the docs of the session no longer promise it.",
+        "The tests of those bodies are gone with them, each recorded in deploy/test-sets/removed.toml where the gate asks it."
+      ],
+      "verification_bullets": [
+        "The tests kept of the two modules: one of stamping and six of timestamp_visibility ran by name and pass; two more of stamping need time-hlc and the query features, and were compiled by clippy, not run.",
+        "clippy -D warnings on wz-runtime-tokio and wz-session-core, each in the default form and with every feature.",
+        "The static gates and the landing preflight pass on the commit. No lane was run.",
+        "Size against the merge base: nostd +32, pdef +32, api +48, ship +16 bytes of code, RAM 0 in each. The symbols that grew sum to 11, 11, 25 and 28 bytes: WriteFilter::publish_by_options, SendParts::options, and in api and ship advanced_block::beacon_run and send_on_advanced, which build a PublishOptions one byte shorter."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The bytes above are carried: four builders of PublishOptions write its last fields in more stores since a one-byte field went."
+      ]
+    },
+    "Round 7878": {
+      "decision_summary": "Two test cases ask that each session has channels of its own. In TP-FRAG-15 a client sends the first Fragment of a message and closes its session; once its link has ended a second client opens one and sends another message in Fragments of the same first number, which is to be read whole. In TP-FRAG-16 both sessions stand at once and their Fragments come by turns, of the same numbers. Two lower testers dial a node that listens, which is the configuration CF-UC-TWO-DIAL. B-SN-3 says the rule, by the line where zenoh makes the channels with the session. No session of the two cases states a patch, for a marked Fragment would hide what one session leaves the next. zenoh, zenoh-c and wz's three libraries pass both. zenoh-pico answers an InitSyn of no patch with an InitAck whose Z says that an extension follows where none does, which no codec reads: the run ends with error, and a table of expected verdicts can now say so.",
+      "changes_bullets": [
+        "TP-FRAG-15 and TP-FRAG-16: cases, components, configurations, expected verdicts and records; two templates; CF-UC-TWO-DIAL; B-SN-3.",
+        "A component of several links has a control port for each link it needs one of, named after the link, and is refused one that names none.",
+        "A made peer of two sessions, and two faults: it leaves a session's Fragments to the next, or has one set of channels for all.",
+        "The verdict error of a library in a table of expected verdicts."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: every answer is the one tabled, those of the two cases on zenoh-pico by the table as it was changed after that run.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Octets an implementation sends that no codec reads end a run with error. The runtime decides that before a test case sees them, and a test case that could match them would say fail or inconc.",
+        "No case asks for a session of a node that comes back under its own id."
+      ]
     }
   },
   "inventory_entries": {
