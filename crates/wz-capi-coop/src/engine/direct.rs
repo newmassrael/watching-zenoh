@@ -16424,7 +16424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell each face whose place is free the rows of `made` an operation declares
-    /// (`Replays::tell_made_faces`), under the take it decided in. A face whose place another send
+    /// on `key` (`Replays::tell_made_faces`), under the take it decided in. A face whose place another send
     /// holds, or whose room another waits for (`Self::passes_over`), is left owing them. Whether a
     /// link refused the declaration the operation fails whole.
     #[cfg(wz_plans)]
@@ -16433,11 +16433,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: &mut EngineState<L, C, Abi>,
         made: &mut super::replay::Made,
+        key: &str,
     ) -> bool {
         core.tell_made_faces(made, |core, at, made| {
             let write = |actions: &LinkHandle<C, SinkOf<L>>| {
                 (!self.passes_over(at, None, || false))
-                    .then(|| core.tell_made(at, made, &super::replay::Reach::Lent(actions)))
+                    .then(|| core.tell_made(at, made, key, &super::replay::Reach::Lent(actions)))
             };
             match self.direct.get(at)?.try_lend_actions(write) {
                 Lend::Lent(wrote) => wrote,
@@ -18266,7 +18267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, None, own);
+        self.finish_plan(planning, None, "", own);
         Some(decided)
     }
 
@@ -18277,16 +18278,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(super) fn planned_whole<U>(
         &self,
+        key: &str,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         let mut planning = self.begin_plan()?;
         let mut made = super::replay::Made::NONE;
         let decided = {
-            let (core, mut legs) = planning.parts();
+            let (core, legs) = planning.parts();
+            let mut legs = legs.about(key);
             legs.make_in(&mut made);
             decide(core, &mut legs)
         };
-        let refused = self.finish_plan(planning, Some(&mut made), None);
+        let refused = self.finish_plan(planning, Some(&mut made), key, None);
         Some((decided, refused))
     }
 
@@ -18309,7 +18312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The decision `planning` made is done: the rows it declares, `made`, told to the faces, then
+    /// The decision `planning` made is done: the rows it declares on `key`, `made`, told to the faces, then
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
     /// given back: whether a write refused the change whose refusal is the operation's answer
     /// (`Made::whole`).
@@ -18319,6 +18322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         planning: Planning<'_, L, C, Abi>,
         made: Option<&mut super::replay::Made>,
+        key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
     ) -> bool {
         let Planning { slot, mut held, .. } = planning;
@@ -18329,7 +18333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0 .0;
         let mut waits = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
-        let mut refused = made.is_some_and(|made| self.write_made(core, made));
+        let mut refused = made.is_some_and(|made| self.write_made(core, made, key));
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
