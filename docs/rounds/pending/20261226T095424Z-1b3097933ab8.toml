@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fourteen records state how the pico library's doors answer otherwise than release 0.1.0's: each names the doors, the answer now and the one until now. The changes themselves had landed without one. The owner's word of 2026-12-26, that the public interface already there is always made right, covers them, and none adds a door.
+'''
+changes = '''
+- docs/abi/pending holds one record per matter, each a change of meaning
+- no source changes
+'''
+verification = '''
+- the answers were read off one run of every door on 0.1.0, main and zenoh-pico: 385 cells differ between the first two, and each is in a record here, in one already filed, or in length-past-any-object
+- the abi gate takes the fourteen
+'''
+carry = '''
+- the doors the run does not reach are not compared: condition variables, mutexes, tasks, sleeps, random numbers, and the float and double serializers
+'''

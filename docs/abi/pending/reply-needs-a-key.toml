@@ -1,0 +1,7 @@
+summary = '''
+z_query_reply and z_query_reply_del handed the loan of a key expression that holds nothing answer
+_Z_ERR_KEYEXPR_NOT_MATCH and send nothing, where they answered _Z_ERR_NULL.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the empty key is no key of the query, which the code says; NULL alone is _Z_ERR_NULL.'''
+approved_by = "the owner, 2026-12-26"

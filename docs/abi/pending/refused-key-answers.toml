@@ -1,0 +1,10 @@
+summary = '''
+A key expression that is refused says so everywhere. z_keyexpr_is_canon answers
+Z_KEYEXPR_CANON_EMPTY_CHUNK for an empty one and judges the chunks of one that is not UTF-8, where it answered
+Z_EINVAL for both. A view a constructor refuses is left empty, where it was left as it stood:
+z_view_keyexpr_from_str, z_view_keyexpr_from_substr, z_view_keyexpr_from_substr_autocanonize,
+z_view_slice_from_buf and z_keyexpr_as_view_string.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a view that was refused and still reads as another key is used by mistake, and the status is the one zenoh-pico gives.'''
+approved_by = "the owner, 2026-12-26"

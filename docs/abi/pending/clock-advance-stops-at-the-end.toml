@@ -1,0 +1,7 @@
+summary = '''
+z_clock_advance_s stops at the last time the clock can hold when the advance would go past it, where the time
+came round to one long past.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a deadline set too far ahead never comes, and one that came round had already passed.'''
+approved_by = "the owner, 2026-12-26"

@@ -1,0 +1,13 @@
+summary = '''
+A value that holds nothing is lent, cloned and moved as an empty one. The loan and the mutable loan of an
+empty z_owned_bytes_t, z_owned_slice_t, z_owned_string_t, z_owned_sample_t, z_owned_reply_t,
+z_owned_reply_err_t and z_owned_query_t are a value the doors read, of no bytes, where they were NULL. A clone
+of one, z_bytes_copy_from_slice, z_bytes_copy_from_string, z_bytes_to_slice, z_bytes_to_string and
+z_bytes_get_contiguous_view answer Z_OK with an empty value, where they answered _Z_ERR_NULL, and
+z_closure_sample_call, z_closure_reply_call and z_closure_query_call hand one to the callback, where they
+called nothing. A take from a loan (z_bytes_take_from_loaned and the others) answers Z_OK for one, and leaves
+the value it took from empty, where that value read as before the take.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: these are the answers of zenoh-pico, and a value taken from and still read as whole was let go of twice in the eyes of its program.'''
+approved_by = "the owner, 2026-12-26"
