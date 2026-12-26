@@ -78,15 +78,15 @@ type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 /// The lists of key ids the session and every node hold, off the one it was handed at its open.
 #[cfg(all(wz_names_kept, not(wz_pushes_apart), feature = "shared-key-ids"))]
 #[inline(always)]
-fn key_lists(given: &Option<SharedKeyIds>) -> KeyLists<'_> {
-    KeyLists::new(given.as_deref())
+fn key_lists(given: &Option<KeyIds>) -> KeyLists<'_> {
+    KeyLists::new(given.as_ref())
 }
 
 /// The lists of key ids every node holds, in a build whose sessions are handed none.
 #[cfg(all(wz_names_kept, not(wz_pushes_apart), not(feature = "shared-key-ids")))]
 #[inline(always)]
 fn key_lists(_none: &()) -> KeyLists<'_> {
-    KeyLists::new()
+    KeyLists::default()
 }
 
 /// The Pushes of a frame behind the first of a stretch ([`Session::hand_stretch`]), each written over

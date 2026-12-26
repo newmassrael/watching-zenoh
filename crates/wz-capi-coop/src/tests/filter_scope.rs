@@ -745,8 +745,7 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
             let sim = Sim::new(seed);
             let scope = policy.write_filter_scope();
             let router = sim.stand_in(CatchAll::None);
-            let dictionary =
-                std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
+            let dictionary = KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary");
             let engine = sim
                 .open_ip_keyed(
                     super::sim::SESSION_HOST,

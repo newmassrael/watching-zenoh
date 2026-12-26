@@ -4753,7 +4753,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// the engine that made the session, before its link carries anything.
     #[cfg(feature = "shared-key-ids")]
     pub fn install_link_keys(&self, keys: wz_session_core::shared_key_ids::LinkKeys) {
-        if let Some(ids) = keys.shared_ids().cloned() {
+        if let Some(ids) = keys.ids().cloned() {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.face().subscribers.set_shared_key_ids(ids);
             });
