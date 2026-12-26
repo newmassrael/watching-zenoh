@@ -13,6 +13,8 @@ owner = "ao-tail-1224"
 # that asks, 22 to 17 for one that puts. A step that finds nothing read twelve lines, four of which
 # met in two sets of the cache with five sessions; it reads six or seven, held by a test of the
 # build's own layout to lie in as many sets. Not measured.
+# Measured: nostd +256 B, pdef +24 B, api -88 B, RAM +0 in each: a word past the first 128 bytes of its
+# structure takes a wider address. The 256 and the 24 are owed at the finished replacement.
 estimate = [0, 0]
 deletes = []
 after = ["AO-prepared-apart"]
