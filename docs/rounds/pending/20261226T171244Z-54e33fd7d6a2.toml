@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The count a test makes of the times a Put is laid out from its parts follows the send its build makes. A link with an egress gate judges a kept Put by its parts and may set another QoS than its head's, so every kept Put is written from its parts there, once: the frame was right and the count the test expected was the one of a build without a gate. The test that a stream of long Puts lays each of them once asks the length of a Put's head, which no send of a gated link uses, and is not built there.
+'''
+changes = '''
+- crates/wz-session-core: a_kept_put_is_the_frame_its_parts_make expects one run of the parts' writer a Put where a link has a gate; a_stream_of_long_puts_lays_each_of_them_once is built where a put is sent by its head
+- crates/wz-session-core/src/unicast_rx.rs: three imports ride where a fragment is rejoined or a datagram is read in place, so a build with neither compiles again
+'''
+verification = '''
+- Tests of lent_frame_refusal on 54e33fd7d6a, in the form with the egress gate: all passed, a_kept_put_is_the_frame_its_parts_make among them; in the form with neither reassembly nor reads in place, 14 passed on d59a2ab6779, which it did not compile before
+- Clippy of the session core with warnings refused, all targets: default and router form on 54e33fd7d6a, the form without reassembly on d59a2ab6779
+- The 18 static gates and the land preflight on 54e33fd7d6a: pass
+- The stack chains of a session, carried by the round of the lent source: measured on 9f5c1c54ef8 at 3,272 bytes named, 3,560 fan and 3,384 built, within the 3,592, 3,752 and 3,544 it named
+'''
+carry = '''
+- None.
+'''
