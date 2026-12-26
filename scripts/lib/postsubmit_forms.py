@@ -186,14 +186,19 @@ SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
          COMPILES_SET: "--plan-compiles"}
-#: How long after an answer of its widest build (`land_compiles.WIDE`) `COMPILES_SET` asks for the next, how long after one of
-#: either for that of the library, and the builds of the set in a day past which its line is red. The owner's condition for the
-#: set (2026-12-26) is 30 core-minutes a day, and no turn says what it took. The widest took 40 and 68 core-seconds in two runs,
-#: the library's 25 and 38: the 15 of each this allows a day take at most 27 minutes, and 5 of another package the rest.
-WIDE_SECS = 96 * 60.0
-LIBRARY_SECS = 48 * 60.0
-COMPILES_MOST = 35
+#: The core-minutes a day of `COMPILES_SET` the owner allows (2026-12-26): the one number to move, which those below follow. No
+#: turn says what it took, so they are counted at the most each build took: the widest (`land_compiles.WIDE`) 40 and 68
+#: core-seconds in two runs, the library's 25 and 38, and `OTHERS` builds a day of another package as much as the library's.
+CORE_MINUTES = 30
+WIDE_COST, LIBRARY_COST, OTHERS = 68, 38, 5
 DAY_SECS = 86400.0
+#: How long after an answer of its widest build the set asks for the next; how many of the library that leaves room for between two,
+#: evenly apart, so how long after an answer of either for one; and the builds in a day past which the set's line is red.
+WIDE_SECS = 96 * 60.0
+WIDES = int(DAY_SECS / WIDE_SECS)
+BETWEEN = max(0, (CORE_MINUTES * 60 - OTHERS * LIBRARY_COST - WIDES * WIDE_COST) // (WIDES * LIBRARY_COST))
+LIBRARY_SECS = WIDE_SECS / (BETWEEN + 1)
+COMPILES_MOST = WIDES * (1 + BETWEEN) + OTHERS
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
@@ -1255,7 +1260,7 @@ def lately(turns: list[dict], now: float) -> str:
     if took:
         said += f"; from a landing to its answer {took[len(took) // 2]:.0f} s in the middle and {took[-1]:.0f} s at most"
     return said if asked <= COMPILES_MOST else (
-        f"RED: {said}; past {COMPILES_MOST} a day they may take more than the 30 core-minutes it was turned on for")
+        f"RED: {said}; past {COMPILES_MOST} a day they may take more than the {CORE_MINUTES} core-minutes it was turned on for")
 
 
 def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None, str]] = queue_here,
@@ -2140,6 +2145,10 @@ def selftest() -> int:
         told: list[str] = []
         plan_compiles(fx.root, tip, tip, stale, told.append, now=65.0)
         expect("and what it waits for is said", f"{wide} was answered 1 min ago and is asked for once {_span(WIDE_SECS)} are over" in told, told)
+        # Red if the builds of a day may take more than the owner allows, or fewer are asked for than it holds.
+        most = WIDES * (WIDE_COST + BETWEEN * LIBRARY_COST) + OTHERS * LIBRARY_COST
+        expect("the builds of a day take no more than it holds, and one more between two of the widest would",
+               most <= CORE_MINUTES * 60 < most + WIDES * LIBRARY_COST and BETWEEN > 0, most)
         # Red if what landed while the widest waits is compiled by nothing: ten turns in a row of 2026-12-26 asked for no build.
         between = {**stale, library: Last("s", 4.0)}
         soon = 5.0 + LIBRARY_SECS
