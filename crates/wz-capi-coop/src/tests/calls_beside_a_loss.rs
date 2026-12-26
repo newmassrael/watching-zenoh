@@ -14,6 +14,10 @@
 //! drop of the link's stream (`Sim::beside_the_link_drop`), which gives way to it there, so the
 //! search runs the call as far as it goes with the link half gone.
 
+#[cfg(not(wz_in_place))]
+use std::cell::Cell;
+#[cfg(not(wz_in_place))]
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -30,6 +34,8 @@ use wz_session_core::publish_options::{PublishOptions, QosLevels, WriteOwn};
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 
+#[cfg(not(wz_in_place))]
+use super::sim::{each_seed, end_stream_beside};
 use super::sim::{every_schedule, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
 use super::{CatchAll, Command, DoorPut, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -96,10 +102,19 @@ struct InTheDrop {
     returned: AtomicUsize,
 }
 
+/// Each answer a session may give a put no link of it sent (`send-without-link`), beside what a put
+/// is answered under it once the link is lost: zenoh-pico's client's
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), and zenoh's,
+/// whose put says nothing of its push.
+const ANSWERS: [(SendWithoutLink, Result<usize, FanoutError>); 2] = [
+    (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    (SendWithoutLink::Accept, Ok(0)),
+];
+
 /// A session of `sim` with what the tests call declared, its link up and its publisher's puts sent
-/// on it. It dials its router again rather than end with its link, and refuses a put its link did
-/// not send, as zenoh-pico's client does (`send-without-link`).
-fn session_of(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Declared) {
+/// on it. It dials its router again rather than end with its link, and answers a put no link sent
+/// as `unsent` says.
+fn session_of(sim: &Sim, unsent: SendWithoutLink) -> (StandIn, EngineHold<IpEngine>, Declared) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let config = sim
         .config()
@@ -111,7 +126,11 @@ fn session_of(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Declared) {
         });
     let mut policy = crate::engine::resolve_policy(&config);
     policy
-        .select_send_without_link(SendWithoutLink::Refuse)
+        .select_send_without_link(unsent)
+        .expect("the test build's domain holds every value");
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    policy
+        .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
         .expect("the test build's domain holds every value");
     let engine = sim
         .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -158,17 +177,18 @@ fn session_of(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Declared) {
     (router, engine, declared)
 }
 
-/// Make `call` on a thread of its own, let go from inside the drop of the session's link by the read
-/// that found the peer's Close, in every schedule of the two: `judge` is handed what each answered.
-/// How many of them ran the call within that drop.
+/// Make `call` on a thread of its own, let go from inside the drop of the link of a session that
+/// answers as `unsent` says, by the read that found the peer's Close, in every schedule of the two:
+/// `judge` is handed what each answered. How many of them ran the call within that drop.
 fn beside_the_loss<T: Send>(
+    unsent: SendWithoutLink,
     call: impl Fn(&IpEngine, Declared) -> T + Sync + Send + 'static,
     judge: impl Fn(T) + Sync + Send + 'static,
 ) -> Arc<InTheDrop> {
     let seen = Arc::new(InTheDrop::default());
     let counts = seen.clone();
     every_schedule(move |sim| {
-        let (router, engine, declared) = session_of(sim);
+        let (router, engine, declared) = session_of(sim, unsent);
         let (reached, dropping) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
         {
             let (reached, dropping) = (reached.clone(), dropping.clone());
@@ -215,6 +235,7 @@ fn waited(seen: &InTheDrop) {
 #[test]
 fn an_undeclaration_waits_for_the_read_that_drops_the_lost_link() {
     waited(&beside_the_loss(
+        SendWithoutLink::Refuse,
         |session, declared| {
             (
                 session.undeclare_entity(declared.subscriber),
@@ -224,6 +245,7 @@ fn an_undeclaration_waits_for_the_read_that_drops_the_lost_link() {
         |undeclared| assert_eq!(undeclared, (Retraction::Retracted, Retraction::Unknown)),
     ));
     let held_back = beside_the_loss(
+        SendWithoutLink::Refuse,
         |session, declared| {
             let params = blocking().plain_put_params().expect("a plain put");
             session.put_plain_filtered(declared.unheard, b"lost", &params)
@@ -236,24 +258,112 @@ fn an_undeclaration_waits_for_the_read_that_drops_the_lost_link() {
     );
 }
 
-/// A put on a key waits for the read to drop the link, then is refused as one its link did not
+/// A put on a key waits for the read to drop the link, then is answered as one its link did not
 /// send. Turned red as the undeclaration's test is.
 #[test]
 fn a_put_waits_for_the_read_that_drops_the_lost_link() {
-    waited(&beside_the_loss(
-        |session, _| session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &blocking()),
-        |put| assert_eq!(put, Err(FanoutError::LinkLost)),
-    ));
+    for (unsent, answer) in ANSWERS {
+        waited(&beside_the_loss(
+            unsent,
+            |session, _| {
+                session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &blocking())
+            },
+            move |put| assert_eq!(put, answer, "{unsent:?}"),
+        ));
+    }
 }
 
 /// A publisher's put, which a build may send from what its last put left with nothing of the
-/// session taken but the link's send place, waits for that place. What it answers is not held here:
-/// one sent so passes over a face whose place its link left while it waited, where one decided after
-/// the loss is refused. Turned red by a send place let go of before the link in it is dropped.
+/// session taken but the link's send place, waits for that place, and one that finds no link there
+/// is answered as a put decided after the loss is: whether it was decided before is nothing its
+/// caller can know. Turned red by a send place let go of before the link in it is dropped, and by a
+/// put that found no link answered as sent under `refuse`.
 #[test]
 fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
-    waited(&beside_the_loss(
-        |session, declared| publishers_put(session, declared.publisher, b"lost"),
-        |put| assert!(matches!(put, FilteredPut::Sent(_)), "{put:?}"),
-    ));
+    for (unsent, answer) in ANSWERS {
+        waited(&beside_the_loss(
+            unsent,
+            |session, declared| publishers_put(session, declared.publisher, b"lost"),
+            move |put| assert_eq!(put, FilteredPut::Sent(answer), "{unsent:?}"),
+        ));
+    }
+}
+
+/// Have the read of `session` take the link it lost apart, whose far end `router` is, until the link
+/// is dropped: what a test runs inside a put's wait that holds nothing of the session.
+#[cfg(not(wz_in_place))]
+fn lose_the_link(session: &IpEngine, router: StandIn, dropped: &Cell<bool>) {
+    end_stream_beside(STAND_IN_AT);
+    drop(router);
+    while !dropped.get() {
+        let _ = wz_capi_port::SessionDrive::read(session, false);
+    }
+}
+
+/// Mark `dropped` as `sim` drops the session's link.
+#[cfg(not(wz_in_place))]
+fn mark_the_drop(sim: &Sim) -> Rc<Cell<bool>> {
+    let dropped = Rc::new(Cell::new(false));
+    let mark = Rc::clone(&dropped);
+    sim.beside_the_link_drop(move || mark.set(true));
+    dropped
+}
+
+/// A put that waits for its link's room as the link is lost is answered as one decided after the
+/// loss, as nothing of it left: its session's read takes the link apart inside the wait, which holds
+/// nothing of the session. The CONTROL is that a put waited. Turned red by a pass after the wait
+/// that passes over the lost link and answers the put as sent. A put whose wait is its link's own
+/// keeps the read from the link until the wait ends.
+#[cfg(not(wz_in_place))]
+#[test]
+fn a_put_that_waits_for_room_as_its_link_is_lost_is_answered_as_one_after() {
+    /// More puts than a link's buffers hold before one waits.
+    const FILL: usize = 64;
+    for (unsent, answer) in ANSWERS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine, _) = session_of(&sim, unsent);
+            let dropped = mark_the_drop(&sim);
+            sim.withhold_room(STAND_IN_AT);
+            let session = engine.clone();
+            let lost = Rc::clone(&dropped);
+            sim.beside_withheld_room(move || lose_the_link(&session, router, &lost));
+            let put = (0..FILL)
+                .map(|_| {
+                    engine.publish_on_wire_all(KEY, &WireKey::literal(), b"waits", &blocking())
+                })
+                .find(|_| dropped.get());
+            assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
+        });
+    }
+}
+
+/// A put that states an admission retry, whose link is lost in the pause between two of its passes,
+/// is answered as one decided after the loss: the pass after the pause has no link to offer it to.
+/// The CONTROL is that a put paused. Turned red by a retry that ends at a lost link as one whose
+/// faces took the put.
+#[cfg(all(not(wz_in_place), feature = "admission-retry", feature = "listen"))]
+#[test]
+fn a_retried_put_whose_link_is_lost_in_a_pause_is_answered_as_one_after() {
+    use wz_session_core::admission_retry::AdmissionRetry;
+
+    /// More puts than a link's buffers hold before one finds no room.
+    const FILL: usize = 64;
+    let retry = AdmissionRetry::new(3, 1_000).expect("a retry of three further passes");
+    for (unsent, answer) in ANSWERS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine, _) = session_of(&sim, unsent);
+            let dropped = mark_the_drop(&sim);
+            sim.withhold_room(STAND_IN_AT);
+            let session = engine.clone();
+            let lost = Rc::clone(&dropped);
+            sim.beside_a_retry_pause(move || lose_the_link(&session, router, &lost));
+            let options = blocking().with_admission_retry(retry);
+            let put = (0..FILL)
+                .map(|_| engine.publish_on_wire_all(KEY, &WireKey::literal(), b"tried", &options))
+                .find(|_| dropped.get());
+            assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
+        });
+    }
 }
