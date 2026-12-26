@@ -1482,6 +1482,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
+        // Where one face stands alone, the count of its peer's writes: what the peers answered the
+        // write filter made with a key is then what that face answers for the key.
+        let alone = (tables.tells_by_match() && self.faces.taken().nth(1).is_none())
+            .then(|| self.matching.written());
         let Some(face) = self.faces.face_mut(at) else {
             return false;
         };
@@ -1489,6 +1493,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let told_face = super::FaceRec::told_face(face);
+        let answered = alone.is_some_and(|written| {
+            (0..)
+                .map_while(|row| made.row(row))
+                .any(|row| tables.peers_declared(row, written))
+        });
         #[cfg(feature = "link-loss-detail")]
         face.facts.declare_to();
         let peer_asks = face.replay.asks();
@@ -1527,7 +1536,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             };
-            if !paired && offer.passes_over(read, told, &change) {
+            if !paired && offer.passes_over(read, told, &change, answered) {
                 from = next;
                 continue;
             }
@@ -2028,7 +2037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Wrote::Took
                     };
                 }
-                if offer.passes_over(read, row, change) {
+                if offer.passes_over(read, row, change, false) {
                     return Wrote::Held;
                 }
                 let wrote = offer.change(read, row, change, key);
@@ -3699,13 +3708,14 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     Offer<'_, '_, C, L, Abi>
 {
     /// Whether the face is told nothing of `change`, the declaration of the row `row` names: of a key expression told by match (`SessionTables::tells_by_match`), one the face was told
-    /// already, or one its peer declared nothing for.
+    /// already, or one its peer declared nothing for, which `answered` says it did.
     #[inline(always)]
     fn passes_over(
         &self,
         read: &super::CoopTables<Abi>,
         row: DeclaredRow,
         change: &Delta<'_>,
+        answered: bool,
     ) -> bool {
         let Delta::Keyexpr(_, key) = change else {
             return false;
@@ -3715,6 +3725,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
                 || row
                     .handle()
                     .is_some_and(|handle| read.told_by_match(handle))
+                    && !answered
                     && !super::registry::face_reaches(self.row, key))
     }
 

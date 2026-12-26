@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::{FilteredPut, KeyHold, SessionApi, SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{
-    DeclaredKeyAnnounce, DeclaredKeyRetire, SessionPolicy, WriteFilterScope,
+    DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy, WriteFilterScope,
 };
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
@@ -287,6 +287,52 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
     });
 }
 
+/// A publisher declared where its one peer's subscriber stands asks that peer's declarations once,
+/// its filter's verdict and its key told off the one answer, as under `at-declare`, whose verdict
+/// asks them once too; one with no subscriber standing asks them once, and holds its key back. Turned
+/// red by a key that asks for itself (`Offer::passes_over` with no answer handed it), or a verdict
+/// that asks again what the declaration asked (`SessionTables::peers_declare`).
+#[cfg(feature = "std")]
+#[test]
+fn a_publishers_declaration_asks_its_peer_once() {
+    use crate::engine::FACES_ASKED;
+    use wz_session_core::link_restriction::EntityLinks;
+    let ran = |seed, scope, announce, subscribes| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(announce);
+        policy.select_write_filter_scope(scope).expect(EVERY);
+        let (listener, to) = listening(&sim, policy);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        declares(&sim, &listener, &peer, 1, subscribes);
+        let before = FACES_ASKED.get();
+        let filter = listener
+            .declare_row(
+                "lab/x",
+                super::filter_key(None),
+                EntityLinks::ANY,
+                super::publisher_ask(super::levels_to(Locality::Remote), true),
+            )
+            .expect("a session with ids left declares")
+            .0
+            .row_id();
+        let asked = FACES_ASKED.get() - before;
+        let shut = listener.write_filter_active(filter);
+        sim.rest(&listener);
+        (asked, shut, told(&peer).0.len())
+    };
+    each_seed(|seed| {
+        for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+            for (subscribes, shut) in [("lab/**", false), ("other/**", true)] {
+                let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare, subscribes);
+                assert_eq!(there, (1, shut, 1), "at-declare, {scope:?}, {subscribes}");
+                let here = ran(seed, scope, DeclaredKeyAnnounce::AtFirstMatch, subscribes);
+                let keys = usize::from(!shut);
+                assert_eq!(here, (1, shut, keys), "{scope:?}, a peer on {subscribes}");
+            }
+        }
+    });
+}
+
 /// A get that goes to every link names its key by its id to the link that was told it and whole to
 /// the other. Turned red by a get that reads whether a link owes the key and not whether it was told
 /// it (`Replays::names_on`).
@@ -333,6 +379,9 @@ fn a_key_kept_to_the_close_is_told_to_the_links_left_as_they_match() {
         let mut policy = policy_of(DeclaredKeyAnnounce::AtFirstMatch);
         policy
             .select_declared_key_retire(DeclaredKeyRetire::AtClose)
+            .expect(EVERY);
+        policy
+            .select_redeclared_key_announce(RedeclaredKeyAnnounce::Once)
             .expect(EVERY);
         let (listener, to) = listening(&sim, policy);
         let first = dials(&sim, &listener, to, 3, 1);

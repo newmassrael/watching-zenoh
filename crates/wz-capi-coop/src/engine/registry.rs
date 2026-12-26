@@ -2228,9 +2228,17 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// How many times this thread asked a face whether its peer declared a key ([`face_declares`]).
+    pub(crate) static FACES_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+    #[cfg(all(test, feature = "std"))]
+    FACES_ASKED.set(FACES_ASKED.get() + 1);
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]

@@ -490,6 +490,8 @@ struct NoGets;
 type KeyStore = KeySpace;
 
 mod replay;
+#[cfg(all(test, feature = "std"))]
+pub(crate) use registry::FACES_ASKED;
 #[cfg(all(
     test,
     feature = "std",
@@ -7021,20 +7023,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
         router_among(self.faces)
     }
 
-    fn peer_declares(&self, plane: Plane, key: &str) -> bool {
-        // Whatever a get asks of the queryables, one that answers part of it reads its key.
-        let plane = match plane {
-            Plane::Subscribers => Plane::Subscribers,
-            Plane::Queryables { .. } => ANY_QUERYABLE,
-        };
-        registry::FaceSets::any_declares(self.faces, plane, key, KeyRule::Beneath)
-    }
-
-    #[cfg(not(wz_told_at_once))]
-    fn asks_each_link(&self) -> bool {
-        !replay::joins_a_group(self.faces)
-    }
-
     #[cfg(feature = "open-plan")]
     fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
         self.stood = match origin {
@@ -7054,8 +7042,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
 /// Whether a peer of a face in `faces` declared a subscriber or a queryable whose key meets `key`
 /// or a key beneath it: what a key held back for a peer's match waits for
 /// (`SessionTables::holds_for_match`).
-// Out of line: a declaration, the program's key and the walk of the held-back keys share this one
-// body.
+// Out of line: the program's key and the walk of the held-back keys share this one body.
 #[inline(never)]
 fn peer_reaches(faces: &impl registry::FaceSets, key: &str) -> bool {
     [Plane::Subscribers, ANY_QUERYABLE]
@@ -21270,6 +21257,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's declarations the step made or moved to the wire go first, in the order
             // the step made them, then the entity.
             let heard = core.hears_declarations();
+            // One answer of the peers judges the filter and tells its key: its row keeps it for the
+            // verdict this hold writes as it lets go.
+            if made.waits {
+                let declared = heard && tables(&core.app).peers_declare(row, &core.peers());
+                tables_mut(&mut core.app).tell_waiting(made, declared);
+            }
             if let Some(again) = made.again.filter(|_| heard) {
                 core.announce_again(DeclaredRow::of(again), legs);
             }

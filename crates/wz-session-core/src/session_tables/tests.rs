@@ -16196,22 +16196,12 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
 /// Under `at-first-match` a write filter tells its key only where a peer already declared what the
 /// key names, its own declaration and its caller's alike, and answers a held-back one neither told
 /// nor to tell again; a listener's key is told with it as under `at-first-entity`, and so is a
-/// write filter's there. Turned red by a filter that tells its key whatever its side answers or a
-/// listener that waits for a peer (`SessionTables::declare`'s `held_back`), or a held-back key
-/// answered to be told again.
+/// write filter's there. Turned red by a filter that tells its key whatever the peers answer
+/// (`SessionTables::tell_waiting`) or a listener that waits for a peer (`SessionTables::declare`'s
+/// `waits`), or a held-back key answered to be told again.
 #[test]
 fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    struct Peers(bool);
-    impl own_key::DeclareSide for Peers {
-        fn router_peer(&self) -> bool {
-            false
-        }
-        fn peer_declares(&self, plane: Plane, _key: &str) -> bool {
-            assert_eq!(plane, Plane::Subscribers, "what the filter counts");
-            self.0
-        }
-    }
     let first_match = DeclaredKeyAnnounce::AtFirstMatch;
     for (announce, declares, stage) in [
         (first_match, false, KeyexprStage::Local),
@@ -16248,14 +16238,12 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated,
                 links: None,
             };
-            let made = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a filter with room");
+            let mut made = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a filter with room");
+            assert_eq!(made.waits, announce == first_match, "{announce:?}: {key}");
+            if made.waits {
+                tables.tell_waiting(&mut made, declares);
+            }
             let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
             let named = tables.write_filters().get(filter).unwrap().own();
             let named = named.expect("its key's declaration");
@@ -16275,14 +16263,12 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated: own_stated(own_key::OwnPrefix::Whole, None, false),
                 links: None,
             };
-            let again = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a second filter with room");
+            let mut again = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a second filter with room");
+            assert_eq!(again.waits, told.is_none(), "{key} again");
+            if again.waits {
+                tables.tell_waiting(&mut again, declares);
+            }
             assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
         }
         let ask = Asked {
@@ -16291,14 +16277,9 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             links: None,
         };
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
-        let made = declare_routed(
-            &mut tables,
-            ask,
-            subscriber,
-            &mut Peers(declares),
-            &mut None,
-        )
-        .expect("a row with room");
+        let made = declare_routed(&mut tables, ask, subscriber, &mut || false, &mut None)
+            .expect("a row with room");
+        assert!(!made.waits, "{announce:?}: a listener's key");
         assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
     }
 }

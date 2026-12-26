@@ -405,21 +405,6 @@ pub trait DeclareSide {
     fn stands_on(&mut self, _key: &str, _origin: Option<Locality>) -> bool {
         false
     }
-
-    /// Whether a peer of the session declared what `plane` counts on a key that meets `key` or
-    /// one beneath it: what tells a write filter's key as the filter is declared, where the session
-    /// holds it back for a peer's match ([`SessionTables::holds_for_match`]). None where the
-    /// caller reads no peer.
-    fn peer_declares(&self, _plane: Plane, _key: &str) -> bool {
-        false
-    }
-
-    /// Whether the caller asks each link whether its peer declared a key told by match
-    /// ([`SessionTables::tells_by_match`]) as it tells it, so the peers are asked nothing before:
-    /// not where one that keeps no such answer, a group, is told it too.
-    fn asks_each_link(&self) -> bool {
-        false
-    }
 }
 
 impl<R: Fn() -> bool> DeclareSide for R {
@@ -507,6 +492,10 @@ pub struct Made {
     /// The declarations of the key that go to the wire with the entity, in the order they are
     /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
+    /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
+    /// what the filter counts ([`SessionTables::holds_for_match`]): the caller asks the peers once,
+    /// for the filter and its key alike ([`SessionTables::tell_waiting`]).
+    pub waits: bool,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -560,10 +549,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let refused = |why| stated.refused(key, longest, why);
         let table = |why| RefusedAt::Entity(Unnamed::Table(why));
         let retract = entity.retract().map_err(refused)?;
-        let filters = match entity {
-            RowAsk::WriteFilter { plane, .. } => Some(*plane),
-            _ => None,
-        };
+        let filters = matches!(entity, RowAsk::WriteFilter { .. });
         let cut = stated
             .cut(key, longest)
             .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
@@ -587,7 +573,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted))
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
-                let told = self.told_for(declared.handle, declared.told, filters.is_some());
+                let told = self.told_for(declared.handle, declared.told, filters);
                 taken = Some((declared.handle, declared.at, told));
                 KeyexprRef {
                     id: declared.id,
@@ -598,7 +584,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let own_row = taken.or_else(|| {
             let (handle, row) = self.keyexpr_row_at(own)?;
-            let told = self.told_for(handle, !self.holds_local() || row.told(), filters.is_some());
+            let told = self.told_for(handle, !self.holds_local() || row.told(), filters);
             Some((handle, row.held_at(), told))
         });
         // Found once where the caller's key names both by one.
@@ -607,7 +593,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => own_row.map(|(handle, _, told)| (handle, told)),
             false => self.keyexpr_row_at(named).map(|(handle, row)| {
                 let told = !self.holds_local() || row.told();
-                (handle, self.told_for(handle, told, filters.is_some()))
+                (handle, self.told_for(handle, told, filters))
             }),
         };
         let form = KeyForm {
@@ -736,39 +722,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
         // stood was read as it was found, so no row is looked for again but to move it. A write
-        // filter's Interest names its key whole as well, so its key is held back where the
-        // session holds one for a peer's match and none stands yet.
+        // filter's Interest names its key whole as well, so its key waits where the session holds
+        // one for a peer's match, which the caller asks for as it judges the filter.
         let untold =
             || own_row.is_some_and(|(.., told)| !told) || given.is_some_and(|(_, told)| !told);
-        let held_back = self.holds_for_match()
-            && filters.is_some_and(|plane| {
-                untold()
-                    && !(self.tells_by_match() && side.asks_each_link())
-                    && !side.peer_declares(plane, key)
-            });
-        // Told for a filter alone, a key goes to the links whose peer declared it alone where the
-        // session tells it so.
-        let tell = |tables: &mut Self, key| match filters {
-            Some(_) => tables.tell_matched_keyexpr(key),
-            None => tables.tell_keyexpr(key),
+        let waits = filters && self.holds_for_match() && untold();
+        let tell = |tables: &mut Self, key| match waits {
+            true => Some(key),
+            false => tables.tell_keyexpr(key),
         };
         let own_told = own_row.and_then(|(own, _, told)| match told {
             true => made.then_some(own),
-            false if held_back => None,
             false => tell(self, own),
         });
         let own_row = own_row.map(|(handle, ..)| handle);
         let again = own_row
             .filter(|_| taken.is_some())
-            .filter(|_| own_told.is_none() && !held_back && self.tells_again());
+            .filter(|_| own_told.is_none() && !waits && self.tells_again());
         let given_told = given
-            .filter(|&(given, told)| !told && !held_back && Some(given) != own_row)
+            .filter(|&(given, told)| !told && Some(given) != own_row)
             .and_then(|(given, _)| tell(self, given));
         Ok(Made {
             entity,
             made,
             again,
             told: [own_told, given_told],
+            waits,
         })
     }
 }

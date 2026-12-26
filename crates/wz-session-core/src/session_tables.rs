@@ -6108,6 +6108,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(handle)
     }
 
+    /// Move the keys of `made`, a write filter's declaration, that wait for a peer
+    /// ([`own_key::Made::waits`]) to the wire where one `declared` what the filter counts
+    /// ([`Self::peers_declare`]): `made` then names those to tell, or none.
+    pub fn tell_waiting(&mut self, made: &mut own_key::Made, declared: bool) {
+        for key in &mut made.told {
+            *key = key
+                .filter(|_| declared)
+                .and_then(|key| self.tell_matched_keyexpr(key));
+        }
+    }
+
     /// [`Self::tell_keyexpr`] of a declaration the program holds with no entity named on it: `None`
     /// too where the session tells one with its first entity alone.
     pub fn tell_held_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
@@ -7953,6 +7964,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 verdict
             }
         }
+    }
+
+    /// Whether a peer of `peers` declared what the write filter in `row` counts: the answer the
+    /// filter is judged by ([`Self::judge_filter`]), kept by its row for that. None where the
+    /// filter's entity sends to its own session alone.
+    pub fn peers_declare(&self, row: DeclaredRow, peers: &impl PeerDeclarations) -> bool {
+        row.handle()
+            .and_then(|filter| self.kept_write_filter(filter))
+            .is_some_and(|row| {
+                row.counts_peers()
+                    && Self::peers_answer(row, text(&row.key), row.node().as_ref(), false, peers)
+            })
+    }
+
+    /// Whether the answer the write filter in `row` keeps ([`Self::peers_declare`]) stands at the
+    /// count `written` of the peers' writes and is that one of them declared it.
+    pub fn peers_declared(&self, row: DeclaredRow, written: u64) -> bool {
+        row.handle()
+            .and_then(|filter| self.kept_write_filter(filter))
+            .is_some_and(|row| row.verdict_at.get() == written && row.verdict.get() == Some(true))
     }
 
     /// Whether write filter `row` lets a write through by the reach its row keeps, and by each half
