@@ -1456,7 +1456,7 @@ so no body could hold the next.
 | body | before | after |
 |---|---|---|
 | `own_after_take` | a body of its own, its pass inlined and its later passes a second copy | held in the issue |
-| the pass | twice in the image: the first pass in `own_after_take`, the later ones behind their callback | `own_pass`, one body, which the first pass and the later ones call |
+| the pass | twice in the image: the first pass in `own_after_take`, the later ones behind their callback | `request_pass`, one body, which the first pass and the later ones call |
 | the lend | `lend_actions` for a wait and `try_lend_actions` for a try, the send behind each | `lend_actions_where`, told whether it waits: the send lies in the pass |
 | the set walked | copied from the take's before the first face | the take's own, a copy only of the faces found held |
 | `GetSend::send_to` | a call | held in the leg, its one caller in this build |

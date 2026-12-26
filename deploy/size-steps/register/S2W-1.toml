@@ -14,5 +14,5 @@ deletes = [
     "the second lend of a face in a request's pass",
     "GetSend::send_to as a call where a request is written after its take",
 ]
-adds = ["Session::own_pass", "FaceSite::lend_where"]
+adds = ["Session::request_pass", "FaceSite::lend_where"]
 after = ["S2G-1"]

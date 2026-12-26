@@ -5892,8 +5892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
-    // with its place waited for, as are what a plan's decision left a face owed and a get's request
-    // written after its take to a face with a place of its own (`Session::own_after_take`).
+    // with its place waited for, as is what a plan's decision left a face owed.
     #[cfg(all(
         any(wz_send_waits, wz_in_place),
         any(
@@ -5944,7 +5943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// [`Self::lend_actions`] where `waits`, and one that waits for nothing elsewhere: what a get's
     /// request written after its take tries each face with, waiting for the last alone
-    /// (`Session::own_after_take`).
+    /// (`Session::request_pass`).
     #[cfg(any(wz_plans, wz_request_places))]
     fn lend_actions_where<U>(
         &self,
