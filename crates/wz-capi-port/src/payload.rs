@@ -1209,18 +1209,18 @@ impl<M: PayloadMemory> ByteBuf<M> {
         self.copy_range(0, self.size(), false)
     }
 
-    /// Make the payload a chain whose table is its own, of this one holder, with room for `want`
-    /// pieces, its pieces and its bytes as they were: the table it has when that is so, else a new
-    /// one its pieces are moved into from a table of its own, shared into from one it shares, or,
-    /// for a payload of one piece, which is moved in as the first. Refused, the payload is as it
-    /// was. The one body that makes or grows a table, which a write and an append both call.
+    /// Make the payload, of `have` pieces, a chain whose table is its own, of this one holder, with
+    /// room for `want` pieces, its pieces and its bytes as they were: the table it has when that is
+    /// so, else a new one its pieces are moved into from a table of its own, shared into from one it
+    /// shares, or, for a payload of one piece, which is moved in as the first. Refused, the payload
+    /// is as it was. The one body that makes or grows a table, which a write and an append both call.
     #[inline(never)]
-    fn own_table(&mut self, want: usize) -> Result<&Block<M>, NoRoom> {
+    fn own_table(&mut self, have: usize, want: usize) -> Result<&Block<M>, NoRoom> {
         let ready = self
             .table()
             .is_some_and(|table| table.is_unique() && table.capacity() >= want);
         if !ready {
-            let (have, size) = (self.piece_bufs().len(), self.size());
+            let size = self.size();
             let table = Block::table_for(want.max(have.saturating_mul(2))).ok_or(NoRoom)?;
             // SAFETY: the new table, of this one holder, has room for every piece; its count names
             // those shared into it, so a refusal lets them go with it.
@@ -1361,7 +1361,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
         if held == 0 {
             self.chain = piece;
         } else {
-            let table = self.chain.own_table(held.wrapping_add(1))?;
+            let table = self.chain.own_table(held, held.wrapping_add(1))?;
             // SAFETY: a table of this one writer, with room for a piece past the ones it counts.
             unsafe {
                 table.pieces_at().add(held).write(piece);
@@ -1478,7 +1478,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
         } else {
             let size = counted(self.chain.size(), other.size())?;
             let want = had.checked_add(brought).ok_or(NoRoom)?;
-            let table = self.chain.own_table(want)?;
+            let table = self.chain.own_table(had, want)?;
             // SAFETY: the table is this holder's alone, with room for `want` pieces; refused, the
             // shares past the writer's own pieces are let go once.
             if unsafe { table.take_in(had, &mut other) }.is_err() {

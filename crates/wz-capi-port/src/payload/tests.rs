@@ -675,7 +675,7 @@ fn an_append_refused_halfway_lets_its_shares_go() {
     let mut writer = ChainWriter::new();
     writer.write_all(b"ab").expect("room");
     writer.write_all(b"c").expect("room");
-    writer.chain.own_table(4).expect("room");
+    writer.chain.own_table(2, 4).expect("room");
     let (extent, room, pieces, before) = (
         writer.extent,
         writer.room,
@@ -683,7 +683,7 @@ fn an_append_refused_halfway_lets_its_shares_go() {
         bytes_of(&writer),
     );
     let mut chain = ByteBuf::copy_of(b"de").expect("room");
-    let table = chain.own_table(2).expect("room");
+    let table = chain.own_table(1, 2).expect("room");
     // SAFETY: the chain's table, of this one holder, has room for a second piece; the lent
     // bytes are static.
     unsafe {
@@ -833,7 +833,7 @@ fn a_table_of_one_piece_lets_its_piece_go_once() {
     let given = unsafe { ByteBuf::aliased(bytes.as_ptr(), bytes.len(), release) };
     let given = given.expect("room");
     let mut writer = ChainWriter::of(given);
-    writer.chain.own_table(1).expect("room");
+    writer.chain.own_table(1, 1).expect("room");
     let made = writer.finish();
     assert_eq!(made.as_slice().as_ptr(), bytes.as_ptr(), "not copied");
     assert_eq!(released.load(Ordering::SeqCst), 0, "held by the payload");
