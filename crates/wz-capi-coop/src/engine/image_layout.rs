@@ -221,6 +221,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("published", offset_of!(Engine, published)));
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     engine.push(("rows_moved", offset_of!(Engine, rows_moved)));
+    #[cfg(feature = "gossip")]
+    engine.push(("gateways", offset_of!(Engine, gateways)));
     #[cfg(test)]
     engine.push(("takes", offset_of!(Engine, takes)));
     #[cfg(any(feature = "engine-rows", test))]

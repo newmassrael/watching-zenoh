@@ -101,3 +101,48 @@ fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
         assert_eq!(engine.path_lease_turn_on(near), None, "a closed session");
     });
 }
+
+/// A path's lease task, on a session whose program supplies its time, sends the keep-alives of the
+/// path's link as that time passes and not as the host's does: the program moves its time some
+/// leases on while the host's moves a few milliseconds, and the peer hears the session in each tick
+/// of it, in every schedule of the program's words beside the task's turns and waits.
+/// Turned red by a task that waits for the host's clock alone (the watch of
+/// `Session::run_lease` left out).
+#[cfg(all(feature = "time-base", feature = "model", feature = "threads"))]
+#[test]
+fn a_paths_lease_task_keeps_the_programs_time() {
+    super::sim::every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let dialled = format!("udp/{STAND_IN_AT}");
+        let lease = PathTasks {
+            lease_apart: true,
+            ..PathTasks::default()
+        };
+        let mut statements = LinkStatements::new();
+        statements
+            .state_path("near", &[dialled.as_str()], LinkSettings::default(), lease)
+            .expect("a path of one endpoint");
+        let time = sim.program_time();
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                lease_ms: LEASE_MS,
+                clock_moves: Some(time.clone()),
+                ..config
+            })
+            .dial(vec![dialled]);
+        let engine = sim.open_stating(config, statements);
+        let door = (0..engine.path_task_count())
+            .find(|&door| engine.path_task_name(door) == Some(c"near/lease"))
+            .expect("the path's lease task");
+        wz_host_sync::model::scope(|threads| {
+            let tick_ms = engine
+                .path_lease_turn_on(door)
+                .expect("the session is open");
+            let task = threads.spawn(|| engine.run_lease_on(door));
+            sim.heard_in_program_time(&time, tick_ms);
+            SessionDrive::close(&*engine);
+            task.join();
+        });
+    });
+}

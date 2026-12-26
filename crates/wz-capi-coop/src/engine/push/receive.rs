@@ -84,6 +84,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             sample.payload_cell = self.rx_shares.cell();
         }
+        #[cfg(feature = "gossip")]
+        if held.0.engine.heard_again(face.id(), sample) {
+            return;
+        }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(sample, &mut stamp) {
             return;
@@ -126,6 +130,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The projection's key is resolved apart from the peer's table: no plan is read for it.
         let mut sample = owned.record();
+        #[cfg(feature = "gossip")]
+        if held.0.engine.heard_again(face.id(), &sample) {
+            return;
+        }
         #[cfg(feature = "stamp-received")]
         if !self.stamp_received(&mut sample, &mut stamp) {
             return;
