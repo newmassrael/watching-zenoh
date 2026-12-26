@@ -21947,13 +21947,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether an undeclaration made on this thread now waits for the calls of its row that run
     /// (C3): only where calls run on other threads, and only on a thread no call of the session
     /// runs on, as a call that runs there is below the undeclaration on its own stack and would be
-    /// waited on for good (C3a). Read before the session's lock is taken. With one thread every
-    /// call in flight is this thread's own, so none is waited for.
+    /// waited on for good (C3a), nor a body the ABI runs as a callback of the program's
+    /// ([`EngineDeliveries::delivers_here`]). Read before the session's lock is taken. With one
+    /// thread every call in flight is this thread's own, so none is waited for.
     #[inline(always)]
     fn joins(&self) -> bool {
         #[cfg(feature = "threads")]
         {
-            !self.deliveries.delivers_here()
+            !self.delivers_here()
         }
         #[cfg(not(feature = "threads"))]
         {
@@ -24907,12 +24908,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Whether this thread is inside a callback of the session: the one mark its deliveries keep.
+// Whether this thread is inside a callback of the session, by the one mark its deliveries keep, or
+// inside a body the ABI runs as one: what every wait on the session's calls asks. What the session
+// reads or defers by its own deliveries asks them alone, as such a body is no delivery of its.
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineDeliveries for Session<L, C, Abi>
 {
+    #[inline(always)]
     fn delivers_here(&self) -> bool {
-        self.deliveries.delivers_here()
+        self.deliveries.delivers_here() || Abi::runs_callback_here()
     }
 }
 

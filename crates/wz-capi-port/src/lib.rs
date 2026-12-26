@@ -598,6 +598,15 @@ pub trait EngineCallbacks:
     /// whose programs declare listeners, `()` for one whose watchers are sinks alone.
     type FaceListeners: wz_session_core::face_plane::FaceListeners;
 
+    /// Whether the calling thread runs, for the program, a body the ABI said runs as one of its
+    /// callbacks, outside every delivery of an engine's: an engine waits for no call in flight on
+    /// such a thread, as it waits for none inside a delivery of its own, since a call it waited
+    /// for may wait for the body. `false`, the provided answer, for an ABI that runs no such body.
+    #[inline(always)]
+    fn runs_callback_here() -> bool {
+        false
+    }
+
     /// Run what waited for the answer to a query, as the ABI runs any callback of its program's: as
     /// it is, the provided answer, for an ABI that marks no thread inside one.
     #[cfg(feature = "replay-cache")]
