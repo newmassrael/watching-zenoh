@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of what a refused reply door consumes expects a moved encoding as the library has left it since a dropped encoding keeps its id: its schema let go of and its id kept, as zenoh-pico's calls leave it. The library is as it was.
+'''
+changes = '''
+- a_refused_reply_consumes_everything_it_was_moved asks the helper that says an encoding was let go of, of an encoding with a name of its own
+'''
+verification = '''
+- 212 tests of wz-capi-pico by 6 name filters in the form with the reply doors; clippy: 1 form, the same; forms not run: the others
+'''
+carry = '''
+- None.
+'''
