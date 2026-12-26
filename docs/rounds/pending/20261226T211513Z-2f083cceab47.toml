@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program the landing door starts apart from its caller says over a pipe when it has read all it reads of the tree, and the caller goes on then. The caller gave it 20 seconds, and after them said that nothing came of it: for the maker of a landing it also ended the maker. On a machine at a load average of 98 a program can take that long to import its modules, so a submission could be ended for no fault of its own.
+The clock is gone. The program holds the only other end of the pipe, so either its word arrives or its end closes the pipe, however it ended, a kill included. The caller waits for one of the two and says the status the program ended with.
+'''
+changes = '''
+- apart.py: started() waits for the word of the program or for its end, and no longer takes a time or ends a program
+- land_making.py, queue_forms.py: no caller gives up a program that is still loading
+- queue_forms.py --selftest: a program killed while it loads is said with its signal, in place of the arm of a program given up after a second
+'''
+verification = '''
+- queue_forms.py --selftest: exit 0, 42 cases
+- land_making.py --selftest: exit 0
+- python_floor_lint, gate_provenance_lint and soft_job_gate: exit 0
+- land_preflight.py --tip: exit 0
+'''
+carry = '''
+- A program that hangs while it loads, without ending, is waited for until someone ends it
+'''
