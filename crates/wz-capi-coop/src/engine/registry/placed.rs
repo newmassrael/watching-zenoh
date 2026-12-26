@@ -25,8 +25,8 @@ use wz_heap::late_commit::{LateRef, OpenCommit};
 #[cfg(wz_rows_late)]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
-    laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
-    ARENA_ALIGN,
+    first_rows_meet, laid_out_bytes, write_laid_out, FirstRowsMeet, LaidLine, LaidLines,
+    LayoutRefused, RegionLines, ZeroEmpty, ARENA_ALIGN,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
@@ -101,7 +101,9 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
 
     /// How far into its page the rows end and the keys start: the page parted as the rows and the
     /// build's keys part their bytes, so the declarations that fill the one fill the other, and the
-    /// keys left [`Self::FIRST_KEY`] of it at least.
+    /// keys left [`Self::FIRST_KEY`] of it at least; less of it for the rows where a get's first row
+    /// and the first of the replies held for it would not lie in one page otherwise
+    /// ([`first_rows_meet`]), as a session's first get writes both.
     const MEET: usize = {
         let rows = app_row_bytes::<Abi>() as u64;
         let keys = SessionLimits::BUILD.key_arena_bytes() as u64;
@@ -114,8 +116,26 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         };
         let most = Self::PAGE.saturating_sub(Self::FIRST_KEY);
         let at = if at < most { at } else { most };
-        at & !(ARENA_ALIGN.wrapping_sub(1))
+        let at = at & !(ARENA_ALIGN.wrapping_sub(1));
+        match first_rows_meet(app_lines::<Abi>().seq_lines()) {
+            Some(first) if ROWS_BESIDE => Self::in_one_page(at, first),
+            _ => at,
+        }
     };
+
+    /// The most bytes of a page the rows may have, `at` at most, for `first`'s two rows to lie in one
+    /// page: `at` itself where none leaves the first slots of the tables beside one another in theirs.
+    const fn in_one_page(at: usize, first: FirstRowsMeet) -> usize {
+        let mut meet = at;
+        while meet >= first.beside && meet >= ARENA_ALIGN {
+            let into = meet.wrapping_sub(first.past) & Self::PAGE.wrapping_sub(1);
+            if into >= first.under && into.saturating_add(first.over) <= Self::PAGE {
+                return meet;
+            }
+            meet = meet.saturating_sub(ARENA_ALIGN);
+        }
+        at
+    }
 
     /// The bytes past the arena but the keys': the rows, and what the open may leave before them.
     pub(crate) const BYTES: usize = app_row_bytes::<Abi>()
@@ -456,6 +476,41 @@ mod tests {
         }
         assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
+    }
+
+    /// The first rows a session's gets take, a pending query's and a held reply's, lie in one page
+    /// whatever the tables' limits leave of theirs, and the first slots of the tables beside one
+    /// another in the page the keys start in. Turned red by a table of the application's half laid
+    /// between the two, by a pending query's table that lies up from its run's start, or by a place
+    /// the keys start at chosen without them.
+    #[test]
+    fn a_gets_first_rows_lie_in_one_page() {
+        use wz_session_core::bounded::RowCount;
+        type Abi = wz_capi_port::PortCallbacks;
+        type After = AfterArena<Abi>;
+        let lines = app_lines::<Abi>();
+        let Some(first) = first_rows_meet(lines.seq_lines()).filter(|_| ROWS_BESIDE) else {
+            assert!(
+                !ROWS_BESIDE || cfg!(not(feature = "query")),
+                "a build that gets has the two"
+            );
+            return;
+        };
+        let row = |count: RowCount| {
+            let of = lines.seq_lines().iter();
+            of.filter(|line| line.count as u8 == count as u8)
+                .map(|line| line.stride as usize)
+                .sum::<usize>()
+        };
+        assert_eq!(first.under, row(RowCount::PendingGets));
+        assert_eq!(first.over, row(RowCount::HeldReplies));
+        let into = After::MEET.wrapping_sub(first.past) % After::PAGE;
+        assert!(into >= first.under, "the query's row starts a page before");
+        assert!(
+            into + first.over <= After::PAGE,
+            "the reply's row ends past it"
+        );
+        assert!(After::MEET >= first.beside, "and the first declaration's");
     }
 
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a

@@ -2830,7 +2830,9 @@ fn a_set_column_holds_its_span_not_a_pointer() {
 #[cfg(feature = "commit-rows")]
 mod late {
     use super::*;
-    use crate::bounded::{commit_laid_out, fold_laid_out, late_room, write_laid_out, LaidLine};
+    use crate::bounded::{
+        commit_laid_out, fold_laid_out, late_room, write_laid_out, LaidLine, ARENA_ALIGN,
+    };
     use wz_heap::late_commit::recorded::{door, refuse_after, taken, Block};
     use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
 
@@ -2926,6 +2928,64 @@ mod late {
         assert!(map.insert([4; 1023]).is_ok(), "the system answers again");
         assert_eq!(account.waiting(), waiting - CHUNK);
         drop(map);
+    }
+
+    /// A table whose slots lie down in a run of their own commits its own chunks, and none for the
+    /// tables beside one another past it, whose chunks it asks nothing of. Turned red by an open that
+    /// takes its run for the shared one, or by a table that asks by the shared count.
+    #[test]
+    fn a_table_that_lies_down_commits_chunks_of_its_own() {
+        // The stride of the slots beside one another is on an arena's alignment.
+        const WHOLE: usize = BYTES + 200 * SLOT.next_multiple_of(ARENA_ALIGN);
+        let block = Block::of(WHOLE.div_ceil(PAGE));
+        let account = LateBlock::new(door);
+        let (mut alone, mut among): (Rows, Rows) = (unlent(), unlent());
+        let mut lines = [Rows::lines(), Rows::lines()].concat();
+        lines[1] = lines[1].of_slots(crate::bounded::SlotsLie::Down);
+        lines[3] = lines[3].of_slots(crate::bounded::SlotsLie::Beside);
+        let mut laid = [LaidLine::EMPTY; 4];
+        assert_eq!(fold_laid_out(&lines, &mut laid, true), Ok(WHOLE));
+        let bases = [alone.block.cast::<u8>(), among.block.cast::<u8>()];
+        // SAFETY: the tables are the fixtures' and hold nothing, each written from its own lines and
+        // then walked as one set, of offsets from the lower; the block holds their rows, and both it
+        // and the account are dropped after them.
+        let committed = unsafe {
+            for (at, base) in bases.into_iter().enumerate() {
+                write_laid_out(base, &laid[2 * at..2 * at + 2], block.0);
+            }
+            let (low, high) = if bases[0] < bases[1] { (0, 1) } else { (1, 0) };
+            let apart = bases[high].as_ptr() as usize - bases[low].as_ptr() as usize;
+            for line in &mut laid[2 * high..2 * high + 2] {
+                line.move_seq(apart);
+            }
+            let account = LateRef::new(NonNull::from(&account));
+            let mut walk = OpenCommit::new(block.0, 0, account);
+            commit_laid_out(bases[low], &laid, 0, 4, &mut walk) && walk.finish(WHOLE)
+        };
+        assert!(committed, "the door answers");
+        taken();
+        let waited = account.waiting();
+        assert!(alone.insert([1; 1023]).is_ok() && among.insert([1; 1023]).is_ok());
+        assert_eq!(taken(), std::vec![], "the guaranteed rows");
+        let mut asked = taken();
+        while asked.is_empty() {
+            assert!(alone.insert([2; 1023]).is_ok());
+            asked = taken();
+        }
+        let [(at, bytes)] = asked[..] else {
+            panic!("one chunk: {asked:?}");
+        };
+        assert!(at + bytes < BYTES, "in the table's own run");
+        assert_eq!((bytes, account.waiting()), (CHUNK, waited - CHUNK));
+        while asked.is_empty() || asked[0].0 < BYTES {
+            assert!(among.insert([2; 1023]).is_ok());
+            asked = taken();
+        }
+        assert_eq!(asked.len(), 1, "the other's chunk is still to ask for");
+        while alone.insert([7; 1023]).is_ok() {}
+        while among.insert([7; 1023]).is_ok() {}
+        assert_eq!((alone.len(), among.len(), account.waiting()), (200, 200, 0));
+        drop((alone, among));
     }
 
     /// Two tables whose slots lie beside one another grow into the same pages: the open commits the

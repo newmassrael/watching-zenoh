@@ -3305,7 +3305,9 @@ impl LaidLine {
 /// and at `out` not of the lines' length; the `const` of a build that folds it turns a refusal
 /// into a failed build, and the fold itself stops nothing.
 ///
-/// With `beside`, the slot maps that may lie beside one another ([`SlotsLie::Beside`]) lie past every
+/// With `beside`, a slot map whose first slot lies beside the next line's first row
+/// ([`SlotsLie::Down`]) lies down from the end of its own run where others lie beside one another, and
+/// the slot maps that may lie beside one another ([`SlotsLie::Beside`]) lie past every
 /// other line's rows, a slot of each and then the next of each, down from the end of the bytes. So
 /// what a session's first declarations write is one run, which ends where the rows do, whatever its
 /// tables' bounds; a slot past the bound of the shorter tables leaves their places in it unused, so
@@ -3362,7 +3364,7 @@ pub const fn fold_laid_out(
                 if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
                     return Err(LayoutRefused::PastSpan);
                 }
-                let start = bytes as u32;
+                let start = bytes;
                 bytes = match Arena::stride_bytes(line.room as usize, line.stride as usize) {
                     Some(span) => match bytes.checked_add(span) {
                         Some(end) => end,
@@ -3370,11 +3372,26 @@ pub const fn fold_laid_out(
                     },
                     None => return Err(LayoutRefused::PastAddressSpace),
                 };
+                // The commit of the rows tells a run down from the slot maps beside one another by
+                // where they lie ([`commit_laid_out`]), so it lies up where there are none.
+                let (at, step) = if step > 0 && matches!(line.slots, SlotsLie::Down) {
+                    let last = (line.room as usize).saturating_sub(1);
+                    let down = last.saturating_mul(line.stride as usize);
+                    (
+                        start.saturating_add(down),
+                        line.slots.step(line.stride).wrapping_neg(),
+                    )
+                } else {
+                    (start, line.slots.step(line.stride))
+                };
+                if at > u32::MAX as usize || line.stride > i32::MAX as u32 {
+                    return Err(LayoutRefused::PastSpan);
+                }
                 LaidLine {
                     seq: line.seq,
-                    at: start,
+                    at: at as u32,
                     room: line.room,
-                    step: line.slots.step(line.stride),
+                    step,
                 }
             }
             Shape::Seq => return Err(LayoutRefused::OwnSequence),
@@ -3383,6 +3400,58 @@ pub const fn fold_laid_out(
         writes = writes_after;
     }
     Ok(if beside { whole } else { bytes })
+}
+
+/// Where the rows of a slot map that lie down from the end of their run ([`SlotsLie::Down`]) meet
+/// those of the line after it, in the rows a fold lays out ([`first_rows_meet`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstRowsMeet {
+    /// The bytes of the rows past the place they meet at.
+    pub past: usize,
+    /// The bytes of one row under the place, the slot map's first.
+    pub under: usize,
+    /// The bytes of one row over it, the next line's first.
+    pub over: usize,
+    /// The bytes of a slot of each table that lies beside others, at the rows' end.
+    pub beside: usize,
+}
+
+/// Where two lines' first rows meet in the rows `lines` fold to with their slot maps beside one
+/// another ([`fold_laid_out`]): what the place of those rows is chosen by, so the two lie in one
+/// page. `None` where no slot map lies down before another line's rows, or for lines no fold takes.
+pub const fn first_rows_meet(lines: &[SeqPlace]) -> Option<FirstRowsMeet> {
+    let whole = match laid_out_bytes(lines, true) {
+        Ok(whole) => whole,
+        Err(_) => return None,
+    };
+    let (beside, _) = beside_slots(lines);
+    if beside == 0 {
+        return None;
+    }
+    let (mut bytes, mut under) = (0usize, 0usize);
+    let mut rest = lines;
+    while let [line, tail @ ..] = rest {
+        rest = tail;
+        if !matches!(line.shape, Shape::Column) || line.slots.lies_beside() {
+            continue;
+        }
+        if under > 0 {
+            return Some(FirstRowsMeet {
+                past: whole.saturating_sub(bytes),
+                under,
+                over: line.stride as usize,
+                beside,
+            });
+        }
+        if matches!(line.slots, SlotsLie::Down) {
+            under = line.stride as usize;
+        }
+        bytes = match Arena::stride_bytes(line.room as usize, line.stride as usize) {
+            Some(span) => bytes.saturating_add(span),
+            None => return None,
+        };
+    }
+    None
 }
 
 /// The writes of a region's open for the sets `lines` describes ([`fold_laid_out`]), each table's
@@ -3507,26 +3576,37 @@ pub unsafe fn commit_laid_out(
     kept: usize,
     walk: &mut wz_heap::late_commit::OpenCommit,
 ) -> bool {
-    // The end of the slots that lie down from it, their stride and the most one table has.
-    let (mut end, mut stride, mut room) = (0, 0, 0);
+    // The slot maps beside one another have their first slots in the rows' last stride, each past the
+    // first of a table that lies down from the end of a run of its own.
+    let last = laid.iter().filter(|line| line.step < 0);
+    let last = last.map(|line| (line.at, line.step.unsigned_abs())).max();
+    let (last, stride) = last.unwrap_or((0, 0));
+    let beside = |line: &LaidLine| line.step < 0 && last.wrapping_sub(line.at) < stride;
+    // The end of those slots and the most one table has.
+    let (mut end, mut room) = (0, 0);
     for line in laid {
-        if line.step < 0 {
-            // The first table's first slot is the last whole stride of the rows.
-            if stride == 0 {
-                stride = line.step.unsigned_abs() as usize;
-                end = rows_at
-                    .saturating_add(line.at as usize)
-                    .saturating_add(stride);
-            }
-            room = room.max(line.room as usize);
-        }
-        if line.step <= 0 {
+        if line.step == 0 {
             continue;
         }
         let at = rows_at.saturating_add(line.at as usize);
+        let step = line.step.unsigned_abs() as usize;
+        if beside(line) {
+            // The first table's first slot is the last whole stride of the rows.
+            if end == 0 {
+                end = at.saturating_add(step);
+            }
+            room = room.max(line.room as usize);
+            continue;
+        }
         // SAFETY: the caller's contract: the columns lie in the block in the lines' order, each on
         // a span's alignment.
-        let late = unsafe { walk.column(at, line.step as usize, line.room as usize, kept) };
+        let late = unsafe {
+            if line.step < 0 {
+                walk.column_down(at.saturating_add(step), step, line.room as usize, kept)
+            } else {
+                walk.column(at, step, line.room as usize, kept)
+            }
+        };
         let Some(late) = late else {
             return false;
         };
@@ -3537,11 +3617,11 @@ pub unsafe fn commit_laid_out(
         return true;
     }
     // SAFETY: as above: the slots beside one another lie past every other column.
-    let Some(late) = (unsafe { walk.column_down(end, stride, room, kept) }) else {
+    let Some(late) = (unsafe { walk.column_shared(end, stride as usize, room, kept) }) else {
         return false;
     };
     for line in laid {
-        if line.step < 0 {
+        if beside(line) {
             // SAFETY: as above.
             unsafe { write_late(base, line, late) };
         }
@@ -3810,6 +3890,10 @@ pub enum SlotsLie {
     None,
     /// A slot map's, whose slots follow one another.
     Apart,
+    /// A slot map's whose slots follow one another down from the end of their run, so that its first
+    /// slot lies beside the first row of the line after it: one a session takes a row of as it takes
+    /// that line's. As [`Self::Apart`] where no slot map lies beside another ([`fold_laid_out`]).
+    Down,
     /// A slot map's whose slots may lie among those of the description's other such tables, a slot of
     /// each after a slot of each ([`fold_laid_out`]): one a session takes a row of as it declares.
     Beside,
@@ -3827,7 +3911,7 @@ impl SlotsLie {
         match self {
             Self::None => 0,
             // The bytes of one row and its metadata.
-            Self::Apart | Self::Beside => stride as i32,
+            Self::Apart | Self::Down | Self::Beside => stride as i32,
         }
     }
 }
@@ -8216,6 +8300,60 @@ mod tests {
                 ]
             )
         );
+    }
+
+    /// A slot map that lies down has its first slot beside the first row of the line after it, in a
+    /// run of the bytes it takes apart, and the place the two meet at is told from the rows' end;
+    /// where no slot map lies beside another it lies up as one apart does. Turned red by a first slot
+    /// at its run's start, by a run of other bytes, or by a place counted from the rows' start.
+    #[test]
+    fn a_slot_map_that_lies_down_meets_the_next_lines_first_row() {
+        let slots = |seq, room, stride, slots| SeqPlace {
+            seq,
+            room,
+            stride,
+            ..SeqPlace::column::<u64>(0, 1).of_slots(slots)
+        };
+        let lines = [
+            slots(0, 7, 32, SlotsLie::Beside),
+            slots(32, 9, 48, SlotsLie::Down),
+            SeqPlace::column::<u32>(64, 5),
+        ];
+        let folded = |lines: &[SeqPlace], beside| {
+            let mut laid = [LaidLine::EMPTY; 3];
+            let bytes = fold_laid_out(lines, &mut laid, beside).expect("a region's description");
+            assert_eq!(laid_out_bytes(lines, beside), Ok(bytes));
+            (bytes, laid.map(|line| (line.at, line.step)))
+        };
+        assert_eq!(
+            folded(&lines, true),
+            (464 + 224, [(464 + 6 * 32, -32), (8 * 48, -48), (432, 0)])
+        );
+        assert_eq!(
+            folded(&lines, false),
+            (464 + 224, [(0, 32), (224, 48), (656, 0)])
+        );
+        assert_eq!(
+            first_rows_meet(&lines),
+            Some(FirstRowsMeet {
+                past: 32 + 224,
+                under: 48,
+                over: 4,
+                beside: 32,
+            })
+        );
+        let none_beside = [
+            slots(0, 7, 32, SlotsLie::Apart),
+            slots(32, 9, 48, SlotsLie::Down),
+            SeqPlace::column::<u32>(64, 5),
+        ];
+        assert_eq!(
+            folded(&none_beside, true).1,
+            [(0, 32), (224, 48), (656, 0)],
+            "none lies down where none lies beside another"
+        );
+        assert_eq!(first_rows_meet(&none_beside), None);
+        assert_eq!(first_rows_meet(&lines[..2]), None, "no line follows");
     }
 
     /// Slot maps beside one another whose bytes pass the address space, or whose first slot lies past
