@@ -1262,6 +1262,7 @@ impl KeyexprSpaces {
     /// from the table the same declaration binds. `direction` is the declarer's.
     ///
     /// `at` is where the declaring record reads, as for [`Self::resolve_parts`].
+    #[cfg(feature = "dissect")]
     pub(crate) fn resolve_declared_parts(
         &self,
         at: KeyPlace,
@@ -1469,12 +1470,13 @@ pub(crate) fn declares_in(
     batch
         .into_iter()
         .flat_map(|batch| batch.records())
-        .enumerate()
-        .filter_map(|(record, (message, _))| match message {
+        .map(|(message, _)| match message {
             #[cfg(feature = "network-codecs")]
-            NetworkMessage::Declare(declare) => Some((record, &**declare)),
+            NetworkMessage::Declare(declare) => Some(&**declare),
             _ => None,
         })
+        .enumerate()
+        .filter_map(|(record, declare)| Some((record, declare?)))
 }
 
 /// What `declare`, sent in `direction`, makes of a key id: the id, minted in the
