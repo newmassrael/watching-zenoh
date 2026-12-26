@@ -2645,10 +2645,11 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): the C interface with every feature a host holds at once, once
-# what it is made of moved and no more often than its plan says; between two of it the library that ships; and one
-# `cargo check` in the default form where no part of that is among the packages of the merged tree that are made of
-# files neither its item nor main had together. The others are `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
+# WHAT A LANDING CHANGES COMPILES (scripts/lib/land_compiles.py): one `cargo check` in the default form of the library that ships,
+# where what it is built by moved, and of the packages that changed. The landing waits for these (pre-push gate 1p and
+# `[land.ahead]` below), which hand the units to the plan. Its own plan is of the turn after the landing: the C interface with
+# every feature a host holds at once, no more often than that plan says, and what stands red. Every other form is
+# `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
 [checks.land-compiles]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
 cache = true
@@ -2827,6 +2828,13 @@ early          = "return"
 units   = 1
 minutes = 1
 bisect  = true
+
+# WHAT A LANDING CHANGES IS COMPILED FROM THE MOMENT ITS CANDIDATE STANDS (bx RFC 0024, 4.5j and 4.5k). Pre-push gate 1p waits for
+# these builds, and it is the hook's last. The integrator starts this command beside the derive and again beside the hook; a
+# unit two of them ask for runs once, and a build that fails ends the judging there. The hook is still the judge. The
+# words are the gate's own, held to them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
+[land.ahead]
+command = ["python3", "-I", "-B", "scripts/lib/land_compiles.py", "--ahead", "{base}", "{tip}"]
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
