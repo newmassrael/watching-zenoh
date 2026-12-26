@@ -148,6 +148,11 @@
 # session core states the feature to the C ABI crates' build scripts, so a build's conformance
 # statement says which default it was built with.
 #
+# `[limit.zenoh_preset]` raises a bound upstream zenoh has none of in that same build: `value`, over
+# the default, and `reason`. Of a bound a session's open reserves by (`open_count`,
+# `binding_fixed = "open"`) it is the most a session may state, and a session that states none opens
+# at the value the build has without the preset; of any other bound it is the limit's default there.
+#
 # `[limit.pico_preset]` states a bound zenoh-pico itself has and no value switch of its own sets, a
 # constant or a structure of its build (ten peers of a listener, one accept at a time, one receive
 # and one write buffer): `value` is that bound in place of `default`, which sizes a host's
@@ -5234,6 +5239,10 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the queries it waits on in a map that grows with each get."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, QueryState>,`"]
 
+[limit.zenoh_preset]
+value = 1024
+reason = "A zenoh program may have as many gets waiting as its heap holds. A session of a zenoh preset opens with room for the default and states up to 1,024 where it asks more at once, reserved whole as it opens; the build sizes nothing by the number."
+
 [[limit]]
 id = "LINK_NOTED_REQUESTS"
 kconfig = "WZ_LIMIT_LINK_NOTED_REQUESTS"
@@ -6301,7 +6310,7 @@ kconfig = "WZ_LIMIT_MAX_REMOTE_DECLS"
 kind = "bound"
 driven = "remote"
 on_heap = "advisory"
-default = 16
+default = 256
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6323,6 +6332,10 @@ reason = "zenoh-pico keeps its peers' declarations in a list on its heap (`vendo
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the declarations of its peers in maps that grow with each one."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`", "`zenoh/src/api/session.rs` @ `pub(crate) remote_queryables: HashMap<Id, (KeyExpr<'static>, bool)>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that declares a few keys, and each row of the table is memory the image reserves for every link whether a peer declares or not."
 
 [[limit]]
 id = "MAX_PENDING_REPLIES"
@@ -7687,9 +7700,10 @@ all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 peer's own bound is, and the application is not told of it. The
 cooperative engine keeps them in one pool of each kind its faces share,
-the fewer of this and as many as its faces could hold. The default is
-MAX_REMOTE_DECLS for each face of the default MAX_FACES and the dial's, so
-it refuses nothing a face's bound admits.
+the fewer of this and as many as its faces could hold. The default is 16
+for each face of the default MAX_FACES and the dial's: a session of 62
+faces or fewer refuses nothing a face's bound admits, and the faces of a
+larger one share the rows.
 '''
 
 [limit.pico]

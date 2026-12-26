@@ -1801,7 +1801,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
             .expect("the build's own")
             .pending_queries,
         if cfg!(feature = "query") {
-            caps::MAX_PENDING_QUERIES
+            caps::MAX_PENDING_QUERIES_UNRAISED
         } else {
             0
         },
@@ -2501,7 +2501,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     };
     assert_eq!(
         (tables.pending_queries, tables.pending_snapshots),
-        (caps::MAX_PENDING_QUERIES, snapshots),
+        (caps::MAX_PENDING_QUERIES_UNRAISED, snapshots),
         "a row of the tables for each query and each snapshot pending at once, each kind its own"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);

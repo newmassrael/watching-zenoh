@@ -2035,6 +2035,9 @@ LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
 # default, and `reason`, which says what it holds and what it costs. It is the limit's default in a
 # session core built with `ZENOH_LIMITS_FEATURE`, as a `zenoh_build` value is, so every reader of
 # a zenoh preset's defaults (`zenoh_build_defaults`) takes it; every other build keeps the default.
+# Of a bound a session's open reserves by (`preset_raises_the_most`) it is the most a session may
+# state and no session's own value: a session that states none opens at what the build's environment
+# states, else at the declared default, so the preset makes no session reserve more than it asked for.
 LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # A build for a target with no operating system (`target_os = "none"`, a microcontroller's image)
 # defaults a limit to `[limit.no_os]`'s `value` in place of `default`, where the default sizes a
@@ -2171,6 +2174,18 @@ def limit_presets(limits: list[dict]) -> dict[str, int]:
         out[lim["id"]] = derived_floor(lim, pico_value) if preset.get("derived") is True \
             else preset["value"]
     return out
+
+
+def preset_raises_the_most(lim: dict) -> bool:
+    """Whether the zenoh preset of `lim` raises only the most a session may state: a bound that
+    counts what a session's open reserves (`open_count`, `binding_fixed = "open"`), whose sessions
+    open at the default (`limit_unraised_const`) and state more up to the preset."""
+    return "zenoh_preset" in lim and lim.get("open_count") is True and lim.get("binding_fixed") == "open"
+
+
+def limit_unraised_const(lim: dict) -> str:
+    """The const that holds the build's value of `lim` with its zenoh preset left out."""
+    return f"{lim['id']}_UNRAISED"
 
 
 def limit_opening(lim: dict, build: int) -> int:
@@ -2646,6 +2661,10 @@ def validate_limit_zenoh_presets(data: dict) -> list[str]:
                        f"zenoh preset only raises a bound upstream zenoh has none of")
         elif isinstance(lim.get("most"), int) and value > lim["most"]:
             out.append(f"{where}: its zenoh preset {value} is over its most, {lim['most']}")
+        if preset_raises_the_most(lim) and ("most" in lim or lim.get("on_heap") != "advisory"
+                                            or "derived" in lim or "crate" in lim):
+            out.append(f"{where}: a zenoh preset of a count a session's open reserves is on a limit of no "
+                       "`most`, `derived` or `crate` that its heap profile takes as advisory")
         reason = preset.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             out.append(f"{where}: its zenoh preset states no reason")
@@ -6481,6 +6500,10 @@ def emit_rust_limits(decl: dict) -> str:
             lines += rust_raised(lim, default)
             default = f"{lim['id']}_UNSTATED"
         lines += rust_limit_const(lim["id"], lim["kconfig"], default)
+        if preset_raises_the_most(lim):
+            lines += [f"// The value a session opens at: `{lim['id']}` with no zenoh preset, which raises the most",
+                      "// a session may state."]
+            lines += rust_limit_const(limit_unraised_const(lim), lim["kconfig"], lim["default"])
         reader = limit_reader_feature(lim)
         if reader:
             lines += rust_unread_assert(lim, reader)
@@ -6596,7 +6619,8 @@ def limit_default_rust(lim: dict, zenoh: int | None = None) -> str:
     preset's build defaults it to (`zenoh_build_defaults`), in such a build. A bound's is its capacity where the build sized storage by it; elsewhere the
     build's value, where the code refuses past it (`quota`, or `on_heap = "quota"`), with `0`
     read as no bound where the limit says so, and no bound where the heap's growable table
-    refuses nothing (`on_heap = "advisory"`)."""
+    refuses nothing (`on_heap = "advisory"`). A bound whose zenoh preset raises the most a session
+    may state (`preset_raises_the_most`) opens at the build's value without the preset."""
     value = f"caps::{lim['id']}"
     if "opening" in lim:
         opening = lim["opening"]["value"]
@@ -6608,6 +6632,8 @@ def limit_default_rust(lim: dict, zenoh: int | None = None) -> str:
     if lim["storage"] == "quota":
         zero = "true" if lim.get("zero_unbounded") else "false"
         return f"Quota::from_build({value}, {zero})"
+    if preset_raises_the_most(lim):
+        return f"Quota::opened(Self::CAPACITY, caps::{limit_unraised_const(lim)})"
     # Where the heap sizes storage by it or refuses past it, both profiles run with the build's
     # value, which is the fixed profile's capacity too.
     if lim["on_heap"] != "advisory":
@@ -6654,9 +6680,11 @@ def limit_spec_rust(lim: dict, zenoh: int | None = None) -> list[str]:
             f"    const DRIVEN: Option<Driven> = {driven};"]
     out += rust_assoc_const("READ_FROM_SNAPSHOT", "bool", limit_read_rust(lim))
     out += rust_assoc_const("CAPACITY", "Option<usize>", limit_capacity_rust(lim))
-    if bound and lim.get("open_count") is True and "most" in lim:
+    if bound and lim.get("open_count") is True and "most" in lim and not preset_raises_the_most(lim):
         domain = (f"LimitDomain::of_count_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT, "
                   "UNSELECTED)")
+    elif preset_raises_the_most(lim):
+        domain = "LimitDomain::of_opened_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
     elif bound and lim.get("open_count") is True:
         domain = "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
     elif bound and "most" in lim:
@@ -9648,7 +9676,8 @@ def check_caps_rs(decl: dict, text: str) -> list[str]:
     for lid in declared:
         if bound.get(lid, 0) != 1:
             out.append(f"caps.rs binds the declared limit {lid} {bound.get(lid, 0)} times, not once")
-    for name in sorted(set(bound) - set(declared)):
+    unraised = {limit_unraised_const(lim) for lim in decl["limits"] if preset_raises_the_most(lim)}
+    for name in sorted(set(bound) - set(declared) - unraised):
         out.append(f"caps.rs binds generated::{name}, which the declaration does not name")
     for m in BARE_RE.finditer(text):
         out.append(f"caps.rs: {m.group('name')} is a bare literal; it cannot be stated by an image")
@@ -15031,9 +15060,10 @@ Close early.
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
     expect("the declaration's zenoh preset opens upstream's own batch and waits upstream's own "
-           "interest timeout, each read from its configuration",
+           "interest timeout, each read from its configuration, and lets a session state more gets",
            zenoh_build_defaults(load_decl()["limits"])
-           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535})
+           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535,
+               "MAX_PENDING_QUERIES": 1024})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')
@@ -15043,6 +15073,22 @@ Close early.
     expect("a zenoh preset compiles the limit at its value under the zenoh preset's feature",
            'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))'
            in emit_rust_limits({"limits": read_decl_toml(raised)["limit"]}))
+    # A count a session's open reserves is raised for the session that states it, and no other.
+    counted = read_decl_toml(raised)["limit"][0] | {"id": "MAX_A", "kind": "bound", "open_count": True,
+                                                    "storage": "both", "on_heap": "advisory",
+                                                    "binding_heap": "open", "binding_fixed": "open"}
+    expect("a zenoh preset of a count an open reserves keeps what a session opens at",
+           preset_raises_the_most(counted)
+           and limit_default_rust(counted) == "Quota::opened(Self::CAPACITY, caps::MAX_A_UNRAISED)"
+           and "LimitDomain::of_opened_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
+           in "\n".join(limit_spec_rust(counted))
+           and 'MAX_A_UNRAISED: usize = limit(option_env!("WZ_LIMIT_MAX_A"), 4);'
+           in emit_rust_limits({"limits": [counted]}))
+    expect("a zenoh preset of a bound no open reserves by raises the bound itself",
+           not preset_raises_the_most(counted | {"open_count": False})
+           and "UNRAISED" not in emit_rust_limits({"limits": [counted | {"open_count": False}]}))
+    expect("a zenoh preset of a count held to a most of its code is refused",
+           any("of no `most`" in p for p in validate_limit_zenoh_presets({"limit": [counted | {"most": 20}]})))
     expect("a zenoh preset not over the default is refused",
            limit_refused(raised.replace("value = 9", "value = 4"), "is not over its default 4"))
     expect("a zenoh preset that states no reason is refused",

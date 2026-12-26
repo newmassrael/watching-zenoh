@@ -104,7 +104,15 @@ pub(super) const LINK_TX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_TX_BA
 pub(super) const LINK_RX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_RX_BATCHES"), 1);
 pub(super) const MAX_HISTORY_QUERYABLES: usize =
     limit(option_env!("WZ_LIMIT_MAX_HISTORY_QUERYABLES"), 0);
-pub(super) const MAX_PENDING_QUERIES: usize =
+// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
+// `zenoh_preset` value: upstream has no such bound.
+pub(super) const MAX_PENDING_QUERIES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
+    zenoh_or(1024, 16),
+);
+// The value a session opens at: `MAX_PENDING_QUERIES` with no zenoh preset, which raises the most
+// a session may state.
+pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize =
     limit(option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"), 16);
 pub(super) const LINK_NOTED_REQUESTS: usize =
     limit(option_env!("WZ_LIMIT_LINK_NOTED_REQUESTS"), 16);
@@ -167,7 +175,8 @@ pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
     limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);
 pub(super) const STATS_KEY_SERIES: usize = limit(option_env!("WZ_LIMIT_STATS_KEY_SERIES"), 8);
-pub(super) const MAX_REMOTE_DECLS: usize = limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), 16);
+pub(super) const MAX_REMOTE_DECLS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), no_os_or(16, 256));
 pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
 pub(super) const MAX_PENDING_FINALS: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_FINALS"), 8);
 pub(super) const MAX_REPLY_PAYLOAD_BYTES: usize =

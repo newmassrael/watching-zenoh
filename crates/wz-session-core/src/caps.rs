@@ -256,6 +256,11 @@ pub const QUERY_ATTACHMENT_MAX_BYTES: usize = generated::QUERY_ATTACHMENT_MAX_BY
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_PENDING_QUERIES: usize = generated::MAX_PENDING_QUERIES;
 
+/// The pending queries a session opens with room for where nothing states a number: the build's
+/// [`MAX_PENDING_QUERIES`] but in a zenoh preset's build, which lets a session state more than it
+/// opens with.
+pub const MAX_PENDING_QUERIES_UNRAISED: usize = generated::MAX_PENDING_QUERIES_UNRAISED;
+
 /// How many queries a peer sent over one link the link remembers the key form of at once
 /// (`crate::shared_key_ids::LinkKeys`), so that a reply names its key as the query did. The
 /// queries are the peer's, not this node's, so the count is not [`MAX_PENDING_QUERIES`]: a query
