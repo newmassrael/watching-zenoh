@@ -4430,6 +4430,10 @@ pub struct SessionPump<
 /// runs; a driver that keeps its links in rows of its own holds the record in the row and steps it
 /// itself, with no loop and no runtime. Under `session-slot` it lies in the pump, and the pump in a
 /// cell of a `PumpSlots` table, so a datagram costs the heap nothing.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the end of the transport and the start of
+/// the session are what each step reads.
+#[repr(C)]
 pub struct LinkRecord<
     C: ClockSource,
     L: SessionDatagramLink,
@@ -4437,8 +4441,8 @@ pub struct LinkRecord<
     R = DefaultRouter,
     K: LockKind = crate::sync::Shared,
 > {
-    session: LinkSession<C, L, D, K>,
     transport: UnicastTransport<R>,
+    session: LinkSession<C, L, D, K>,
 }
 
 /// The iteration cap of a pump's loop (`SessionDriveConfig::max_iters`): how many iterations it

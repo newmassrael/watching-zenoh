@@ -66,6 +66,9 @@ const CHAIN: u8 = FLAG_Z_PUT_Z;
 /// A Push one link's frame carried, kept to be known again by its bytes: those up to its body's
 /// header, and what they say of its sample. Its key is told apart, and again wherever what the peer
 /// names by it may have changed ([`Self::unname`]).
+///
+/// Laid out as declared (`repr(C)`), what tells the kept bytes from the next ones last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct RepeatedPush {
     /// The key and the front, one room for both: the front behind the key, or, of a Push that names
     /// its key whole, the front alone, the key among it.
