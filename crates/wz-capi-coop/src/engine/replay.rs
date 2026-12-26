@@ -1507,7 +1507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 continue;
             };
-            if key.is_none() && offer.passes_over(read, named, &change, answered) {
+            if key.is_none() && offer.passes_over(read, named, change, answered) {
                 holds_key = false;
                 from = next;
                 continue;
