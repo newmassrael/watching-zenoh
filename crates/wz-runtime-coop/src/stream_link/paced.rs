@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The frames a datagram link keeps in its ring: a fragment that is not due yet (`fragment-pacing`),
-//! and, on the link of a group whose session asks it, a datagram the socket had no room for
-//! (`multicast-send-hold`). Every later frame waits behind a kept one, and the link writes what it
-//! keeps once its session tells it a time at or past its due.
+//! and a datagram the socket had no room for (`multicast-send-hold`), on the link of a group whose
+//! session asks it and on a unicast link over the program's transport (`app-link`). Every later
+//! frame waits behind a kept one, and the link writes what it keeps once its session tells it a
+//! time at or past its due.
 
 use core::cell::Cell;
 

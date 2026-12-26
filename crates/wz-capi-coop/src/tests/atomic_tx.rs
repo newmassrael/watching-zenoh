@@ -26,8 +26,6 @@ use super::sim::{
 use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
 use crate::{CoopConfig, CoopLinks, Session};
 
-/// A session joined to a multicast group, its links' faces beside it or none: the group is one of
-/// what a publish of the form reaches or does not.
 #[cfg(all(
     feature = "group",
     any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")

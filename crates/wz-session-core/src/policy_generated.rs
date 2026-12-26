@@ -49,6 +49,11 @@ const _: () = assert!(
     "dial-in-flight is retired: every build begins a stream link's dial and asks it at later steps, which wait no longer than their caller allows"
 );
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_REPLY_EXT_CHAIN").is_none(),
+    "reply-ext-chain is retired: a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -2029,47 +2034,6 @@ impl Default for LinkTakeover {
     }
 }
 
-/// `reply-ext-chain`: What a node does with a Reply whose own extension chain carries an
-/// extension. No extension is declared on a Reply. `read-past` reads past one that is not
-/// mandatory, as zenoh does, and refuses the message only for a mandatory one. `refuse`
-/// refuses the message for any extension there, mandatory or not, as zenoh-pico's reader of
-/// a Reply does, so the query is not handed that reply. A build without the
-/// zenoh-session-rules capability has only read-past.
-/// Upstream: Reads past an extension a Reply carries that is not mandatory, as every other
-/// zenoh body's reader does, and refuses the Reply only for a mandatory one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReplyExtChain {
-    /// `read-past`.
-    ReadPast,
-    /// `refuse`.
-    Refuse,
-}
-
-impl ReplyExtChain {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::ReadPast => "read-past",
-            Self::Refuse => "refuse",
-        }
-    }
-
-    const CHOICES: [&str; 2] = ["read-past", "refuse"];
-    const ALL: [Self; 2] = [Self::ReadPast, Self::Refuse];
-
-    const fn stated() -> Option<Self> {
-        let stated = option_env!("WZ_POLICY_REPLY_EXT_CHAIN");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::ReadPast)
-    }
-}
-
-impl Default for ReplyExtChain {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is zenoh's: every
 /// Declare the session writes carries the QoS extension of a declaration, control priority
 /// and blocking, and a Declare that arrives without one is read at the default QoS.
@@ -4002,10 +3966,6 @@ pub struct SessionPolicy {
     /// has no reader of a timestamp stack, and leaves unread the bytes a body's fields do
     /// not read.
     ext_body_rules: ExtBodyRulesBound,
-    /// `reply-ext-chain`. Upstream: Reads past an extension a Reply carries that is not
-    /// mandatory, as every other zenoh body's reader does, and refuses the Reply only for a
-    /// mandatory one.
-    reply_ext_chain: ReplyExtChainBound,
     /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
     /// link: a listener's as it is added, failing the open where the listener must be added
     /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
@@ -4289,7 +4249,6 @@ impl SessionPolicy {
             link_takeover: Bound::build_default(),
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
-            reply_ext_chain: Bound::build_default(),
             tls_material_at_link: Bound::build_default(),
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
@@ -5811,20 +5770,6 @@ impl SessionPolicy {
         value: ExtBodyRules,
     ) -> Result<(), OutsideDomain<ExtBodyRules>> {
         self.ext_body_rules = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `reply-ext-chain` as this snapshot holds it.
-    pub const fn reply_ext_chain(&self) -> ReplyExtChain {
-        self.reply_ext_chain.get()
-    }
-
-    /// Selects `reply-ext-chain`, when the build's domain holds `value`.
-    pub fn select_reply_ext_chain(
-        &mut self,
-        value: ReplyExtChain,
-    ) -> Result<(), OutsideDomain<ReplyExtChain>> {
-        self.reply_ext_chain = Bound::select(value)?;
         Ok(())
     }
 
@@ -15908,75 +15853,6 @@ impl PolicyField for ExtBodyRules {
     }
 }
 
-/// How `reply-ext-chain` is held: in no byte when its domain is one value.
-type ReplyExtChainBound = Bound<ReplyExtChain, { ReplyExtChain::HELD }>;
-
-impl PolicyValue for ReplyExtChain {
-    const POLICY: &'static str = "reply-ext-chain";
-    const ALL: &'static [Self] = &[Self::ReadPast, Self::Refuse];
-    const IDS: &'static [&'static str] = &["read-past", "refuse"];
-    const NAMES: &'static str = "reply-ext-chain\0read-past\0refuse";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-zenoh-session-rules"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(value) => value,
-        None => Self::ReadPast,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl ReplyExtChain {
-    /// The domain the build states of `reply-ext-chain`, read as though it carried
-    /// `carries-zenoh-session-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, which runs none of that code, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST"),
-            option_env!("WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-const _: () = assert!(
-    ReplyExtChain::stated().is_some(),
-    "a WZ_POLICY_* value is not one of its policy's choices"
-);
-
-const _: () = assert!(
-    default_is_allowed::<ReplyExtChain>(ReplyExtChain::DEFAULT as usize),
-    "the default of reply-ext-chain is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-#[cfg(feature = "carries-zenoh-session-rules")]
-impl PolicyField for ReplyExtChain {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::ReplyExtChain);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_reply_ext_chain(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.reply_ext_chain.get()
-    }
-}
-
 /// `tls-material-at-link` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsMaterialAtLink {
@@ -19421,7 +19297,7 @@ impl PolicyField for KeepAlivePace {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 54] = [
+const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19464,7 +19340,6 @@ const CARRIED: [bool; 54] = [
     cfg!(feature = "carries-link-takeover"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
-    cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-tls-material-at-link"),
     cfg!(feature = "carries-tls-empty-roots-refused"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19625,8 +19500,6 @@ pub enum SnapshotField {
     HandshakeRegions,
     #[cfg(feature = "carries-ext-body-rules")]
     ExtBodyRules,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ReplyExtChain,
     #[cfg(feature = "carries-tls-material-at-link")]
     TlsMaterialAtLink,
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -19823,8 +19696,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(HandshakeRegions, handshake_regions),
     #[cfg(feature = "carries-ext-body-rules")]
     field_held!(ExtBodyRules, ext_body_rules),
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    field_held!(ReplyExtChain, reply_ext_chain),
     #[cfg(feature = "carries-tls-material-at-link")]
     field_held!(TlsMaterialAtLink, tls_material_at_link),
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20005,8 +19876,6 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-handshake-regions")]
     0b11,
     #[cfg(feature = "carries-ext-body-rules")]
-    0b11,
-    #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
     #[cfg(feature = "carries-tls-material-at-link")]
     0b11,
@@ -20193,8 +20062,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     HandshakeRegions::NAMES,
     #[cfg(feature = "carries-ext-body-rules")]
     ExtBodyRules::NAMES,
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    ReplyExtChain::NAMES,
     #[cfg(feature = "carries-tls-material-at-link")]
     TlsMaterialAtLink::NAMES,
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20389,8 +20256,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HandshakeRegions>(),
     #[cfg(feature = "carries-ext-body-rules")]
     PolicyEntry::of::<ExtBodyRules>(),
-    #[cfg(feature = "carries-zenoh-session-rules")]
-    PolicyEntry::of::<ReplyExtChain>(),
     #[cfg(feature = "carries-tls-material-at-link")]
     PolicyEntry::of::<TlsMaterialAtLink>(),
     #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20442,7 +20307,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 116] = [
+pub const STATABLE_POLICY_NAMES: [&str; 115] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20530,7 +20395,6 @@ pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     LinkTakeover::NAMES,
     HandshakeRegions::NAMES,
     ExtBodyRules::NAMES,
-    ReplyExtChain::NAMES,
     TlsMaterialAtLink::NAMES,
     TlsEmptyRootsRefused::NAMES,
     DeclareQosExt::NAMES,
@@ -20697,8 +20561,6 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("handshake-regions", "off"),
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("reply-ext-chain", "read-past"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20879,8 +20741,6 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("handshake-regions", "on"),
         #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "on"),
-        #[cfg(feature = "carries-zenoh-session-rules")]
-        Statement::new("reply-ext-chain", "read-past"),
         #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
         #[cfg(feature = "carries-tls-empty-roots-refused")]
@@ -20931,7 +20791,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 122] = [
+const OWN_ZENOH_PICO: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21364,11 +21224,6 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
         <ExtBodyRules as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "reply-ext-chain",
-        "read-past",
-        <ReplyExtChain as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "tls-material-at-link",
         "off",
         <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
@@ -21632,7 +21487,6 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
-        Statement::new("reply-ext-chain", "read-past"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "on"),
         Statement::new("declare-qos-ext", "implied"),
@@ -21666,7 +21520,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 122] = [
+const OWN_ZENOH_C: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22097,11 +21951,6 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
         "ext-body-rules",
         "off",
         <ExtBodyRules as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "reply-ext-chain",
-        "read-past",
-        <ReplyExtChain as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tls-material-at-link",
@@ -22367,7 +22216,6 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
-        Statement::new("reply-ext-chain", "read-past"),
         Statement::new("tls-material-at-link", "on"),
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
@@ -22401,7 +22249,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 122] = [
+const OWN_ZENOH: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22834,11 +22682,6 @@ const OWN_ZENOH: [OwnValue; 122] = [
         <ExtBodyRules as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "reply-ext-chain",
-        "read-past",
-        <ReplyExtChain as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "tls-material-at-link",
         "on",
         <TlsMaterialAtLink as PolicyValue>::DEFAULT as usize,
@@ -23102,7 +22945,6 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("link-takeover", "keep-held"),
         Statement::new("handshake-regions", "off"),
         Statement::new("ext-body-rules", "off"),
-        Statement::new("reply-ext-chain", "read-past"),
         Statement::new("tls-material-at-link", "on"),
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),

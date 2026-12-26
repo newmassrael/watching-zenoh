@@ -94,6 +94,25 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
         .handle
 }
 
+/// An owner's standing gets are counted apart from every other owner's, and one that ended is not
+/// counted while its row waits for its callback to be told. Turned red by a count of the rows, or
+/// by one that asks no row its owner (`SessionTables::standing_gets_of`).
+#[test]
+fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
+    let mut tables = of_build::<Calls>();
+    let mut begin = |owner| begin_owned(&mut tables, owner);
+    let _ = (begin(7), begin(8));
+    let last = begin(7);
+    let count = |tables: &Tables, owner| tables.standing_gets_of(GetsOwner::of_filter(owner));
+    assert_eq!(
+        [count(&tables, 7), count(&tables, 8), count(&tables, 9)],
+        [2, 1, 0]
+    );
+    assert_eq!(tables.settle_get_issue(last, &[], 0), Some(LegEnded::Over));
+    assert_eq!(gets_of(&tables, 7).len(), 2, "CONTROL: its row stays");
+    assert_eq!([count(&tables, 7), count(&tables, 8)], [1, 1]);
+}
+
 /// How many replies the tables hold, of every get, read through what their set lends the hold.
 #[cfg(feature = "storage-profile")]
 fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
@@ -7481,7 +7500,7 @@ fn an_entitys_undeclaration_hands_back_the_declaration_it_held_last() {
     };
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
-    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.on.links()));
     assert_eq!(told(undeclared.key), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
