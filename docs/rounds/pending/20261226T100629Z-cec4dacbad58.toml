@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session opened from a document that a live session of the process was opened from no longer reads it. The dictionary of key ids, which those sessions share, keeps the document's text and, past it, what the document states beside its key ids: its profile, policies, limits, transport and address, each by its place in the build's tables. A document of the same bytes is known by a comparison and stated from those rows; any other is read as before, with the same grammar and refusals. A document that states a configuration key, a link's form, a link set, a group or end-to-end protection is not kept. A client-only build no longer counts the addresses it dials ahead of reading them, which repays the 16 bytes the step before cost the smallest image.
+'''
+changes = '''
+- crates/wz-capi-pico/src/config_policy/kept.rs (new), config_policy.rs: a document is kept with its dictionary as rows of places, and stated again from them
+- crates/wz-session-core/src/stated_policies.rs, policy_document.rs, policy_binding.rs: a stated policy and a limit answer their places, and are admitted from them
+- crates/wz-capi-pico/src/session.rs, config.rs, device_requires.rs: the count of the dialled addresses is a field of a peer build alone, and read where it is asked in the others
+- crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs (new): six tests of a document known again, and of those that are read
+- docs/size/steps/reloc-free.md, deploy/size-steps, docs/zenoh-logic-as-sce-kinds: the step OD-7, its other half planned as OD-21, and the new files' rows
+'''
+verification = '''
+- wz-capi-pico with the profile features: config 200 passed, session 276 passed and 3 ignored, device_requires 17 passed; the six tests of a kept document among them
+- wz-session-core: the policy tests, 206 passed and three of profile_table failed before the merge with main; main holds their fix, with which the 38 profile tests passed there
+- clippy of wz-session-core, and of wz-capi-pico in the default and the profile form, warnings denied: passes
+- images against the merge base: nostd -16 bytes, all of it place_session's; pdef, api and ship unchanged; RAM unchanged in all four
+- the static gates and the landing preflight: pass
+'''
+carry = '''
+- the round before named the wipe of a session's place as the cause of the 16 bytes; that was wrong: they were the count of the dialled addresses, and place_session is 49 bytes smaller without it
+- a document with no dictionary is still read at each open; that is OD-21
+- the instruction counts of a prepare are estimates until the tip is measured
+'''
