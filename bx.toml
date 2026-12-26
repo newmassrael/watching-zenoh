@@ -1525,6 +1525,7 @@ inputs = [
     "xtask/**",
 ]
 outputs = ["out/**"]
+rewrites = ["out/**"]
 cache = true
 memory = { floor_mb = 2048, want_mb = 2048 }
 
@@ -1643,6 +1644,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["sources/features/wz-session-core.scxml"]
+rewrites = ["sources/features/wz-session-core.scxml"]
 cache = true
 
 # The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
@@ -1678,6 +1680,14 @@ inputs = [
     "vendor/sce/**",
 ]
 outputs = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
+rewrites = [
     "docs/formal/transport/TransportChart.tla",
     "docs/formal/transport/TransportChartAssumptions.tla",
     "docs/formal/transport/TransportChartFlat.tla",
@@ -1812,6 +1822,12 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
            "crates/wz-capi-c/src/revision_generated.rs"]
+# The registers and the baselines beside them only grow: what a landing filed there is taken away by no run.
+rewrites = ["crates/wz-capi-port/include/zext/revision.h",
+            "crates/wz-capi-pico/src/revision_generated.rs",
+            "crates/wz-capi-pico/src/capabilities_generated.rs",
+            "crates/wz-capi-c/include/wz_capi_c_revision.h",
+            "crates/wz-capi-c/src/revision_generated.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -1889,6 +1905,8 @@ inputs = [
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
            "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
+# Not the store nor its segments: a round filed there is a record, and a tree that lacks one another landing filed is not laid.
+rewrites = ["deploy/gate-landings.toml"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -1922,6 +1940,7 @@ inputs = [
 ]
 outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
            "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
+rewrites = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 cache = true
@@ -1950,6 +1969,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["deploy/test-sets/shards/C1cn.txt"]
+rewrites = ["deploy/test-sets/shards/C1cn.txt"]
 cache = true
 
 # THE SIZE STEPS THAT LAND (scripts/lib/size_register_gate.py, "Landing"): an item that lands a size
@@ -1999,6 +2019,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
+rewrites = ["deploy/opcount-ratchet/lowered.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
 cache = true
 
@@ -2017,6 +2038,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["deploy/counts/raised.toml", "deploy/counts/pending/*.toml"]
+rewrites = ["deploy/counts/raised.toml"]
 when = ["deploy/counts/pending/*.toml"]
 cache = true
 
@@ -2036,6 +2058,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
+rewrites = ["deploy/hosted-read/read.toml"]
 when = ["deploy/hosted-read/pending/*.txt"]
 cache = true
 
@@ -2064,6 +2087,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["docs/size/README.md"]
+rewrites = ["docs/size/README.md"]
 cache = true
 
 # THE GENERATED FILES (scripts/lib/wz_config.py --write, which writes the package fixtures of
@@ -2324,6 +2348,31 @@ outputs = [
     "deploy/zephyr-admin-node/wz_axes.cmake",
     "scripts/lib/lane_forms_derived.toml",
 ]
+# Written whole from the declaration. The fixtures of the target manifests are too and are not named, since next to no change moves one.
+rewrites = [
+    "configs/zenoh-c_defconfig",
+    "configs/zenoh-pico_defconfig",
+    "configs/zenoh_defconfig",
+    "crates/wz-conformance-build/src/items_generated.rs",
+    "crates/wz-quic/src/limits_generated.rs",
+    "crates/wz-session-core/src/caps_binding_generated.rs",
+    "crates/wz-session-core/src/caps_generated.rs",
+    "crates/wz-session-core/src/limits_generated.rs",
+    "crates/wz-session-core/src/policy_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/none_generated.rs",
+    "deploy/Kconfig",
+    "deploy/Kconfig.axes",
+    "deploy/Kconfig.capabilities",
+    "deploy/Kconfig.limits",
+    "deploy/Kconfig.policies",
+    "deploy/image_forms.toml",
+    "deploy/wz-config.schema.json",
+    "deploy/zephyr-admin-node/Kconfig.axes",
+    "deploy/zephyr-admin-node/Kconfig.policies",
+    "deploy/zephyr-admin-node/wz_axes.cmake",
+    "scripts/lib/lane_forms_derived.toml",
+]
 cache = true
 
 # THE LOCKS THAT MANIFESTS OF ANOTHER WORKSPACE MOVE (scripts/lib/cargo_locks.py says which and why). An
@@ -2425,6 +2474,31 @@ outputs = [
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
 ]
+rewrites = [
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+]
 cache = true
 
 # THE LOCK OF XTASK, which builds the generated Rust, is an action of its own: `regen-codegen` reads it, so
@@ -2457,6 +2531,7 @@ inputs = [
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["xtask/Cargo.lock"]
+rewrites = ["xtask/Cargo.lock"]
 cache = true
 
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
@@ -2633,6 +2708,10 @@ priority = "measurement"
 # on 2026-12-24 and nothing landed in the 50 minutes they took. Two judgments share the fleet, so each
 # is slower: go back to 1 if the median round of `bx --land-queue --stats` comes near twice what it
 # was before this value landed.
+#
+# `rewrites` of an action names those of its outputs a run writes whole or changes lines of (bx RFC 0003, 6.2): a short
+# candidate lands beside the derive of a longer one, whose tree is then laid over it, only where no line that landed is
+# taken away but in these (bx RFC 0024, 4.7k). An output a run only adds to is left out, and bx names it where it holds a landing.
 #
 # `strategy = "merge"` (owner decision 2026-11-15): the integrator puts a merge commit on the tip
 # instead of replaying the item's commits. Several sessions build integration branches that merge

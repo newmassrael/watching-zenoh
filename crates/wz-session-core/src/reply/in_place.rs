@@ -63,10 +63,15 @@ use wz_codecs::response::ResponseViewVariant;
 /// sink is handed is made as the reply is read, and kept as it is: the reply is laid out once.
 pub struct LentReply<'r>(ReplyRef<'r>);
 
-impl LentReply<'_> {
+impl<'r> LentReply<'r> {
     /// The reply as the record a get's sink is handed.
     pub fn record(&self) -> ReplyRef<'_> {
         self.0
+    }
+
+    /// The record where it lies, for a caller that completes it and hands it on from there.
+    pub fn record_mut(&mut self) -> &mut ReplyRef<'r> {
+        &mut self.0
     }
 }
 
@@ -80,6 +85,9 @@ pub(crate) struct ReplyAsk<'f> {
     key: ViewedParts<'f>,
     /// Whether it is an error, whose payload and encoding are the body's.
     error: bool,
+    /// Whether what it says was read whole ([`Self::read_said`]). One that was not is left with its
+    /// id alone where no owned projection could deliver it ([`OwedToProjection::BUILT`]).
+    said: bool,
     body: LentBody<'f>,
     /// The body of the responder entry, read as the reply is handed.
     responder: Option<&'f [u8]>,
@@ -107,7 +115,8 @@ impl<'f> ReplyAsk<'f> {
         Self {
             rid: view.request_id,
             key: ViewedParts::of(&view.keyexpr.body),
-            error: true,
+            error: false,
+            said: false,
             body: LentBody::plain(&[], None),
             responder: None,
             qos: None,
@@ -116,8 +125,16 @@ impl<'f> ReplyAsk<'f> {
 
     /// Read what `read` says beside its envelope, written where the envelope lies, so a reader that
     /// keeps the ask somewhere holds no second one of it. `false` for a body the owned path drops
-    /// ([`Self::of`]), of which nothing here is to be handed.
+    /// ([`Self::of`]), of which nothing here is to be handed ([`Self::lent`]).
     pub(crate) fn read_said(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
+        let said = self.read_parts(read);
+        self.said = said == Ok(true);
+        said
+    }
+
+    /// [`Self::read_said`], what it comes to not noted.
+    #[inline(always)]
+    fn read_parts(&mut self, read: &ResponseRead<'f>) -> Result<bool, OwedToProjection> {
         let view = &read.view;
         self.responder = crate::ext_view::kept_zbuf(
             view.responder.as_option(),
@@ -143,6 +160,7 @@ impl<'f> ReplyAsk<'f> {
             )))]
             ResponseViewVariant::CodecZenohReply(_) => return Ok(false),
             ResponseViewVariant::CodecZenohErr(err) => {
+                self.error = true;
                 self.body = LentBody::plain(
                     err.payload.into_inner().as_slice(),
                     err.encoding.as_option().map(encoding_parts),
@@ -177,12 +195,7 @@ impl<'f> ReplyAsk<'f> {
             ReplyViewVariant::CodecZenohMsgDel(del) => PublicationBody::Del(del),
             _ => PublicationBody::Other,
         };
-        let Some(body) = body.lent().map_err(|()| OwedToProjection)? else {
-            return Ok(false);
-        };
-        self.error = false;
-        self.body = body;
-        Ok(true)
+        body.lent(&mut self.body).map_err(|()| OwedToProjection)
     }
 
     /// The id of the request it answers.
@@ -199,8 +212,8 @@ impl<'f> ReplyAsk<'f> {
 
     /// The reply as the record a get's sink is handed, under the key `spaces` names, composed in
     /// `room` when it is not one text of those tables; `Ok(None)` for a key no space holds, which
-    /// the owned path drops too, and what a reply the lent form does not represent is
-    /// (`not_lent`) for one past the bounded buffer.
+    /// the owned path drops too, and for a reply that was not read whole; what a reply the lent
+    /// form does not represent is (`not_lent`) for one past the bounded buffer.
     fn lent<'r, PS: Storage, OS: Storage>(
         &self,
         spaces: MappingSpaces<'r, PS, OS>,
@@ -209,6 +222,9 @@ impl<'f> ReplyAsk<'f> {
     where
         'f: 'r,
     {
+        if !self.said {
+            return Ok(None);
+        }
         let (keyexpr, held) = match resolve_viewed_parts_held_over(
             &self.key,
             spaces,
@@ -424,14 +440,28 @@ pub type LentResponse<'r> = Result<Option<LentReply<'r>>, OwedToProjection>;
 /// peer's tables `spaces` names and `room`, for a caller that hands it to them itself: what
 /// [`ReplyRegistry::dispatch_borrowed`] is then handed is what the registry's own dispatch of the
 /// same record hands its sinks, field for field. A record that is no Response lends nothing.
+///
+/// `takes_asks` is what the caller's host answers
+/// ([`EventSink::takes_asks`](crate::driver_loop::EventSink::takes_asks)).
+#[inline]
 pub fn lend_response<'r, 'f: 'r, PS: Storage, OS: Storage>(
     record: &InPlaceRecord<'_, 'f>,
     spaces: MappingSpaces<'r, PS, OS>,
     room: &'r mut ReplyRoom,
+    takes_asks: bool,
 ) -> LentResponse<'r> {
     #[cfg(wz_asked_replies)]
     if let Some(ask) = record.reply_ask() {
         return ask.lent(spaces, room);
+    }
+    // Such a host is handed a view only for the owned projection of it (`AskPlace::leave`), so
+    // where there is none this compiles no second read of a Response.
+    if cfg!(wz_asked_replies) && takes_asks && !OwedToProjection::BUILT {
+        debug_assert!(
+            record.response_read().is_none(),
+            "a reply handed by its view"
+        );
+        return Ok(None);
     }
     match record.response_read() {
         Some(read) => lent_reply(read, spaces, room),
@@ -568,11 +598,9 @@ mod tests {
     /// reads otherwise.
     #[cfg(wz_asked_replies)]
     fn handed_apart(read: &ResponseRead<'_>, peer: &HashMap<u64, String>) -> Vec<Seen> {
-        let ask = ReplyAsk::of(read);
-        let said = match &ask {
-            Ok(Some(ask)) => Ok(ask),
-            Ok(None) | Err(OwedToProjection) => Err(read),
-        };
+        let mut ask = ReplyAsk::envelope(read);
+        let said = ask.read_said(read) == Ok(true) || !OwedToProjection::BUILT;
+        let said = said.then_some(&ask).ok_or(read);
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Replied(said),
             true,
@@ -581,7 +609,7 @@ mod tests {
         );
         let (mut registry, log) = recording();
         let mut room = ReplyRoom::default();
-        match lend_response(&record, MappingSpaces::from(peer), &mut room) {
+        match lend_response(&record, MappingSpaces::from(peer), &mut room, true) {
             Ok(Some(reply)) => {
                 registry.dispatch_borrowed(&reply.record());
             }
@@ -658,6 +686,7 @@ mod tests {
             &lent_record(&decoded),
             MappingSpaces::from(&peer),
             &mut room,
+            false,
         ) else {
             panic!("a reply lent where it lies");
         };
@@ -682,10 +711,30 @@ mod tests {
             lend_response(
                 &lent_record(&decoded),
                 MappingSpaces::from(&peer),
-                &mut room
+                &mut room,
+                false
             ),
             Ok(None)
         ));
+    }
+
+    /// A Response of a body tag no arm names is handed to no get, by its view and by what it says
+    /// alike, though its key is one the peer's tables hold. Turned red by a reply lent off an ask
+    /// that was not read whole (`ReplyAsk::lent`).
+    #[cfg(wz_asked_replies)]
+    #[test]
+    fn a_reply_of_a_body_no_response_names_is_handed_to_no_get() {
+        // The id `RID`, key id 5 of the peer's, and a body of tag 6 read as a Reply of one byte; the
+        // CONTROL is the same record with a Reply's own tag.
+        let wire = |tag| [0x5b, RID as u8, 5, tag, 0x01, 1, b'd'];
+        for (tag, handed) in [(0x04, 1), (0x06, 0)] {
+            let wire = wire(tag);
+            let read = read_of(&wire);
+            let (mut registry, log) = recording();
+            registry.dispatch_record(&lent_record(&read), &peer());
+            assert_eq!(log.lock().expect("not poisoned").len(), handed);
+            assert_eq!(handed_apart(&read, &peer()).len(), handed, "tag {tag:#x}");
+        }
     }
 
     /// A Response that carries a timestamp stack is delivered with it, as one routed to this node:
