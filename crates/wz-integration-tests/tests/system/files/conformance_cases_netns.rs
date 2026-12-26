@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use socket2::SockRef;
-use wz_codegen_build::{data_dir, enter_network_on_a_clock, libtest_name, NetworkRun};
+use wz_codegen_build::{data_dir, enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
     cases, prepare, run, Cancel, Carrier, Closed, Direction, Outcome, Over, Pics, Pixit, Selected,
     Tap, TappedLink, WallClock,
@@ -28,8 +28,6 @@ use wz_conformance_suite::expected::{self, Expected, OF_PICO, OF_ZENOH};
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
 use wz_integration_tests::tcp_queues::{Held, TABLE};
-
-const NETWORK: &str = "multicast-loopback";
 
 /// The program of an upper tester while one test case runs.
 struct Running(Child);
@@ -119,9 +117,7 @@ fn batch_size_of_a_link() -> u32 {
     (most - 1) / half * half
 }
 
-/// The answers of this environment: the locators of the two ends, how far a clock beside a busy host
-/// may be off, the batch size its link makes, and
-/// every other value a session of zenoh's configuration takes when nothing is configured, since no
+/// The answers of this environment: the locators of the two ends, the batch size its link makes, and every other value a session of zenoh's configuration takes when nothing is configured, since no
 /// upper tester configures one.
 fn environment() -> Pixit {
     let cited = CitedAnswers::committed().expect("the cited answers");
@@ -234,9 +230,16 @@ fn hold(ids: &[&str]) {
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_pico_and_on_wz() {
-    let this = libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz);
-    let fixtures = ["upper-tester-zenoh-pico", "upper-tester-wz-pico"];
-    if enter_network_on_a_clock(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz),
+        &[
+            "wz-test-clock",
+            "upper-tester-zenoh-pico",
+            "upper-tester-wz-pico",
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
     }
     hold(&OF_PICO);
@@ -247,14 +250,18 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
 #[test]
 #[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
-    let this = libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each);
-    let fixtures = [
-        "upper-tester-zenoh",
-        "upper-tester-wz-zenoh",
-        "upper-tester-zenoh-c",
-        "upper-tester-wz-zenoh-c",
-    ];
-    if enter_network_on_a_clock(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each),
+        &[
+            "wz-test-clock",
+            "upper-tester-zenoh",
+            "upper-tester-wz-zenoh",
+            "upper-tester-zenoh-c",
+            "upper-tester-wz-zenoh-c",
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
     }
     hold(&OF_ZENOH);

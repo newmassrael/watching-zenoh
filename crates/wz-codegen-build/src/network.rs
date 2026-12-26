@@ -203,9 +203,25 @@ fn child_command(
 ///     return;
 /// }
 /// ```
+///
+/// A test whose verdict depends on when something comes lists the fixture `wz-test-clock`: the child
+/// then runs on a clock of its own, with every process the test starts
+/// (`docs/deterministic-tests.md`, section 13). Time stands still there while any of them runs, so
+/// no deadline of the test or of a program under it is missed for the host's load, and none is
+/// waited for. Such a test lists every fixture it reads, those of the store `cargo` too: they are
+/// handed to the child, which builds none itself. The clock is Linux's alone, so on another host the
+/// test fails with that reason, and is one to compile for Linux.
 pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun {
     let current = std::env::var(NET_FIXTURE_ENV).ok();
-    match placement(network, current.as_deref(), cfg!(target_os = "linux")) {
+    let (clock, on_a_clock) = CLOCK;
+    let asks_for_a_clock = fixtures.contains(&clock);
+    let placed = if asks_for_a_clock {
+        let is_on_a_clock = std::env::var_os(on_a_clock).is_some();
+        placement_on_a_clock(network, current.as_deref(), is_on_a_clock)
+    } else {
+        placement(network, current.as_deref(), cfg!(target_os = "linux"))
+    };
+    match placed {
         Ok(NetworkRun::Here) => return NetworkRun::Here,
         Ok(NetworkRun::RanInChild) => {}
         Err(why) => panic!("{why}"),
@@ -213,48 +229,12 @@ pub fn enter_network(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun
     for fixture in fixtures {
         crate::ensure_fixture(fixture);
     }
-    run_in_child(
-        child_command(&checkout_root(), network, None, &this_binary(), test),
-        network,
-        test,
-    )
-}
-
-/// [`enter_network`] for a test whose verdict depends on when something comes: the child runs on a
-/// clock of its own, with every process the test starts (`docs/deterministic-tests.md`, section 13).
-/// Time stands still there while any of them runs, so no deadline of the test or of a program under
-/// it is missed for the host's load, and none is waited for. The child is handed `fixtures` and
-/// builds none itself.
-///
-/// The clock is Linux's alone: on another host the test fails with that reason, and is one to
-/// compile for Linux.
-pub fn enter_network_on_a_clock(network: &str, test: &str, fixtures: &[&str]) -> NetworkRun {
-    let (clock, on_a_clock) = CLOCK;
-    let current = std::env::var(NET_FIXTURE_ENV).ok();
-    let is_on_a_clock = std::env::var_os(on_a_clock).is_some();
-    match placement_on_a_clock(network, current.as_deref(), is_on_a_clock) {
-        Ok(NetworkRun::Here) => return NetworkRun::Here,
-        Ok(NetworkRun::RanInChild) => {}
-        Err(why) => panic!("{why}"),
+    let clock = asks_for_a_clock.then(|| crate::ensure_fixture(clock));
+    let exe = std::env::current_exe().expect("the path of this test binary");
+    let mut command = child_command(&checkout_root(), network, clock.as_deref(), &exe, test);
+    if asks_for_a_clock {
+        fixture::hand_on(&mut command, fixtures);
     }
-    let clock = crate::ensure_fixture(clock);
-    let mut command = child_command(
-        &checkout_root(),
-        network,
-        Some(&clock),
-        &this_binary(),
-        test,
-    );
-    fixture::hand_on(&mut command, fixtures);
-    run_in_child(command, network, test)
-}
-
-fn this_binary() -> std::path::PathBuf {
-    std::env::current_exe().expect("the path of this test binary")
-}
-
-/// Run `command`, which runs `test` in `network`, and panic unless the test passed there.
-fn run_in_child(mut command: Command, network: &str, test: &str) -> NetworkRun {
     let (status, stdout, stderr) =
         output_relaying_waits(&mut command).unwrap_or_else(|e| panic!("run {command:?}: {e}"));
     print!("{stdout}");

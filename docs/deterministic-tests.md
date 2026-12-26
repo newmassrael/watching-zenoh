@@ -1023,9 +1023,9 @@ deadline they wait for and that one wait ends; then it waits for all of them aga
 - a lease of an hour is waited out in no time;
 - work takes no time: a test on it does not say how fast a program is.
 
-A test in a network goes through `wz_codegen_build::enter_network_on_a_clock` in place of
-`enter_network`; the tests of `crates/wz-integration-tests/tests/system/files/conformance_cases_netns.rs`
-do. Any other caller puts the program before its command (`fixtures.py ensure wz-test-clock` says
+A test in a network lists the fixture `wz-test-clock` for the door `wz_codegen_build::enter_network`,
+and then every other fixture it reads; the tests of
+`crates/wz-integration-tests/tests/system/files/conformance_cases_netns.rs` do. Any other caller puts the program before its command (`fixtures.py ensure wz-test-clock` says
 where it is), as for a test binary of upstream's.
 
 **How it knows that all of them wait.** It asks the kernel, not the program. All the processes and

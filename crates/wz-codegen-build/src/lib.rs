@@ -54,8 +54,8 @@ pub use fixture::{
 };
 pub use legs::{run_legs, Leg, LegOut};
 pub use network::{
-    enter_network, enter_network_on_a_clock, output_relaying_waits, NetworkRun, BASE_NETWORK,
-    NETWORK_PROGRAM, NET_FIXTURE_ENV,
+    enter_network, output_relaying_waits, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM,
+    NET_FIXTURE_ENV,
 };
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that
