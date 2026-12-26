@@ -5,18 +5,12 @@
 #
 # A C ABI (`wz-capi-pico`, `wz-capi-c`) describes what a C program asks of a session: open it,
 # publish, declare a subscriber, declare a key expression, watch for matching peers. An engine
-# runs the session: today `wz-capi-core`, one OS thread and a tokio runtime per session; next the
-# cooperative engine, which the application steps as zenoh-pico's single-threaded arm does
-# (docs/capi-pico-on-coop-engine.md). The port is what both sides name, and nothing else: the
+# runs the session: the cooperative engine (`wz-capi-coop`), which the application steps as
+# zenoh-pico's single-threaded arm does (docs/capi-pico-on-coop-engine.md). The port is what both sides name, and nothing else: the
 # vocabulary a request and its answer are spelled in, and (as it lands) the operations an engine
 # implements. So it depends on no engine, no async runtime and no thread.
 #
-# It is not `wz-capi-core` under another name. That crate IS the tokio engine (its features
-# forward into `wz-runtime-tokio`, its session model is a thread and a runtime), and a C ABI over
-# another engine cannot depend on it. What both engines must agree on moves here, and
-# `wz-capi-core` re-exports it, so the zenoh-c ABI keeps its paths.
-#
-# `rlib` only, like `wz-capi-core`: a Rust-internal seam, not an artifact anyone links from C. The
+# `rlib` only: a Rust-internal seam, not an artifact anyone links from C. The
 # headers of wz's own C doors live beside it, in `include/`: the pico ABI exports the doors, and
 # what they carry is this crate's vocabulary.
 
@@ -87,7 +81,7 @@ task-deadlines = []
 link-loss-detail = []
 # A Rust program's own closure as a subscriber's or a matching listener's callback, shared by a
 # count (`SubscriberSink::shared`, `MatchingSink::shared`): the form an engine with a Rust API
-# hands the port (`wz-capi-core`, `wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every
+# hands the port (`wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every
 # face's watch calls). A C library over the cooperative engine hands plain functions alone, so a
 # build without it holds and calls a sink in that form only, and a row's call and drop carry no
 # shared arm.

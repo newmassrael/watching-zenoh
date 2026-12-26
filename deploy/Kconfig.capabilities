@@ -208,7 +208,7 @@ config WZ_CAP_ZENOH_SESSION_RULES
 	bool "zenoh-session-rules"
 	default n
 	help
-	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
 	  Exported by: pico, c.
 
 config WZ_CAP_CLOCK_SOURCE

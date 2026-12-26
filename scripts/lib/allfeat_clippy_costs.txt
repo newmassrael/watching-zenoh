@@ -37,8 +37,6 @@ wz-capi-c default 40 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904
 wz-capi-c host 31 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-capi-coop all 51 hosted run 48197397628 (74b76f7324)
 wz-capi-coop default 17 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
-wz-capi-core all 27 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
-wz-capi-core default 24 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-capi-dissect all 22 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-capi-pico default 25 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)
 wz-capi-pico host 59 bx run 20261212T062719Z-discard-l-1c655b on hkl001 (6b60904389)

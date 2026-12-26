@@ -276,6 +276,23 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
 
+    // Whether a read of this build names the rules it judges a chain by as a set of them
+    // (`ext_admit::chain`, `ChainAdmission::judged_by_set`): one that holds C33's rules besides the
+    // documents', or a scouting window's, whose unknown mandatory entries its rule refuses or reads
+    // past. Every other build judges by the documents' own rules, named as a type, and holds
+    // neither the set nor the rules it is chosen by.
+    println!("cargo:rustc-check-cfg=cfg(wz_set_judged)");
+    let atomic_ptr = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC")
+        .is_ok_and(|widths| widths.split(',').any(|width| width == "ptr"));
+    let scouting_window = on("CARGO_FEATURE_SCOUTING_ACTIVE")
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_CODEC_SCOUT")
+        && on("CARGO_FEATURE_CODEC_HELLO")
+        && atomic_ptr;
+    if on("CARGO_FEATURE_EXT_BODY_RULES") || scouting_window {
+        println!("cargo:rustc-cfg=wz_set_judged");
+    }
+
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
     // receive and the group's kept walk, which then reach one walk body and one head read.
     println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");

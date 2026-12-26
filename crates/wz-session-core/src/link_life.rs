@@ -361,6 +361,9 @@ pub struct PaceRule {
     most_ms: u64,
     /// The bits of the `f64` each next wait is the last one multiplied by.
     factor_bits: u64,
+    /// Whether the end of the time the tries have ends them, with no try made there
+    /// ([`RetryPace::tries_at`]).
+    ends_at_bound: bool,
 }
 
 /// How the waits between the tries of a retry grow: zenoh-pico's shape, each next twice the last,
@@ -420,6 +423,7 @@ impl PaceRule {
         first_ms: RetryPace::FIRST_MS as u64,
         most_ms: RetryPace::MOST_MS as u64,
         factor_bits: 2.0f64.to_bits(),
+        ends_at_bound: false,
     };
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`].
@@ -455,6 +459,8 @@ impl PaceRule {
             most_ms: most_ms.max(first_ms),
             #[cfg(feature = "retry-schedule")]
             factor_bits: stated.factor_bits.unwrap_or(self.factor_bits),
+            #[cfg(feature = "retry-schedule")]
+            ends_at_bound: self.ends_at_bound,
         }
     }
 
@@ -482,14 +488,29 @@ impl PaceRule {
         wait_us_of(self.wait_after(rounds)).max(LEAST_WAIT_US)
     }
 
-    /// The rule of the schedule `policy` states.
+    /// The rule of the schedule `policy` states, whose tries the end of their time ends, as zenoh
+    /// bounds the whole of a retry, its waits with it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `let res = tokio::time::timeout(timeout, async {`).
     #[cfg(feature = "retry-schedule")]
     pub fn of(policy: crate::retry_period::RetryPolicy) -> Self {
         Self {
             first_ms: policy.period_init_ms,
             most_ms: policy.period_max_ms,
             factor_bits: policy.period_increase_factor.to_bits(),
+            ends_at_bound: true,
         }
+    }
+
+    /// Whether the end of the time the tries have ends them: never of zenoh-pico's rule, whose
+    /// last wait is cut to that end and followed by one more try.
+    #[cfg(feature = "retry-schedule")]
+    const fn ends_at_bound(self) -> bool {
+        self.ends_at_bound
+    }
+    #[cfg(not(feature = "retry-schedule"))]
+    const fn ends_at_bound(self) -> bool {
+        false
     }
 
     /// Whether an endpoint this rule paces is tried once while its link was never up: a first
@@ -687,6 +708,13 @@ impl RetryPace {
     /// is as it was.
     pub fn end(&mut self) {
         self.over = true;
+    }
+
+    /// Whether the wait that is over at `now_us` is followed by a try: not where the time the tries
+    /// have ended with it and the rule makes none at its end. The wait before was cut to that end
+    /// ([`Self::next_wait_us`]), so a retry without another try still lasts the whole of its time.
+    pub const fn tries_at(&self, now_us: u64) -> bool {
+        !(self.rule.ends_at_bound() && self.is_past(now_us))
     }
 
     /// Whether the time the tries have is over at `now_us`.
@@ -1882,6 +1910,17 @@ impl UnicastLink {
                     #[cfg(not(feature = "carries-connect-holds-endpoint"))]
                     let row = self.data.role.first_row();
                     self.dial_row(row);
+                    #[cfg(feature = "retry-schedule")]
+                    if !self.data.has_been_up && !self.data.pace.tries_at(now_us) {
+                        // The machine leaves a wait by a dial alone: that dial is not made, and
+                        // the walk ends where one refused past the retry's time does.
+                        self.engine.process_event(UnicastLinkEvent::BackoffOver);
+                        let _ = self.engine.policy().actions().duties.take();
+                        Some(self.walk(usize::MAX, now_us, &FROM_DIALING))
+                    } else {
+                        Some(UnicastLinkEvent::BackoffOver)
+                    }
+                    #[cfg(not(feature = "retry-schedule"))]
                     Some(UnicastLinkEvent::BackoffOver)
                 }
                 UnicastLinkState::Held => match input {
@@ -4297,6 +4336,103 @@ mod tests {
         );
     }
 
+    /// The end of the time a stated schedule's retry has ends its tries: a wait it cuts, and one
+    /// over at that very instant, is followed by no dial, and the life ends as one whose last dial
+    /// was refused does, the session ending with it, resting where it goes on without the link, or
+    /// the face added going. A dial before the end is made, and its link may come up. The CONTROL
+    /// is zenoh-pico's rule, whose cut wait is followed by one more dial. Turned red by a wait that
+    /// always dials (`RetryPace::tries_at`), or by a life that ends before its time is over.
+    #[cfg(feature = "retry-schedule")]
+    #[test]
+    fn a_stated_schedules_retry_dials_nothing_at_the_end_of_its_time() {
+        let every = |period_init_ms| {
+            PaceRule::of(crate::retry_period::RetryPolicy {
+                period_init_ms,
+                period_max_ms: 0,
+                period_increase_factor: 1.0,
+            })
+        };
+        let bounded = |pace| LinkTimes {
+            open_retry: OpenRetry::For { ms: 250 },
+            pace,
+            ..TIMES
+        };
+        // The instants, in milliseconds, of the dials after the first, and the one past which
+        // nothing is waited for.
+        let dialled = |link: &mut UnicastLink| {
+            link.input(LinkInput::Open, 0);
+            let mut again = Vec::new();
+            let mut off = link.input(LinkInput::DialRefused, 0);
+            let mut now = 0;
+            while off.backs_off() {
+                let LinkPhase::Backoff { until_us } = link.phase() else {
+                    panic!("backed off, and not waiting: {:?}", link.phase());
+                };
+                assert!(link.input(LinkInput::Tick, until_us - 1).is_empty());
+                now = until_us;
+                off = link.input(LinkInput::Tick, now);
+                if off.dial().is_some() {
+                    again.push(now / MS);
+                    off = link.input(LinkInput::DialRefused, now);
+                }
+            }
+            (again, now / MS, off)
+        };
+        for (pace, dials) in [
+            (every(100), &[100, 200][..]),
+            (every(125), &[125]),
+            (every(250), &[]),
+            (every(86_400_000), &[]),
+            (PaceRule::PICO, &[100, 250]),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let (again, over_ms, end) = dialled(made(&mut slot, bounded(pace), 1));
+            assert_eq!(again, dials, "{pace:?}");
+            assert_eq!(over_ms, 250, "{pace:?}: its whole time is waited out");
+            assert!(end.ends_session() && end.dial().is_none(), "{pace:?}");
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let resting = made(&mut slot, bounded(every(250)), 1);
+        resting.rest_when_unreached();
+        let (_, over_ms, end) = dialled(resting);
+        assert!(end.rests() && !end.ends_session());
+        assert_eq!(over_ms, 250);
+
+        let mut slot = MaybeUninit::uninit();
+        let added = UnicastLink::init_in(
+            &mut slot,
+            bounded(every(250)),
+            LinkRole::Added { row: 0 },
+            1,
+        );
+        let (_, over_ms, end) = dialled(added);
+        assert!(end.removes() && !end.ends_session());
+        assert_eq!(over_ms, 250);
+
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        {
+            let mut slot = MaybeUninit::uninit();
+            let times = LinkTimes {
+                holds_retried_endpoint: true,
+                ..bounded(every(200))
+            };
+            let (again, over_ms, end) = dialled(made(&mut slot, times, 2));
+            assert_eq!(again, [200], "an endpoint held");
+            assert_eq!(over_ms, 250);
+            assert!(end.ends_session());
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let answered = made(&mut slot, bounded(every(249)), 1);
+        answered.input(LinkInput::Open, 0);
+        answered.input(LinkInput::DialRefused, 0);
+        assert_eq!(answered.input(LinkInput::Tick, 249 * MS).dial(), Some(0));
+        answered.input(LinkInput::DialMade, 249 * MS);
+        answered.input(LinkInput::HandshakeBegun, 249 * MS);
+        assert!(answered.input(LinkInput::Established, 249 * MS).bring_up());
+    }
+
     /// With a stated schedule a session that dials again waits `redial_ms` after the first
     /// round that fails, each next round the last wait grown by the rule up to its longest, and
     /// `redial_ms` again once a link was up, as zenoh's re-dial of a lost peer builds its period
@@ -5687,7 +5823,7 @@ mod tests {
                     pace: PaceRule {
                         first_ms,
                         most_ms: 4000,
-                        factor_bits: 2.0f64.to_bits(),
+                        ..PaceRule::PICO
                     },
                     reconnect: Reconnect {
                         grows: true,

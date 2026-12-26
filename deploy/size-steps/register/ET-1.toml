@@ -11,3 +11,5 @@ deletes = [
     "the call of memcmp for a name, and that of memmove for a schema of eight bytes or fewer",
     "the view of an encoding read by its drop",
 ]
+# The bytes of the whole branch, EN-3 and EN-4 among it.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=-32"]

@@ -479,18 +479,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
-            "stale-sn-chain": {
-              "description": "What a node does with the message it is rejoining from fragments on a channel when a Frame or a Fragment arrives on that channel whose sequence number does not follow the channel's last: a duplicate, or one older than the last.",
-              "enum": [
-                "end",
-                "keep"
-              ],
-              "default": "end",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [

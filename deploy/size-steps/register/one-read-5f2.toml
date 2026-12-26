@@ -1,0 +1,10 @@
+title = "one read, step 5f2: the arms of a step that found no look go"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# What goes: the arms 5e left beside the entries' walk, which grew engine/direct.rs by 88 lines net and are to be paid here.
+deletes = ["the pump's walk of every row on a step (Direct::walked beside Session::next_named)", "Session::pump_wait's look of its own on a step (looks_anew, told, stands)", "Session::links_tell", "ReadyRows on a step", "ReaderOwn::others", "the re-read of the look in Session::rows_named"]
+after = ["one-read-5f"]

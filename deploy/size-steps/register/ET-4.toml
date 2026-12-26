@@ -1,0 +1,13 @@
+title = "an encoding made of a text and read as its parts with no call on the way"
+design = "docs/size/steps/encoding-in-place.md"
+section = "8"
+status = "branch"
+branch = "encoding-inline-1226"
+change = "I2feb1af5dc14e10854ed475a01f9d7a21ca17e16"
+families = ["payload"]
+cases = ["*"]
+owner = "get-1222"
+deletes = [
+    "the null written before every encoding made of a text",
+    "the first reading of the handle in split_of",
+]
