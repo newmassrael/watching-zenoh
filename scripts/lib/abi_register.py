@@ -17,6 +17,8 @@ every file that states a number is generated from the register.
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
                                  scripts/abi-file.sh asks it before it needs any tool
+    abi_register.py --generated  print the path of each generated file of every family, one a line:
+                                 what scripts/abi-file.sh holds the tree to after a filing
     abi_register.py --check [S]  the registers, the pending records, the generated files, the
                                  catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
@@ -225,7 +227,9 @@ marked with the new revision.
 A landing runs `file` on the candidate: for each family that has a pending record it numbers them
 (assign), writes the register and the generated files; for capi-pico it writes
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
-reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
+reasons are the baseline's reason). A family with no record has its generated files written as its
+register stands: the action runs where only its inputs are, and an output absent after it is one
+the filing removed, so a filing writes every generated file whatever its records name. Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
 back as it was and the item is returned. A record whose words check 6a or 6b refuses is refused
 before anything is written (filing_findings): once filed they are a frozen row, which only a
@@ -1726,9 +1730,12 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     restates: list[tuple[Path, int, str]] = []
     for family in families:
         mine = [record for record in records if record["family"] == family.name]
+        filed = assign(trees[family.name]["register"], mine, family) if mine else trees[family.name]["register"]
+        # A family with no record is written too: the action runs where only its inputs stand, and bx takes an
+        # output that is not there after it for one the filing removed.
+        writes.update(generated(filed, family))
         if not mine:
             continue
-        filed = assign(trees[family.name]["register"], mine, family)
         writes[family.register] = render_register(filed, family)
         fixes = [(family.name, row) for row in filed["corrections"]
                  if row["records"] and set(row["records"]) <= {record["name"] for record in mine}]
@@ -1739,7 +1746,6 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             filed_rows += fixes
             continue
         row = filed["revisions"][-1]
-        writes.update(generated(filed, family))
         filed_rows.append((family.name, row))
         filed_rows += fixes
         if family.baselines is not None:
@@ -3422,6 +3428,20 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
                       {f.name: documents_fs(root, f) for f in FAMILIES})
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
 
+        # The place bx runs the action in holds its inputs alone, and no generated Rust source need be one.
+        for named, record in (("pico-lane", record_text(adds=["delta"])),
+                              ("c-meaning", c_record("meaning", reason="why", approved_by="the owner"))):
+            lay((named, record))
+            for path in (REVISION_RS, CAPABILITIES_RS, C_REVISION_RS):
+                (root / path).unlink()
+            file_tree(root, lambda at, reason: None)
+            filed_trees = _trees(read_fs(root))
+            lost = [path.as_posix() for family in FAMILIES
+                    for path, content in generated(filed_trees[family.name]["register"], family).items()
+                    if read_fs(root)(path) != content]
+            arm(f"file: with {named} alone, every family's generated files stand where none was held",
+                lost == [], lost)
+
         lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
         held = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
@@ -3455,6 +3475,16 @@ def main(argv: list[str]) -> int:
     if argv == ["--pending"]:
         for name in pending_fs(ROOT):
             print(name)
+        return 0
+    if argv == ["--generated"]:
+        try:
+            trees = _trees(read_fs(ROOT))
+            named = [path for family in FAMILIES for path in generated(trees[family.name]["register"], family)]
+        except (OSError, Refusal) as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
+        for path in named:
+            print(path.as_posix())
         return 0
     if argv == ["file"]:
         try:
