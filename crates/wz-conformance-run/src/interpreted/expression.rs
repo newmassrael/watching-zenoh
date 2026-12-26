@@ -366,6 +366,63 @@ impl Expression {
         }
     }
 
+    /// Refuses what is no number of seconds a timer is started for (P7): integers and integer module
+    /// parameters joined by `+`, `-`, `*` and `/`, whose fraction, and its microseconds, stay within
+    /// 64 bits whatever the parameters are. `greatest` gives the largest value of one.
+    pub(super) fn is_seconds(
+        &self,
+        greatest: &dyn Fn(usize) -> Result<u64, String>,
+    ) -> Result<(), String> {
+        // Of the largest values, and with nothing taken away, no part is larger.
+        let (numerator, _) = self.fraction(greatest, i64::checked_add)?;
+        match numerator.checked_mul(1_000_000) {
+            Some(_) => Ok(()),
+            None => Err("its microseconds may pass 64 bits".to_string()),
+        }
+    }
+
+    /// The seconds this is over `variables`, a numerator and a denominator, neither rounded.
+    pub(super) fn seconds(&self, variables: &[Datum]) -> Result<(i64, i64), String> {
+        let of = |at: usize| match &variables[at] {
+            Datum::Integer(number) => Ok(*number),
+            _ => Err("reads what is no number".to_string()),
+        };
+        self.fraction(&of, i64::checked_sub)
+    }
+
+    /// The one fraction this is, with `of` each variable and `less` what takes one part from
+    /// another. A division by zero anywhere is a denominator of zero.
+    fn fraction(
+        &self,
+        of: &dyn Fn(usize) -> Result<u64, String>,
+        less: fn(i64, i64) -> Option<i64>,
+    ) -> Result<(i64, i64), String> {
+        let held = |part: Option<i64>| part.ok_or_else(|| "a part may pass 64 bits".to_string());
+        let whole = |number: i64| (number, 1);
+        match self {
+            Expression::Literal(Scalar::Number(number)) => {
+                held(i64::try_from(*number).ok()).map(whole)
+            }
+            Expression::Variable(at) => held(i64::try_from(of(*at)?).ok()).map(whole),
+            Expression::Of(operator, sides) => {
+                let (a, b) = sides.0.fraction(of, less)?;
+                let (c, d) = sides.1.fraction(of, less)?;
+                let times = |left: i64, right: i64| held(left.checked_mul(right));
+                let joined = |by: fn(i64, i64) -> Option<i64>| {
+                    Ok((held(by(times(a, d)?, times(c, b)?))?, times(b, d)?))
+                };
+                match operator {
+                    Operator::Plus => joined(i64::checked_add),
+                    Operator::Minus => joined(less),
+                    Operator::Times => Ok((times(a, c)?, times(b, d)?)),
+                    Operator::Over => Ok((times(a, d)?, times(b, c)?)),
+                    other => Err(format!("{other:?} is no part of a duration")),
+                }
+            }
+            _ => Err("a duration is of integers and module parameters alone".to_string()),
+        }
+    }
+
     pub(super) fn value(&self, variables: &[Datum], taken: &Taken) -> Result<Scalar, String> {
         let sides = |sides: &(Expression, Expression)| {
             Ok::<_, String>((
@@ -585,6 +642,53 @@ mod tests {
         let (types, values) = variables();
         let (expression, _) = Expression::parse(text, &names(&types))?;
         expression.value(&values, &[])
+    }
+
+    #[test]
+    fn a_duration_is_one_fraction_rounded_nowhere() {
+        let types = ["lease", "count"].map(|id| (id.to_string(), Type::Integer(65535)));
+        let seconds = |text: &str, count: u64| {
+            let (expression, _) = Expression::parse(text, &names(&types)).unwrap();
+            expression.seconds(&[Datum::Integer(10_000), Datum::Integer(count)])
+        };
+        for (text, expected) in [
+            ("lease", (10_000, 1)),
+            ("lease / 1000", (10_000, 1000)),
+            ("lease / count * 3", (30_000, 3)),
+            ("(lease / count + 500) / 1000", (11_500, 3000)),
+            ("lease / count - 1 / 2", (19_997, 6)),
+            ("lease / (count / 2)", (20_000, 3)),
+            ("1 - lease", (-9_999, 1)),
+        ] {
+            assert_eq!(seconds(text, 3), Ok(expected), "{text}");
+        }
+        assert_eq!(seconds("1 + lease / count", 0), Ok((10_000, 0)));
+    }
+
+    #[test]
+    fn a_duration_that_may_pass_its_width_is_refused() {
+        let types = ["half", "whole"].map(|id| (id.to_string(), Type::Integer(u64::MAX)));
+        let is_seconds = |text: &str| {
+            let (expression, _) = Expression::parse(text, &names(&types)).unwrap();
+            let greatest = |at: usize| match at {
+                0 => Ok(u64::from(u32::MAX)),
+                _ => Err("whole is none".to_string()),
+            };
+            expression.is_seconds(&greatest)
+        };
+        assert_eq!(is_seconds("(2000 - half) / 1000 + 1 / 2"), Ok(()));
+        for (text, why) in [
+            ("half * half", "a part may pass"),
+            ("1 / half / half", "a part may pass"),
+            // Its numerator is taken from one that is as large.
+            ("half * 4096 - half * 4096", "microseconds may pass"),
+            ("9223372036854775808", "a part may pass"),
+            ("half % 2", "is no part of a duration"),
+            ("whole / 2", "whole is none"),
+        ] {
+            let refused = is_seconds(text).unwrap_err();
+            assert!(refused.contains(why), "{text}: {refused}");
+        }
     }
 
     #[test]
