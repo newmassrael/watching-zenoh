@@ -7106,6 +7106,44 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
 }
 
+/// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
+/// whatever queries lie around it, the latest first, and as many of each kind are held against its
+/// bound as are not retired yet, whichever of them is. The CONTROL is the queries, which no
+/// Interest's id names. Turned red by a retired snapshot that takes those asked before it along, or
+/// that stays counted.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn snapshots_are_found_by_themselves_whichever_is_retired() {
+    let mut tables = of_build::<Calls>();
+    let mut held = Vec::new();
+    for callback in 0..4 {
+        begun_get(&mut tables, GetKind::Query, callback);
+        held.push(begun_get(&mut tables, GetKind::Snapshot, callback).handle);
+    }
+    let found = |tables: &Tables| tables.snapshots().map(|(get, _)| get).collect::<Vec<_>>();
+    // One in the middle, the latest, the first, and the one left.
+    for retired in [1, 2, 0, 0] {
+        assert_eq!(
+            found(&tables),
+            held.iter().rev().copied().collect::<Vec<_>>()
+        );
+        for get in &held {
+            let id = tables.snapshot_interest(*get).expect("a snapshot's id");
+            assert_eq!(tables.snapshot_get(id), Some(*get));
+        }
+        assert_eq!(tables.gets_held.snapshots as usize, held.len());
+        assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
+    }
+    assert_eq!(found(&tables), []);
+    assert_eq!(
+        (tables.gets_held.queries, tables.gets_held.snapshots),
+        (4, 0),
+        "CONTROL: the queries stand"
+    );
+    let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
+    assert_eq!(found(&tables), [next]);
+}
+
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine
 /// owes it: its bit set in the row's column and the row named by its Interest's id; the end read
 /// once the leg is asked leaves the face's leg owed, and the one Final the face owes ends that leg
@@ -13086,6 +13124,31 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
         Some(GetFate::Standing),
         "CONTROL: the get that stood stands"
     );
+}
+
+/// The hand-out of a claim reads no row before its first: a claim of one get starts at that get's
+/// row, one of many at the first of their rows whichever ended first, and the gets left for another
+/// thread, whose claims are many, at the table's. Turned red by a claim that keeps the start of the
+/// one before it.
+#[test]
+fn a_claim_starts_at_the_first_of_its_rows() {
+    let mut tables = of_build::<Calls>();
+    let gets: Vec<_> = (0..5)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert!(tables.time_out_get(gets[2]));
+    let one = tables.take_ended_gets().expect("a get ended");
+    for get in [4, 1, 3] {
+        assert!(tables.time_out_get(gets[get]));
+    }
+    let many = tables.take_ended_gets().expect("three gets ended");
+    assert_eq!((one.from, many.from), (2, 1));
+    assert_eq!(claimed(&tables, one), [(gets[2], GetFate::TimedOut)]);
+    assert_eq!(claimed(&tables, many).len(), 3);
+    assert!(tables.time_out_get(gets[0]));
+    assert!(tables.leave_ended_gets());
+    let left = tables.take_left_gets().expect("a get was left");
+    assert_eq!(claimed(&tables, left), [(gets[0], GetFate::TimedOut)]);
 }
 
 /// The gets two holds leave for another thread are taken together by the first that asks, and by it

@@ -201,10 +201,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let GetsPicked::One(get) = picked {
             return (core::mem::replace(cursor, 1) == 0).then_some((get, GetFate::Standing));
         }
+        if let GetsPicked::Claim(claim) = picked {
+            *cursor = (*cursor).max(usize::from(claim.from));
+        }
         loop {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
             let ends = match picked {
-                GetsPicked::Claim(EndedGets(word)) => {
+                GetsPicked::Claim(EndedGets { word, .. }) => {
                     let claimed = row.fate() != GetFate::Standing
                         && row.until == EndedGets::number(word.get());
                     if claimed && word.get() & EndedGets::COUNT == 1 {

@@ -3455,7 +3455,11 @@ const ENDED_LEFT: u64 = 1 << 32;
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EndedGets(core::num::NonZeroU32);
+pub struct EndedGets {
+    word: core::num::NonZeroU32,
+    /// The place of the first row of the claim: its hand-out reads no row before it.
+    from: u16,
+}
 
 impl EndedGets {
     /// The bits of a claim's word that count its gets: none yet, one, or more than one.
@@ -4002,12 +4006,12 @@ impl PlaneBounds {
 /// The most gets of each kind the tables hold, in the one table of them: a query's are held to
 /// `MAX_PENDING_QUERIES`, a snapshot's to `MAX_PENDING_LIVELINESS_GETS`. A build that asks for no
 /// snapshot keeps queries alone, which the table's own rows bound.
-// Kept as what each is under the build's, as the planes' bounds are.
+// Kept as what each is under the build's, as the planes' bounds are, a row's place's width wide.
 #[cfg(feature = "liveliness-get")]
 #[derive(Clone, Copy, Debug)]
 struct GetBounds {
-    under_queries: usize,
-    under_snapshots: usize,
+    under_queries: u16,
+    under_snapshots: u16,
 }
 
 #[cfg(feature = "liveliness-get")]
@@ -4019,17 +4023,69 @@ impl GetBounds {
     const fn of(rows: &TableRows) -> Self {
         let build = TableRows::BUILD;
         Self {
-            under_queries: under(build.pending_queries, rows.pending_queries),
-            under_snapshots: under(build.pending_snapshots, rows.pending_snapshots),
+            under_queries: Self::under(build.pending_queries, rows.pending_queries),
+            under_snapshots: Self::under(build.pending_snapshots, rows.pending_snapshots),
         }
     }
 
     /// The bound of a get of `kind`.
-    fn of_kind(self, kind: GetKind) -> usize {
+    fn of_kind(self, kind: GetKind) -> u16 {
         let build = TableRows::BUILD;
+        let (build, under) = match kind {
+            GetKind::Query => (build.pending_queries, self.under_queries),
+            GetKind::Snapshot => (build.pending_snapshots, self.under_snapshots),
+        };
+        Self::rows(build).wrapping_sub(under)
+    }
+
+    /// What `rows` is under `build`, as [`under`], of the rows a table names.
+    const fn under(build: usize, rows: usize) -> u16 {
+        Self::rows(build).wrapping_sub(Self::rows(rows))
+    }
+
+    /// `rows`, or as many as a table names where that is fewer.
+    const fn rows(rows: usize) -> u16 {
+        if rows < u16::MAX as usize {
+            rows as u16
+        } else {
+            u16::MAX
+        }
+    }
+}
+
+/// The gets the tables hold, standing or ended and not retired yet: how many of each kind, held
+/// against its bound with no walk ([`GetBounds`]), and the snapshots among them as a chain through
+/// their rows ([`GetRow`]'s `before`), the latest first, so that the one an Interest's id names is
+/// found by the snapshots alone ([`SessionTables::snapshot_get`]). All zero for none.
+#[cfg(feature = "liveliness-get")]
+#[derive(Clone, Copy, Debug, Default)]
+struct GetsHeld {
+    queries: u16,
+    snapshots: u16,
+    /// The place of the latest snapshot, past by one; 0 for none.
+    latest: u16,
+}
+
+#[cfg(feature = "liveliness-get")]
+impl GetsHeld {
+    /// How many gets of `kind` are held.
+    fn of_kind(&mut self, kind: GetKind) -> &mut u16 {
         match kind {
-            GetKind::Query => under(build.pending_queries, self.under_queries),
-            GetKind::Snapshot => under(build.pending_snapshots, self.under_snapshots),
+            GetKind::Query => &mut self.queries,
+            GetKind::Snapshot => &mut self.snapshots,
+        }
+    }
+
+    /// One get more of `kind` is held, its row at `place`: what its row's `before` is.
+    fn begin(&mut self, kind: GetKind, place: usize) -> u16 {
+        let held = self.of_kind(kind);
+        *held = held.wrapping_add(1);
+        match kind {
+            GetKind::Query => 0,
+            // A place is below `slot_map::MAX_SLOTS`, a `u16`.
+            GetKind::Snapshot => {
+                core::mem::replace(&mut self.latest, (place as u16).wrapping_add(1))
+            }
         }
     }
 }
@@ -4834,6 +4890,8 @@ impl GetBegun {
 pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     vacant: Vacant<'a, kind::PendingGet, PendingGet<F, P>>,
     get_due: &'a mut u64,
+    #[cfg(feature = "liveliness-get")]
+    held: &'a mut GetsHeld,
     begun: GetBegun,
     gate: Option<P::Key>,
     /// What the get is begun with, read where its caller wrote it.
@@ -4871,6 +4929,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
+            #[cfg(feature = "liveliness-get")]
+            before: self.held.begin(self.ask.kind, self.begun.handle.place()),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
@@ -5027,6 +5087,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What holds each kind of get to its own bound in the table they share.
     #[cfg(feature = "liveliness-get")]
     get_bounds: GetBounds,
+    /// The gets held, by kind.
+    #[cfg(feature = "liveliness-get")]
+    gets_held: GetsHeld,
     /// At or before the earliest deadline of a standing get, past by one so that zero is none and
     /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
     /// standing, and worked out again by the walk that times out the gets past it
@@ -5036,6 +5099,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The claim the gets that end now are of, as its word ([`EndedGets`]): what a hold that may
     /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ending: u32,
+    /// The place of the first row of that claim, while it counts one ([`Self::note_ended`]).
+    ended_from: u16,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5494,8 +5559,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             pending_gets: <F::GetPresence as Presence>::empty::<PendingGets<F, P>>(),
             #[cfg(feature = "liveliness-get")]
             get_bounds: GetBounds::UNBOUND,
+            #[cfg(feature = "liveliness-get")]
+            gets_held: GetsHeld::default(),
             get_due: 0,
             ending: 0,
+            ended_from: 0,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -8180,14 +8248,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             && self.kind_has_room(kind)
     }
 
-    /// Whether a get of `kind` is under its own bound in `gets`, the table every kind shares.
+    /// Whether a get of `kind` is under its own bound in the table every kind shares.
     #[cfg(feature = "liveliness-get")]
     fn kind_has_room(&self, kind: GetKind) -> bool {
-        let held = self
-            .kept_pending_get_rows()
-            .filter(|(_, row)| row.is_of(kind))
-            .count();
-        held < self.get_bounds.of_kind(kind)
+        let mut held = self.gets_held;
+        *held.of_kind(kind) < self.get_bounds.of_kind(kind)
     }
 
     /// A build that asks for no snapshot holds queries alone, under the table's own rows.
@@ -8270,6 +8335,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(GetSlot {
             vacant,
             get_due: &mut self.get_due,
+            #[cfg(feature = "liveliness-get")]
+            held: &mut self.gets_held,
             begun: GetBegun { handle, asked },
             gate,
             ask,
@@ -8480,16 +8547,62 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut held = row.held.get();
+        #[cfg(feature = "liveliness-get")]
+        let (kind, before) = (
+            if row.is_query() {
+                GetKind::Query
+            } else {
+                GetKind::Snapshot
+            },
+            row.before,
+        );
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
+        #[cfg(feature = "liveliness-get")]
+        self.let_go_of_get(kind, handle.place(), before);
         #[cfg(feature = "storage-profile")]
         {
             let lend = self.held_lend();
             self.held.lend(lend).let_go(&mut held);
         }
         removed
+    }
+
+    /// A get of `kind` whose row at `place` said `before` was retired: it is counted no more, and a
+    /// snapshot leaves the chain of them.
+    #[cfg(feature = "liveliness-get")]
+    fn let_go_of_get(&mut self, kind: GetKind, place: usize, before: u16) {
+        let held = self.gets_held.of_kind(kind);
+        *held = held.wrapping_sub(1);
+        if kind == GetKind::Query {
+            return;
+        }
+        let gone = (place as u16).wrapping_add(1);
+        if self.gets_held.latest == gone {
+            self.gets_held.latest = before;
+            return;
+        }
+        let after = self
+            .snapshots()
+            .find(|(_, row)| row.before == gone)
+            .map(|(after, _)| after);
+        if let Some(row) = after.and_then(|after| self.kept_pending_get_mut(after)) {
+            row.before = before;
+        }
+    }
+
+    /// The snapshots held, the latest first.
+    #[cfg(feature = "liveliness-get")]
+    fn snapshots(&self) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
+        let mut next = self.gets_held.latest;
+        core::iter::from_fn(move || {
+            let mut place = usize::from(next.checked_sub(1)?);
+            let found = self.next_kept_pending_get(&mut place)?;
+            next = found.1.before;
+            Some(found)
+        })
     }
 
     /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
@@ -8540,8 +8653,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::Answered);
         row.until = EndedGets::number(ending);
-        self.ending = EndedGets::with_one(ending);
+        self.note_ended(handle);
         Some(LegEnded::Over)
+    }
+
+    /// The get `handle` names ended, its row told the number of the claim the gets that end now are
+    /// of: the claim counts it, and starts at its row where that is the first of them.
+    #[inline]
+    fn note_ended(&mut self, handle: PendingGetHandle) {
+        // Below `slot_map::MAX_SLOTS`, a `u16`.
+        let place = handle.place() as u16;
+        if self.ending & EndedGets::COUNT == 0 || place < self.ended_from {
+            self.ended_from = place;
+        }
+        self.ending = EndedGets::with_one(self.ending);
     }
 
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
@@ -8664,8 +8789,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "liveliness-get")]
     #[inline(never)]
     pub fn snapshot_get(&self, id: crate::wire_id::InterestId) -> Option<PendingGetHandle> {
-        self.kept_pending_get_rows()
-            .find(|(_, row)| row.is_of(GetKind::Snapshot) && row.interest == id)
+        self.snapshots()
+            .find(|(_, row)| row.interest == id)
             .map(|(handle, _)| handle)
     }
 
@@ -8681,7 +8806,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
-        self.ending = EndedGets::with_one(ending);
+        self.note_ended(handle);
         true
     }
 
@@ -8697,25 +8822,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         self.ending = (claim | EndedGets::COUNT).wrapping_add(1);
-        core::num::NonZeroU32::new(claim).map(EndedGets)
+        let from = self.ended_from;
+        core::num::NonZeroU32::new(claim).map(|word| EndedGets { word, from })
     }
 
     /// Leave the gets that ended since the last claim to the thread that takes what was left
     /// ([`Self::take_left_gets`]), whichever it is: for a hold whose thread hands out none itself.
     /// Whether any was left.
     pub fn leave_ended_gets(&mut self) -> bool {
-        let Some(EndedGets(claim)) = self.take_ended_gets() else {
+        let Some(claim) = self.take_ended_gets() else {
             return false;
         };
-        self.renumber_ended(EndedGets::number(claim.get()), ENDED_LEFT)
+        self.renumber_ended(EndedGets::number(claim.word.get()), ENDED_LEFT)
     }
 
     /// Take every get left ([`Self::leave_ended_gets`]) that no thread took yet, as
     /// [`Self::take_ended_gets`] takes those a hold ended.
     pub fn take_left_gets(&mut self) -> Option<EndedGets> {
         if self.renumber_ended(ENDED_LEFT, EndedGets::number(self.ending)) {
-            // A claim of more than one: its walk reads to the table's end.
+            // A claim of more than one: its walk reads the whole table.
             self.ending |= EndedGets::COUNT;
+            self.ended_from = 0;
         }
         self.take_ended_gets()
     }
