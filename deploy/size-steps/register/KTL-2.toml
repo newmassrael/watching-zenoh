@@ -1,0 +1,14 @@
+title = "a build without at-first-match pays nothing for the keys told by link"
+design = "docs/design/declared-key-announce-retire.md"
+section = "3"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd", "pico-peer-coop"]
+owner = "router-2bc-1224"
+# What KTL-1 left. SessionTables::declare, +45: the same work laid out in another order with one more
+# value kept on the stack, its line not found; a flag its closures wrote and the release of a hold
+# were tried and are not it. Session::put_on_faces, +47: the refusal in keep_plan of a key sent whole
+# is asked in every build, and is the first to look at.
+estimate = [-112, 0]
+deletes = ["the +45 of SessionTables::declare", "the +47 of Session::put_on_faces"]
+after = ["KTL-1"]
