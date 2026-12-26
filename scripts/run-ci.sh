@@ -4457,6 +4457,8 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The program that hands a lane the forms of those tables, over tables of its own.
+    _runci_leg lane_forms.selftest -- python3 scripts/lib/lane_forms.py --selftest
     # The weight tables of Layer C1bnl held to its table of legs: no row of a leg renamed or removed
     # without it (scripts/lib/nondefault_legs.py, `check_tables`).
     _runci_leg nondefault_legs --after row_table -- python3 scripts/lib/nondefault_legs.py --check
