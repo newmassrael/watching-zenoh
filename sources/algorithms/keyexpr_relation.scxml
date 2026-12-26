@@ -53,7 +53,7 @@
   <sce:import kind="event-schema" src="keyexpr_step_schema.scxml" as="Step"/>
   <sce:import kind="event-schema" src="key_facts_schema.scxml" as="KeyFacts"/>
   <sce:import kind="algorithm" src="keyexpr_walk.scxml" as="keyexpr_walk"/>
-  <sce:import kind="algorithm" src="key_facts.scxml" as="key_facts"/>
+  <sce:import kind="algorithm" src="key_facts.scxml" as="facts_of"/>
   <sce:signature>
     <sce:param name="a" type="bytes[key_text=4294967295]"/>
     <sce:param name="b" type="bytes[key_text=4294967295]"/>
@@ -102,8 +102,8 @@
       <sce:return expr="false"/>
     </sce:if>
     <sce:if cond="bounded">
-      <sce:var name="fa" type="record:KeyFacts" init="key_facts(a, true, chunk_bound)"/>
-      <sce:var name="fb" type="record:KeyFacts" init="key_facts(b, true, chunk_bound)"/>
+      <sce:var name="fa" type="record:KeyFacts" init="facts_of(a, true, chunk_bound)"/>
+      <sce:var name="fb" type="record:KeyFacts" init="facts_of(b, true, chunk_bound)"/>
       <sce:if cond="!(fa.key &amp;&amp; fb.key)">
         <sce:return expr="false"/>
       </sce:if>
