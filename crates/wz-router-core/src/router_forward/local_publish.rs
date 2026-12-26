@@ -328,7 +328,7 @@ pub(super) fn send_or_owe<F: FaceIo>(
             });
             // Given back where the span was opened by a router over faces of another type, whose
             // list cannot hold this send: it is made here, waiting, as before a span owed any.
-            if let Err(Owed::Send(send)) = push_owed(owed) {
+            if let Some(Owed::Send(send)) = push_owed(owed) {
                 send.send(clock);
             }
             true
@@ -339,11 +339,11 @@ pub(super) fn send_or_owe<F: FaceIo>(
 
 /// Owe `owed` to the span open on this thread; given back where none is, or its list is of faces of
 /// another type.
-fn push_owed<F: FaceIo>(owed: Owed<F>) -> Result<(), Owed<F>> {
+fn push_owed<F: FaceIo>(owed: Owed<F>) -> Option<Owed<F>> {
     OWED.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(list) = slot.as_mut() else {
-            return Err(owed);
+            return Some(owed);
         };
         match list
             .get_or_insert_with(|| Box::new(Vec::<Owed<F>>::new()))
@@ -351,9 +351,9 @@ fn push_owed<F: FaceIo>(owed: Owed<F>) -> Result<(), Owed<F>> {
         {
             Some(list) => {
                 list.push(owed);
-                Ok(())
+                None
             }
-            None => Err(owed),
+            None => Some(owed),
         }
     })
 }
