@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four test cases ask of the encoding of a value and of what a Query says. In TP-ZENC-1 the upper tester puts with an encoding, and the lower tester sends back a Put of the id and the schema it read: the sample is to be of the encoding put with, once of one with a schema and once of one without. The base leaves what an id means to its users, so the case names no id, and B-ZENC-1 says so now. TP-QUERY-1 sends a Query with parameters, and the query indicated has them in its selector. TP-QUERY-2 sends one Query of each consolidation the base names and one of a number it does not, which a receiver reads as auto: each gives a query. TP-QUERY-3 has the upper tester get with parameters and the consolidation monotonic. zenoh, zenoh-c and wz's libraries for them pass the four. zenoh-pico fails TP-QUERY-3: it writes the number its own interface gives a mode, one below the base's, so that its monotonic is read as none, and wz's library for it writes the same.
+'''
+changes = '''
+- TP-ZENC-1, TP-QUERY-1, TP-QUERY-2 and TP-QUERY-3: cases, components, configurations, expected verdicts and records; seven templates.
+- A made peer that reads and writes encodings, parameters and consolidations, and six faults: it leaves out an encoding, its schema, the parameters or the consolidation, gives a sample without its encoding, or takes no Query of a consolidation the base does not name.
+- Five rows of unasked.toml are gone: 39 of the 99 requirements are asked whole, 84 rows are left.
+'''
+verification = '''
+- cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.
+- The live run of every case on six libraries: every answer is the one tabled, those of TP-QUERY-3 on zenoh-pico and on wz's library for it by the table as it was changed after that run.
+- clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0.
+'''
+carry = '''
+- wz-pico's line of TP-QUERY-3 turns to pass when it writes the base's number of a consolidation.
+- No case asks what a receiver does with the consolidation it read: the upper tester reports none of a query.
+- A Reply with a consolidation, an Err with an encoding, and the extensions of a Put and of a Query are in no case yet.
+'''
