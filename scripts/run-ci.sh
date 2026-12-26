@@ -11973,9 +11973,7 @@ layer_c1pc_capi_pico_engines() {
         --target-dir "$WZ_ARTIFACTS/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
-        a_refused_statement_fails_the_open_and_opens_nothing \
-        a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses \
+        a_statement_the_build_refuses_reaches_no_open \
         a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
     # The library of each host profile (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
@@ -16339,6 +16337,14 @@ layer_c1br_uring_fixed_buffers() {
         cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
         stream_link::ring_selection:: udp_pipeline::ring_selection::
+    # The datagram receive counted by the allocator with the dial half on the ring, and the control
+    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
+    # none, where the dialed links are read through tokio and the control has no worker to count.
+    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
+    _runci_leg datagram-receive-allocation --after memlock-provision -- \
+        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
+        --features runtime-tokio-uring,transport-link-udp \
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
     # gates, and nothing selected a `reassembly`-without-transport build until
@@ -28474,8 +28480,9 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
+    _runci_leg router -- _runci_fixture zenohd
     wz_test_args wz-integration-tests link_lease_twice_and_diff
-    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
@@ -28483,7 +28490,7 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_member_leaves_its_group_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_member_leaving_tells_its_group_on_wz_and_on_the_original_that_does"
     wz_test_args wz-integration-tests droppable_twice_and_diff
     _runci_leg a-best-effort-put-is-dropped-as-its-original-drops-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a best-effort put is dropped as its original drops it" \
         cargo test -p wz-integration-tests \

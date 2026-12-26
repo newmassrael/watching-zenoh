@@ -612,6 +612,10 @@ path = "docs/size/steps/key-hold-one-life.md"
 about = "A declared key's life: one count, taken and given back at its row"
 
 [[document]]
+path = "docs/size/steps/key-ids-one-block.md"
+about = "KI: a dictionary of key ids in one counted block, in a place of the library's own, read at the prepare"
+
+[[document]]
 path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
@@ -892,6 +896,10 @@ path = "docs/size/steps/decl-say.md"
 about = "A session's own token declared: what of it is said a second time, and the steps that take it back (steps SAY)"
 
 [[document]]
+path = "docs/size/steps/decl-untold.md"
+about = "A session's own declarations that tell no peer anything: whom a row is told to, asked before it is told (replacement DRX)"
+
+[[document]]
 path = "docs/size/steps/session-declares.md"
 about = "What a session's own declarations cost: a history, a subscriber, a publisher's matching (diet steps SD)"
 
@@ -1001,7 +1009,7 @@ about = "A4: the chain of a token's retraction read in its codec's own read, its
 
 [[document]]
 path = "docs/size/steps/one-declaration-take.md"
-about = "ODT: a program's declaration in one body and one take of its session, its cells and its four steps (replacement ODT)"
+about = "ODT: a program's declaration in one body and one take of its session, its cells and its steps (replacement ODT)"
 
 [[document]]
 path = "docs/size/steps/get.md"

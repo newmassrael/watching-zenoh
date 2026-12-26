@@ -860,8 +860,7 @@ impl Round {
             }
             Round::EntityLinkTable => cfg!(all(
                 feature = "config-policy",
-                feature = "entity-link-table",
-                feature = "key-set-closed"
+                feature = "entity-link-table"
             )),
             Round::KeySetClosed => cfg!(all(feature = "config-policy", feature = "key-set-closed")),
             Round::SessionStep => cfg!(all(feature = "session-step", feature = "multi-thread")),
@@ -8016,11 +8015,7 @@ fn uncounted(f: impl FnOnce()) {
 
 /// The key of the dialling session's subscriber whose row of the key set pair's closed set names
 /// the set of the dialled link. Synthetic.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 const TABLE_KEY: &CStr = c"noheap/table/sub";
 
 /// The dialling session's link to the listener: the first it dials, its slot 0.
@@ -8037,11 +8032,7 @@ const DIALLED_LINK: u64 = 1;
 /// The sets of links of the key set pair's sessions: set 1, the dialled link, which the row of the
 /// subscriber on `TABLE_KEY` names. Static, since a config borrows its sets for as long as a
 /// session opened from it stands.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
     [wz_capi_pico::link_sets::zext_link_set_t {
         slots: DIALLED_LINK,
@@ -8467,11 +8458,7 @@ unsafe fn state_key_set(config: &mut wz_capi_pico::z_owned_config_t) {
 
 /// Declare a subscriber stating no set on the key whose row of the key set names a set, on the
 /// pair's dialler, and undeclare it.
-#[cfg(all(
-    feature = "config-policy",
-    feature = "entity-link-table",
-    feature = "key-set-closed"
-))]
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
 unsafe fn declared_by_the_table(pair: &Pair) {
     let mut closure = pipe_pair::sample_closure(&pair.counts);
     let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();

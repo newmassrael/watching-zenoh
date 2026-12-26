@@ -2023,14 +2023,17 @@ unsafe fn node_on(
 unsafe fn declared_on(
     zs: *const crate::session::z_loaned_session_t,
     ext: *const zext_publisher_options_t,
-) -> crate::door::Stated {
-    use crate::door::Stated;
-    let refused = |code| Stated {
-        node: DoorNode::of(Err(code)),
-        ..Stated::NONE
+) -> (crate::door_links::DoorLinks, crate::door::PublisherStated) {
+    use crate::door::PublisherStated;
+    use crate::door_links::DoorLinks;
+    let refused = |code| {
+        (
+            DoorLinks::NONE,
+            PublisherStated::of(DoorNode::of(Err(code))),
+        )
     };
     if ext.is_null() {
-        return Stated::NONE;
+        return (DoorLinks::NONE, PublisherStated::NONE);
     }
     // SAFETY: the caller's.
     let read = match unsafe { crate::sized_in::read_in(ext) } {
@@ -2058,8 +2061,7 @@ unsafe fn declared_on(
     }
     // SAFETY: the caller's.
     unsafe {
-        Stated {
-            links: stated_links(zs, read.links, read.link_rule),
+        let publisher = PublisherStated {
             node: DoorNode::of(node_on(zs, read.destination)),
             #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
@@ -2068,7 +2070,8 @@ unsafe fn declared_on(
             },
             #[cfg(feature = "publisher-metadata")]
             matching_listeners: read.matching_listeners,
-        }
+        };
+        (stated_links(zs, read.links, read.link_rule), publisher)
     }
 }
 
@@ -2156,7 +2159,7 @@ pub unsafe extern "C" fn zext_declare_publisher(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let stated = unsafe { declared_on(zs, ext) };
+        let (links, of_publisher) = unsafe { declared_on(zs, ext) };
         // SAFETY: the caller's.
         unsafe {
             crate::door::declare_stated(
@@ -2167,7 +2170,10 @@ pub unsafe extern "C" fn zext_declare_publisher(
                 keyexpr,
                 core::ptr::null_mut(),
                 options.cast(),
-                stated,
+                crate::door::Stated {
+                    links: &links,
+                    publisher: &of_publisher,
+                },
             )
         }
     })
@@ -2226,10 +2232,10 @@ mod publisher_options {
     /// What the declaring door hands its body for the options at `at`, on no session.
     fn declared(at: *const zext_publisher_options_t) -> ZResult {
         // SAFETY: the caller's: null or a struct of its `struct_size` readable bytes.
-        let crate::door::Stated { links, node, .. } = unsafe { declared_on(core::ptr::null(), at) };
+        let (links, publisher) = unsafe { declared_on(core::ptr::null(), at) };
         links
             .admitted()
-            .and(node.admitted())
+            .and(publisher.node.admitted())
             .map_or_else(|code| code, |_| Z_OK)
     }
 
@@ -2335,12 +2341,12 @@ mod publisher_options {
             ..full
         };
         // SAFETY: a live struct of its `struct_size` bytes, no session.
-        let stated = unsafe { declared_on(core::ptr::null(), &older) };
+        let (links, publisher) = unsafe { declared_on(core::ptr::null(), &older) };
         assert_eq!(
-            stated.links.admitted(),
+            links.admitted(),
             Ok(wz_session_core::link_restriction::LinkRestriction::Any)
         );
-        assert_eq!(stated.node.admitted(), Ok(None));
+        assert_eq!(publisher.node.admitted(), Ok(None));
         let reserved = zext_publisher_options_t {
             reserved_rule: [0, 0, 0, 0, 0, 0, 1],
             ..zext_publisher_options_t::default()
@@ -3610,16 +3616,17 @@ mod tests {
         // SAFETY: null pointers are the cases under test; the declaration is a live struct.
         unsafe {
             assert_eq!(
-                declared_on(core::ptr::null(), core::ptr::null()).node,
+                declared_on(core::ptr::null(), core::ptr::null()).1.node,
                 DoorNode::NONE
             );
             assert_eq!(
-                declared_on(core::ptr::null(), &addressed).node.admitted(),
+                declared_on(core::ptr::null(), &addressed).1.node.admitted(),
                 Err(Z_ERR_NULL),
                 "a destination on no session"
             );
             assert_eq!(
                 declared_on(core::ptr::null(), &zext_publisher_options_t::default())
+                    .1
                     .node
                     .admitted(),
                 Ok(None)

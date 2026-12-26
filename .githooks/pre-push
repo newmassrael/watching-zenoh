@@ -714,7 +714,7 @@ fi
 # ─── gate 1i — a script a ported gate keeps changes with its port ───
 # grades: worktree
 # The script of a gate ported to tools/wz-verify stays only for the modules that import it, and a
-# rule changed there reaches no verdict; its row of tools/wz-verify/retired-scripts.tsv holds its
+# rule changed there reaches no verdict; its row of scripts/lib/retired-scripts.tsv holds its
 # digest. Layer C0 alone read the rows, after the landing: on 2026-12-10 a landing changed 39
 # scripts and not one row, and main stayed red on it under the other reds of that leg. The gate
 # reads the checkout, so it is read only when that is the commit for main's, as gate 1g.

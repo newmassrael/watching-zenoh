@@ -2600,10 +2600,10 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): one `cargo check` in the default form, whatever the number
-# of packages of the merged tree that are made of files neither its item nor main had together: the library that ships
-# where it is one of them, else one that changed. The others are `postsubmit-forms`'s. It keeps the band of any run, for the
-# reason `postsubmit-gates` does.
+# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): the C interface with every feature a host holds at once, once
+# what it is made of moved and no more often than its plan says; and one `cargo check` in the default form where no part
+# of that is among the packages of the merged tree that are made of files neither its item nor main had together. The
+# others are `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
 [checks.land-compiles]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
 cache = true
@@ -2866,9 +2866,8 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",
           "scripts/lib/c1bzr_crate_weights.tsv", "scripts/lib/c1cf_member_weights.tsv",
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
-          "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
+          "scripts/lib/retired-scripts.tsv", "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
-          "tools/wz-verify/retired-scripts.tsv",
           "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
