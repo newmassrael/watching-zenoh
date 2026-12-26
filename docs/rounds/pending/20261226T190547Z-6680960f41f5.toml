@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session holds up to 256 declarations of one kind for each peer on a host, and a microcontroller 16 as before. The rows lie in one pool the session opens with: each face keeps 16 of a kind, and past them any face takes more from the rest the faces share, so a peer that declares many is held while the others are quiet. The pool is reserved at the open and nothing is allocated after it; a listener of 64 faces reserves no more than it did. An id past the first sixteen walked rows is found by its bits, in a tree that lies in the word a slot already has, so no row grew. A session of a zenoh preset may state up to 1,024 pending gets at its open, where it opens with 16 unless it says so; gets of each kind are counted and not walked, and a snapshot's Interest id is looked for among the snapshots alone. zenoh-pico's preset stays at its own 16.
+'''
+changes = '''
+- wz-session-core: row_pool finds an id by a tree past a run of sixteen; peer_tables shares one pool of rows between the faces and the three kinds
+- wz-session-core: a table of gets counts each kind, and a retired snapshot leaves the chain of them in place
+- wz-capi-coop: the arena lays one pool for the subscribers, queryables and tokens of all peers
+- MAX_REMOTE_DECLS is 256 on a host and 16 on a platform with no operating system; MAX_PENDING_QUERIES may be stated up to 1,024 under a zenoh preset
+- Deleted: the pool's set flag for a tree and its two doors, the walk of the gets by kind at each new get, the walk of all gets for a snapshot's id
+'''
+verification = '''
+- cargo test -p wz-session-core --lib --all-features -- peer_tables row_pool slot_map limit locator session_tables id_map pubsub: 1185 passed
+- cargo test -p wz-session-core --test wz_session_core_it --all-features -- storage_policy_tables slot_observer_heap decl: 31 passed
+- cargo test -p wz-session-core --lib --features limits-zenoh,storage-profile,alloc -- limit: 121 passed
+- cargo test -p wz-capi-coop --lib --features advanced,ticker,query,queryable,liveliness,push,read-team,listen -- arena registry get dropped limit peer: 373 passed, 9 ignored
+- cargo test -p wz-capi-pico --lib -- limit encoding owned_rows: 64 passed
+- these ran before the last merge of main, which had no conflict
+- clippy with -D warnings after it, all targets: wz-capi-coop with read-team and listen, wz-session-core all features
+- the landing preflight passes; it refused an earlier commit for two reads of a build's limit, one removed and one named in the gate's list
+- not measured when this was written: the size of the four images, the memory an open touches
+'''
+carry = '''
+- a peer that names a seventeenth key by an id of its own loses what it sends under it: the table of a peer's key ids still holds sixteen, and the next step raises it to the protocol's most
+- a querier's bound and the sweep of the gets' deadlines still walk the gets
+- the open's reserved and touched memory is to be read by the measuring lane
+'''
