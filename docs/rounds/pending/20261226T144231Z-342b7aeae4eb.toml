@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three more scenes are held to both pico libraries. Two are defects of zenoh-pico that wz does not have: a Fragment that comes twice ends its session, where zenoh passes over the second; and the InitAck of its listening peer says that extensions follow, and ends, where the node that asked offered none. In the third the two agree: a put of a peer that has no session with anyone answers Z_OK.
+'''
+changes = '''
+- z_declare_subscriber 0 scene-fragment-twice, z_open 0 scene-init-ack-no-extension and z_put 0 scene-peer-no-link are rows of the table of cells
+- the missing-fragment test holds the length of the sample handed over, so the two puts are told apart
+'''
+verification = '''
+- 3 ignored system tests, each against both libraries; clippy: wz-integration-tests default; forms not run: the others
+'''
+carry = '''
+- zenoh-pico's header promises 0 for a put that succeeds and says nothing of a link that is not there, so the third row states no promise
+'''
