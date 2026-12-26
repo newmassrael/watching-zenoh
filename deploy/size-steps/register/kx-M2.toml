@@ -11,5 +11,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # subscription, and that question is what the step is to halve.
 owner = "st-rx"
 estimate = [-1200, -900]
+measured = ["nostd=-624", "pdef=-624", "api=-624"]
 after = ["kx-M1"]
 deletes = ["keyexpr_relation_dp", "keyexpr_shape"]
