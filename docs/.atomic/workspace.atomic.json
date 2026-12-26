@@ -11736,6 +11736,22 @@
         "the growth of the images is not repaid",
         "the reader of a document still keeps a frame of about 2,200 B for its rows"
       ]
+    },
+    "Round 7833": {
+      "decision_summary": "A lane's unit asks its machine for what the armed tests of the lane need, and the reader of the armings took a flag for armed only where cargo stood on the same line. The nanopb leg of C1bn arms its flag before a continued line, so its machine was never asked for python3-venv. An arming whose cargo is on the next line is now read as one, by both planners.",
+      "changes_bullets": [
+        "scripts/lib/armed_oracle_census.py, tools/wz-verify/wz-plan/src/runci_plan.rs: the arming's shape takes a continued line"
+      ],
+      "verification_bullets": [
+        "runci_plan.py --selftest: 130 cases; wz-plan's two arming tests pass; clippy of wz-plan: clean",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
