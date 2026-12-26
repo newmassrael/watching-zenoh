@@ -13,6 +13,8 @@ owner = "ao-tail-1224"
 # whose tables hold their rows. A page a session at the open and one at the first put are read off the
 # places, not measured. It is a step of pages: no step of L1, as the sets that conflict go from ten to
 # nine only.
+# Measured: nostd +0, pdef +16 B (the open writes the handle), RAM +0 in each; api was not measured,
+# as its base did not build. The 16 are owed at the finished replacement.
 estimate = [0, 0]
 deletes = ["the array of prepared puts in the engine, where the rows lie apart"]
 after = ["AO-told-row"]
