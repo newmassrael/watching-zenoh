@@ -569,7 +569,7 @@ fn a_key_of_the_dictionary_is_declared_with_no_look_for_a_match() {
 /// the dictionary, as a router does not: that peer is told it as it declares what meets it, and not
 /// before, and a peer that holds it never. The CONTROL is `at-declare`, which tells the router at the
 /// declaration. Turned red by a session that asks one face alone whether it holds the dictionary
-/// (`dictionary_held_by_peers`).
+/// (`FacesStanding::all_share_ids`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
@@ -596,6 +596,68 @@ fn a_key_of_the_dictionary_waits_where_a_peer_does_not_hold_it() {
             let there = ran(seed, scope, DeclaredKeyAnnounce::AtDeclare);
             assert_eq!(there, (id.clone(), id.clone()), "CONTROL: {scope:?}");
         }
+    });
+}
+
+/// A publisher's Interest names its key by an id only on a link that holds it: the publisher's own
+/// key, told by its declaration to the one link whose peer's subscriber stood, goes whole to the
+/// other. CONTROL: under `at-declare` both links are told the key and asked by its id. Turned red by
+/// an Interest that takes the key for told on a link its telling passed over
+/// (`Declarations::tell_made`).
+#[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
+#[test]
+fn a_publishers_own_key_goes_whole_to_the_link_that_was_not_told_it() {
+    let ran = |seed, announce| {
+        let sim = Sim::new(seed);
+        let (listener, to) = listening(&sim, policy_of(announce));
+        let first = dials(&sim, &listener, to, 3, 1);
+        let second = dials(&sim, &listener, to, 4, 2);
+        declares(&sim, &listener, &first, 1, "lab/**");
+        publishes(&listener, "lab/x");
+        sim.rest(&listener);
+        [first, second].map(|peer| (told(&peer).0.len(), asked(&peer).1))
+    };
+    each_seed(|seed| {
+        let by_id = (1, None);
+        assert_eq!(
+            ran(seed, DeclaredKeyAnnounce::AtFirstMatch),
+            [by_id.clone(), (0, whole().1)]
+        );
+        assert_eq!(
+            ran(seed, DeclaredKeyAnnounce::AtDeclare),
+            [by_id.clone(), by_id],
+            "CONTROL"
+        );
+    });
+}
+
+/// Where a router stands beside a peer that holds the dictionary, a publisher on a key of the
+/// dictionary that the program held first, and the router was told for its match, asks both by the
+/// dictionary's id: the peer was told nothing and holds the id all the same. Turned red by an
+/// Interest that goes whole to a link for not being told a key both ends hold
+/// (`SessionTables::names_filter_on`).
+#[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
+#[test]
+fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut policy = policy_of(DeclaredKeyAnnounce::AtFirstMatch);
+        let ids = key_ids(Before::InDictionary, &mut policy);
+        let (listener, to) = listening_with(&sim, policy, ids);
+        let peer = dials(&sim, &listener, to, 3, 1);
+        let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
+        let (_hold, id, _) = held(&listener, "lab/x");
+        assert_eq!(id, DICTIONARY_ID, "CONTROL: the dictionary's own id");
+        declares(&sim, &listener, &router, 1, "lab/**");
+        assert_eq!(
+            told(&router).0,
+            [u64::from(id)],
+            "CONTROL: told for its match"
+        );
+        publishes(&listener, "lab/x");
+        sim.rest(&listener);
+        assert_eq!(told(&peer).0, []);
+        assert_eq!((asked(&peer), asked(&router)), ((id, None), (id, None)));
     });
 }
 
