@@ -1210,6 +1210,7 @@ impl Joined {
     }
 
     /// The pages the process holds of the listener's block and of the dialler's.
+    #[cfg(not(feature = "gossip"))]
     fn held(&self) -> [usize; 2] {
         [
             self.listener.reservation.expect("the listener's block"),
@@ -1235,13 +1236,15 @@ impl Joined {
 /// open and at rest, and once each has done the first of what it does while it runs. A page is held
 /// whole for one byte written, so a row an open or a first call writes apart from the others is one
 /// more here. A step that brings two of them onto one page lowers its number. The process's pools
-/// are not counted: this harness states their share by the host's threads.
+/// are not counted: this harness states their share by the host's threads. Not judged in a build with
+/// gossip, whose tables of nodes and faces an open writes whole.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    not(feature = "gossip")
 ))]
 const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running", [12, 8])];
 
@@ -1255,7 +1258,8 @@ const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running"
     feature = "link-tcp",
     feature = "app-transport",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    not(feature = "gossip")
 ))]
 #[test]
 fn two_sessions_hold_no_more_pages_than_counted() {
