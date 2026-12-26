@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A record of the planner's store is let go by when it was last used, and every reading of one moved its time. A plan made where the records are laid under it to be read alone pays for that with a copy of the whole record each time, since an overlay copies a file to change its time. A use now moves the time of a record only where it is more than a day old, as a relatime mount does with the access time, so a plan that reads what a plan of the same day kept writes to none of them. A trim still lets go of the least recently used, told apart to a day. A record let go in the wrong order within a day is made again to the same value.
+
+The age is read against the file system's own time, as a trim's ages are, and not the process's clock: a process asks it once a store, by touching the store's lock, an empty file. So no program that reads a record comes to hang on a clock. A record whose store the process did not name is marked at every reading as before, since another process may bound it: a size verdict reads its receipts so.
+
+Three places touched a record and each had its own body: the planner's reading, git_tree's keeping of what a reading asked, and wz-corpus's reading of the same store. The two in Python now call one function; the one in Rust looks at the time before it opens the record to write, because opening alone copies it.
+'''
+changes = '''
+- scripts/lib/plan_store.py: `mark_used` moves a record's time where it is more than `USED_FRESH` (a day) old by the file system's time, or where its store is none the process named; `read_text` calls it
+- scripts/lib/git_tree.py: `_keep_doc` calls `mark_used` in place of its own touch
+- tools/wz-verify/wz-corpus/src/records.rs: `Records::read` looks at the time first and opens to write only a record more than a day old
+'''
+verification = '''
+- The landing preflight's --tip: exit 0 on the tip, the selftest of size_verdict.py among its arms. It refused two earlier forms of this change: one that read the process's clock, which sixteen selftests then reached, and one that left a record of an unnamed store unmarked, which let a receipt just read go first.
+- Selftests, exit 0: plan_store.py, git_tree.py (77 cases). New cases: a use of a record half a day old leaves its time where it was, one two days old moves it and a trim keeps it, a record of a store not named is marked at each reading, a record that is not there is an error to mark; a document git_tree keeps again an hour later is not written to.
+- cargo test -p wz-corpus records: 8 passed, 0 failed, among them a use that moves the time of a record older than a day alone. Clippy of wz-corpus, all targets, warnings denied: exit 0. Both on the first commit; the two after it change no Rust.
+- The fourteen static gates on the first commit, exit 0; python_floor_lint, reason_citation_gate and gate_provenance_lint again on the tip, exit 0. The four gates of wz-verify a lane runs by hand on the second commit: exit 0.
+- Not run: a plan over records laid under it by an overlay, which bx does not make yet.
+'''
+carry = '''
+- None.
+'''
