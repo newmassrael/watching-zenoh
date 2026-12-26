@@ -3191,6 +3191,7 @@ pub(crate) fn facts_of(
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3209,6 +3210,7 @@ const SHORT_BATCH: usize =
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",

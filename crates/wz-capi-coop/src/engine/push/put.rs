@@ -3752,11 +3752,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The pause a put that states an admission retry makes between two of its passes
     /// (`RetryPasses::after_pass`), `delay_us` long.
-    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
     pub(in crate::engine) fn retry_pause(delay_us: u32) {
         os::pause_us(delay_us);
         // The one point between two passes a test of the simulated world can act at.
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(all(test, feature = "std", feature = "admission-retry"))]
         crate::tests::beside_a_retry_pause();
     }
 
@@ -3927,7 +3927,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(0)
             },
             |delay_us| {
-                os::pause_us(delay_us);
+                Self::retry_pause(delay_us);
                 if let Some(core) = self.live() {
                     // A link whose stack failed the write writes nothing more, and the next pass's send on it
                     // answers the failure.
@@ -4446,7 +4446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |delay_us| {
                 // Every promise of the pass was given back before the wait.
                 drop(held.borrow_mut().take());
-                os::pause_us(delay_us);
+                Self::retry_pause(delay_us);
                 if let Some(core) = self.live() {
                     // A link whose stack failed the write writes nothing more, and the next pass's send on it
                     // answers the failure.
