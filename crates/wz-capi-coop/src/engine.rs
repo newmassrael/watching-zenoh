@@ -22238,11 +22238,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return Err(Err(Declined::Closed));
                 }
                 // The session's own queryables are not the node a query is addressed to, and are asked
-                // only while its `local-queryable` policy is on, which upstream leaves off.
+                // only while its `local-queryable` policy is on, which upstream leaves off, and one
+                // stands: a session that declared none owes the get no leg of its own, no row of a
+                // Final and no hold to settle it.
                 #[cfg(feature = "local-queryable")]
                 let asks_own = self.local_queryables
                     && !reach.addresses_a_node()
-                    && query.is_some_and(|query| query.allowed_destination.allows_local());
+                    && query.is_some_and(|query| query.allowed_destination.allows_local())
+                    && tables(&core.app).queryables().iter().next().is_some();
                 #[cfg(not(feature = "local-queryable"))]
                 let asks_own = false;
                 // A query on a session its program drives while no link of it is up, which asks
