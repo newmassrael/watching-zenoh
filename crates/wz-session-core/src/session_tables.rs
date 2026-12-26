@@ -5773,6 +5773,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// What counts under `quota` in `table`, the entities' or the write filters': the rows that
     /// stand, each under the quota its own facts name, and the slots kept past rows that went
     /// until their retractions are told. The one count every kind's bound is judged by.
+    // Out of line: a quota known where it is asked would lay the walk of the whole table there again.
+    #[inline(never)]
     fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
         #[cfg(test)]
         quota_counts::one();
