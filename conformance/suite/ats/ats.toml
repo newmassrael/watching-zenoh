@@ -75,6 +75,7 @@ purposes = [
     "TP-FRAG-18",
     "TP-JOIN-1",
     "TP-JOIN-2",
+    "TP-JOIN-3",
     "TP-PUSH-1",
     "TP-PUSH-2",
     "TP-PUSH-3",
