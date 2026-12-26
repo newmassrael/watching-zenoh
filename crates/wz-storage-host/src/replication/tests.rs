@@ -198,6 +198,31 @@ fn a_replica_does_not_compare_itself_with_itself() {
     assert!(diverged.lock().expect("no panic").is_empty());
 }
 
+/// The wall clock places the first cycle alone; from there each waits the configured propagation
+/// delay, then the next draw of this replica's jitter, then the rest of its interval. Turned red by
+/// a cycle that leaves out the propagation delay, draws another replica's jitter or aligns again.
+#[test]
+fn a_cycle_waits_its_propagation_and_its_replicas_jitter() {
+    let world = world();
+    let session = open_peer(&world);
+    let config = config();
+    let state = storage_holding(&[], &session_zid(&session));
+    let cadence = Passing::sleeps(1 + 3 * 3);
+    publish_cycles(&session, &Arc::downgrade(&state), &config, &cadence);
+
+    let propagation = config.propagation_delay_ms();
+    let mut draws = JitterSequence::for_replica(session_zid(&session).as_slice());
+    let jitters = [(); 3].map(|()| config.publication_delay_ms(draws.next_draw()));
+    assert!(
+        propagation > 0 && jitters[0] != jitters[1],
+        "CONTROL: a wait left out or drawn twice shows: {propagation}, {jitters:?}"
+    );
+    let cycles = jitters.map(|jitter| [propagation, jitter, INTERVAL_MS - propagation - jitter]);
+    let slept = cadence.slept_ms.borrow();
+    assert!(slept[0] <= INTERVAL_MS, "to the next boundary: {slept:?}");
+    assert_eq!(slept[1..], *cycles.as_flattened());
+}
+
 /// A publisher dropped in any of its sleeps puts no more, its sleeps of a cycle are the interval
 /// together, and it ends with its storage. Turned red by a sleep whose end the cycles do not heed,
 /// by one of a cycle's lengths left out of the sleep that closes it, or by a publisher that holds

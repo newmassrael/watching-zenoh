@@ -695,6 +695,7 @@ link-history-gate = [
     "queryable",
     "wz-session-core/link-history-gate",
     "wz-capi-port/link-history-gate",
+    "wz-router-core?/link-history-gate",
 ]
 # `replay-cache`: what the replay cache of a message asks of the engine: what the program runs once an
 # answer's Final left (`wz_capi_port::SessionApi::after_answer`), and the declaration of one entity
@@ -1470,6 +1471,17 @@ admin-space = [
     "wz-router-core?/adminspace-router-linkstate",
     "dep:wz-host-net",
 ]
+# The session lifecycle queries (`lifecycle`, `docs/session-lifecycle-intent.md`): a commander the
+# node's declaration grants closes or resets the links the session holds with a peer and reads what
+# it holds, through queryables the ABI declares (`queryable`). Each query is told whom the key of
+# the link it came in on proved, so the verbs compile beside a secure channel alone (the session
+# core's `secure-channel`, which a TLS or QUIC feature turns on). wz's own, off everywhere else.
+session-close-ingress = [
+    "std",
+    "threads",
+    "queryable",
+    "wz-session-core/session-close-ingress",
+]
 # The admin space's metrics compressed as upstream's are, gzipped unless a GET states
 # `compression=false` (wz-admin's `metrics-gzip`, which says why). The zenoh preset alone turns
 # it on, beside `admin-space`: it links `flate2`, so no ABI build of this crate names it.
@@ -2085,6 +2097,7 @@ callback-waits = "use: A callback that blocks for a reply another link brings ge
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 link-socket-place = "upstream: zenoh's links are placed by three keys of their endpoint's config (`io/zenoh-link-commons/src/lib.rs` @ `pub const BIND_SOCKET: &str = \"bind\";`)"
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
+session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
@@ -2095,6 +2108,11 @@ replay-cache = "use: A subscriber that arrives late is given what a publisher la
 when = ["event-ring", "time-base"]
 one-of = ["std"]
 says = "take the host's lock: name"
+
+[[package.metadata.wz.each-feature.needs]]
+when = ["session-close-ingress"]
+one-of = ["tls-rustls", "tls-mbedtls"]
+says = "(the session lifecycle verbs) needs"
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["timestamping"]

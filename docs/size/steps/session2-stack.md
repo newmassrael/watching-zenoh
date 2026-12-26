@@ -1502,3 +1502,20 @@ A build that writes no plan tells its faces through `Legs`, which carries a mess
 the declarations: there the list is handed as one `&dyn SendTo`, so one table stands where each
 kind had its own. A get's request is on the list only where the take that decides it tells the faces
 (`Through`); elsewhere it is written after its take and is none of these.
+
+### 9.23 S2R-11: a get's end finds its row once
+
+A get's last Final ended it on its row, and the same hold then looked for that row again: a walk of
+the table from its first row for the claim's number, a look-up of the handle the walk found, and one
+more by the retirement. The walk passes every get that stands before the ended one.
+
+| what | before | after |
+|---|---|---|
+| a claim of one get | its number, which a walk of the table finds the row by | its number and the get's handle |
+| the row of a get taken out | found by the walk, by `kept_pending_get` and by `retire_marked` | found once, read, marked and retired through that one entry |
+| the mark of a retirement | a `&mut dyn FnMut` | the taker's own closure |
+| the faces up, read again | the second half of the one walk of `faces_reached` | `read_faces_up`, run after a change of a link alone |
+
+A claim of more than one get (a sweep of deadlines, a face lost) walks as before. The handle of the
+get that ended last is one word of the tables beside the claim's word. A get that left between its
+end and its take is found by no one: the handle's generation is not its slot's any more.

@@ -226,11 +226,8 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	1	error: unresolved link to `dial_udp`: no item named `dial_udp` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	2	error: unresolved link to `open_session_static`: no item named `open_session_static` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session_open.rs	2	error: unresolved link to `wire_udp_socket`: no item named `wire_udp_socket` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/shm_relay.rs	1	error[E0432]: unresolved import `crate::session_glue`: could not find `session_glue` in the crate root
-wz-runtime-tokio	crates/wz-runtime-tokio/src/storage_gc_service.rs	1	error: unresolved link to `crate::storage_replication_service::DigestPublisher`: no item named `storage_replication_service` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/storage_manager_service.rs	1	error: unresolved link to `crate::storage_manager_service::RuntimeStorageManager::stop_plugin`: the struct `RuntimeStorageManager` has no field or associated item named `stop_plugin`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/storage_service.rs	1	error: unresolved link to `crate::storage_gc_service`: no item named `storage_gc_service` in module `wz_runtime_tokio`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/storage_service.rs	1	error: unresolved link to `crate::storage_replication_service`: no item named `storage_replication_service` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/stream_link.rs	1	error: unresolved link to `crate::tls_pipeline::TlsReadDriver`: no item named `tls_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/stream_link.rs	1	error: unresolved link to `crate::tls_pipeline`: no item named `tls_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/tls_config.rs	1	error: unresolved link to `crate::session_open::TlsDialConfig::client_config`: no item named `TlsDialConfig` in module `session_open`

@@ -391,12 +391,15 @@ why = "No case sends or reads one of them."
 
 [[unasked]]
 requirement = "B-REQ-1"
-text = '''
-budget id 0x5 a 64-bit integer, timeout id 0x6 a 64-bit integer in milliseconds, timestamp stack
-0x7
-'''
+text = "budget id 0x5 a 64-bit integer"
 because = "unwritten"
-why = "No case sends or reads one of them."
+why = "No case sends or reads one."
+
+[[unasked]]
+requirement = "B-REQ-1"
+text = "timestamp stack 0x7"
+because = "unwritten"
+why = "No case sends or reads one."
 
 [[unasked]]
 requirement = "B-RESP-1"
@@ -533,8 +536,11 @@ for it.
 
 [[unasked]]
 requirement = "B-PUT-2"
+text = '''
+source info id 0x1 byte sequence with M = 0, shared memory id 0x2 unit with M = 1
+'''
 because = "unwritten"
-why = "No case sends or judges an extension of a Put."
+why = "No case sends or judges a Put with one of them."
 
 [[unasked]]
 requirement = "B-DEL-1"
@@ -556,18 +562,15 @@ why = "The case that reads the attachment does not judge the flag M of its heade
 
 [[unasked]]
 requirement = "B-QUERY-1"
-text = '''
-source info id 0x1 byte sequence, body id 0x3 byte sequence and attachment id 0x5 byte sequence,
-each with M = 0.
-'''
+text = "source info id 0x1 byte sequence,"
 because = "unwritten"
-why = "No case sends or judges a Query with one of them."
+why = "No case sends or judges a Query with one."
 
 [[unasked]]
-requirement = "B-REPLY-1"
-text = "C (bit 5, a consolidation follows, as in B-QUERY-1)"
+requirement = "B-QUERY-1"
+text = "and attachment id 0x5 byte sequence,"
 because = "unwritten"
-why = "No case sends or judges a Reply with a consolidation."
+why = "No case sends or judges a Query with one: a user of the upper tester gives a query none."
 
 [[unasked]]
 requirement = "B-REPLY-1"
@@ -576,28 +579,13 @@ because = "unwritten"
 why = "No case judges the bit in a Reply it reads, or sets it in one it sends."
 
 [[unasked]]
-requirement = "B-REPLY-1"
-text = "Then the consolidation when C is set,"
+requirement = "B-ERR-1"
+text = "bit 5 reserved."
 because = "unwritten"
-why = "No case sends or judges a Reply with a consolidation."
+why = "No case judges the bit in an Err it reads, or sets it in one it sends."
 
 [[unasked]]
 requirement = "B-ERR-1"
-text = "E (bit 6, ... bit 5 reserved."
+text = "shared memory id 0x2 unit with M = 1)"
 because = "unwritten"
-why = "The Err the case sends holds a payload alone."
-
-[[unasked]]
-requirement = "B-REPLY-2"
-text = "in its Put"
-because = "unwritten"
-why = "No case replies with a Put that has an attachment."
-
-[[unasked]]
-requirement = "B-ERR-1"
-text = '''
-Then the encoding when E is set (B-ZENC-1), the extensions when Z is set (source info id 0x1
-byte sequence with M = 0, shared memory id 0x2 unit with M = 1)
-'''
-because = "unwritten"
-why = "The Err the case sends holds a payload alone."
+why = "No case sends or judges an Err with one."

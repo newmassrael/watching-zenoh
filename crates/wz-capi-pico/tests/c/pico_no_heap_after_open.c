@@ -712,23 +712,21 @@ static int stalled(shared_int *received, long *seen, z_clock_t *since) {
     return z_clock_elapsed_ms(since) >= STALL_MS;
 }
 
-static void on_node(const z_id_t *id, void *arg) {
-    (void)id;
+static void on_transport(z_loaned_transport_t *transport, void *arg) {
+    (void)transport;
     ++*(int *)arg;
 }
 
-/* Whether a session of the dialler is linked to the listener, a client's or a peer's, by both of
- * the session's lists of its nodes. Asked only outside a count. */
+/* Whether a session of the dialler is linked to the listener, a client's or a peer's, by the
+ * transports the session holds: its lists of its peers and of its routers name no client. Asked
+ * only outside a count. */
 static int linked(const z_owned_session_t *s) {
-    int nodes = 0;
-    z_owned_closure_zid_t each;
-    z_closure_zid(&each, on_node, NULL, &nodes);
-    z_result_t asked = z_info_peers_zid(z_session_loan(s), z_closure_zid_move(&each));
-    CHECK(asked == Z_OK, "z_info_peers_zid (rc %d)", (int)asked);
-    z_closure_zid(&each, on_node, NULL, &nodes);
-    asked = z_info_routers_zid(z_session_loan(s), z_closure_zid_move(&each));
-    CHECK(asked == Z_OK, "z_info_routers_zid (rc %d)", (int)asked);
-    return nodes > 0;
+    int transports = 0;
+    z_owned_closure_transport_t each;
+    z_closure_transport(&each, on_transport, NULL, &transports);
+    z_result_t asked = z_info_transports(z_session_loan(s), z_closure_transport_move(&each));
+    CHECK(asked == Z_OK, "z_info_transports (rc %d)", (int)asked);
+    return transports > 0;
 }
 
 static void run_listener(const char *locator) {

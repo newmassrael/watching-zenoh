@@ -133,6 +133,21 @@ The definition draws the parameters as <u8;z16>; the base codec reads a length o
 '''
 
 [[requirement]]
+id = "B-QUERY-2"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+The body extension of a Query holds an encoding (B-ZENC-1) and then the payload, which ends with
+the extension.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/zenoh/query.rs` @ `pub type QueryBodyType = crate::zenoh::ext::ValueType<{ ZExtZBuf::<0x03>::id(false) }, 0x04>;`',
+    '`commons/zenoh-codec/src/zenoh/mod.rs` @ `let Some(len) = header.len.checked_sub(start - end) else {`',
+]
+
+[[requirement]]
 id = "B-REPLY-1"
 strength = "MUST"
 kind = "dynamic"
@@ -201,3 +216,18 @@ type is 16 bits wide. Which bound a receiver holds an id to is not stated. Nor i
 the definition leaves that to its users
 (`commons/zenoh-protocol/src/core/encoding.rs` @ `impose any encoding mapping and users are free to use any mapping they like.`).
 '''
+
+[[requirement]]
+id = "B-SINFO-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+A source info is one byte whose high four bits are the length of a zenoh id less one, that id, the
+id of an entity of its node as a variable-length integer, and a sequence number as another.
+'''
+sources = [
+    '`commons/zenoh-codec/src/zenoh/mod.rs` @ `let flags: u8 = (id.zid.size() as u8 - 1) << 4;`',
+    '`commons/zenoh-codec/src/zenoh/mod.rs` @ `let sn: u32 = self.codec.read(&mut *reader)?;`',
+]

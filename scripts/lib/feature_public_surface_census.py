@@ -781,6 +781,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "link-restriction",
             "open-policies",
             "program-driver",
+            "session-lifecycle",
             "storage-placement",
             "targeted-query",
             "test-support",

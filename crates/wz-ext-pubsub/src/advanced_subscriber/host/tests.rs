@@ -743,8 +743,14 @@ impl wz_capi_port::SessionApi for Script {
         self.event(format!("get {keyexpr}"));
         self.gets.lock().unwrap().push(GetRecord {
             keyexpr: keyexpr.to_owned(),
-            parameters: String::from_utf8(query.parts.metadata().parameters.unwrap_or_default())
-                .expect("parameters are text"),
+            parameters: String::from_utf8(
+                query
+                    .parts
+                    .sent_parameters()
+                    .unwrap_or_default()
+                    .into_owned(),
+            )
+            .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             stated: String::from_utf8(query.parts.parameters.to_vec())
                 .expect("parameters are text"),
@@ -3509,7 +3515,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         "the get reads the caller's bytes and writes the flag after them"
     );
     assert_eq!(
-        parts.metadata().parameters.as_deref(),
+        parts.sent_parameters().as_deref(),
         Some(
             crate::advanced_subscriber::plans::history_selector(
                 Some(4),

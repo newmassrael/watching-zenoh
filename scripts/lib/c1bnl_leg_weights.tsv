@@ -846,10 +846,8 @@ wz-runtime-tokio:--test=session_close_query:433b7d03 0  # wz-runtime-tokio --fea
 wz-runtime-tokio:--test=storage_manager_public_path:417cffb1 0  # carried from wz-runtime-tokio:--test=storage_manager_hosts_a_storage_e2e:417cffb1 (the leg before it was renamed)
 wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf 0  # wz-runtime-tokio --features <7> accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node
 wz-runtime-tokio:face_pump::tests:::02dad6f1 0  # wz-runtime-tokio --features <1> face_pump::tests::
-wz-runtime-tokio:lifecycle_seal:::feee384c 0  # wz-runtime-tokio --features <2> lifecycle_seal::
 wz-runtime-tokio:loop_peers:::7c3b1362 0  # wz-runtime-tokio --features <4> loop_peers::
 wz-runtime-tokio:multicast_glue:4c31cf14 0  # wz-runtime-tokio --features <2> multicast_glue
-wz-runtime-tokio:node_declaration:::feee384c 0  # wz-runtime-tokio --features <2> node_declaration::
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 0  # wz-runtime-tokio --features <3> runtime_pool::span_tests::
 wz-runtime-tokio:session_lifecycle_open:::e7991daf 0  # wz-runtime-tokio --features <7> session_lifecycle_open::
 wz-runtime-tokio:storage_manager_service:::f352181b 0  # wz-runtime-tokio --features <2> storage_manager_service::
