@@ -11973,6 +11973,26 @@
       "carry_forward_bullets": [
         "The race of two declares for one unmade row is argued from the compare and swap and is not searched by the model checker."
       ]
+    },
+    "Round 7845": {
+      "decision_summary": "Derive an item's generated code in the preflight's own worktree until bx 46 is installed: bx 45's preview writes the queue's merge drivers into the clone's info/attributes, and gate 0d then refused the merges of every worktree of the clone.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: to_preview keeps the merge and the actions of a key, and previewed runs them with bx --actions in the worktree door-generates, one at a time, in place of bx --land-preview",
+        "scripts/lib/land_preflight.py and scripts/land.sh: the option that hands an item to its maker is --apart, no longer --making, so a folder whose land_making.py still asks the preview has its item derived within the call",
+        "scripts/lib/land_making.py and docs/design/land-submit-side.md: say which run makes the code, why the preview is not asked, and that it is asked again once bx 46 is installed"
+      ],
+      "verification_bullets": [
+        "selftests of land_preflight.py and land_making.py pass, with bx written by the selftest",
+        "gate_provenance_lint, soft_job_gate, python_floor_lint, reason_citation_gate, prose_dep_graph_gate and row_table pass",
+        "land_preflight.py --tip ends 0 on main at b2afb9bc4c34, with nothing left unjudged, and the clone's info/attributes is not there after it",
+        "not run: the generators themselves through the installed bx; the call is the one the preflight made before the preview"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "once bx 46 is installed: ask bx --land-preview again, take the worktree door-generates out, and test that the merge attributes other worktrees read are the same before and after a preview"
+      ]
     }
   },
   "inventory_entries": {
