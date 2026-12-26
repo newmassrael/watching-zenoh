@@ -119,6 +119,7 @@
   <sce:import kind="test-case" src="cases/tp_route_5.scxml" as="TpRoute5"/>
   <sce:import kind="test-case" src="cases/tp_route_6.scxml" as="TpRoute6"/>
   <sce:import kind="test-case" src="cases/tp_route_7.scxml" as="TpRoute7"/>
+  <sce:import kind="test-case" src="cases/tp_route_8.scxml" as="TpRoute8"/>
   <sce:module-parameter id="T_VERSION" type="uint8" value="9"/>
   <sce:module-parameter id="T_FSN_RES" type="uint8" value="8"/>
   <sce:module-parameter id="T_RID_RES" type="uint8" value="8"/>
@@ -255,4 +256,5 @@
   <sce:execute test-case="TpRoute5" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpRoute6" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpRoute7" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpRoute8" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
 </scxml>

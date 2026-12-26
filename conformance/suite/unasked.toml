@@ -450,12 +450,6 @@ The key expressions the cases have the implementation write are in canon form as
 '''
 
 [[unasked]]
-requirement = "B-ROUTE-2"
-text = "or the best matching one (best matching)"
-because = "unwritten"
-why = "The Requests the cases send are of the targets all and all complete."
-
-[[unasked]]
 requirement = "B-ROUTE-3"
 text = ", queryables and tokens"
 because = "unwritten"

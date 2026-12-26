@@ -319,6 +319,8 @@ faults! {
     SaysPriorityOnce,
     /// It sends the timeout of a get in seconds.
     SaysTimeoutInSeconds,
+    /// It sends a Request to the best matching queryable on to every one that matches.
+    SendsBestToAll,
     /// It confirms and sends nothing.
     SendsNothing,
     /// It sends another payload than the user's.
