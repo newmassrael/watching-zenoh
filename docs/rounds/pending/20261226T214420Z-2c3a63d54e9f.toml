@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The library's file carried 312 bytes of written data that no session needs. The C of the TLS channel was compiled with its functions visible, so the offset table held an entry for each one the library's own Rust calls; it is hidden now on a Unix. Four statics of the TLS channel and the process's runtime limits did not start at zero, so their bytes lay in the file; they start at zero now, and the build's rows are read of the build until a statement replaces them.
+'''
+changes = '''
+- wz-cdylib-build c_hides_its_symbols, and the flag it gives the C of wz-tls-mbedtls
+- the TLS arena's state has a tag of one byte, and its made roots and open identities are absent until the first
+- the process's limits hold the rows a statement left, none while the build's stand
+- the RL-26 and RL-27 rows of the size register, their pending records and section 3.11 of their design document
+'''
+verification = '''
+- wz-capi-coop tls: 11 passed; wz-session-core process_limits: 19 passed; wz-tls-mbedtls stream: 7 passed; wz-cdylib-build hidden: 1 passed
+- clippy exit 0 for wz-capi-coop with every feature and with the TLS channel, wz-session-core, wz-tls-mbedtls and wz-cdylib-build
+- the hidden C: nostd, pdef and api 0; the statics: nostd and pdef 0; RAM 0 in each; api and ship are being measured
+- the 312 bytes of the library are read in the code and not measured; land_preflight --tip: exit 0
+'''
+carry = '''
+- the images of api and ship of the two steps, which their register rows take with the next step
+- the reading of the library's written and relocated data on the landed change
+'''
