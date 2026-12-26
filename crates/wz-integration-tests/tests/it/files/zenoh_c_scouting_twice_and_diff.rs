@@ -1166,6 +1166,15 @@ fn dialled(listener: &TcpListener) -> Option<TcpStream> {
     Some(link)
 }
 
+/// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
+/// red, as a run that says it waits and never ends, by a wait for the dial alone.
+#[test]
+#[should_panic(expected = "the program ended before its dial")]
+fn a_program_that_ends_before_it_dials_ends_the_wait_for_its_dial() {
+    let nobody_dials = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
+    Program::start(&mut Command::new("false")).until_done("its dial", || dialled(&nobody_dials));
+}
+
 /// Start a node of `shape` built as `built`, ask its group, and return what the real library's
 /// `z_scout` reads off it, which is to come to `want`.
 fn hellos_of(
