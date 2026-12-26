@@ -69,10 +69,8 @@ use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::LinkWire;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
-#[cfg(all(not(feature = "replay-cache"), not(wz_told_at_once)))]
-use wz_session_control::owed::write_owed as write_face;
 #[cfg(not(wz_told_at_once))]
-use wz_session_control::owed::{KeyMessage, WriteEnd, Wrote};
+use wz_session_control::owed::{KeyMessage, OwedWalk, WriteEnd, Wrote};
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
@@ -110,8 +108,6 @@ use wz_session_core::response_sink::DeclareReplySink;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside};
-#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
-use wz_session_core::session_tables::told::ToldFace;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::session_tables::told::ToldPasses;
 #[cfg(not(wz_told_at_once))]
@@ -160,25 +156,6 @@ std::thread_local! {
 ))]
 pub(crate) fn rows_read_for_groups() -> usize {
     ROWS_READ_FOR_GROUPS.get()
-}
-
-/// The one walk of what a face is owed (`wz_session_control::owed::write_owed`), out of line where
-/// a row is also written ahead of a replay's turns: the two writes share one body of it.
-#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
-#[inline(never)]
-fn write_face<
-    F: wz_session_core::session_tables::RowCallbacks,
-    P: wz_session_core::bounded::Storage,
->(
-    tables: &mut wz_session_core::session_tables::SessionTables<F, P>,
-    at: usize,
-    face: ToldFace,
-    telling: Telling,
-    budget: usize,
-    ahead: Option<DeclaredRow>,
-    sink: &mut wz_session_control::owed::OwedSink<'_, F, P>,
-) -> WriteEnd {
-    wz_session_control::owed::write_owed(tables, at, face, telling, budget, ahead, sink)
 }
 
 /// What a turn of a replay leaves of the link it was told over.
@@ -1985,82 +1962,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // How many changes the link took this turn, counted only where a pace of the build can
         // count the end in its burst: what that burst was spent by.
         let mut sent = 0usize;
-        // Whether the write is of the row told ahead of the replay's turns, whose refusal is the
-        // turn's to answer and whose telling is no progress of the turn.
-        #[cfg(feature = "replay-cache")]
-        let ahead = core::cell::Cell::new(false);
-        // Read apart from the replay, which the writes below hold mutably while the sink tells.
+        // Read apart from the replay, which the writes below hold mutably.
         let peer_asks = replay.asks();
-        // The one sink of both writes, so the link is told through one body.
-        let sink: &mut wz_session_control::owed::OwedSink<'_, _, _> =
-            &mut |read, owed, change, key| {
-                let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
-                // What the peer is not asked it holds as told, with nothing written.
-                if !peer_asks.asked(row, change) {
-                    return if key.is_some() {
-                        Wrote::Apart
-                    } else {
-                        Wrote::Untold
-                    };
-                }
-                let wrote = offer.change(read, change, key);
-                #[cfg(feature = "replay-cache")]
-                if ahead.get() {
-                    return wrote;
-                }
-                match wrote {
-                    Wrote::Took => {
-                        told = true;
-                        if ReplayPacing::FINAL_IN_BURST_REACHABLE {
-                            sent = sent
-                                .saturating_add(1)
-                                .saturating_add(usize::from(key.is_some()));
-                        }
-                        return wrote;
-                    }
-                    Wrote::Untold | Wrote::NoRoom | Wrote::Apart => return wrote,
-                    Wrote::Refused => {}
-                }
-                out.whole_refused = whole.map(Owed::Declared) == Some(owed);
-                // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer
-                // reads no peer's refusal: the face is held to hold it, and told the rest.
-                if offer.sends_ended
-                    || cfg!(feature = "declaration-refusal-excludes")
-                    || turn
-                    || out.whole_refused
-                {
-                    Wrote::Refused
-                } else {
-                    Wrote::Took
-                }
-            };
         let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
-        #[cfg(feature = "replay-cache")]
-        if let Ahead::Row(row) = replay.ahead {
-            #[cfg(feature = "link-loss-detail")]
-            face.facts.declare_to();
-            ahead.set(true);
-            let ended = write_face(
-                tables,
-                at,
-                told_face,
-                Telling::Again,
-                usize::MAX,
-                Some(row),
-                sink,
-            );
-            if ended == WriteEnd::NoRoom {
-                return out;
-            }
-            ahead.set(false);
-            // One its link refused is the replay's, whose turn tells it and answers the refusal.
-            replay.ahead = Ahead::Nothing;
-        }
-        let Some(budget) = replay.budget(now_ms, pacing) else {
-            return out;
-        };
-        #[cfg(feature = "link-loss-detail")]
-        face.facts.declare_to();
         // A turn of the link's replay tells each row again, as zenoh-pico's push to a new peer
         // does; past it, each declaration is told as it is made.
         let telling = if turn {
@@ -2068,11 +1972,99 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             Telling::AsMade
         };
-        // The declarations of a replay of one turn, and its end, leave together: in as few frames
-        // as hold them, in the order they are told. A paced turn's leave one by one, as what its
-        // link refused is tried again and what a frame lost held was answered as taken.
-        let gathered = turn && pacing.is_none() && reach.gather(&wire);
-        let ended = write_face(tables, at, told_face, telling, budget, None, sink);
+        let mut gathered = false;
+        // The walk of the row told ahead of the replay's turns, where one is, and then the walk of
+        // what the face is owed, each change written here, over the walk's own frame, by one body.
+        let ended = loop {
+            #[cfg(feature = "replay-cache")]
+            let ahead = match replay.ahead {
+                Ahead::Row(row) => Some(row),
+                Ahead::Nothing | Ahead::Everything => None,
+            };
+            #[cfg(not(feature = "replay-cache"))]
+            let ahead = None::<DeclaredRow>;
+            let walk = match ahead {
+                Some(row) => OwedWalk::ahead(tables, at, told_face, Telling::Again, row),
+                None => {
+                    let Some(budget) = replay.budget(now_ms, pacing) else {
+                        return out;
+                    };
+                    // The declarations of a replay of one turn, and its end, leave together: in as
+                    // few frames as hold them, in the order they are told. A paced turn's leave one
+                    // by one, as what its link refused is tried again and what a frame lost held was
+                    // answered as taken.
+                    gathered = turn && pacing.is_none() && reach.gather(&wire);
+                    Some(OwedWalk::new(at, told_face, telling, budget))
+                }
+            };
+            #[cfg(feature = "link-loss-detail")]
+            face.facts.declare_to();
+            let ended = match walk {
+                None => WriteEnd::Done,
+                Some(mut walk) => loop {
+                    let read: &super::CoopTables<Abi> = tables;
+                    let mut change = None;
+                    let (owed, key) = match walk.next(read, &mut change) {
+                        Ok(next) => next,
+                        Err(end) => break walk.ends(tables, end),
+                    };
+                    let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
+                    let wrote = match &change {
+                        None | Some(Delta::Unnamed) => Wrote::Untold,
+                        // What the peer is not asked it holds as told, with nothing written.
+                        Some(change) if !peer_asks.asked(row, change) => match key {
+                            Some(_) => Wrote::Apart,
+                            None => Wrote::Untold,
+                        },
+                        Some(change) => offer.change(read, change, key.as_ref()),
+                    };
+                    let wrote = match wrote {
+                        // A refusal of the row told ahead is the turn's to answer, and its telling
+                        // is no progress of the turn.
+                        _ if ahead.is_some() => wrote,
+                        Wrote::Took => {
+                            told = true;
+                            if ReplayPacing::FINAL_IN_BURST_REACHABLE {
+                                sent = sent
+                                    .saturating_add(1)
+                                    .saturating_add(usize::from(key.is_some()));
+                            }
+                            wrote
+                        }
+                        Wrote::Refused => {
+                            out.whole_refused = whole.map(Owed::Declared) == Some(owed);
+                            // A refusal outside a turn is the refusing face's miss alone, as
+                            // zenoh-pico's peer reads no peer's refusal: the face is held to hold
+                            // it, and told the rest.
+                            if offer.sends_ended
+                                || cfg!(feature = "declaration-refusal-excludes")
+                                || turn
+                                || out.whole_refused
+                            {
+                                wrote
+                            } else {
+                                Wrote::Took
+                            }
+                        }
+                        Wrote::Untold | Wrote::NoRoom | Wrote::Apart => wrote,
+                    };
+                    if let Some(end) = walk.wrote(tables, wrote) {
+                        break end;
+                    }
+                },
+            };
+            if ahead.is_none() {
+                break ended;
+            }
+            if ended == WriteEnd::NoRoom {
+                return out;
+            }
+            // One its link refused is the replay's, whose turn tells it and answers the refusal.
+            #[cfg(feature = "replay-cache")]
+            {
+                replay.ahead = Ahead::Nothing;
+            }
+        };
         sends_ended = offer.sends_ended;
         #[cfg(not(wz_initial_final))]
         let _ = sent;
