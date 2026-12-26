@@ -1,0 +1,18 @@
+title = "a token none can hear is bound with no news and no walk"
+design = "docs/size/steps/turn-work.md"
+section = "10"
+status = "branch"
+branch = "st-rx-tk1-1227"
+change = "I7183004133b673f3d18efe9845de6c953e7883bb"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions and the L1 lines of a token declared to a session with no liveliness subscriber: 41 to 47 lines
+# estimated, which wins no cell alone. RAM: a session's tables are 64 B less on 64 bits, read by the compiler at 31adb8c0c63.
+estimate = [-200, 200]
+deletes = [
+    "the news of a token, its second hold and its walk, where no liveliness subscriber stands",
+    "the bounds of the tables' rows kept in a word each, which sixteen bits hold",
+    "the gets' own rule of a bound under the build's, beside the one of every other bound",
+]
+after = ["DRX-34"]
