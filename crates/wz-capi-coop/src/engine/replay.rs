@@ -1204,23 +1204,21 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// the message: zenoh-pico pushes a new peer every declaration before anything names one
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
-    /// The one rule a message reads before it names a declaration on a link: a get's request on
-    /// each face, asked of every face at once where the request is written after its take, and a
-    /// put on every face at once (`Self::names_everywhere`). A session that keeps
-    /// nothing of what its peers were told (`wz_told_at_once`) holds it only while no face's
-    /// replay is under way (`Self::told_every_link`).
-    #[cfg(any(all(feature = "push", not(wz_told_at_once)), feature = "query"))]
+    /// What a put and a get's request read of every face at once (`Self::names_everywhere`).
+    #[cfg(all(not(wz_told_at_once), any(feature = "push", feature = "query")))]
     fn names_on(&self, at: usize, id: ExprId) -> bool;
 
     /// Whether a message to every face may name the key expression declaration `id`
-    /// (`Self::names_on` of each): what a put reads, whose one leg is encoded once for all its
-    /// faces, so it names its key by `id` only then and whole otherwise, waiting for no replay. A
-    /// face whose link was told nothing yet holds its peer's reading of the put to the whole key,
-    /// as zenoh names a put on each face by the declaration that face holds
+    /// (`Self::names_on` of each): the one rule a put and a get's request read before they name a
+    /// declaration, whose key goes to every face alike, by `id` only then and whole otherwise,
+    /// waiting for no replay. A session that keeps nothing of what its peers were told
+    /// (`wz_told_at_once`) holds it only while no face's replay is under way
+    /// (`Self::told_every_link`). A face whose link was told nothing yet holds its peer's reading
+    /// to the whole key, as zenoh names a message on each face by the declaration that face holds
     /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
     /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Its answer for `0`, which
     /// names no declaration, is not read: such a key goes whole either way.
-    #[cfg(any(feature = "push", wz_request_after_take))]
+    #[cfg(any(feature = "push", feature = "query"))]
     fn names_everywhere(&self, id: ExprId) -> bool;
 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
@@ -2271,7 +2269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
     // only ones asked (`Self::owing_changes`).
-    #[cfg(all(any(feature = "push", wz_request_after_take), not(wz_told_at_once)))]
+    #[cfg(all(any(feature = "push", feature = "query"), not(wz_told_at_once)))]
     fn names_everywhere(&self, id: ExprId) -> bool {
         if id == 0 {
             return true;
@@ -2341,13 +2339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .all(|face| face.facts.standing().is_none() || face.replay.finished())
     }
 
-    #[cfg(all(wz_told_at_once, feature = "query"))]
-    fn names_on(&self, _at: usize, id: ExprId) -> bool {
-        id == 0 || self.told_every_link()
-    }
-
     // The id is not asked: a key named by no declaration goes whole either way.
-    #[cfg(all(wz_told_at_once, any(feature = "push", wz_request_after_take)))]
+    #[cfg(all(wz_told_at_once, any(feature = "push", feature = "query")))]
     fn names_everywhere(&self, _id: ExprId) -> bool {
         self.told_every_link()
     }

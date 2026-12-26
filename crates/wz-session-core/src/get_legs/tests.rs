@@ -183,7 +183,7 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     for at in [1, 2, 3, 70] {
         let _ = planned.owe(at, LegOwes::Final);
     }
-    let mut notes = LegNotes::<2>::NONE;
+    let notes = LegNotes::<2>::NONE;
     assert!(!notes.any() && notes.given_back(&planned) == OwedLegs::NONE);
     assert_eq!(
         notes.taken(&planned),
@@ -192,9 +192,9 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     );
     // 1 had no room at first and then took it; 2 took it and its gate answered; 3 ended under the
     // send; 70 refused it.
-    notes.lose(&[0]);
-    assert!(!notes.any(), "no place named");
-    notes.lose(&[1 << 1]);
+    assert!(!LegNotes::<2>::lost(&[0]).any(), "no place named");
+    let mut notes = LegNotes::<2>::lost(&[1 << 1]);
+    assert!(notes.any());
     assert!(notes.given_back(&planned).owes(1), "not taken so far");
     notes.took(1);
     notes.note(LegNote::Gone, 2);

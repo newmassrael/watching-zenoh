@@ -204,13 +204,15 @@ impl<const WORDS: usize> LegNotes<WORDS> {
         self.any
     }
 
-    /// Note [`LegNote::Lost`] of every place whose bit `links` sets: the faces an issue is about to
-    /// ask one by one, each until its link takes the request ([`Self::took`]).
-    pub fn lose(&mut self, links: &[u64]) {
-        for (lost, links) in rows_of_mut(&mut self.lost).iter_mut().zip(links) {
-            self.any |= *links != 0;
-            *lost |= links;
+    /// The notes of an issue about to ask the faces whose bits `links` sets one by one:
+    /// [`LegNote::Lost`] of each, until its link takes the request ([`Self::took`]).
+    pub fn lost(links: &[u64]) -> Self {
+        let mut notes = Self::NONE;
+        for (lost, links) in rows_of_mut(&mut notes.lost).iter_mut().zip(links) {
+            notes.any |= *links != 0;
+            *lost = *links;
         }
+        notes
     }
 
     /// The link of the face at place `at` took the request, whatever an earlier try of it noted.

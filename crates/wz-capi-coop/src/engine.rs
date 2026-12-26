@@ -7163,8 +7163,8 @@ type StandingOf<'t, Abi> = wz_session_core::session_tables::told::StandingToken<
 >;
 
 /// A set of the faces of the engine's face table, as the session's tables keep what each face was
-/// told: a bit for each place, and the faces a get names its key whole to.
-#[cfg(any(not(wz_told_at_once), feature = "query"))]
+/// told: a bit for each place.
+#[cfg(not(wz_told_at_once))]
 type ToldFaces = wz_session_core::session_tables::told::FaceBits<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The faces whose links an operation's wait for room was spent on (`Session::wait_links_room`).
 #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
@@ -10499,14 +10499,10 @@ struct GetSend<'a> {
     /// The get as its door wrote it, whose key and whose query's parts each leg states; a snapshot
     /// has no parts, and its Interest names the key alone.
     order: &'a wz_capi_port::GetOrder<'a>,
-    /// The id and the rest the key goes by where the link names it as the ABI did, read under the
-    /// get's first hold ([`sent_wire`]): the whole key until then.
-    abi: core::cell::Cell<(ExprId, Option<&'a str>)>,
-    /// The faces whose links were not told the declaration `abi` names when the get was decided
-    /// (`Replays::names_on`): each is sent the key whole, which its peer reads with nothing told.
-    whole_on: core::cell::Cell<ToldFaces>,
-    /// Whether the face the request goes to next is one of `whole_on` (`SendTo::to_face`).
-    whole_now: core::cell::Cell<bool>,
+    /// The id and the rest the key goes by on every link, read under the get's first hold: as the
+    /// ABI named it where the session may send it so ([`sent_wire`]) and every face was told the
+    /// declaration (`Replays::names_everywhere`), and whole otherwise, as a put's is.
+    named: core::cell::Cell<(ExprId, Option<&'a str>)>,
     /// The id every leg carries, written by the decision once the get's row is begun.
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
     /// Why the last link that did not take the request refused it.
@@ -10572,10 +10568,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         took == FaceTook::Sent
     }
 
-    // A get names its key on each face by what that face's link was told, so it stands behind
+    // A get names its key by a declaration every face was told, or whole, so it stands behind
     // nothing a face is owed.
-    fn to_face(&self, at: usize) -> bool {
-        self.whole_now.set(self.whole_on.get().has(at));
+    fn to_face(&self, _at: usize) -> bool {
         true
     }
 
@@ -10777,7 +10772,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, false);
             return LegSent::of(None, LegFate::TookNothing);
         }
-        let _ = <GetSend<'_> as SendTo<C, D>>::to_face(self.send, at);
         let fate = self.send.offer_to(actions, how, sender);
         if fate != LegFate::NoRoom {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, fate == LegFate::Took);
@@ -10869,9 +10863,8 @@ impl GetSend<'_> {
     /// wait ahead of the request stands on, or any of a session closed while the request waits.
     #[cfg(not(wz_request_places))]
     fn none_yet(&self, faces: &[u64]) {
-        let mut legs = self.legs.get();
-        legs.lose(faces);
-        self.legs.set(legs);
+        debug_assert!(!self.legs.get().any(), "a face was asked already");
+        self.legs.set(registry::LinkNotes::lost(faces));
     }
 
     /// Whether the link of the face at `at`, which refused the request, leaves the view for it
@@ -10968,23 +10961,13 @@ impl GetSend<'_> {
         }
     }
 
-    /// What the request names its key by on the face it goes to now: whole where that face's link
-    /// was not told the declaration (`Self::whole_on`), as the ABI named it otherwise.
-    fn named_now(&self) -> (ExprId, Option<&str>) {
-        if self.whole_now.get() {
-            (0, Some(self.order.keyexpr))
-        } else {
-            self.abi.get()
-        }
-    }
-
     /// Send the request to the link of `actions`: whether it took it.
     fn send_now<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
     ) -> bool {
         let rid = self.rid.get();
-        let (mapping_id, suffix) = names_on_link(actions, self.order.keyexpr, self.named_now());
+        let (mapping_id, suffix) = names_on_link(actions, self.order.keyexpr, self.named.get());
         match &self.order.of {
             wz_capi_port::GetOf::Query(QueryAsk { parts: query, .. }) => {
                 wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix).is_some_and(
@@ -11155,9 +11138,7 @@ impl<'a> GetSend<'a> {
     fn of_test(order: &'a wz_capi_port::GetOrder<'a>, passes_ended: bool) -> Self {
         GetSend {
             order,
-            abi: core::cell::Cell::new((0, Some(order.keyexpr))),
-            whole_on: core::cell::Cell::new(ToldFaces::NONE),
-            whole_now: core::cell::Cell::new(false),
+            named: core::cell::Cell::new((0, Some(order.keyexpr))),
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
             legs: core::cell::Cell::new(registry::LinkNotes::NONE),
@@ -20405,7 +20386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// droppable put is dropped on a face a blocking send waits on for its room (`BehindWaiters`),
     /// counted once. One body for every send made after its take, a put's and a get's request
     /// (`Self::own_after_take`). A leg names only what its face's link was told
-    /// (`Replays::names_everywhere`, `GetSend::to_face`), so it waits for none of them.
+    /// (`Replays::names_everywhere`), so it waits for none of them.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
     fn legs_after_take<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
         &self,
@@ -20973,7 +20954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// held by and through `tx`, each change asked for room once (`Self::tell_faces_owed`),
     /// where any face is owed something: what a put sent under that lock writes first. A face
     /// whose replay's turn is due is written that turn here, so a put that names what the turn
-    /// declares does not wait on the session's reader for it (`Replays::names_on`).
+    /// declares does not wait on the session's reader for it (`Replays::names_everywhere`).
     #[cfg(all(
         wz_send_legs,
         all(not(wz_plans), not(any(wz_face_places, wz_send_lock, wz_told_at_once)))
@@ -22368,9 +22349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reported by the write (`GetSend::told`) and taken back in the hold after it.
             let send = GetSend {
                 order,
-                abi: core::cell::Cell::new((0, Some(keyexpr))),
-                whole_on: core::cell::Cell::new(ToldFaces::NONE),
-                whole_now: core::cell::Cell::new(false),
+                named: core::cell::Cell::new((0, Some(keyexpr))),
                 rid: core::cell::Cell::new(0),
                 refused: core::cell::Cell::new(None),
                 legs: core::cell::Cell::new(registry::LinkNotes::NONE),
@@ -22460,9 +22439,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return Err(Ok(0));
                 }
                 // A key the program named by a declaration the session holds back still goes whole
-                // (`declared-key-announce`).
+                // (`declared-key-announce`), as does one a face was not told, to every face.
                 if let Some(wire) = sent_wire(tables(&core.app), wire) {
-                    send.abi.set(abi_names(wire, keyexpr));
+                    let named = abi_names(wire, keyexpr);
+                    if named.0 != 0 && core.names_everywhere(named.0) {
+                        send.named.set(named);
+                    }
                 }
                 // A face whose link ends under its send is passed over where the session passes over such
                 // a face (`GetSend::told`).
@@ -22607,21 +22589,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // owed its leg, whatever its link makes of it.
                 #[cfg(wz_request_after_take)]
                 {
-                    // A face whose link was not told the declaration the key is named by is sent
-                    // the key whole (`GetSend::to_face`): asked of every face at once.
-                    let declared = send.abi.get().0;
-                    if declared != 0 && !core.names_everywhere(declared) {
-                        cold_path();
-                        let mut whole = send.whole_on.get();
-                        let mut from = 0;
-                        while let Some(at) = after.next_from(from) {
-                            from = at.saturating_add(1);
-                            if !core.names_on(at, declared) {
-                                let _ = whole.set(at);
-                            }
-                        }
-                        send.whole_on.set(whole);
-                    }
                     #[cfg(not(wz_request_places))]
                     send.none_yet(after.held());
                     planned.owe_links(after.held());
@@ -22795,14 +22762,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(wz_request_after_take))]
                 while let Some(at) = reached.next_owed(from) {
                     from = at.saturating_add(1);
-                    // A face whose link was not told the declaration the key is named by is sent
-                    // the key whole (`GetSend::to_face`).
-                    if !core.names_on(at, send.abi.get().0) {
-                        cold_path();
-                        let mut whole = send.whole_on.get();
-                        let _ = whole.set(at);
-                        send.whole_on.set(whole);
-                    }
                     // Noted before its leg is sent, and settled as its link makes of it (`GetSend::told`).
                     #[cfg(feature = "link-report")]
                     if let Some(reported) = &reported {
