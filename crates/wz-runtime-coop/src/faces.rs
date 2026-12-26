@@ -5303,9 +5303,43 @@ impl<
         };
         let life = &place.life;
         let Some(wire) = place.link.wire() else {
+            // A face is read here while it has no link, and past here at each step after.
+            core::hint::cold_path();
+            let phase = life.phase();
+            let dialled = match place.link {
+                // A dial is asked only while its face's link is that dial, which has no wire
+                // (`Self::put_dial`).
+                Link::Dialing => self.answer_dial(place, Some(now_us), texts, hold),
+                // A link made as its dial began, held for its handshake while its life still dials
+                // (`Self::put_begun`), is the dial's answer.
+                Link::Made(_) if matches!(phase, LinkPhase::Dialing { .. }) => {
+                    Some(LinkInput::DialMade)
+                }
+                _ => None,
+            };
+            let input = if let Some(input) = dialled {
+                input
+            } else {
+                // The departure of the link it lost, which the dial role's face waits for before
+                // it dials again where its departures are held for watchers.
+                #[cfg(feature = "connectivity")]
+                let input = K::read_departure(place);
+                #[cfg(not(feature = "connectivity"))]
+                let input = LinkInput::Tick;
+                // A life stands by with its link let go of (`Held` of
+                // `sources/session/unicast_link.scxml`), so only here is a stand-by read.
+                #[cfg(feature = "listen")]
+                let input = if role == LinkRole::Dial && phase == LinkPhase::Held {
+                    let id = place.id;
+                    self.read_stand_by(faces, id).unwrap_or(input)
+                } else {
+                    input
+                };
+                input
+            };
             return FaceNews {
                 role,
-                input: self.read_linkless(faces, at, role, now_us, texts, hold),
+                input,
                 closed_by_peer: false,
             };
         };
@@ -5344,54 +5378,6 @@ impl<
             input,
             closed_by_peer,
         }
-    }
-
-    /// What the face at `at` holds where it holds no link in its handshake or up: the answer of its
-    /// dial, asked only while its link is that dial, which has no wire (`Self::put_dial`); a link
-    /// made as its dial began, held for its handshake while its life still dials
-    /// (`Self::put_begun`), which is the dial's answer; that the node its dial role stood by for is
-    /// free; and the departure of the link it lost, which the dial role's face waits for before it
-    /// dials again where its departures are held for watchers. A life stands by with its link let go
-    /// of (`Held` of `sources/session/unicast_link.scxml`), so only here is a stand-by read.
-    // Out of line and cold: a face is read here while it has no link, and at each step after it has
-    // one.
-    #[cold]
-    #[inline(never)]
-    fn read_linkless<P: FacePlaces<K, N>, Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
-        &mut self,
-        faces: &mut P,
-        at: usize,
-        role: LinkRole,
-        now_us: u64,
-        texts: &EndpointTexts<Q>,
-        hold: &mut H,
-    ) -> LinkInput {
-        let Some(place) = faces.face_mut(at) else {
-            return LinkInput::Tick;
-        };
-        let phase = place.life.phase();
-        let dialled = match place.link {
-            Link::Dialing => self.answer_dial(place, Some(now_us), texts, hold),
-            Link::Made(_) if matches!(phase, LinkPhase::Dialing { .. }) => {
-                Some(LinkInput::DialMade)
-            }
-            _ => None,
-        };
-        if let Some(input) = dialled {
-            return input;
-        }
-        #[cfg(feature = "connectivity")]
-        let input = K::read_departure(place);
-        #[cfg(not(feature = "connectivity"))]
-        let input = LinkInput::Tick;
-        #[cfg(feature = "listen")]
-        if role == LinkRole::Dial && phase == LinkPhase::Held {
-            let id = place.id;
-            return self.read_stand_by(faces, id).unwrap_or(input);
-        }
-        #[cfg(not(feature = "listen"))]
-        let _ = role;
-        input
     }
 
     /// What the dial role's face, whose number is `id`, reads of the node it stands by for:

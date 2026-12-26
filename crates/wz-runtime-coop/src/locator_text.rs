@@ -520,15 +520,13 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
     // Neither rule reads or refuses anything of a text that ends with its address, as most do.
-    let row = if view.tail {
-        parts_row(&mut view, link, opens)
-    } else {
-        Ok(LinkConfigRow::default())
-    };
-    match row {
-        Ok(row) => Reading::Ip(link, view, row),
-        Err(refused) => Reading::Read(Err(refused)),
+    let mut row = LinkConfigRow::default();
+    if view.tail {
+        if let Err(refused) = take_parts(&mut view, &mut row, link, opens) {
+            return Reading::Read(Err(refused));
+        }
     }
+    Reading::Ip(link, view, row)
 }
 
 /// What the link `endpoint` names reads of its `#config` span, as the one reading of the text
@@ -545,33 +543,34 @@ pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
     }
 }
 
-/// The values the link of an IP scheme's text reads of it, the parts this build reads taken off its
-/// view where it lies: its `?metadata` span, read on every scheme ([`metadata_part`]),
+/// Take off the view of an IP scheme's text the parts this build reads, into the `row` of the
+/// values its link reads of it: its `?metadata` span, read on every scheme ([`metadata_part`]),
 /// and a `#config` span of the keys its link takes ([`link_keys`]), read in one walk
 /// (`wz_session_core::locator_grammar::read_link_config`). A text is read when one of its parts
 /// holds something and its config part, where it holds something, is one this build reads, so the
 /// two compose; a text whose config part no reader here takes is left to the IP reader, which
 /// refuses it, before any value of it is judged. A value a reader refuses is
 /// [`DialRefused::BadAddress`], the text naming no link.
-fn parts_row(
+fn take_parts(
     view: &mut EndpointView<'_>,
+    row: &mut LinkConfigRow,
     link: NamedLink,
     opens: bool,
-) -> Result<LinkConfigRow, DialRefused> {
+) -> Result<(), DialRefused> {
     // A `dtls/` link's config is its pre-shared key, the host's, which it takes off before the
     // engine reads the text: a text that still holds one is left to the IP reader to refuse.
     #[cfg(feature = "dtls")]
     if matches!(link, NamedLink::Dtls) && !view.config.is_empty() {
-        return Ok(LinkConfigRow::default());
+        return Ok(());
     }
     let read = read_link_config(view.config, link_keys(link, opens), PairRule::OF_THE_BUILD);
     if PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop {
-        return read_by_stop(view, link, read, opens);
+        return read_by_stop(view, row, link, read, opens);
     }
     let metadata = cfg!(feature = "endpoint-metadata") && !view.metadata.is_empty();
     let config = !view.config.is_empty();
     if !(metadata || config) || (config && (read.left || read.malformed)) {
-        return Ok(LinkConfigRow::default());
+        return Ok(());
     }
     #[cfg(feature = "endpoint-metadata")]
     if metadata {
@@ -582,10 +581,11 @@ fn parts_row(
     }
     // A metadata span no reader of this build takes is left beside a config part one does.
     view.tail = !metadata && !view.metadata.is_empty();
-    Ok(read.row)
+    *row = read.row;
+    Ok(())
 }
 
-/// [`parts_row`] under zenoh-pico's rule ([`UnknownKey::Stop`]): the `#config` span read as
+/// [`take_parts`] under zenoh-pico's rule ([`UnknownKey::Stop`]): the `#config` span read as
 /// pico's parser reads it, up to the first key its link does not know
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), so nothing is left for
 /// the IP reader to refuse; the `?metadata` span by its form alone, as pico reads it, in a build
@@ -596,10 +596,11 @@ fn parts_row(
 /// [`DialRefused::Unsupported`] on an address read alone, as nothing binds a socket for it.
 fn read_by_stop(
     view: &mut EndpointView<'_>,
+    row: &mut LinkConfigRow,
     link: NamedLink,
     read: LinkConfigRead<'_>,
     opens: bool,
-) -> Result<LinkConfigRow, DialRefused> {
+) -> Result<(), DialRefused> {
     if read.malformed || metadata_malformed(view.metadata) {
         return Err(DialRefused::BadAddress);
     }
@@ -616,7 +617,8 @@ fn read_by_stop(
         return Err(DialRefused::Unsupported);
     }
     view.tail = false;
-    Ok(read.row)
+    *row = read.row;
+    Ok(())
 }
 
 /// Whether `read` holds a `dscp` its links refuse as no mark, in a build that marks a link's packets
@@ -980,7 +982,7 @@ fn quic_reading(view: EndpointView<'_>, datagrams: bool, opens: bool) -> Reading
 }
 
 /// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
-/// `IPV6` is true. A part of the text its reading left (`parts_row`), a `#config` part no link
+/// `IPV6` is true. A part of the text its reading left (`take_parts`), a `#config` part no link
 /// here reads or an empty `?` or `#`, is refused as one no link here honours. A port of 0 is taken only where `any_port` says the stack chooses one. Out of
 /// line, one body for each family set a stack reads, called by every reader of an address.
 #[inline(never)]
