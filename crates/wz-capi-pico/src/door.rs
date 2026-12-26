@@ -685,6 +685,7 @@ pub(crate) unsafe fn declare_prepared(
     let key = match unsafe { crate::keyexpr::key_of(keyexpr) } {
         Ok(key) => key,
         Err(code) => {
+            cold_path();
             // SAFETY: the caller's: every closure lies as the block they share.
             unsafe { crate::abi::closure_drop(callback.cast()) };
             return code;
@@ -724,6 +725,7 @@ pub(crate) unsafe fn declare_prepared(
         crate::keyexpr::row_owner(engine),
         false,
     ) else {
+        cold_path();
         return Z_ERR_GENERIC;
     };
     // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
@@ -732,7 +734,8 @@ pub(crate) unsafe fn declare_prepared(
     let declared = match declared {
         Ok(declared) => declared,
         Err(refused) => {
-            return crate::refusal::declare_refusal_code(refused, facts.door, || Z_ERR_GENERIC)
+            cold_path();
+            return crate::refusal::declare_refusal_code(refused, facts.door, || Z_ERR_GENERIC);
         }
     };
     // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, as in

@@ -21770,20 +21770,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "link-sets"))]
         let refuses_sets = true;
         if (links.is_restricted() && refuses_sets) || link_sets::refuses_rule(links) {
+            cold_path();
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
-        let set = links.is_restricted().then(|| {
-            #[cfg(feature = "entity-link-rules")]
-            {
-                // SAFETY: as above, for the config, which nothing writes until the build.
-                let config = unsafe { &*core::ptr::addr_of!((*at).engine.config) };
-                link_sets::of_entity(links, link_sets::table_of(peer_rows(config)))
+        let set = match links.is_restricted() {
+            false => None,
+            true => {
+                cold_path();
+                #[cfg(feature = "entity-link-rules")]
+                {
+                    // SAFETY: as above, for the config, which nothing writes until the build.
+                    let config = unsafe { &*core::ptr::addr_of!((*at).engine.config) };
+                    Some(link_sets::of_entity(
+                        links,
+                        link_sets::table_of(peer_rows(config)),
+                    ))
+                }
+                #[cfg(not(feature = "entity-link-rules"))]
+                {
+                    Some(link_sets::of_set(links.set()))
+                }
             }
-            #[cfg(not(feature = "entity-link-rules"))]
-            {
-                link_sets::of_set(links.set())
-            }
-        });
+        };
         // SAFETY: as above, for the key ids.
         #[cfg(feature = "shared-key-ids")]
         let ids = OwnIds::beside(unsafe { &*core::ptr::addr_of!((*at).key_ids) }.as_ref());
@@ -21792,22 +21800,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let exposed = exposed_by(&policy);
         // Let go of as this call ends, as a refused row and a declaration no peer was told of.
         let (mut evicted, mut refused) = (None, None);
-        let made = tables_mut(app)
-            .declare(
-                key,
-                &stated,
-                set,
-                longest,
-                &mut entity,
-                |callback| row_callback::<Abi>(callback, exposed),
-                ids,
-                // No face is up and no aggregate is made before the session's links are opened.
-                &mut || false,
-                &mut evicted,
-                &mut refused,
-            )
-            .map_err(step_refusal)?;
-        Ok((entity_row(app, made.entity.row), made.entity.loan))
+        let made = tables_mut(app).declare(
+            key,
+            &stated,
+            set,
+            longest,
+            &mut entity,
+            |callback| row_callback::<Abi>(callback, exposed),
+            ids,
+            // No face is up and no aggregate is made before the session's links are opened.
+            &mut || false,
+            &mut evicted,
+            &mut refused,
+        );
+        match made {
+            Ok(made) => Ok((entity_row(app, made.entity.row), made.entity.loan)),
+            Err(at) => {
+                cold_path();
+                Err(step_refusal(at))
+            }
+        }
     }
 
     /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
