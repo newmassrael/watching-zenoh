@@ -88,10 +88,12 @@ pub enum LinkKind {
 
 /// Which end of the link a lower tester component is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum End {
     Dials,
     Accepts,
+    /// It accepts on a link that little of what is not read fills.
+    AcceptsNarrow,
     Group,
 }
 

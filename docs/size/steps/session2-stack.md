@@ -1466,3 +1466,19 @@ link of another generation than the take's passed over, the order of the lines, 
 waits. The register keeps the images; the instructions and the lines are the measuring lane's to
 read. The ways a send asks for room and names its chain (`RoomAsk`, the sender's name) are still set
 on the link and set back: S2W-2 passes them as values, with the dispatch's own reads.
+
+### 9.21 S2W-6: an asking session runs fewer lines of code
+
+Sixteen questions asked at once (`stream-query-to`, the threaded profile at 81988fb4501, link order
+one) touch 1,147 lines of code of the asking session, and the first cache of code holds 512, so its
+64 sets are all over their eight places: moving a body does not help, and a line no longer run does.
+A step here is stated in lines run.
+
+| body | lines run **M** | what goes | after **E** |
+|---|---:|---|---:|
+| `issue_order` | 91, of 3,756 bytes run: 41 of each line's 64 | the refusals, the querier's filter row, the rule's links and the rounds past the first are told cold, so they lie past what a plain get runs | 65 |
+| `issue_order`, the pending gets | the table's rows walked at every question: 17 steps and 9.5 rows a question, in 2 lines | a table of fewer rows than the kind's bound has room for it, and is not walked | 0 |
+| `RequestWriter::write_wire` | 23, of 891 bytes run | the envelope's list of three made and taken apart; the value, the source and the attachment of a Query are a body of their own | 16 |
+
+The querier's own row is still read where a querier asks, in a body past the rest. The count of a
+kind's gets is made as before once the table holds as many rows as the kind's bound.
