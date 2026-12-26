@@ -332,7 +332,7 @@ async fn serve_end(
 #[cfg(feature = "engine-coop")]
 fn on_coop(seed: u64, meeting: &Meeting<'_>) -> Met {
     use crate::sessions::Mode;
-    use crate::sessions_coop::{config_of, watch_nodes, Link};
+    use crate::sessions_coop::{config_of, watch_nodes, Link, Reach};
     use std::rc::Rc;
     use wz::zenoh_family::zenoh::test_support::World;
 
@@ -363,10 +363,17 @@ fn on_coop(seed: u64, meeting: &Meeting<'_>) -> Met {
             let [listener, dialler] = served;
             [
                 tokio::task::spawn_local(async move {
-                    watch_nodes(&heard, &listener, &listening, false, listening_stops).await;
+                    watch_nodes(
+                        &heard,
+                        &listener,
+                        &listening,
+                        Reach::Accepts,
+                        listening_stops,
+                    )
+                    .await;
                 }),
                 tokio::task::spawn_local(async move {
-                    watch_nodes(&spoke, &dialler, &dialling, true, dialling_stops).await;
+                    watch_nodes(&spoke, &dialler, &dialling, Reach::Dials, dialling_stops).await;
                 }),
             ]
         },

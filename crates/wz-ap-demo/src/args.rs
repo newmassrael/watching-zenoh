@@ -10856,6 +10856,7 @@ impl ScoutSocketArgs {
     #[cfg(any(
         feature = "scouting-active",
         feature = "scouting-responder",
+        feature = "engine-coop",
         all(test, feature = "zenoh-config")
     ))]
     pub(crate) fn socket(&self) -> std::net::SocketAddr {
