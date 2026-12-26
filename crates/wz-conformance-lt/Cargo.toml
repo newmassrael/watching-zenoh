@@ -33,6 +33,10 @@ sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", default-fe
 # every host's sockets have.
 socket2 = "0.6"
 
+# The segment of a narrow link, which only these hosts' sockets have an option for.
+[target.'cfg(unix)'.dependencies]
+socket2 = { version = "0.6", features = ["all"] }
+
 [dev-dependencies]
 # A peer that ends its connection with a reset, which `std` cannot ask for (SO_LINGER of zero).
 socket2 = { version = "0.6", features = ["all"] }
