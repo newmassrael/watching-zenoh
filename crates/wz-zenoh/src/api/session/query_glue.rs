@@ -438,11 +438,7 @@ fn write_answer(
             let meta = ReplyMeta::new()
                 .with_encoding(hint.as_ref().map(|hint| hint.view()))
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(Some(qos_level_of(sample.qos)));
             #[cfg(all(feature = "shared-memory", wz_engine))]

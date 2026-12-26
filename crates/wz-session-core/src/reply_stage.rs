@@ -29,7 +29,7 @@ use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
 #[cfg(feature = "alloc")]
 use crate::sample::TimestampHint;
-use crate::sample::{QosLevel, SourceRef};
+use crate::sample::{QosLevel, SourceInfo};
 
 /// A reply's encoding as borrowed parts: the wire `packed_id` and the optional schema, read
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
@@ -160,7 +160,7 @@ pub enum PartsKind<'a> {
         /// The opaque attachment, if any.
         attachment: Option<ReplyRun<'a>>,
         /// The sample's source info, if any.
-        source_info: Option<SourceRef<'a>>,
+        source_info: Option<&'a SourceInfo>,
     },
     /// An Err reply.
     #[cfg(feature = "query-reply-err")]

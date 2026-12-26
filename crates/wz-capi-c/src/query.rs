@@ -354,11 +354,7 @@ fn flush_one(
                         .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
             #[cfg(all(
@@ -392,11 +388,7 @@ fn flush_one(
                     &keyexpr,
                     ReplyMeta::new()
                         .with_timestamp(timestamp.as_ref())
-                        .with_source_info(
-                            source_info
-                                .as_ref()
-                                .map(wz_session_core::sample::SourceInfo::view),
-                        )
+                        .with_source_info(source_info.as_ref())
                         .with_attachment(attachment.as_deref())
                         .with_qos(express_over(express)),
                 )

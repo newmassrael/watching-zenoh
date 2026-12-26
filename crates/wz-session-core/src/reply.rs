@@ -1059,7 +1059,9 @@ impl LocalReplyView<'_> {
         let attachment = None;
         #[cfg(feature = "reply-source-info")]
         let source_info = match &self.parts.kind {
-            PartsKind::Reply { source_info, .. } => *source_info,
+            PartsKind::Reply { source_info, .. } => {
+                source_info.map(crate::sample::SourceInfo::view)
+            }
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { .. } => None,
         };
@@ -4988,7 +4990,7 @@ mod tests {
                 zid: stamp,
             }),
             attachment: Some(crate::byte_run::ReplyRun::from(b"align")),
-            source_info: Some(source.view()),
+            source_info: Some(&source),
         }
     }
 

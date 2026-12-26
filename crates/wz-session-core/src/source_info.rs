@@ -47,8 +47,16 @@ impl SourceInfo {
 
     /// The source info of a zid held in the sixteen bytes a zenoh id has, as pico's `_z_id_t`
     /// holds one, zero tail included: every byte is kept, so there is no length to refuse.
-    pub fn of_padded(zid: &[u8; ZID_MAX], eid: u32, sn: u32) -> Self {
-        SourceRef::of_parts(zid, eid, sn).to_info()
+    pub const fn of_padded(zid: &[u8; ZID_MAX], eid: u32, sn: u32) -> Self {
+        const WHOLE: NonZeroU8 = match NonZeroU8::new(ZID_MAX as u8) {
+            Some(len) => len,
+            None => NonZeroU8::MIN,
+        };
+        Self {
+            zid: *zid,
+            numbers: [eid, sn],
+            len: WHOLE,
+        }
     }
 
     /// This source info read where it lies.
