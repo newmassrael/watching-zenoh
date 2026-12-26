@@ -17,6 +17,8 @@ every file that states a number is generated from the register.
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
                                  scripts/abi-file.sh asks it before it needs any tool
+    abi_register.py --generated  print the path of each generated file of every family, one a line:
+                                 what scripts/abi-file.sh holds the tree to after a filing
     abi_register.py --check [S]  the registers, the pending records, the generated files, the
                                  catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
@@ -160,7 +162,7 @@ manual is made from, so it is said by role and never by the name of a session, a
 workflow that relayed the decision: approved_by is one of APPROVERS ("the owner", or "the owner's
 delegate" for a decision made under the owner's delegation), optionally followed by ", YYYY-MM-DD".
 The same holds of every approval line ("A break, approved by <approver>: ...") a correction's
-summary or baseline_reason says. Rows the merge base holds are the record of what was filed and are
+summary or baseline_reason says. Rows the base holds are the record of what was filed and are
 not judged again (check 6); every pending record, and every revision and correction row the tree
 adds, is.
 
@@ -232,7 +234,9 @@ marked with the new revision.
 A landing runs `file` on the candidate: for each family that has a pending record it numbers them
 (assign), writes the register and the generated files; for capi-pico it writes
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
-reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
+reasons are the baseline's reason). A family with no record has its generated files written as its
+register stands: the action runs where only its inputs are, and an output absent after it is one
+the filing removed, so a filing writes every generated file whatever its records name. Then it deletes the records. The baselines need the pinned
 compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
 back as it was and the item is returned. A record whose words check 6a or 6b refuses is refused
 before anything is written (filing_findings): once filed they are a frozen row, which only a
@@ -282,8 +286,8 @@ For each family:
    the family's revisions lists or a correction names (section Corrections), or a pending record
    of the family that does; a token that names no record is refused; and no note there states a
    revision by its number (NOTE_RE): numbered_findings;
-6. against the merge base with origin/main, the register only grows (growth_findings): no row
-   the base holds changes, but for the retired mark of a new revision, new revisions and rows
+6. against the base, the last landing before the commit judged (landed_before), the register only
+   grows (growth_findings): no row the base holds changes, but for the retired mark of a new revision, new revisions and rows
    follow the base's last ones, and the released majors start with the base's; each revision and
    correction row the base does not hold names its approvers by role (section Approvers);
 6a. what each revision says to a reader, with the tree's pending corrections filed, names its
@@ -303,11 +307,11 @@ For each family:
    names is there for a program to use (section Public words): undeclared_findings. A wz_* name is
    6d's, by the same headers.
 
-6f. against the merge base's declaration, each policy, each value it takes and the value it is at
+6f. against the base's declaration, each policy, each value it takes and the value it is at
    where a program states none, and each profile and what it states, is as it was, or a record or a
    new revision says it is not (section Policies): policy_findings, profile_findings.
 
-   The merge base's corrections are the first rows of the register's, as its revisions are;
+   The base's corrections are the first rows of the register's, as its revisions are;
    What a revision says reaches no package: a manual carries no revision history (owner,
    2026-12-09), and capi_manual.py --export hands it to the manual's maker as data, keyed by the
    hash of what each revision says. So the words are held to 6a and 6b, and not to every rule of a
@@ -319,7 +323,10 @@ The words of the core's design in a header a family holds (wz_capi_c.h and wz_ca
 capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle holds;
 this program reads those headers for internal names alone (6d).
 
-The index, a commit and the merge base are read with git by --check, --added and --landed alone; the
+The base is read off the history of the commit judged and no ref of the clone, since a ref is as old as
+the clone's last fetch and the verdict of a commit is one, whichever machine gives it.
+
+The index, a commit and the base are read with git by --check, --added and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
 """
 
@@ -1359,14 +1366,14 @@ def unnumbered_word_findings(register: dict, family: Family, documents: dict[str
 
 
 def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
-    """How the register 'now' grew from the merge base's 'base' other than by appending."""
+    """How the register 'now' grew from the base's 'base' other than by appending."""
     family = family or PICO
     out = []
     old = base["revisions"]
     for row in old:
         at = row["revision"]
         if at > len(now["revisions"]) or now["revisions"][at - 1] != row:
-            out.append(f"revision {at} is not the merge base's: a filed revision never changes")
+            out.append(f"revision {at} is not the base's: a filed revision never changes")
     first_new = len(old) + 1
 
     def key(row: dict) -> object:
@@ -1394,16 +1401,16 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
                 out.append(f"{label(new_rows[cap_id])} is not the next free id, {next_id}")
             next_id = cap_id + 1
     elif [key(row) for row in now["rows"][:len(base["rows"])]] != [key(row) for row in base["rows"]]:
-        out.append("the merge base's rows are not the first rows: a new row is appended")
+        out.append("the base's rows are not the first rows: a new row is appended")
     for k in [key(row) for row in now["rows"] if key(row) not in old_rows]:
         row = new_rows[k]
         if row["since"] is None or row["since"] < first_new:
             out.append(f"{label(row)} names no new revision as its since")
     if now["released"][:len(base["released"])] != base["released"]:
-        out.append("the released majors do not start with the merge base's: a release stays recorded")
+        out.append("the released majors do not start with the base's: a release stays recorded")
     old_fixes = base.get("corrections", [])
     if now.get("corrections", [])[:len(old_fixes)] != old_fixes:
-        out.append("the merge base's corrections are not the first ones: a filed correction never "
+        out.append("the base's corrections are not the first ones: a filed correction never "
                    "changes, and a new one is appended")
     for row in now["revisions"][len(old):]:
         out += [f"revision {row['revision']}: {why}" for why in approval_line_findings(row["summary"])]
@@ -1521,7 +1528,7 @@ def policy_findings(base: dict[str, dict], now: dict[str, dict], said: list[str]
 
 def approved_words(base: dict | None, register: dict, records: list[dict]) -> list[str]:
     """What each approved change this tree makes tells a reader: the summaries of 'records' that are a
-    meaning's or a break's, and those of the revisions of 'register' the merge base's 'base' has not,
+    meaning's or a break's, and those of the revisions of 'register' the base's 'base' has not,
     whose approval line says they were one's."""
     filed = register["revisions"][len(base["revisions"]):] if base is not None else []
     return ([record["summary"] for record in records if record["change"] in APPROVED]
@@ -1569,8 +1576,8 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
           declared: str | None = None) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'notes' are the files of each family that may hold a note of a revision (notes_fs), 'bases'
-    the merge base's register of each family and 'documents' its package headers, baselines and
-    sources of threads (documents_fs), each by the family's name; 'declared' is the merge base's
+    the base's register of each family and 'documents' its package headers, baselines and
+    sources of threads (documents_fs), each by the family's name; 'declared' is the base's
     declaration of the policies (CATALOG)."""
     try:
         trees = _trees(read, families)
@@ -1614,12 +1621,12 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
         base = None
         try:
             if base_text is not None:
-                base = read_register(base_text, family, "the merge base's register")
+                base = read_register(base_text, family, "the base's register")
                 findings += growth_findings(base, register, family)
             if family.policies_of is not None and declared is not None:
                 stated = read(CATALOG) or ""
                 if stated != declared:
-                    before, said = "the merge base's declaration", approved_words(base, register, mine)
+                    before, said = "the base's declaration", approved_words(base, register, mine)
                     answers = policy_answers(stated, str(CATALOG), family.policies_of)
                     findings += policy_findings(policy_answers(declared, before, family.policies_of), answers, said)
                     findings += profile_findings(profile_values(declared, before),
@@ -1763,9 +1770,12 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
     restates: list[tuple[Path, int, str]] = []
     for family in families:
         mine = [record for record in records if record["family"] == family.name]
+        filed = assign(trees[family.name]["register"], mine, family) if mine else trees[family.name]["register"]
+        # A family with no record is written too: the action runs where only its inputs stand, and bx takes an
+        # output that is not there after it for one the filing removed.
+        writes.update(generated(filed, family))
         if not mine:
             continue
-        filed = assign(trees[family.name]["register"], mine, family)
         writes[family.register] = render_register(filed, family)
         fixes = [(family.name, row) for row in filed["corrections"]
                  if row["records"] and set(row["records"]) <= {record["name"] for record in mine}]
@@ -1776,7 +1786,6 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             filed_rows += fixes
             continue
         row = filed["revisions"][-1]
-        writes.update(generated(filed, family))
         filed_rows.append((family.name, row))
         filed_rows += fixes
         if family.baselines is not None:
@@ -1836,21 +1845,37 @@ def restate_baselines_with_the_gate(root: Path, revision: int, reason: str) -> N
                       "baselines are not restated, so nothing is filed")
 
 
-def merge_base(head: str = "HEAD") -> str | None:
-    """The merge base of 'head' with origin/main, or None."""
-    done = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=ROOT,
-                          capture_output=True, text=True)
-    return done.stdout.strip() if done.returncode == 0 else None
+def landing_message(root: Path = ROOT) -> str:
+    """The subject of the commit each landing ends with, which bx.toml gives the queue's integrator."""
+    said = re.findall(r'^derive_message\s*=\s*"([^"\n]+)"$', (root / "bx.toml").read_text(encoding="utf-8"), re.M)
+    if len(said) != 1:
+        raise Refusal(f"bx.toml states {len(said)} derive_message rows, and a landing is told by the one")
+    return said[0]
 
 
-def merge_base_register(family: Family, base: str | None) -> tuple[str | None, str]:
-    """The register of 'family' at the merge base 'base', and what was compared."""
+def landed_before(rev: str, message: str, root: Path = ROOT) -> str | None:
+    """The last landing the commit 'rev' holds before itself, a landing being told by its 'message': what an
+    item, a landing's candidate and a commit of main each grew from. None where the clone holds none."""
+    # Each landing holds the ones before it, so the first of them in this order is the last to have landed.
+    done = subprocess.run(["git", "log", "--topo-order", "--format=%H%x09%s", rev], cwd=root,
+                          capture_output=True, text=True, errors="replace")
+    if done.returncode != 0:
+        return None
+    for line in done.stdout.splitlines()[1:]:
+        commit, _, subject = line.partition("\t")
+        if subject == message:
+            return commit
+    return None
+
+
+def base_register(family: Family, base: str | None) -> tuple[str | None, str]:
+    """The register of 'family' at the landing 'base', and what was compared."""
     if base is None:
-        return None, "no merge base with origin/main: what the tree grew from is not judged"
+        return None, "this clone holds no landing before the commit: what the tree grew from is not judged"
     text = read_git(f"{base}:")(family.register)
     if text is None:
-        return None, f"the merge base {base[:10]} holds no register: nothing it grew from"
-    return text, f"the register grew from the merge base {base[:10]}"
+        return None, f"the landing {base[:10]} holds no register: nothing it grew from"
+    return text, f"the register grew from the landing {base[:10]}"
 
 
 def read_git(spec: str, root: Path = ROOT):
@@ -2369,6 +2394,7 @@ def selftest() -> int:
     restate_process_arms(arm)
     policy_arms(arm, base)
     landing_arms(arm, base, text)
+    base_arms(arm)
     capi_c_arms(arm, base, text)
 
     print(f"abi_register selftest: {total - failed}/{total} arm(s) pass")
@@ -3082,6 +3108,59 @@ def policy_arms(arm, base: dict) -> None:
         approved_words(assign(base, [kinds["break"]]), assign(base, [kinds["break"]]), []) == [])
 
 
+def base_arms(arm) -> None:
+    """What a commit grew from, in a history of two landings: the second's item is a lane of two commits."""
+    message = "docs: File what landed"
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=selftest", "-c", "user.email=selftest@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def commit(subject: str) -> str:
+            git("commit", "-q", "--allow-empty", "-m", subject)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q")
+        git("checkout", "-q", "-b", "trunk")
+        root = commit("the first commit")
+        first = commit(message)
+        git("checkout", "-q", "-b", "lane")
+        commit("a change")
+        lane = commit("another change")
+        git("checkout", "-q", "trunk")
+        git("merge", "-q", "--no-ff", "-m", "Merge the lane", "lane")
+        candidate = git("rev-parse", "HEAD")
+        second = commit(message)
+        git("checkout", "-q", "-b", "later", "lane")
+        git("merge", "-q", "-m", "Merge trunk", "trunk")
+        later = commit("a change on it")
+        asked = {"an item": (lane, first), "a landing's candidate": (candidate, first), "a landing": (second, first),
+                 "an item that merged main since": (later, second), "the first landing": (first, None)}
+
+        def answers() -> dict[str, str | None]:
+            return {name: landed_before(rev, message, repo) for name, (rev, _) in asked.items()}
+
+        wanted = {name: base for name, (_, base) in asked.items()}
+        arm("base: what each commit grew from is the last landing before it", answers() == wanted, answers())
+        refs = []
+        for old in (root, second):
+            git("update-ref", "refs/remotes/origin/main", old)
+            refs.append(answers())
+        arm("base: it is the same whatever the clone last fetched", refs == [wanted, wanted], refs)
+        (repo / "bx.toml").write_text(f'[land]\nderive_message = "{message}"\n', encoding="utf-8")
+        arm("base: a landing is told by the message bx.toml gives the integrator", landing_message(repo) == message)
+        (repo / "bx.toml").write_text("[land]\n", encoding="utf-8")
+        try:
+            landing_message(repo)
+            refused = False
+        except Refusal:
+            refused = True
+        arm("base: a bx.toml that gives none is refused", refused)
+
+
 def landing_arms(arm, base: dict, text: str) -> None:
     """Two lanes from one base, each adding a capability, merged by git onto the trunk in either
     order and filed after each merge, as the queue lands them."""
@@ -3480,6 +3559,20 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
                       {f.name: documents_fs(root, f) for f in FAMILIES})
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
 
+        # The place bx runs the action in holds its inputs alone, and no generated Rust source need be one.
+        for named, record in (("pico-lane", record_text(adds=["delta"])),
+                              ("c-meaning", c_record("meaning", reason="why", approved_by="the owner"))):
+            lay((named, record))
+            for path in (REVISION_RS, CAPABILITIES_RS, C_REVISION_RS):
+                (root / path).unlink()
+            file_tree(root, lambda at, reason: None)
+            filed_trees = _trees(read_fs(root))
+            lost = [path.as_posix() for family in FAMILIES
+                    for path, content in generated(filed_trees[family.name]["register"], family).items()
+                    if read_fs(root)(path) != content]
+            arm(f"file: with {named} alone, every family's generated files stand where none was held",
+                lost == [], lost)
+
         lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
         held = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
@@ -3513,6 +3606,16 @@ def main(argv: list[str]) -> int:
     if argv == ["--pending"]:
         for name in pending_fs(ROOT):
             print(name)
+        return 0
+    if argv == ["--generated"]:
+        try:
+            trees = _trees(read_fs(ROOT))
+            named = [path for family in FAMILIES for path in generated(trees[family.name]["register"], family)]
+        except (OSError, Refusal) as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
+        for path in named:
+            print(path.as_posix())
         return 0
     if argv == ["file"]:
         try:
@@ -3548,9 +3651,13 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: FAIL {err}", file=sys.stderr)
             return 1
         bases = {}
-        grew_from = merge_base("HEAD" if spec in (None, ":") else spec[:-1])
+        try:
+            grew_from = landed_before("HEAD" if spec in (None, ":") else spec[:-1], landing_message())
+        except Refusal as err:
+            print(f"abi_register: FAIL {err}", file=sys.stderr)
+            return 1
         for family in FAMILIES:
-            bases[family.name], compared = merge_base_register(family, grew_from)
+            bases[family.name], compared = base_register(family, grew_from)
             print(f"abi_register: {family.name}: {compared}")
         declared = read_git(f"{grew_from}:")(CATALOG) if grew_from is not None else None
         findings = check(read, names, notes, bases, documents, declared=declared)
