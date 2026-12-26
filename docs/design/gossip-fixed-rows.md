@@ -268,8 +268,9 @@ What is promised of a peer of a region with gateways, and what is not:
   stamps the copy it carries and the direct one stays bare. Upstream hands both on too. A publisher
   that stamps, or states its source, is heard once
   (`a_put_of_a_neighbour_is_known_by_what_it_says_of_itself`).
-- In the gap a put that every link is to take or none, and a get, go to both gateways, so a get may be
-  asked twice; its replies are one's own to join, as those of two queryables are.
+- In the gap a put that every link is to take or none goes to both gateways, and so does a get in a
+  build that writes it under the session's lock: it may be asked twice, and its replies are joined as
+  those of two queryables are.
 - A router further north that has not read the new gateway's declarations when the older one goes
   sends it nothing yet; that is the convergence of the north, and the peer cannot see it.
 
