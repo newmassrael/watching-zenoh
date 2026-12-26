@@ -3147,6 +3147,9 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 /// The asking and the answering end over the group: a get asked of the group is answered by a
 /// member's queryable, its reply and its Final going back on the group, and a get asked while the
 /// group holds no member reaches nobody.
+#[cfg(feature = "routing-namespace")]
+mod namespace;
+
 #[cfg(all(feature = "query", feature = "queryable"))]
 mod asked {
     use std::sync::{Arc, Mutex};
@@ -3169,10 +3172,10 @@ mod asked {
     /// What the legs of a get saw: each reply as its kind, key and payload, and whether every
     /// leg's callback is gone, which is when the get is over.
     #[derive(Default)]
-    struct Seen {
-        replies: Vec<(ReplyKind, String, Vec<u8>)>,
+    pub(super) struct Seen {
+        pub(super) replies: Vec<(ReplyKind, String, Vec<u8>)>,
         open: usize,
-        ended: bool,
+        pub(super) ended: bool,
     }
 
     /// Owned by a leg's callback: the get is over when the last one is dropped.
@@ -3187,7 +3190,7 @@ mod asked {
     }
 
     /// Ask the peers of `engine` on `keyexpr`, with a deadline long past the test's waits.
-    fn ask<
+    pub(super) fn ask<
         E: wz_session_core::entropy::EntropyHolding + Send + 'static,
         C: ClockSource + Clone + 'static,
     >(
@@ -3262,7 +3265,7 @@ mod asked {
     }
 
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
-    fn serve(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
+    pub(super) fn serve(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -4908,10 +4911,10 @@ mod alive {
     use crate::tests::group_said::{beacon, hand_in};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
-    type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+    pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
-    fn subscribe<
+    pub(super) fn subscribe<
         E: wz_session_core::entropy::EntropyHolding + Send + 'static,
         C: wz_runtime_coop::ClockSource + Clone + 'static,
     >(
@@ -8666,6 +8669,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -8680,7 +8684,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, GROUP};
+    use super::{member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -8786,7 +8790,7 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually(
+        until(
             "the publish on every link to be sent on both groups",
             || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
         );
@@ -8887,7 +8891,7 @@ mod link_slots {
         };
         subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
-        eventually(
+        until(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
@@ -8899,6 +8903,74 @@ mod link_slots {
             !sent.on(SECOND, b"demo/slots/limited"),
             "the second group is the next slot"
         );
+        SessionDrive::close(&*engine);
+    }
+
+    /// Each other kind the session announces on a group goes by its set as a subscriber does: a
+    /// token and a queryable limited to the first group slot are announced on the first group
+    /// alone. The CONTROL is the one of each kind on every link, declared after it, announced on
+    /// both groups. Turned red by a kind told to every group whatever its set
+    /// (`Replays::announce`), or to none of them.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_token_and_a_queryable_on_the_first_group_slot_are_announced_on_that_group_alone() {
+        use wz_capi_port::{ListenerAsk, QueryableSink};
+
+        let (engine, sent) = open_on_two_groups();
+        let token_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set");
+        };
+        let queryable_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(|_, _, _| {}),
+                    ),
+                )
+                .expect("the session declares the queryable on its set");
+        };
+        token_on("demo/slots/token/limited", slots([FIRST]));
+        token_on("demo/slots/token/every", LinkRestriction::Any);
+        queryable_on("demo/slots/queryable/limited", slots([FIRST]));
+        queryable_on("demo/slots/queryable/every", LinkRestriction::Any);
+        for (limited, every) in [
+            (
+                &b"demo/slots/token/limited"[..],
+                &b"demo/slots/token/every"[..],
+            ),
+            (
+                &b"demo/slots/queryable/limited"[..],
+                &b"demo/slots/queryable/every"[..],
+            ),
+        ] {
+            until(
+                "the one on every link to be announced on both groups",
+                || sent.on(GROUP, every) && sent.on(SECOND, every),
+            );
+            assert!(
+                sent.on(GROUP, limited),
+                "the first group slot is the first group"
+            );
+            assert!(
+                !sent.on(SECOND, limited),
+                "the second group is the next slot"
+            );
+        }
         SessionDrive::close(&*engine);
     }
 }
@@ -9710,7 +9782,7 @@ mod shared_memory {
     use crate::{CoopConfig, EngineHold, SessionShm};
 
     /// The bytes the first member writes into the buffer it sends.
-    const IN_BUFFER: &[u8] = b"over the group in shared memory";
+    pub(super) const IN_BUFFER: &[u8] = b"over the group in shared memory";
 
     /// What a member keeps of each payload or value it is handed: its bytes and a share of the
     /// storage they lie in.
@@ -9718,7 +9790,7 @@ mod shared_memory {
 
     /// `member`'s config, holding the process's shared memory, its group one of shared memory
     /// where `is_shm`.
-    fn shm_member(member: u8, is_shm: bool) -> crate::tests::Stated {
+    pub(super) fn shm_member(member: u8, is_shm: bool) -> crate::tests::Stated {
         let mut config = member_config(member, GROUP);
         config.groups[0].is_shm = is_shm;
         config.with(|config| CoopConfig {
@@ -9730,9 +9802,17 @@ mod shared_memory {
     /// Two members of a group that is one of shared memory where `is_shm`, each stepped by its
     /// read task, which know each other.
     fn members(is_shm: bool) -> [EngineHold<Engine>; 2] {
+        members_of(|member| shm_member(member, is_shm))
+    }
+
+    /// Two members of a group, each of `config` of its number, stepped by its read task, which
+    /// know each other.
+    pub(super) fn members_of(
+        config: impl Fn(u8) -> crate::tests::Stated,
+    ) -> [EngineHold<Engine>; 2] {
         let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, shm_member(1, is_shm)).expect("the first joins");
-        let second = open_member(&network, 2, shm_member(2, is_shm)).expect("the second joins");
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
@@ -9767,7 +9847,13 @@ mod shared_memory {
     /// second's subscriber keeps a share of: what it was handed, and whether the owner held the
     /// buffer alone meanwhile.
     fn put_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
-        let [first, second] = members(is_shm);
+        put_buffer_among(members(is_shm))
+    }
+
+    /// [`put_buffer`] among the members `first` and `second` of one group.
+    pub(super) fn put_buffer_among(
+        [first, second]: [EngineHold<Engine>; 2],
+    ) -> (Vec<Vec<u8>>, bool) {
         let kept: Kept = Arc::default();
         let into = kept.clone();
         second

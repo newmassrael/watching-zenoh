@@ -51,17 +51,17 @@ use std::sync::{Arc, Mutex};
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
-    z_config_loan_mut, z_declare_publisher, z_declare_subscriber, z_encoding_from_str,
-    z_encoding_move, z_encoding_to_string, z_internal_encoding_check, z_loaned_sample_t,
-    z_owned_config_t, z_owned_encoding_t, z_owned_publisher_t, z_owned_string_t,
-    z_owned_subscriber_t, z_publisher_delete, z_publisher_delete_options_default,
-    z_publisher_delete_options_t, z_publisher_loan, z_publisher_move, z_publisher_options_default,
-    z_publisher_options_t, z_publisher_put, z_publisher_put_options_default,
-    z_publisher_put_options_t, z_sample_congestion_control, z_sample_encoding, z_sample_express,
-    z_sample_kind, z_sample_priority, z_sample_reliability, z_session_loan, z_string_data,
-    z_string_drop, z_string_len, z_string_loan, z_string_move, z_subscriber_move,
-    z_undeclare_publisher, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_OK,
+    z_config_loan_mut, z_declare_publisher, z_declare_subscriber, z_encoding_equals,
+    z_encoding_from_str, z_encoding_loan, z_encoding_move, z_encoding_text_plain,
+    z_encoding_to_string, z_loaned_sample_t, z_owned_config_t, z_owned_encoding_t,
+    z_owned_publisher_t, z_owned_string_t, z_owned_subscriber_t, z_publisher_delete,
+    z_publisher_delete_options_default, z_publisher_delete_options_t, z_publisher_loan,
+    z_publisher_move, z_publisher_options_default, z_publisher_options_t, z_publisher_put,
+    z_publisher_put_options_default, z_publisher_put_options_t, z_sample_congestion_control,
+    z_sample_encoding, z_sample_express, z_sample_kind, z_sample_priority, z_sample_reliability,
+    z_session_loan, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
+    z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_OK,
 };
 
 use crate::streams::Streams;
@@ -274,10 +274,9 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
             ),
             Z_OK
         );
-        // pico steals the moved encoding at declare, so the caller's is spent.
         assert!(
-            !z_internal_encoding_check(&declared_encoding),
-            "the declare must consume the options' moved encoding, as pico's steals it"
+            z_encoding_equals(z_encoding_loan(&declared_encoding), z_encoding_text_plain()),
+            "the declare leaves the moved encoding its id, as zenoh-pico's does"
         );
         warm_up(&world, &declared, &seen);
 

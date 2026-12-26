@@ -65,8 +65,8 @@ bx did not measure judge nothing. The sources:
   when every instance it holds passed, else none (`run_verdict`). A lane step is also its lane's
   observation, so a lane run in twelve shards passes in a run only when the twelve pass there.
 - The receipts of the clone's store (`gate_ledger.py`) at commits of main: a whole lane's receipt
-  is its lane's; a part's receipt is its leg's when the part runs one leg of Layer C1bnl
-  (`row_table.leg_part`), and its lane's only when it failed.
+  is its lane's; a receipt of a part of Layer C1bnl is its legs' (`row_table.legs_by_part`),
+  where a failed one of several legs judges none of them, as it does not name which failed; and any part's is its lane's only when it failed.
 - The logs of Layer C1bnl's jobs: a leg's pass line (`nondefault_legs.LEG_TIME`, which names its
   leg) is a pass of the leg, and a FAIL line a fail of the leg it names; a FAIL line that names a
   label alone (a log from before FAIL lines named their leg) is the leg's when one leg of the table
@@ -317,8 +317,8 @@ class Legs(NamedTuple):
     names: list[str]
     #: label -> the names of the legs that have it
     by_label: dict[str, list[str]]
-    #: part of Layer C1bnl (`row_table.leg_part`) -> leg name
-    by_part: dict[str, str]
+    #: part of Layer C1bnl -> the names of its legs, those of one build (`row_table.legs_by_part`)
+    by_part: dict[str, list[str]]
 
 
 def legs_of(text: str | None) -> Legs:
@@ -330,7 +330,7 @@ def legs_of(text: str | None) -> Legs:
     by_label: dict[str, list[str]] = {}
     for leg in listed:
         by_label.setdefault(leg_label(leg.package, leg.tokens, leg.filter), []).append(leg.name)
-    return Legs([leg.name for leg in listed], by_label, {row_table.leg_part(leg.name): leg.name for leg in listed})
+    return Legs([leg.name for leg in listed], by_label, {part: [leg.name for leg in legs] for part, legs in row_table.legs_by_part(listed).items()})
 
 
 def lane_entries(text: str | None) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -674,8 +674,11 @@ def read_receipts(records: Iterable[dict], on_main: Callable[[str], bool], since
         if not part:
             out.setdefault(f"lane:{lane}", []).append(o)
             continue
-        if lane == LEG_LANE and part in legs.by_part:
-            out.setdefault(f"leg:{legs.by_part[part]}", []).append(o)
+        names = legs.by_part.get(part, []) if lane == LEG_LANE else []
+        # A receipt does not say which of several legs failed, so it is a verdict of none of them.
+        of_leg = o._replace(verdict=None, said=f"a leg of part {part} failed") if verdict == FAIL and len(names) > 1 else o
+        for name in names:
+            out.setdefault(f"leg:{name}", []).append(of_leg)
         if verdict == FAIL:
             out.setdefault(f"lane:{lane}", []).append(o._replace(said=f"part {part} failed"))
     return out
@@ -796,7 +799,7 @@ def digest_unit(r: Row, d: Declared) -> str | None:
     (`lane_digest.job_unit`); None for a row of neither."""
     if r.family == "legs":
         name = r.id[len("leg:"):]
-        part = next((p for p, n in d.legs.by_part.items() if n == name), None)
+        part = next((p for p, names in d.legs.by_part.items() if name in names), None)
         return f"{LEG_LANE}:{part}" if part else None
     if r.lane:
         return r.lane
@@ -1394,6 +1397,13 @@ def selftest() -> int:
     check("a part's receipts are its leg's", [x.verdict for x in got.get("leg:b:t:::00000003", [])] == [PASS, FAIL])
     check("a part's fail is its lane's, its pass is not",
           [x.verdict for x in got.get(f"lane:{LEG_LANE}", [])] == [FAIL])
+
+    # Red if a receipt of a build of several legs is the first one's alone, or its fail is said of each.
+    beside = legs_of(table + "\n".join(['"b:u:::00000004" = "b|hook|u::|"', '"b:u:::00000004 @env:WZ_P=1" = ""', '"b:u:::00000004 g" = ""', ""]))
+    both = read_receipts(recs, lambda c: c in main, "2026-12-01", beside)
+    check("a receipt of a build is each of its legs', and its fail judges none of several",
+          [[x.verdict for x in both.get(f"leg:{name}", [])] for name in ("b:t:::00000003", "b:u:::00000004")] == [[PASS, None]] * 2
+          and [x.verdict for x in both.get(f"lane:{LEG_LANE}", [])] == [FAIL], both)
 
     # The rows a workflow declares, and the runs read for them.
     wf_text = "\n".join([

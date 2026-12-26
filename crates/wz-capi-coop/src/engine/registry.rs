@@ -111,8 +111,7 @@ use core::ptr::NonNull;
 /// A face of the session, named for as long as the session holds it.
 pub(super) type FaceId = u64;
 
-/// The dial role's face, as `wz-capi-core`'s registry names it: accepted faces take the ids
-/// beneath it.
+/// The dial role's face: accepted faces take the ids beneath it.
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.

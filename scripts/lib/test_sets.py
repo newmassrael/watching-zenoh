@@ -176,7 +176,7 @@ The census of Layer C1cn runs as one hosted job a shard, each dealt its units by
 `deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
 the landing queue writes it again (`COUNT_RUN`, the action `census-shards` of bx.toml) after the records
 are filed, in the same landing. The count
-is the least whose heaviest job, dealt as the jobs deal the units the legs and the record name,
+is the least whose heaviest job, dealt as the jobs deal the units of the crates the legs and the record name,
 fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
 kind, so a record that some units never reached does not give a count that leaves them unreached
 again. A count in force is kept while it lies between the least that fits the budget and the
@@ -1152,31 +1152,21 @@ _SHARD_LIST = re.compile(r"^\s+shard:\s*(.*?)\s*$")
 def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
                  ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
     """The census's units and the weights a census job deals them by, as nondefault-tests-census.sh
-    lists them (`census_units`) and weighs them (`census_weights`): a population a crate and a unit
-    each set of one crate's legs that name one feature set, named by its first leg's index; each
-    key's time on CENSUS_TIER, rounded up, before the crate rows. The crates are those the legs, the
-    record's populations and the crate rows name: the members are cargo's to say, and the one way a
-    member is missed here is a crate with a non-default feature that none of the three names yet."""
-    legs = row_table.legs(row_table.parse(legs_text))
+    lists them (`census_units`) and weighs them (`census_weights`): a population a crate, each at
+    its time on CENSUS_TIER, rounded up, before the crate rows. The times of the legs, which the
+    record holds from when the census listed them itself, are read by none of the two. The crates are
+    those the legs, the record's populations and the crate rows name: the members are cargo's to say,
+    and the one way a member is missed here is a crate with a non-default feature that none of the
+    three names yet."""
     crate_rows = census_shard_plan.read_weights(weights_text)
-    seconds = {key: math.ceil(value) for key, value in
-               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()}
-    rows = dict(seconds)
-    for name, row in crate_rows.items():
-        rows.setdefault(name, row)
     population = census_shard_plan.POPULATION
-    crates = ({leg.package for leg in legs}
-              | {key[:-len(population)] for key in seconds if key.endswith(population)}
+    seconds = {key: math.ceil(value) for key, value in
+               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()
+               if key.endswith(population)}
+    crates = ({leg.package for leg in row_table.legs(row_table.parse(legs_text))}
+              | {key[:-len(population)] for key in seconds}
               | {name for name in crate_rows if ":" not in name})
-    units: list[tuple[str, str, list[str]]] = [(f"pop-{crate}", crate, [f"{crate}{population}"])
-                                               for crate in sorted(crates)]
-    group: dict[tuple[str, str], int] = {}
-    for index, leg in enumerate(legs):
-        at = group.setdefault((leg.package, ",".join(leg.tokens)), len(units))
-        if at == len(units):
-            units.append((f"legs-{leg.package}-{index}", leg.package, []))
-        units[at][2].append(leg.name)
-    return units, rows
+    return [(f"pop-{crate}", crate, [f"{crate}{population}"]) for crate in sorted(crates)], {**crate_rows, **seconds}
 
 
 def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
@@ -3070,20 +3060,18 @@ def selftest() -> int:
         ("wz-a:x:::00000002", "wz-a|hook|x::|"), ("wz-a:x:::00000002 f1", ""),
         ("wz-b:*:00000004", "wz-b|hook||"), ("wz-b:*:00000004 g", "")))))
     at = "2026-12-08T10:00:00Z "
-    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-a:*:00000001": at + "500",
-                    f"{CENSUS_TIER}/wz-a:*:00000003": at + "500", f"{CENSUS_TIER}/wz-b:*:00000004": at + "100.2"}
+    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-d:population": at + "1000",
+                    f"{CENSUS_TIER}/wz-e:population": at + "499.2", f"{CENSUS_TIER}/wz-a:*:00000001": at + "1700"}
     units, rows = census_units(legs_text, "wz-c 30\n", census_times)
+    # Red if a leg is a unit again, which C1bnl builds and names, or its old time moves the plan.
     expect("the census's units are a population a crate the legs, the record or the crate rows name, "
-           "and a unit each feature set of a crate's legs, named by its first leg",
-           units == [("pop-wz-a", "wz-a", ["wz-a:population"]), ("pop-wz-b", "wz-b", ["wz-b:population"]),
-                     ("pop-wz-c", "wz-c", ["wz-c:population"]),
-                     ("legs-wz-a-0", "wz-a", ["wz-a:*:00000001", "wz-a:x:::00000002"]),
-                     ("legs-wz-a-1", "wz-a", ["wz-a:*:00000003"]), ("legs-wz-b-3", "wz-b", ["wz-b:*:00000004"])]
-           and rows == {"wz-a:population": 600, "wz-a:*:00000001": 500, "wz-a:*:00000003": 500,
-                        "wz-b:*:00000004": 101, "wz-c": 30}, (units, rows))
-    # 600 for each population (the one measured is the largest of its kind), 1000 for legs-wz-a-0
-    # (its unmeasured leg takes wz-a's largest), 500 and 101: four jobs load one past 1050 s, and
-    # five hold the 1000 s unit alone, which no more jobs can lighten.
+           "and no leg",
+           units == [(f"pop-wz-{crate}", f"wz-{crate}", [f"wz-{crate}:population"]) for crate in "abcde"]
+           and rows == {"wz-a:population": 600, "wz-d:population": 1000, "wz-e:population": 500, "wz-c": 30},
+           (units, rows))
+    # 1000 for each population no run measured, wz-b's and wz-c's, the largest of its kind, and for
+    # wz-d's, 600 and 500: four jobs load one with 1100 s, past the 1050 s, and five hold a 1000 s
+    # unit alone, which no more jobs can lighten.
     counted = [census_count(units, rows, held) for held in (None, 4, 5, 9)]
     expect("the census's count is the least whose heaviest job fits the budget, and a count past the "
            "least that fits the tighter share gives way to it",

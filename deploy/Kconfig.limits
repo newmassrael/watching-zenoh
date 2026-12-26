@@ -1051,13 +1051,14 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  way. The default holds a chain of each reliability and the message the last
 	  of them rejoined; 0 rejoins no fragmented message there. With the policy
 	  off, as zenoh-pico, which allocates each peer's buffer at a message's first
-	  fragment, each link rejoins in one buffer for each reliability of its own,
+	  fragment, each link rejoins in one buffer for each reliability of its own, and
+	  in a build of transport-qos one for each reliability of each priority, as zenoh,
 	  and this count does not bound them: the library lends the session a buffer
 	  for every chain its links and groups claim at once, its pages touched only
 	  as a fragment is written into one, so a first fragment never finds none
 	  free whatever the number of faces. A build whose chains grow with its peers
-	  (grow-with-peers) lends none at open: each link holds at most one buffer for
-	  each reliability, as zenoh and zenoh-pico bound none across the peers.
+	  (grow-with-peers) lends none at open: each link holds at most those buffers of
+	  its own, as zenoh and zenoh-pico bound none across the peers.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"

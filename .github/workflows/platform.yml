@@ -807,7 +807,7 @@ jobs:
           # object the first time it is taken, so the platform holds its in-place lock there. Its
           # unit tests count what a lock's first take allocates, which each host answers for its
           # own arm. `wz-capi-port` is the port both C ABIs stand on, over that lock.
-          for crate in wz-platform wz-capi-port wz-capi-core wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
+          for crate in wz-platform wz-capi-port wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
             # wz-capi-pico's default build is the cooperative engine, on both hosts: its host
             # runtime (wz-runtime-posix) is Winsock on Windows and the POSIX one on macOS.
             built=FAIL
@@ -884,12 +884,12 @@ jobs:
           [ "$overall" = PASS ]
 
       # The tests of the pico C ABI that put a stock router between two clients
-      # (crates/wz-capi-pico/tests/it/files/zenohd_relays_fragments.rs). Their fixture makes the router
-      # on Linux alone, so they are `#[ignore]`d elsewhere and the merged executable the step above runs
-      # leaves them out; on Windows they run here, by name, on the router `windows-router` made for
-      # this run. After the crates' step and not before it, so a router that cannot be had hides no
-      # crate's verdict; a GATE, as they were in that step while Windows ran them there. The second of
-      # the two states a policy of its sessions, so the build carries the policy doors too.
+      # (crates/wz-capi-pico/tests/system/files/zenohd_relays_fragments.rs). Their fixture makes the
+      # router on Linux alone, so they are `#[ignore]`d elsewhere; on Windows they run here, by name, on
+      # the router `windows-router` made for this run. After the crates' step and not before it, so a
+      # router that cannot be had hides no crate's verdict; a GATE, as they were in that step while
+      # Windows ran them there. They state the times of their links, and the second a policy of its
+      # sessions, so the build carries the doors of both.
       - name: Take the router this run made
         id: router
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
@@ -909,7 +909,7 @@ jobs:
           source scripts/lib/guarded-test.sh
           relayed=FAIL
           _runci_guarded_test "capi-probe wz-capi-pico through zenohd" \
-            cargo test -p wz-capi-pico --features object-pool,config-policy --test wz_capi_pico_it files::zenohd_relays_fragments:: \
+            cargo test -p wz-capi-pico --features link-times,config-policy --test wz_capi_pico_system files::zenohd_relays_fragments:: \
             -- --ignored --nocapture && relayed=PASS
           line="capi-probe on ${RUNNER_OS}: wz-capi-pico through the pinned zenohd: $relayed"
           echo "$line"

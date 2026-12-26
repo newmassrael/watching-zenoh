@@ -68,6 +68,7 @@ pub use wz_conformance_lt::adapter::AdapterControl;
 pub use wz_conformance_lt::cancel::Cancel;
 pub use wz_conformance_lt::clock::{Clock, WallClock};
 pub use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
+pub use wz_conformance_lt::stream_link::Closed;
 pub use wz_conformance_lt::tap::{Carrier, Direction, Tap, TapSpan, TappedLink};
 pub use wz_conformance_suite::structure::End;
 pub use wz_conformance_suite::{suite_revision, PicsAnswer};

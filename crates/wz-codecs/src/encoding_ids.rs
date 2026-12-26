@@ -1,29 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The zenoh ENCODING id table — the wire vocabulary, hoisted here in R311y617.
+//! The zenoh ENCODING id table — the wire vocabulary.
 //!
-//! ## Why it moved
+//! ## Why it lives here
 //!
 //! The table INDEX is the wire value, so this is protocol vocabulary in exactly
-//! the sense [`crate::wire_const`] is, and it lived in `wz-capi-core` only
-//! because the C ABIs needed it first. That crate sits on `wz-runtime-tokio`,
-//! which put the table out of reach of every `no_std` consumer — including
-//! `wz-capture`, whose payload sub-decoder has to name the encoding a Put
-//! DECLARES before it can say whether the bytes match the declaration.
+//! the sense [`crate::wire_const`] is. In a crate above this one it would be out of
+//! reach of a `no_std` consumer — including `wz-capture`, whose payload
+//! sub-decoder has to name the encoding a Put DECLARES before it can say
+//! whether the bytes match the declaration.
 //!
 //! The alternative was a second transcription, which is the one thing the
 //! table's own documentation refuses: two copies of one wire table drift
 //! silently, invisible to every test either crate writes about itself and
-//! visible to every peer. So the table moved DOWN to the crate both halves
-//! already depend on, and `wz_capi_core::encoding_ids` re-exports it — the
-//! pico oracle (`wz-capi-pico/tests/pico_pure_function_oracle.rs`, which feeds
-//! entry `i` to the REAL `libzenohpico.so` and asserts pico assigns id `i`)
-//! keeps its grip on the SAME constant rather than on a copy of it.
+//! visible to every peer. So the table is in the crate every consumer
+//! already depends on, and the pico oracle
+//! (`wz-capi-pico/tests/pico_pure_function_oracle.rs`, which feeds entry `i`
+//! to the REAL `libzenohpico.so` and asserts pico assigns id `i`) has its grip on the SAME constant rather than on a copy of it.
 //!
-//! ## What did NOT move
+//! ## What is not here
 //!
-//! `EncodingHint` construction and `EncodingDialect` stay in `wz-capi-core`.
+//! `EncodingHint` construction and `EncodingDialect` are `wz_session_core::encoding_hint`'s.
 //! They are ABI-shaped: the dialect exists because zenoh-c and zenoh-pico
 //! disagree about how to render an unrecognised label, which is a question
 //! about the two C libraries and not about the wire.
@@ -162,8 +160,10 @@ static NAMED_AT: [u8; 1 << PLACE_BITS] = {
 
 /// Whether two texts of eight bytes or more are one, a word at a time: a name is too short for a
 /// call to compare it by.
+#[inline(always)]
 fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
-    // The last word begins inside the word before it where the length is no whole number of words.
+    // The last word ends the text, and begins inside the word before it where the length is no whole
+    // number of words; the words before it are those that start in the bytes it leaves.
     name.len() == candidate.len()
         && name.last_chunk::<8>() == candidate.last_chunk::<8>()
         && name
@@ -171,7 +171,29 @@ fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
             .0
             .iter()
             .zip(candidate.as_chunks::<8>().0)
+            .take(name.len().saturating_sub(1) / 8)
             .all(|(named, given)| u64::from_ne_bytes(*named) == u64::from_ne_bytes(*given))
+}
+
+/// The id of the name that is the whole of `candidate`: found at its place and compared there alone.
+#[inline(always)]
+pub fn id_of_name(candidate: &[u8]) -> Option<u16> {
+    let id = *NAMED_AT.get(place_of(candidate)?)?;
+    is_same_name(ENCODING_NAMES.bytes(usize::from(id))?, candidate).then_some(u16::from(id))
+}
+
+/// The id of the first name `start` begins, compared with each in turn; none for an empty one.
+pub fn id_begun_by(start: &[u8]) -> Option<u16> {
+    if start.is_empty() {
+        return None;
+    }
+    (0..ENCODING_NAMES.len())
+        .position(|id| {
+            ENCODING_NAMES
+                .bytes(id)
+                .is_some_and(|name| name.starts_with(start))
+        })
+        .map(|id| id as u16)
 }
 
 /// The table index for `candidate`, or `None`.
@@ -190,22 +212,7 @@ fn is_same_name(name: &[u8], candidate: &[u8]) -> bool {
 /// (`vendor/zenoh-pico/src/api/encoding.c` @ `if (pos != 0) {`), and so a text that begins with the
 /// separator is kept whole.
 pub fn lookup_id(candidate: &[u8]) -> Option<u16> {
-    if let Some(id) = place_of(candidate).and_then(|place| NAMED_AT.get(place)) {
-        let named = ENCODING_NAMES.bytes(usize::from(*id));
-        if named.is_some_and(|name| is_same_name(name, candidate)) {
-            return Some(u16::from(*id));
-        }
-    }
-    if candidate.is_empty() {
-        return None;
-    }
-    (0..ENCODING_NAMES.len())
-        .position(|id| {
-            ENCODING_NAMES
-                .bytes(id)
-                .is_some_and(|name| name.starts_with(candidate))
-        })
-        .map(|id| id as u16)
+    id_of_name(candidate).or_else(|| id_begun_by(candidate))
 }
 
 #[cfg(test)]
@@ -251,6 +258,13 @@ mod tests {
             for end in 1..=name.len() {
                 let start = &name[..end];
                 assert_eq!(lookup_id(start), in_turn(start));
+                assert_eq!(id_begun_by(start), in_turn(start));
+                // A name may begin another, so a start is looked for among the names themselves.
+                let whole = ENCODING_ID_TO_STR
+                    .iter()
+                    .position(|name| name.as_bytes() == start)
+                    .map(|id| id as u16);
+                assert_eq!(id_of_name(start), whole, "{start:?}");
             }
             let mut longer = [b'x'; 64];
             longer[..name.len()].copy_from_slice(name);
