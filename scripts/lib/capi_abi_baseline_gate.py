@@ -2785,14 +2785,32 @@ def input_findings(reads: set[str], started: set[str], inputs: list[str],
         if may_overlap(i, out) and not any(covers(out, path) for path in reads)]
 
 
+def filing_python() -> pathlib.Path:
+    """The interpreter FILING_SCRIPT files with: that of the pinned kconfiglib in bx's tool store."""
+    import wz_config
+
+    prefix = wz_config.kconfig_tool_prefix()
+    if prefix is None:
+        raise Refusal("bx.toml declares no kconfiglib, which the filing runs with")
+    return prefix / "bin" / "python"
+
+
 def filing_findings() -> list[str]:
     """input_findings of this checkout, the reads those of FILING_PROGRAM run under the audit of
     changed_gate_selftests.py, of the script that starts it and of the compiler."""
     import changed_gate_selftests as audit
+    import tool_memory
     import wz_config
 
+    python = filing_python()
+    if not python.is_file():
+        return [f"what a filing reads could not be read: {python} is absent, the pinned Kconfig interpreter "
+                f"{FILING_SCRIPT} files with (scripts/provision-kconfiglib.sh)"]
     tree = audit.checkout_at(ROOT)
-    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads")
+    # As bx runs the action: with the filing's own interpreter, since another finds kconfiglib through bx.toml, and
+    # with the action's name, by which a tool holds itself to no budget and reads no table of them.
+    status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads", str(python),
+                                                   {tool_memory.ACTION_ENV: FILING_ACTION})
     if status != 0:
         return [f"what a filing reads could not be read: {said.strip()[-400:]}"]
     script = "\n".join(line for line in (ROOT / FILING_SCRIPT).read_text(encoding="utf-8").splitlines()

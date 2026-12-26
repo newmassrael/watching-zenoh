@@ -2227,6 +2227,21 @@
 "wz-capi-coop:tests::declaration_pace:::09c7a5f1" = "wz-capi-coop|hook|tests::declaration_pace::|"
 "wz-capi-coop:tests::declaration_pace:::09c7a5f1 replay-cache" = ""
 
+# What a token's row keeps of where it stood as it was last read: asked once more after a link went,
+# once one came, and once what was owed was sent, it is read anew. A told set of one word keeps it,
+# which is a build of fewer than 64 faces; the faces stated here make it one.
+"wz-capi-coop:tests::declaration_pace:::3b144467" = "wz-capi-coop|hook|tests::declaration_pace::|"
+"wz-capi-coop:tests::declaration_pace:::3b144467 @env:WZ_LIMIT_MAX_ACCEPT_PENDING=1" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 @env:WZ_LIMIT_MAX_FACES=10" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 link-sets" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 listen" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 liveliness" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 local-queryable" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 push" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 query" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 queryable" = ""
+"wz-capi-coop:tests::declaration_pace:::3b144467 std" = ""
+
 # A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
 # `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which
 # key expressions each is told, when, and which keys go whole, beside `every-link`; the client's
@@ -2415,6 +2430,19 @@
 "wz-capi-coop:tests::face_routers:::233058fa std" = ""
 "wz-capi-coop:tests::face_routers:::233058fa ticker" = ""
 "wz-capi-coop:tests::face_routers:::233058fa transport-stats" = ""
+
+# The same kept answer beside a second link that comes up, in the same build.
+"wz-capi-coop:tests::face_table:::3b144467" = "wz-capi-coop|hook|tests::face_table::|"
+"wz-capi-coop:tests::face_table:::3b144467 @env:WZ_LIMIT_MAX_ACCEPT_PENDING=1" = ""
+"wz-capi-coop:tests::face_table:::3b144467 @env:WZ_LIMIT_MAX_FACES=10" = ""
+"wz-capi-coop:tests::face_table:::3b144467 link-sets" = ""
+"wz-capi-coop:tests::face_table:::3b144467 listen" = ""
+"wz-capi-coop:tests::face_table:::3b144467 liveliness" = ""
+"wz-capi-coop:tests::face_table:::3b144467 local-queryable" = ""
+"wz-capi-coop:tests::face_table:::3b144467 push" = ""
+"wz-capi-coop:tests::face_table:::3b144467 query" = ""
+"wz-capi-coop:tests::face_table:::3b144467 queryable" = ""
+"wz-capi-coop:tests::face_table:::3b144467 std" = ""
 
 # A peer of the build whose every Close names its link alone (`close-scope-link`) closes its
 # session, and its face departs lost with its link at the listener, as zenoh's peer tells it.
@@ -5413,11 +5441,21 @@
 "wz-capi-pico:closures::transfer_tests:::fc6e5d0e" = "wz-capi-pico|hook|closures::transfer_tests::|"
 "wz-capi-pico:closures::transfer_tests:::fc6e5d0e transfer-receiver" = ""
 
+# The rows of a config's table that a write of several keys at once takes and frees, which only the
+# table's own module sees: its tests are not among `config::tests::`.
+"wz-capi-pico:config::entries::tests:::f5c1be69" = "wz-capi-pico|hook|config::entries::tests::|"
+"wz-capi-pico:config::entries::tests:::f5c1be69 config-document" = ""
+
 # The config's write of several keys at once (`ConfigEntries::insert_each`), which a document
 # makes, and its refusal of the limits key, a test of `config-limits` too.
 "wz-capi-pico:config::tests:::40fdf50b" = "wz-capi-pico|hook|config::tests::|"
 "wz-capi-pico:config::tests:::40fdf50b config-document" = ""
 "wz-capi-pico:config::tests:::40fdf50b config-limits" = ""
+
+# The tables doors of their own write in a config (`config_beside`), whose one test asks any of the
+# three features that have one.
+"wz-capi-pico:config_beside::tests:::643275c1" = "wz-capi-pico|hook|config_beside::tests::|"
+"wz-capi-pico:config_beside::tests:::643275c1 key-wire-forms" = ""
 
 # The table a session runs of its config's `zext/e2e` (`config-e2e`), with the supervisor of the
 # streams its catalog supervises (`e2e-supervision`): `config_e2e::tests::`.
