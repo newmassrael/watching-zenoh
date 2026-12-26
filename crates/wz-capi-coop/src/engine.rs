@@ -21505,7 +21505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
-            let found = match self.planned(|core, legs| {
+            let found = match self.planned_rows(|core, legs| {
                 #[cfg(feature = "liveliness-to-self")]
                 if core.engine.config.liveliness_to_self.is_some() {
                     let token = row
