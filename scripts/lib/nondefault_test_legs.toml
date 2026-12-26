@@ -179,8 +179,7 @@
 "wz-ap-demo:args::stock_config_tests:::f1f88273 zenoh-config" = ""
 
 # The roles on both engines, the `--coop-engine` run and the cooperative engine's own reading of a
-# document, in the build whose zenoh crate runs that engine: the whole-crate leg's preset asks the
-# crate for its tokio engine, where the cooperative run is refused.
+# document, in the build that takes the cooperative run alone.
 "wz-ap-demo:coop_demo:::e1e7c838" = "wz-ap-demo|hook|coop_demo::|"
 "wz-ap-demo:coop_demo:::e1e7c838 advanced" = ""
 "wz-ap-demo:coop_demo:::e1e7c838 engine-coop" = ""
@@ -11850,9 +11849,8 @@
 # ── zenoh-ext, the ecosystem crate of the family ──
 #
 # The crate on the cooperative engine: its entities over sessions of the simulated world
-# (`tests/entities/` and the publication cache's unit tests), which only a build without the tokio
-# engine has, and the system tests, with the gate of a publisher's links (`link-history-gate`), which
-# that engine alone keeps. The filter is empty: a test added to the crate is covered without touching
+# (`tests/entities/` and the publication cache's unit tests), and the gate of a publisher's links
+# (`link-history-gate`). The filter is empty: a test added to the crate is covered without touching
 # this row.
 "zenoh-ext:*:2aa40a21" = "zenoh-ext|hook||"
 "zenoh-ext:*:2aa40a21 -default" = ""
@@ -11870,8 +11868,7 @@
 "zenoh-ext:*:3f76efba unstable" = ""
 
 # The Rust API's gate of each link an advanced publisher's puts go on (`link-history-gate`): the
-# wait's reading and the words of its refusals, and, in the system layer, the declaration on a session
-# of the tokio engine, which keeps no gate.
+# wait's reading and the words of its refusals.
 "zenoh-ext:link_gates:::140143c2" = "zenoh-ext|hook|link_gates::|"
 "zenoh-ext:link_gates:::140143c2 link-history-gate" = ""
 
@@ -11986,7 +11983,7 @@
 "zenoh:api::loader:::8fa37c02 plugin-dynamic-loading" = ""
 "zenoh:api::loader:::8fa37c02 unstable" = ""
 
-# The same tests on the cooperative engine (`engine-coop` without the default tokio one): the
+# The same tests with the engine and one link named alone: the
 # runtime's admin space putting a write of a plugin's configuration to the plugin is the engine's.
 "zenoh:api::plugins:::5b69e0e8" = "zenoh|hook|api::plugins::|"
 "zenoh:api::plugins:::5b69e0e8 -default" = ""
@@ -11998,22 +11995,12 @@
 
 # The check a plugin started on a node makes of a change of its configuration, before the change
 # lands (`plugins`, which upstream turns on with `unstable` and `internal`): the table of the
-# started plugins and its answers, and a runtime's admin space putting a write to it on the
-# default engine.
+# started plugins and its answers, and a runtime's admin space putting a write to it.
 "zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
 "zenoh:api::plugins:::93a970d0 internal" = ""
 "zenoh:api::plugins:::93a970d0 plugin-dynamic-loading" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
-
-# The watch that keeps the receive runtime reading beside a callback that blocks, which the
-# cooperative engine's sessions start and a build that also names `engine-tokio` does not compile:
-# its judging of the workers and what the callbacks say to it. The filter is the module, so a test
-# added there is run.
-"zenoh:api::receive_watch:::d3b899f3" = "zenoh|hook|api::receive_watch::|"
-"zenoh:api::receive_watch:::d3b899f3 -default" = ""
-"zenoh:api::receive_watch:::d3b899f3 engine-coop" = ""
-"zenoh:api::receive_watch:::d3b899f3 transport_tcp" = ""
 
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
@@ -12022,14 +12009,12 @@
 "zenoh:api::session::advanced_host:::949961f5" = "zenoh|hook|api::session::advanced_host::|"
 "zenoh:api::session::advanced_host:::949961f5 advanced-host" = ""
 
-# The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
-# `engine-tokio` does not run, so the leg builds without the default features: the open, the
-# entities the engine carries, the refusals of what it does not, a blocking wait inside its
+# The crate's sessions on the cooperative engine (`engine-coop`), without the default features: the
+# open, the entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
 # program's (`program-driver`), turned by its own driver, those of the simulated world among them
-# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. Without the
-# default features no other leg and no `--all-features` build compiles the module, so the census
-# never counts it; the filter is the module, so a test added there is run.
+# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. The filter is
+# the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
@@ -12047,9 +12032,6 @@
 "zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 unstable" = ""
 
-# The cooperative engine's sessions where the build's defaults turn on the four policies its
-# wz-only doors state, so a statement each refuses without them is taken, and carried to the
-# engine, here.
 # The same module where the build's defaults turn on the four policies those doors state (the
 # `@env` tokens), so a statement each refuses in the leg without them is taken, and carried to
 # the engine, here.
@@ -12124,8 +12106,7 @@
 "zenoh:api::session::coop_engine::tests::plugins:::9739ad13 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::plugins:::9739ad13 unstable" = ""
 
-# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
-# names `engine-tokio` does not compile, so the leg builds without the default features: a
+# Shared memory on the cooperative engine's session (`engine-coop`), without the default features: a
 # put, a declared publisher's put, a value and a reply in shared memory each way, a large one
 # copied from the threshold, a link whose document turns it off, and the messages the document
 # lists to copy, in the simulated world (`app-transport`, `program-driver`). The filter is the
@@ -12140,12 +12121,10 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
 
-# The session's tests module on the cooperative engine (`engine-coop`), which a build that also
-# names `engine-tokio` does not run, so the leg builds without the default features; the tokens
+# The session's tests module on the cooperative engine (`engine-coop`); the tokens
 # are the tests' own build: the group's `udp/` links, the configuration's key ids and the
 # `unstable` and `internal` surfaces they read, and the declaration watch, whose tests sit in the
-# module. The default build runs the module on the tokio engine; the filter is the module, so a
-# test added there runs on both. 173 tests, 5 s of tests.
+# module. The filter is the module, so a test added there is run.
 "zenoh:api::session::tests:::393d45d5" = "zenoh|hook|api::session::tests::|"
 "zenoh:api::session::tests:::393d45d5 -default" = ""
 "zenoh:api::session::tests:::393d45d5 declaration-watch" = ""
@@ -12162,16 +12141,9 @@
 "zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 plugin-dynamic-loading" = ""
 "zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 unstable" = ""
 
-# The open for a driver of the program's (`program-driver`) in a build that runs the tokio
-# engine, which the default features select beside the cooperative one the door names: the one
-# test of its refusal by name. The door's sessions run in the cooperative engine's leg
-# (`api::session::coop_engine:::72f83dc3`).
-"zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e" = "zenoh|hook|api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine|"
-"zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e program-driver" = ""
-
 # The admin space a router of the cooperative engine answers, judged against the fixed bytes in
 # the simulated world (`app-transport`, `program-driver`), its own admin queryables (`unstable`)
-# among what it holds; the tokio engine's half runs in the default build. The filter is the module.
+# among what it holds. The filter is the module.
 "zenoh:api::session::tests::admin_bytes:::3057e504" = "zenoh|hook|api::session::tests::admin_bytes::|"
 "zenoh:api::session::tests::admin_bytes:::3057e504 -default" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 app-transport" = ""
@@ -12181,22 +12153,8 @@
 "zenoh:api::session::tests::admin_bytes:::3057e504 transport_tcp" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 unstable" = ""
 
-# Both engines in one build: a session of the tokio engine refuses the cooperative one's doors.
-"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd" = "zenoh|hook|api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine|"
-"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd engine-coop" = ""
-"zenoh:api::session::tests::the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine:335d7ebd internal" = ""
-
-# The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
-# on, beside the span witness's leg.
-"zenoh:api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on:95a1ff24" = "zenoh|hook|api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on|"
-"zenoh:api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on:95a1ff24 tracing-instrument" = ""
-
-# The tests of the tokio engine's session the configuration's `zext/key-ids` is handed to
-# (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
-# `the_members_`.
-# The tests of the tokio engine's session that the configuration's `zext/key-ids` are handed to
-# (`shared-key-ids`): a shared link, its literal control, a node's refusal, whose names all begin
-# `the_members_`.
+# The session's tests that the configuration's `zext/key-ids` are handed to (`shared-key-ids`): a
+# shared link and its literal control, whose names both begin `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
 
@@ -12218,17 +12176,6 @@
 "zenoh:api::sim_world:::3057e504 time-base" = ""
 "zenoh:api::sim_world:::3057e504 transport_tcp" = ""
 
-# The time a program supplies in place of the system's clock (`time-base`): the build that runs
-# the tokio engine refuses an open handed one by the door's name.
-"zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
-"zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
-
-# The sessions of the tokio engine whose subject is the host itself (`tests/system/`): a scout on
-# its multicast, the time it gives what crosses a link, and the control of the span witness, whose
-# feature the leg `zenoh:files::spans:::04183806` has on.
-"zenoh:files:::3f76efba" = "zenoh|hook|files::|"
-"zenoh:files:::3f76efba unstable" = ""
-
 # The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
 # receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group, a scout
 # and a driver on the program's thread, a link of its TCP stack and the refusal of each link the
@@ -12244,13 +12191,7 @@
 "zenoh:files:::9c18b97a unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the facade's
-# close where `tracing-instrument` is on (`files::spans`), on the tokio engine. The faces' test of
-# the same form is the leg of its name.
-"zenoh:files::spans:::04183806" = "zenoh|hook|files::spans::|"
-"zenoh:files::spans:::04183806 tracing-instrument" = ""
-"zenoh:files::spans:::04183806 unstable" = ""
-
-# The same on the cooperative engine.
+# close where `tracing-instrument` is on (`files::spans`).
 "zenoh:files::spans:::e90a09c9" = "zenoh|hook|files::spans::|"
 "zenoh:files::spans:::e90a09c9 -default" = ""
 "zenoh:files::spans:::e90a09c9 engine-coop" = ""

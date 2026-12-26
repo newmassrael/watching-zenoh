@@ -993,7 +993,7 @@ mod tests {
     /// plugin is not asked by a query that does not reach its part, a failing one answers its path
     /// alone, and a stopped one is not listed; its record carries the version it states and
     /// upstream's path of a statically linked plugin. Turned red by an admin space that hosts no
-    /// plugin (`plugins: &[]` in either engine's host), by a leaf replied outside the plugin's
+    /// plugin (`plugins: &[]` in the engine's host), by a leaf replied outside the plugin's
     /// key, by a plugin asked for a query of another part, by a record with no version
     /// (`Some(plugin.plugin_version())` in `records`), or by a path other than upstream's.
     #[cfg(wz_engine)]

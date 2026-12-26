@@ -1147,10 +1147,8 @@ fn wz_router_hat_serves_a_live_pair_beside_a_subscriber_that_stopped_reading_dro
     assert_eq!(reading.received, reading.sent);
 }
 
-/// Every `WzClient` this file runs is a session of the zenoh crate on the cooperative engine. The crate runs the tokio engine where a build turns both on (its `build.rs`), and only
-/// the features the build resolved tell which one it is, so a dependency that turned the tokio
-/// engine on again would leave every test above green on the engine this lane is not about. Turned
-/// red by any crate of this build naming `engine-tokio` on its `zenoh` dependency.
+/// Every `WzClient` this file runs is a session of the zenoh crate on the cooperative engine. Turned red by a
+/// dependency of this build that leaves the zenoh crate without its engine.
 #[test]
 #[ignore = "opt-in: Layer E7m runs this file, and this names the engine its clients ran on"]
 fn wz_router_hat_serves_wz_clients_that_run_on_the_cooperative_engine() {
@@ -1160,8 +1158,8 @@ fn wz_router_hat_serves_wz_clients_that_run_on_the_cooperative_engine() {
             .any(|word| word == feature)
     };
     assert!(
-        on("zenoh/engine-coop") && !on("zenoh/engine-tokio"),
-        "the WzClients of this file run on the cooperative engine alone; zenoh::FEATURES ={}",
+        on("zenoh/engine-coop"),
+        "the WzClients of this file run on the cooperative engine; zenoh::FEATURES ={}",
         zenoh::FEATURES
     );
 }

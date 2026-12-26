@@ -138,7 +138,7 @@ fn a_timeout_without_a_size_is_refused_naming_its_key() {
 /// port 0 are not refused, a link that engine does not carry in this build is, and the same
 /// document without the word is accepted. The zenoh crate of this build carries no `udp` on the
 /// cooperative engine (`transport_udp` is off), and the tokio engine's `transport-link-udp` is on.
-#[cfg(coop_sessions)]
+#[cfg(feature = "engine-coop")]
 #[test]
 fn the_cooperative_judgement_refuses_by_key_path() {
     let dir = Dir::new();
