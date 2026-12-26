@@ -3100,6 +3100,26 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         met
     }
 
+    /// Whether a peer's declaration on `key`, which meets the filter's, is enough for it to let a
+    /// write through whatever else the peers declared: not one that counts one node's peer alone,
+    /// nor one that counts a queryable by more than its key meeting the filter's (a complete one, or
+    /// one whose key includes it), nor one that asked for an aggregated answer, unless on its own
+    /// key.
+    fn opened_by(&self, key: &str) -> bool {
+        let by_meeting = match self.plane {
+            Plane::Subscribers => true,
+            Plane::Queryables { complete_required } => !complete_required && self.is_entitys(),
+        };
+        by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
+    }
+
+    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// ([`PeerDeclarations::written`]).
+    fn keep_answer(&self, verdict: bool, written: u64) {
+        self.verdict.set(Some(verdict));
+        self.verdict_at.set(written);
+    }
+
     /// What it counts.
     pub fn plane(&self) -> Plane {
         self.plane
@@ -7853,8 +7873,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.verdict.set(Some(verdict));
-                row.verdict_at.set(written);
+                row.keep_answer(verdict, written);
                 verdict
             }
         }
@@ -8173,6 +8192,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .kept_write_filter(listener.filter)
             .is_some_and(|filter| filter.matching.get());
         (listener.told.get() != now && !row.callback.running()).then_some((listener, now))
+    }
+
+    /// Begin the call the matching listener `listener` is owed, if it is owed one
+    /// ([`Self::read_listened`]): the call, and the status it is told, recorded as told. What the
+    /// hold that declared it begins, so its first call is found by no walk of the table.
+    pub fn begin_owed(
+        &self,
+        listener: MatchingListenerHandle,
+    ) -> Option<(RowCall<SubscriberCallback<F>>, bool)> {
+        let named = DeclaredRow::of(listener);
+        let (listener, owed) = self.owed_status(self.entity_row(named)?)?;
+        let call = self.begin_entity(named)?;
+        listener.told.set(owed);
+        Some((call, owed))
     }
 
     // ---- pending gets ----------------------------------------------------------------------
@@ -9542,20 +9575,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
     /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
-    pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+    ///
+    /// A declaration can only open a filter, so one a peer makes now answers each filter it opens
+    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked: `opens` is the count the peers'
+    /// answer is kept under ([`PeerDeclarations::written`]), and `None` keeps none.
+    pub fn write_filters_meet(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        opens: Option<core::num::NonZeroU64>,
+    ) -> bool {
         use crate::declare::remote::DeclKind;
         let Some(table) = self.write_filters_table() else {
             return false;
         };
+        let mut met = false;
         table.any_in(self.write_filters_lend(), |row| {
-            let planes = match (kind, row.plane) {
+            let meets = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
-                | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
-                (DeclKind::Token, _) => return true,
+                | (DeclKind::Queryable, Plane::Queryables { .. }) => row.meets(key),
+                (DeclKind::Token, _) => {
+                    met = true;
+                    return true;
+                }
                 _ => false,
             };
-            planes && row.meets(key)
-        })
+            met |= meets;
+            // Every filter is asked where one opened keeps its answer, and the first met ends the
+            // walk where none does.
+            match opens {
+                Some(at) => {
+                    if meets && row.opened_by(key) {
+                        row.keep_answer(true, at.get());
+                    }
+                    false
+                }
+                None => meets,
+            }
+        });
+        met
     }
 
     /// How many times the write filters were declared or undeclared, and a declaration held back for

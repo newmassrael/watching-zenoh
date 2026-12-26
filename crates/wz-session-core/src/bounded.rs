@@ -1401,12 +1401,6 @@ impl Storage for Region {
 pub struct SetHandle(Option<NonNull<u8>>);
 
 impl SetHandle {
-    /// The handle to the memory that starts at `base`, for columns laid from it apart from any
-    /// set's description.
-    pub(crate) const fn over(base: NonNull<u8>) -> Self {
-        Self(Some(base))
-    }
-
     /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
     pub fn get(self) -> Option<NonNull<u8>> {
         self.0
