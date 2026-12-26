@@ -22,7 +22,7 @@ use wz_session_core::session_memory::MemoryTotal;
 use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
-use crate::arena::{ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
+use crate::arena::{AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
 use crate::{EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
@@ -145,7 +145,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {
-            memory: &GUARDED,
+            memory: AnyMemory::of(&GUARDED),
             plan: PlanFrom::Regions {
                 regions: Box::leak(Box::new(regions)),
                 at: 0,

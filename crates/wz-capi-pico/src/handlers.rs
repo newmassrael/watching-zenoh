@@ -110,7 +110,7 @@ pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
             weak: AtomicUsize::new(1),
         }) {
             Ok(block) => block,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         *cnt = Box::into_raw(block).cast::<c_void>();
         Z_OK
@@ -513,7 +513,7 @@ unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
     // A full heap leaves the slot zeroed, a collection with no channel, as a refused one is.
     let channel = match Channel::boxed(capacity) {
         Ok(channel) => channel,
-        Err(no_room) => return no_room.code(),
+        Err(no_room) => return crate::bytes::no_room_code(no_room),
     };
     slot.cast::<*mut c_void>()
         .write(Box::into_raw(channel).cast::<c_void>());

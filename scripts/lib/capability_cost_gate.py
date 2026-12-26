@@ -1013,8 +1013,8 @@ CASES: tuple[Case, ...] = (
     # commit, +5,224 for all of these), and the admission retry with the all-or-none send, which
     # took the publish fan-out's probe and reserve legs into every build through a `dyn` the
     # fan-out made whether or not the policy was on (+7,204 more, in `publish_all`,
-    # `publish_aliased_all_for` and the probe path of the session). The legs are now made only
-    # where a policy states them (`WIRE_LEGS_IN_BUILD` in `faces.rs`), which gave back 4,216 of
+    # `publish_aliased_all_for` and the probe path of the session). The legs were then made only
+    # where a policy stated them, by a constant of the `faces.rs` of that day, which gave back 4,216 of
     # it (1,867,864 -> 1,863,648). The rest, about 2,300, is below the fan-out: the writer
     # queue's `try_reserve` and `Permit` (a method of the link driver trait, so every driver
     # has it), `build_publish_push`, and a few hundred in the publish options' clone, chosen. The

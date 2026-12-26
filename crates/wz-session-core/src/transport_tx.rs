@@ -782,11 +782,6 @@ pub struct LinkTx<R: SessionRuntime> {
     /// again where it is established.
     #[cfg(feature = "fragment-pacing")]
     paced: R::Flag,
-    /// Whether the link's peer reads the start and stop markers of a chain of fragments: settled
-    /// with [`Self::limits`], and published as they are. Clear on a group's link, whose members
-    /// announce it one by one.
-    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
-    reads_markers: R::Flag,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -1069,8 +1064,6 @@ impl<R: SessionRuntime> LinkTx<R> {
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "fragment-pacing")]
             paced: <R::Flag as crate::runtime_cell::FlagCell>::new(paced),
-            #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
-            reads_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
@@ -1395,25 +1388,6 @@ impl<R: SessionRuntime> LinkTx<R> {
         if let Some(link) = self.hold() {
             crate::link::BoxedLinkDriver::tx_writer_only(&*link);
         }
-    }
-
-    /// Whether the link's peer reads the start and stop markers of a chain of fragments.
-    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
-    pub(crate) fn reads_markers(&self) -> bool {
-        crate::runtime_cell::FlagCell::load(
-            &self.reads_markers,
-            core::sync::atomic::Ordering::Relaxed,
-        )
-    }
-
-    /// Settle whether the link's peer reads the markers of a chain, at its establishment.
-    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
-    pub(crate) fn settle_markers(&self, reads: bool) {
-        crate::runtime_cell::FlagCell::store(
-            &self.reads_markers,
-            reads,
-            core::sync::atomic::Ordering::Relaxed,
-        );
     }
 
     /// Whether this link's batches are compressed (its `compresses`).
@@ -3253,10 +3227,9 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's and
-    /// that of an interest asked once, for what is declared now. A declaration, and an interest that
-    /// stands, is the session's, which keeps it for the link that comes next, and no other message
-    /// has a caller that waits for its answer.
+    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's, a
+    /// declaration's or its retraction's, and an interest's, each of which a caller waits for the
+    /// answer of. No other message has one.
     pub told: bool,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
@@ -3353,27 +3326,25 @@ impl<'a> OutboundMessage<'a> {
         size: SizeHint,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::new(
+        Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
+            true,
             body,
         )
     }
 
-    /// An interest: on the Control band, as zenoh's interests ride. `once` is one asked for what
-    /// is declared now and no later (CURRENT without FUTURE), as a liveliness get asks it, which
-    /// no link that comes next is asked.
+    /// An interest: on the Control band, as zenoh's interests ride.
     pub fn interest(
         qos: crate::sample::QosLevel,
         reliable: bool,
-        once: bool,
         size: SizeHint,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            once,
+            true,
             body,
         )
     }
@@ -5839,13 +5810,7 @@ mod outbound_message_tests {
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(
-                qos,
-                true,
-                false,
-                none,
-                crate::tx_buf::WireWriter::new(&body),
-            ),
+            OutboundMessage::interest(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Interest,
         );
         control(

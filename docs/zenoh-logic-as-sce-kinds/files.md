@@ -577,6 +577,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/abi.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy/tests/kept_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/config_policy/tests/plain_documents.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-pico/src/owned_rule.rs` | S7 | |
 | `crates/wz-capi-pico/src/additional.rs` | S12 | |
 | `crates/wz-capi-pico/src/door_reads.rs` | S12 | |
@@ -587,7 +588,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/advanced_refusals.rs` | excluded: test | test-only by its declaration in `lib.rs`: the advanced doors' answers to a refused call, beside the plain doors' |
 | `crates/wz-capi-pico/src/app_transport.rs` | S12 | |
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
-| `crates/wz-capi-pico/src/bytes/reservation.rs` | S12 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/callbacks.rs` | S7 | |
 | `crates/wz-capi-pico/src/cancellation.rs` | S7 | |
@@ -777,6 +777,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
+| `crates/wz-capi-port/src/payload.rs` | S7 | |
+| `crates/wz-capi-port/src/payload/reservation.rs` | S12 | |
+| `crates/wz-capi-port/src/payload/test_arena.rs` | excluded: test | Where a test's payload blocks come from, compiled only in a test build or under `test-doors`, which the dev-dependencies of the ABIs turn on. |
+| `crates/wz-capi-port/src/payload/tests.rs` | excluded: test | The tests of the payload's body, compiled only under `#[cfg(test)]` (`payload.rs`). |
 | `crates/wz-capi-port/src/peers.rs` | S7 | |
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
@@ -1358,7 +1362,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-control/src/change.rs` | S7 | |
 | `crates/wz-session-control/src/change/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-control/src/lib.rs` | S7 | |
-| `crates/wz-session-control/src/message.rs` | S7 | |
 | `crates/wz-session-control/src/owed.rs` | S7 | |
 | `crates/wz-session-control/src/owed/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/accept_cookie.rs` | S1 | |
@@ -1527,6 +1530,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/json5_lex.rs` | S3 | |
 | `crates/wz-session-core/src/json5_rows.rs` | S3 | |
 | `crates/wz-session-core/src/judged.rs` | S1 | |
+| `crates/wz-session-core/src/kept_text.rs` | S12 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |
 | `crates/wz-session-core/src/key_catalogue.rs` | S2 | |

@@ -297,8 +297,8 @@ asks = [
 ]
 configuration = "CF-UC-IUT-DIALS"
 selection = "N-QUERYABLE"
-primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
-with = "A session is established, the UT has declared the key expression a/b and a queryable on it, and the LT has read the id the implementation declared a/b, or a, under."
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "PUBLISHER-PUT", "QUERY"]
+with = "A session is established, the UT has declared the key expression a/b and a queryable on it, and the LT has read the id the implementation declared a/b, or a, under. Where it named the key expression of the queryable whole, a put on a/b through a publisher has made it declare that id."
 when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
 then = "The UT indicates one query on a/b."
 
@@ -310,8 +310,8 @@ asks = [
 ]
 configuration = "CF-UC-LT-DIALS"
 selection = "N-QUERYABLE"
-primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "QUERY"]
-with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the key expressions and the queryables on a/**, and read the id the implementation declared a/b, or a, under."
+primitives = ["SESSION-OPEN", "KEYEXPR-DECLARE", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "PUBLISHER-PUT", "QUERY"]
+with = "The UT has opened a peer session that listens, declared the key expression a/b and a queryable on it, and the LT has established a session with it, sent an Interest in the key expressions and the queryables on a/**, and read the id the implementation declared a/b, or a, under. Where it named the key expression of the queryable whole, a put on a/b through a publisher has made it declare that id."
 when = "The LT sends a Request with request id 5 whose key scope is that id, M clear, and whose suffix is what a/b has after it."
 then = "The UT indicates one query on a/b."
 
@@ -520,6 +520,32 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
 with = "The UT has opened a peer session that listens, the LT has established a session with it, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
 when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
 then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
+
+[[purpose]]
+id = "TP-INT-6"
+asks = [
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, answers with a Declare for each declaration of the kinds the Interest asks for"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a queryable on a/b and a subscriber on a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for queryables alone, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the queryable on a/b and none of a subscriber, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-7"
+asks = [
+    { of = "B-INT-4", words = ["A node aggregates its replies to an Interest whose option A is set"] },
+    { of = "B-INT-1", words = ["bit 7 A (aggregate the replies)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared subscribers on a/b and a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with the option A set and interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of a subscriber, on a/**, then the final declaration."
 
 [[purpose]]
 id = "TP-KE-1"
