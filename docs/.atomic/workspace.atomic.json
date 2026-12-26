@@ -13174,6 +13174,78 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 7902": {
+      "decision_summary": "Three test cases ask what a message means by what it leaves unsaid. TP-REQ-8 sends a Request without the target extension and one whose target is 0: both are best matching, and each gives a query. TP-REQ-9 sends a Request whose target is 3, which names none: no query comes of it, and the receiver either reads on or ends the link; the six libraries end the link. TP-INIT-9 sends an InitSyn with S clear, which states the default resolutions of 32 bits: the InitAck states no more for either. Every library passes the three.",
+      "changes_bullets": [
+        "TP-REQ-8, TP-REQ-9 and TP-INIT-9: cases, components, configurations, expected verdicts and records; the template send_init_syn_unsized.",
+        "A made peer that reads an InitSyn of no sizes and the target of a Request, and four faults: it states 64 bits for what was unsaid, takes any target, drops a Request of no target, or ends the session over an unknown one, which it may.",
+        "Three rows of unasked.toml are gone: 37 of the 99 requirements are asked whole, 89 rows are left.",
+        "A test of the suite names TP-INIT-0 for a purpose no file states, as TP-INIT-9 is one now."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: every answer is the one tabled.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No case has two queryables that match a Request of the target best matching, so none asks which of them it reaches."
+      ]
+    },
+    "Round 7903": {
+      "decision_summary": "An events listener refused for want of a session releases the closure it was handed, and the test of it says so. The door has taken a moved closure on every refusal since the refused doors were made one rule, and one test still held the older answer, which is zenoh-pico's: a NULL session is refused before the closure is reached, and the program that moved it holds a context nobody drops. zenoh-pico's own documentation says a function that accepts a moved value takes ownership of it, so its answer is the defect the differential table already records for this cell, and the test now states the rule the table does.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/tests/it/files/connectivity_events.rs: a NULL session and a closed one both release the closure once, the slot is left a gravestone, and the drop a program written for zenoh-pico makes after the refusal finds nothing"
+      ],
+      "verification_bullets": [
+        "cargo test, wz-capi-pico with object-pool, app-transport, config-drive, connectivity, session-step and time-base, target wz_capi_pico_it: connectivity_events 2 passed; every test of the target with refus in its name 19 passed",
+        "clippy of wz-capi-pico, all targets, warnings denied: exit 0 by default and with those features",
+        "land_preflight.py --tip: rc 0",
+        "no source of an image changed, so no image was measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7904": {
+      "decision_summary": "A fragment chain whose link finds no room for its next fragment is cut in its middle. The number of the\nfragment that did not leave was given to the next frame of the channel, so a peer below patch level 1,\nwhich reads no start marker, appended the next chain to the part it had staged of the cut one: zenoh and\nzenoh-pico both take a fragment whose number follows the one before. Two puts of one key and one length\nthen read as one put of a value neither carried.\n\nToward such a peer the number is now taken and leaves on nothing, as zenoh-pico's own sender numbers a\nfragment before it writes it. Where the build sends the stop fragment it goes on the number after, which\nempties what the peer staged, so the next chain is read whole. Toward a peer that reads the markers the\nnumber is still the next frame's: a number missing would make zenoh-pico drop the next chain's first\nfragment, and would end a link whose peer reconnects at a gap of the reliable channel. A group's members\neach have a level of their own and one may not have been heard, so a group's cut takes the number.",
+      "changes_bullets": [
+        "send_place.rs: cut_chain takes the number of the unsent fragment where the link's peer reads no marker",
+        "transport_tx.rs, session_actions.rs: a link keeps whether its peer reads the markers, settled at its establishment",
+        "link_place.rs: a session's sends ask the link their conduit routes to; a group keeps the default answer, no"
+      ],
+      "verification_bullets": [
+        "a_peer_that_reads_no_start_marker_joins_no_two_chains was red before the fix with and without tx-fragment-credit",
+        "a_cut_takes_the_number_a_peer_that_reads_no_markers_is_to_miss reads the numbers of both kinds of peer",
+        "tests::group::cut in wz-capi-coop reads a group's stop marker one number past the unsent fragment"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "without tx-fragment-credit a peer below patch level 1 loses the next chain with the cut one, as behind zenoh-pico's sender"
+      ]
+    },
+    "Round 7905": {
+      "decision_summary": "A reader of a capture now names every key id where the record that uses it stands: its packet, its list, its row, and its place in the row's batch. Before, a declaration stood at its packet, so a record before it in the same batch or the same packet read the key declared after it, and an alias declared over its own id read itself: a wrong key, which is worse than none. The history of the ids is one table per walk, filled in one place before a plane reads a row; the census planes, the exchange plane, the payload plane and the interest plane had one each, and the field document rebound what a QUIC stream declared at the place of a later flow. Those bodies are deleted. No document gains or loses a key, so no revision moves; the names in an answer change where they were wrong.",
+      "changes_bullets": [
+        "crates/wz-capture/src/key_place.rs: the place of a record, new. crates/wz-capture/src/agg.rs: the history and its readers by that place; absorb_row is the one step that binds. ordered_fold.rs: the table belongs to the walk. Deleted: the tables of four planes, ThroughputTable, PayloadCensus and ExchangeTable observe_flow_where, InterestCensus observe_flow, ExchangeTable drain_open, KeyexprSpaces absorb_frame and absorb_in_order, node absorb_datagram_sublists and datagram_flow_list_indices, and the field document's copy of the table for QUIC. crates/wz-analyze/src/lib.rs: rows stand at their list and row; a row recovered from a stream reads where its flow ends."
+      ],
+      "verification_bullets": [
+        "Red first: three tests of key_place_tests, of a batch, of a packet and of an alias, read demo/b for demo/a and demo/a/x/x for demo/a/x. On the change: 2,249 tests of wz-capture, 36 of wz-analyze, 322 of the wz-capi-dissect library and 13 of its handle memory gate passed. Over keys declared again, every door open, the last doubling of a capture grows a handle by 1,640 bytes, where it was 10,645. The removal of a serial row's envelope from discard_oldest_serial, taken out for one run, turns its test red. Clippy is clean in the forms run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: the history of key ids kept for rows that went is not counted under the byte ceiling; the next item counts it, and past the ceiling an id reads as unknown. A side holds at most 65,536 ids, the width the wire gives them. An alias whose base another link declared is unresolved for a reader that begins after both rows went. A row recovered from a TLS or QUIC stream names no packet and is read where its flow ends, so an id declared again later in that stream still names it by the later key in the analyzer's listing."
+      ]
     }
   },
   "inventory_entries": {
