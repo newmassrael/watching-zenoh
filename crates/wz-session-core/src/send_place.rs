@@ -785,9 +785,18 @@ struct PlaceState {
     window: bool,
 }
 
-// What each message reads and writes of the state is no longer than one line.
-const _: () =
-    assert!(core::mem::size_of::<PlaceState>() - core::mem::offset_of!(PlaceState, limits) <= 64);
+// What each message reads and writes of the state is no longer than one line, and what a build that
+// counts the messages it loses counts them by.
+const _: () = {
+    #[cfg(wz_place_loss)]
+    const COUNTED: usize = core::mem::size_of::<BatchLoss>();
+    #[cfg(not(wz_place_loss))]
+    const COUNTED: usize = 0;
+    assert!(
+        core::mem::size_of::<PlaceState>() - core::mem::offset_of!(PlaceState, limits)
+            <= 64 + COUNTED
+    );
+};
 
 /// What a batch's loss loses of the messages the place was handed: every message its frame holds,
 /// or the one message a chain of fragments carries, counted once however many of its fragments
