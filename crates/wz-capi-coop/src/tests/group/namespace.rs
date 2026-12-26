@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -321,6 +321,7 @@ fn a_token_on_the_group_is_announced_and_retracted_under_the_namespace() {
 #[test]
 fn a_key_declared_on_the_group_is_under_the_namespace_and_named_by_its_id() {
     use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::SessionApi;
     use wz_session_core::publish_options::PublishOptions;
 
     const KEY: &str = "demo/mapped/k";
@@ -422,6 +423,7 @@ fn a_buffer_put_on_the_group_under_the_namespace_goes_as_its_descriptor() {
 #[cfg(wz_atomic_tx)]
 #[test]
 fn a_put_to_all_or_none_reaches_the_group_under_the_namespace() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::policy::{MultiRouteAtomicTx, SessionPolicy};
     use wz_session_core::publish_options::PublishOptions;
 
