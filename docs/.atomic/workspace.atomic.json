@@ -5608,6 +5608,113 @@
         "The first night records times and traces nothing",
         "A lane that calls sudo and Layer C1st are not measured; a clean trace over a warm cargo cache does not prove a key whole"
       ]
+    },
+    "Round 8048": {
+      "decision_summary": "Two options of an Interest had no case that judges the answer by them: the queryables (Q) and the aggregation of the replies (A).\nTP-INT-6 and TP-INT-7 judge both, and the four libraries they select pass.",
+      "changes_bullets": [
+        "TP-INT-6: an Interest in the queryables alone, on a/**, of a node with a queryable on a/b and a subscriber on a/c. Under its id come the one queryable and the final declaration, and no subscriber.",
+        "TP-INT-7: an Interest in the subscribers on a/** that asks for aggregated replies, of a node with subscribers on a/b and a/c. Under its id come one subscriber, on a/**, and the final declaration.",
+        "Two templates of an Interest, and two faults of the made implementation: one that answers with every kind, and one that ignores the option A.",
+        "Three rows of unasked.toml go: the options Q and A of B-INT-1, and B-INT-4."
+      ],
+      "verification_bullets": [
+        "Live, on the six libraries at the commit that adds the cases: every verdict is the table's. zenoh, zenoh-c and wz's library of each pass both cases; zenoh-pico and wz-pico are excluded, for neither takes an Interest of its peer.",
+        "Made faults: AnswersEveryKind fails TP-INT-6, and IgnoresAggregate fails TP-INT-7.",
+        "The interpreter with the made faults 79 passed, the suite's own 166, the records 4. Clippy of both crates, the eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B-INT-4 is a SHOULD, and the case gives a node that does not aggregate the verdict fail, as TP-KA-1 does for B-KA-2.",
+        "Of the options of an Interest, K and M still have no case that judges an answer by them."
+      ]
+    },
+    "Round 8049": {
+      "decision_summary": "An owed answer whose wait for room is spent is let go of on a link that waits\n\nA session whose reader waits for no room holds an answer its link has no room for, and sends it past\nits wait to have the expiry policy settle it. On the dial role's one link, whose sends wait for their\nroom, that settlement is also told as a refusal for want of room; the writer of the held answers\nread the refusal and kept the answer. It was sent again at every step, everything behind it held\nback, until the peer's silence closed the session. An answer sent past its wait is now owed no more.",
+      "changes_bullets": [
+        "The writer of owed answers reads one rule, still_owed, for a reply and for a Final",
+        "A refusal told by an answer sent past its wait no longer keeps the answer",
+        "The leg of that form runs the engine's whole suite, where it ran one module"
+      ],
+      "verification_bullets": [
+        "670 tests of the engine in the one-thread form of a held answer and a link that waits, 5 ignored, exit 0: the two that failed there pass",
+        "37 queryable tests in a threaded form, exit 0; clippy of the one-thread form with all targets, exit 0",
+        "The round of a first link's zero place named those two failures a known list's: that list is of another form, and this step is their cause"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8050": {
+      "decision_summary": "A session's memory was held as a reference to a trait object, and every type of memory had a table of functions in the library's relocated data. A memory is held as its place and one function now, which is asked by a size and an alignment and answers a block, takes one back, or states a fact of the memory. A function named where a value is made needs no relocated word, so the tables are gone.",
+      "changes_bullets": [
+        "AnyMemory and AnyQueueMemory replace every static dyn ArenaMemory and dyn LinkQueueMemory",
+        "the constant of an open in the C ABI holds no memory; the open names it where it is made",
+        "the RL-8d2 row of the size register, its pending record and section 3.6.6 of its design document"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with every feature: 148 arena tests, 127 of app_link_table, 34 of memory passed; wz-capi-pico memory_provider: 5 passed",
+        "clippy exit 0 for wz-capi-coop by default and with every feature, wz-capi-pico in five forms, wz-session-core and wz-capi-c",
+        "against 8e9c0718dc: nostd -60, pdef -44, api -44, ship -12, RAM 0 in each; land_preflight --tip: exit 0",
+        "the library's own 168 bytes of relocated data are read in the code and not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the reading of the library's written and relocated data on the landed change",
+        "the tables of a session's owners, the hidden C of the TLS channel and the statics that start at a value"
+      ]
+    },
+    "Round 8051": {
+      "decision_summary": "zenoh-pico's own programs on a Windows host whose table of adapters is larger than zenoh-pico asks for: its peer opens no session on a group there, and the perf pair ended NOT-CARRIED sixty times of sixty in a run that was green. A run now says whose open failed, reads such a scenario on the library on both its sides, and is no pass while a scenario of the host has no verdict.",
+      "changes_bullets": [
+        "A play of the library whose zenoh-pico peer ended at its own open is said so and measured nothing of the library",
+        "A scenario zenoh-pico leaves without a verdict is played with the library on both its sides: a pass passes it",
+        "Of the perf pair, whose cause loses anyone's end packet, that play's failure rate is read, and a rate no carrying host has could not be measured",
+        "A run without the control plays the perf pair so, where it left it out and was green",
+        "A run exits 1 where the library failed a scenario, 3 where none failed and one has no verdict, 0 where every scenario of the host passed",
+        "A scenario its host is declared not to carry is none of the host's: it is counted apart, its line says why, and it fails once the control passes it",
+        "The lines zenoh-pico reads Windows' adapters by are held to the vendored tree and said where a peer joins a group"
+      ],
+      "verification_bullets": [
+        "The runner's selftest passes (518 arms), on plays imitated from records, with no Windows host",
+        "Seven faults put in by hand, one at a time, each turn at least one arm red",
+        "The static gates, the four gates of wz-verify allowed to a lane and the landing preflight pass on the tip",
+        "No play of zenoh-pico's programs was made, on Linux or on Windows: the Linux night and the Platform runs say it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No run on Windows was made: the plays were imitated, and the next Platform run says what the hosted machines give",
+        "A push's Windows run plays two scenarios more, the perf pair, each once where the library passes",
+        "A tree built once holds one build more of each peer, against the library"
+      ]
+    },
+    "Round 8052": {
+      "decision_summary": "A signal that ended cargo under four gates of one submission read there as four refusals of the item: each gate asked cargo for the workspace, was given no answer, and said so with a failing status. The door now runs the cargo of each gate through a few lines of shell that name it in a file until it has ended by itself. A gate that refuses with such a name left over judged nothing, which the door says by the program and ends in the status of an item not judged. A refusal by a gate whose cargo ended by itself, whatever cargo said, stands as before.\nA gate that a killed maker had begun outlives it and may finish what the next call of the commit needs, which then submits the commit itself. A wait for that commit was still told that its maker was killed. The call now ends that record with the item the queue gave it. The selftest met this only when the machine was slow enough for the gate to begin before the kill; it now waits for the file that says the gate began and for the one that says it ended, and holds both orders.",
+      "changes_bullets": [
+        "scripts/lib/land_preflight.py: a gate that refuses as a signal ended a cargo it ran is NOT JUDGED, and the cargo is named",
+        "scripts/land.sh, scripts/lib/land_making.py: a commit the queue takes from a later call ends the record a killed maker left of it"
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest: exit 0 at a load average of 98; without the change of land.sh it fails in the arm that failed at the door",
+        "land_making.py --selftest: exit 0",
+        "python_floor_lint, gate_provenance_lint and soft_job_gate: exit 0",
+        "land_preflight.py --tip by the changed door: rc 0 onto main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pre-push hook reads the gates it runs itself as before",
+        "Only cargo is named: git and the interpreters a gate runs are not"
+      ]
     }
   },
   "inventory_entries": {
