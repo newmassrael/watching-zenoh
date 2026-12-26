@@ -63,6 +63,10 @@ under the same rule.
   file with `os.replace`, so a process already running an oracle keeps the
   inode it opened, and it writes the key file last, so an interrupted copy is
   not taken for a current one.
+* One copy is written into a place of a tree at a time, under a lock beside it
+  (`written_alone`), and who waited for it takes what it wrote. The lanes of one
+  checkout ask side by side, each in a sandbox whose process ids begin anew, so
+  no name a process makes of itself keeps two of them apart.
 * A tree's copy is enough where the store holds no product: a hosted job's cache
   restores `target/zenohd*` and not the store, and an oracle restored at this
   key that answers with the pin is what a build would make again. The key is
@@ -327,7 +331,7 @@ def _same_file(a: pathlib.Path, b: pathlib.Path) -> bool:
 
 
 def _replace_file(src: pathlib.Path, dest_dir: pathlib.Path, name: str) -> None:
-    tmp = dest_dir / f".{name}.materializing.{os.getpid()}"
+    tmp = dest_dir / f".{name}.materializing"
     shutil.copy2(src, tmp)
     os.replace(tmp, dest_dir / name)
 
@@ -360,6 +364,16 @@ def drop_left_build(layout: Layout, oracle: str) -> None:
             drop_build(layout, oracle)
 
 
+def tree_lock(place: pathlib.Path) -> pathlib.Path:
+    """The lock of `place`, a directory of a tree the store fills."""
+    return place.with_name(f".{place.name}.lock")
+
+
+def written_alone(place: pathlib.Path, log):
+    """Holds `place` for the one process that writes it."""
+    return locked(tree_lock(place), f"oracle-store: {place} is being written; waiting for it", log, time.sleep)
+
+
 def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
@@ -386,52 +400,64 @@ def materialize_oracle(root: pathlib.Path, layout: Layout, oracle: str, log=_say
         drop_left_build(layout, oracle)
         with copying(layout, product, log):
             if _read(product / KEY_FILE) == key:
-                return _copied(product, key, root / oracle, put)
+                return _copied(product, key, root / oracle, log, put)
     # The binary is asked, and not the key alone: a cache keeps what it was given under any name.
     kept = _read(root / oracle / KEY_FILE) == key and g.inspect(root, oracle, layout.version).verdict == g.MATCH
     return "KEPT" if kept else "ABSENT"
 
 
-def _copied(product: pathlib.Path, key: str, target: pathlib.Path, put) -> str:
+def _is_copy(product: pathlib.Path, key: str, target: pathlib.Path) -> bool:
+    """Whether `target` is a whole copy of `product`, made at `key`."""
+    if _read(target / KEY_FILE) != key:
+        return False
+    try:
+        return _files(target) == (wanted := _files(product)) and all(_same_file(product / n, target / n) for n in wanted)
+    except FileNotFoundError:  # another process writes it
+        return False
+
+
+def _copied(product: pathlib.Path, key: str, target: pathlib.Path, log, put) -> str:
     """Make `target` the `product` its caller holds. Returns CURRENT or COPIED."""
-    wanted = _files(product)
-    if (
-        _read(target / KEY_FILE) == key
-        and target.is_dir()
-        and _files(target) == wanted
-        and all(_same_file(product / n, target / n) for n in wanted)
-    ):
-        os.utime(product / KEY_FILE)
-        return "CURRENT"
+    said = "CURRENT"
+    # Asked before the lock too: a tree that holds the copy may be one nothing writes.
+    if not _is_copy(product, key, target):
+        with written_alone(target, log):
+            if not _is_copy(product, key, target):
+                _copy(product, key, target, put)
+                said = "COPIED"
+    os.utime(product / KEY_FILE)
+    return said
+
+
+def _copy(product: pathlib.Path, key: str, target: pathlib.Path, put) -> None:
+    """Write `product` over `target`, both held by the caller."""
     target.mkdir(parents=True, exist_ok=True)
     # The old key goes first: a copy that stops halfway must not read as current.
     (target / KEY_FILE).unlink(missing_ok=True)
+    wanted = _files(product)
     for name in wanted:
         put(product / name, target, name)
     for stale in set(_files(target)) - set(wanted):
         (target / stale).unlink()
     _write_key(target, key)
-    os.utime(product / KEY_FILE)
-    return "COPIED"
 
 
-def materialize_source(root: pathlib.Path, layout: Layout) -> str:
+def materialize_source(root: pathlib.Path, layout: Layout, log=_say) -> str:
     """Make `root/SOURCE_VIEW` the store's clone. Returns CURRENT, COPIED or ABSENT."""
     if _read(layout.source / KEY_FILE) != layout.source_key():
         return "ABSENT"
     view = root / SOURCE_VIEW
     if _read(view / KEY_FILE) == layout.source_key():
         return "CURRENT"
-    view.parent.mkdir(parents=True, exist_ok=True)
-    staging = pathlib.Path(tempfile.mkdtemp(prefix=".zenoh-src.", dir=view.parent))
-    tree = staging / "tree"
-    shutil.copytree(layout.source, tree, symlinks=True)
-    retired = view.parent / f".zenoh-src.retired.{os.getpid()}"
-    if view.exists():
-        os.replace(view, retired)
-    os.replace(tree, view)
-    shutil.rmtree(retired, ignore_errors=True)
-    shutil.rmtree(staging, ignore_errors=True)
+    with written_alone(view, log):
+        if _read(view / KEY_FILE) == layout.source_key():
+            return "CURRENT"
+        staging = pathlib.Path(tempfile.mkdtemp(prefix=".zenoh-src.", dir=view.parent))
+        shutil.copytree(layout.source, staging / "tree", symlinks=True)
+        if view.exists():
+            os.replace(view, staging / "retired")
+        os.replace(staging / "tree", view)
+        shutil.rmtree(staging, ignore_errors=True)
     return "COPIED"
 
 
@@ -646,6 +672,24 @@ def in_use_cases(expect, base: pathlib.Path) -> None:
            f"a file was copied while its product could be removed: {held}")
     expect(not lock_held(layout.in_use(product)), "a copy kept its product's lock after it")
 
+    # Red if two processes write one place at once, or if the one that waited writes again what the other wrote: a lane's
+    # copy was removed as left over by another's, both of process id 333 in their sandboxes.
+    place = base / "beside" / target
+
+    def alone(src: pathlib.Path, dest_dir: pathlib.Path, name: str) -> None:
+        held.append(lock_held(tree_lock(place)))
+        _replace_file(src, dest_dir, name)
+
+    held.clear()
+    expect(materialize_oracle(base / "beside", layout, target, log=stop, put=alone) == "COPIED" and held == [True, True],
+           f"a file was written while another process could write it: {held}")
+    (place / KEY_FILE).unlink()
+    held.clear()
+    other_wrote = ends(written_alone(place, stop), lambda: _write_key(place, layout.key(target)))
+    expect(materialize_oracle(base / "beside", layout, target, log=other_wrote, put=alone) == "CURRENT" and held == [],
+           f"what another process wrote meanwhile was written again: {held}")
+    expect(materialize_oracle(base / "beside", layout, target, log=stop) == "CURRENT", "a current copy was waited for")
+
     # Red if two copies wait for each other, or if what removes a product does not wait for a copy of it.
     again = staged(layout)
     with copying(layout, product, stop):
@@ -857,6 +901,18 @@ def selftest() -> int:
         expect(
             materialize_source(root, layout) == "CURRENT", "a current source view was copied again"
         )
+        # Red if the one that waited for the view copies the clone again over what was copied meanwhile.
+        view_key = root / SOURCE_VIEW / KEY_FILE
+        view_key.unlink()
+        holder = written_alone(root / SOURCE_VIEW, failures.append)
+        holder.__enter__()
+
+        def copied_meanwhile(_line: str) -> None:
+            view_key.write_text(layout.source_key(), encoding="utf-8")
+            holder.__exit__(None, None, None)
+
+        expect(materialize_source(root, layout, log=copied_meanwhile) == "CURRENT",
+               "a source view copied meanwhile was copied again")
 
         # Red if `materialize`, which every run of the local CI makes, copied the clone again: the
         # readers of the source read the store's. Red too if an asked-for copy were not made.
