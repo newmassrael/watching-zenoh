@@ -1574,3 +1574,26 @@ of three stays the step after it. The fields to go for it are named one by one b
 | the faces' rows down from the run's lower end | the open's lane | the packing |
 | the first link read from its queue | this lane | with the run's third page |
 | the test of section 8.17, by place | whoever lands last | 0 |
+
+### 8.20 The warm part: what an open and the first work write, in one run
+
+Section 8.19 packs what the open writes. What the first put, the first bytes read and the first end
+of a link write lies elsewhere: at 336046410e4 a session holds a page more for each of a kept put, an
+application's row given back, a key given back and an answer held. The rule for both is one: each
+table's head and its first rows lie in the warm part, its other rows behind it, two tables set with
+their first rows facing, and a list of the free rows is written from the first row given back on, not
+at the open. A table says how many of its rows are warm and the plan places them, so no table is moved
+by hand.
+
+| step | what changes | what goes | pages of a session, read off the places |
+|---|---|---|---:|
+| `AO-prepared-apart` | the slots of the prepared puts (`HeldPuts`), 8,006 B between two parts of the state the open writes, are a row of the engine's late rows; the engine keeps their handle | the array in the engine, where the rows lie apart | -1 at the open, -1 at the first put |
+| free rows | a table of rows given back keeps the count of the rows never used, and its list starts at the first one given back | the walk that writes the list | -1 at the first end |
+| the program's places | the places of the ABI's objects an open writes lie beside the other rows it writes | a part of the plan of their own | -2 with several threads |
+| the published lists | the two lists are one table, each row a place of both | the second table | -2 with several threads |
+| the links' heads | a link's first transmit slot, its link words and its wake lie on one page | the pages between them | with the open's lane |
+
+The state an open writes ends at about 4,600 B once the slots are gone. Where the rows are their
+tables' (a build whose block is not the system's pages) nothing moves and the puts hold their slots.
+None of these is a step of the first cache: the lines two sessions both map to the same set go from
+ten to nine with the first of them, which is the estimate and not a measurement.

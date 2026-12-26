@@ -272,7 +272,7 @@ pub unsafe extern "C" fn z_query_encoding(
 ) -> *const crate::encoding::z_loaned_encoding_t {
     #[cfg(feature = "queryable")]
     let read = query_marshal(query).map(|marshal| {
-        if marshal.encoding.is_none() {
+        if marshal.loaned_encoding.held().is_none() {
             crate::encoding::z_encoding_loan_default()
         } else {
             &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t

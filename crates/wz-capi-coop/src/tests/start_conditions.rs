@@ -15,8 +15,8 @@ use wz_router_core::gossip::GossipPolicy;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, HandedSession, IpEngine, Sim};
-use super::{client_config, config_zid};
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, STAND_IN_AT};
+use super::{client_config, config_zid, CatchAll, Command};
 use crate::start_window::StartWindow;
 use crate::{CoopConfig, GossipAsk, InitialFinal};
 
@@ -191,22 +191,107 @@ fn a_peer_that_never_ends_its_declarations_holds_the_conditions_that_wait_for_th
 #[cfg(feature = "router")]
 #[test]
 fn the_start_conditions_of_a_node_are_read_off_its_router() {
-    let routed = |config: super::Stated| {
-        config.with(|config| CoopConfig {
-            node: Some(crate::NodeAsk {
-                south: wz_session_core::region_partition::SouthPartition::Auto,
-                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-                drop_future_timestamp: false,
-                interest_timeout: None,
-                link_weights: Default::default(),
-            }),
-            ..config
-        })
-    };
     each_seed(|seed| {
         let (before, after) = told_once_started(seed, WhatAmI::Peer, At::Started, routed);
         assert_eq!(before, Vec::<String>::new(), "seed {seed:#x}");
         assert_eq!(after, ["held/late"], "seed {seed:#x}: CONTROL");
+    });
+}
+
+/// `config` of a session whose router reads its faces.
+#[cfg(feature = "router")]
+fn routed(config: super::Stated) -> super::Stated {
+    config.with(|config| CoopConfig {
+        node: Some(crate::NodeAsk {
+            south: wz_session_core::region_partition::SouthPartition::Auto,
+            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            drop_future_timestamp: false,
+            interest_timeout: None,
+            link_weights: Default::default(),
+        }),
+        ..config
+    })
+}
+
+/// What a test asks of the session it opens, beside what every node here states.
+type Asked = fn(super::Stated) -> super::Stated;
+
+/// The sessions whose start conditions are read: off the session's own tables, and off its
+/// router's.
+fn sessions() -> Vec<(&'static str, Asked)> {
+    vec![
+        ("of its own tables", |config| config),
+        #[cfg(feature = "router")]
+        ("of its router", routed),
+    ]
+}
+
+/// Whether the start conditions of a peer that dialled a stand-in of `role` are met, waiting for
+/// its declarations and not: once the link came up and the world rests, and once the stand-in
+/// told `telling` and it rests again.
+fn met_before_and_after(
+    seed: u64,
+    role: WhatAmI,
+    asked: Asked,
+    telling: Command,
+) -> [[bool; 2]; 2] {
+    let sim = Sim::new(seed);
+    let far = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xd4, role, CatchAll::None);
+    let session = sim.hand(sim.open_ip_on(
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
+        asked(node(
+            WhatAmI::Peer,
+            0xc3,
+            Some(&format!("tcp/{STAND_IN_AT}")),
+        )),
+    ));
+    let met = || [true, false].map(|declares| StartWindow::of_a_peer(declares).started(&*session));
+    sim.turns_until("the stand-in to be reached", || session.faces_up() == 1);
+    sim.turns_to_rest();
+    let before = met();
+    far.send(telling);
+    sim.turns_to_rest();
+    [before, met()]
+}
+
+/// A router's list meets the conditions by coming, whatever it names: zenoh ends the wait for a
+/// node as its list is read (`zenoh/src/net/protocol/gossip.rs` @
+/// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {`), and a zenoh router tells a peer
+/// one of no entry. CONTROL: a router that told no list is waited for. Turned red by a list that
+/// counts as told by the nodes it numbers.
+#[test]
+fn a_list_of_no_entry_meets_the_start_conditions() {
+    each_seed(|seed| {
+        for (whose, asked) in sessions() {
+            assert_eq!(
+                met_before_and_after(seed, WhatAmI::Router, asked, Command::TellList(&[0])),
+                [[false; 2], [true; 2]],
+                "seed {seed:#x}, a session {whose}"
+            );
+        }
+    });
+}
+
+/// A peer's end of its declarations meets the conditions that do not wait for it too, though it
+/// tells no list, as a peer that does not gossip tells none: zenoh ends the wait for a node by it
+/// whatever the open waits for (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `.terminate_peer_connector_zid(ctx.src_face.zid)`). CONTROL: a peer's list meets those alone.
+/// Turned red by conditions that wait for a list of a peer that ended its declarations.
+#[test]
+fn the_end_of_a_peers_declarations_meets_the_conditions_without_a_list() {
+    each_seed(|seed| {
+        for (whose, asked) in sessions() {
+            for (telling, met) in [
+                (Command::EndDeclarations, [true, true]),
+                (Command::TellList(&[0]), [false, true]),
+            ] {
+                assert_eq!(
+                    met_before_and_after(seed, WhatAmI::Peer, asked, telling),
+                    [[false; 2], met],
+                    "seed {seed:#x}, a session {whose}"
+                );
+            }
+        }
     });
 }

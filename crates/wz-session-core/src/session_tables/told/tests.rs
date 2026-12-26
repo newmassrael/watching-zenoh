@@ -273,6 +273,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables.next_declared::<Said<'_>>(
             from,
+            ToldPasses::EVERY,
             reach,
             Telling::AsMade,
             |table, _| wanted(table),
@@ -1237,6 +1238,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         let mut said = None;
         while let Some(row) = tables.next_declared::<Said<'_>>(
             &mut from,
+            ToldPasses::EVERY,
             reach,
             Telling::AsMade,
             |_, _| true,
@@ -1404,12 +1406,26 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let mut from = 0;
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_declared(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared(
+            &mut from,
+            ToldPasses::EVERY,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut said
+        ),
         Some(DeclaredRow::of(key.handle))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")));
     assert_eq!(
-        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared::<Said<'_>>(
+            &mut from,
+            ToldPasses::EVERY,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut said
+        ),
         None,
         "the entity went"
     );
@@ -1965,7 +1981,7 @@ mod entity_change;
 /// subscriber, then every queryable, then every token, as zenoh-pico pushes them to a new peer, and
 /// a walk stopped past a kind's last row goes on at the next kind's first, each row handed once.
 /// The CONTROL is the slot order the kinds were declared in, which mixes them. Turned red by a step
-/// of `next_declared` that reads no `entity_pass` (the slot order), by a `told_place` other than
+/// of `next_declared` that reads no `told_pass` (the slot order), by a `told_place` other than
 /// the place the walk moves past, or by an `owe_row` span that leaves a later kind's row out.
 #[cfg(all(
     feature = "declare-subscriber",
@@ -2013,9 +2029,14 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
     ];
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
-    while let Some(row) =
-        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut None)
-    {
+    while let Some(row) = tables.next_declared::<Said<'_>>(
+        &mut from,
+        ToldPasses::EVERY,
+        reach,
+        Telling::AsMade,
+        |_, _| true,
+        &mut None,
+    ) {
         assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
         walked.push(row);
         assert!(walked.len() < 64, "a walk that does not end");
@@ -2026,6 +2047,7 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         assert_eq!(
             tables.next_declared::<Said<'_>>(
                 &mut from,
+                ToldPasses::EVERY,
                 reach,
                 Telling::AsMade,
                 |_, _| true,
@@ -2039,6 +2061,99 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         tell_all(&mut tables, 0),
         told.map(Owed::Declared),
         "a face that came up is owed them in the same order"
+    );
+}
+
+/// A walk of some of the tables hands the rows of those alone, in the order of the whole walk, and
+/// reads no row in the pass of any other: over the one table of entities it takes the steps of the
+/// kinds it is to read. One that stopped goes on from its place, and one of no table ends at once.
+/// The CONTROL is the walk of every table. Turned red by a walk that reads a table it was not to
+/// and passes its rows over (`ToldPasses::reads` answering every pass), or by a
+/// table read in another's pass (`told_pass`).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+#[test]
+fn a_walk_of_some_tables_reads_no_row_of_another() {
+    use DeclaredTable::{Interests, Keyexprs, Queryables, Subscribers, Tokens};
+
+    let mut tables = faces_up();
+    let key = DeclaredRow::of(declare_key(&mut tables, "demo/some").handle);
+    let sub = sub_row(&subscribe(&mut tables, "demo/some/s"));
+    let queryable = tables
+        .declare_queryable("demo/some/q", Locality::Any, false, KeyForm::default(), 0)
+        .expect("a queryable");
+    let queryable = DeclaredRow::of(queryable.handle);
+    let token = tables
+        .declare_token("demo/some/t", KeyForm::default())
+        .expect("a token");
+    let token = DeclaredRow::of(token.handle);
+    let filter = DeclaredRow::of(declare_filter(&mut tables, "demo/some/f").handle);
+    let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+    let rows = |read: ToldPasses| {
+        let (mut from, before) = (0, walked());
+        let mut rows = std::vec::Vec::new();
+        while let Some(row) = tables.next_declared::<Said<'_>>(
+            &mut from,
+            read,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut None,
+        ) {
+            assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+            rows.push(row);
+            assert!(rows.len() < 64, "a walk that does not end");
+        }
+        (rows, walked() - before)
+    };
+    let (every, steps) = rows(ToldPasses::EVERY);
+    assert_eq!(every, [key, sub, queryable, token, filter], "CONTROL");
+    // Three rows and the end of the table, once for each of the four kinds.
+    assert_eq!(steps, 16, "CONTROL: every kind's pass reads the table");
+    let some = |tables: &[DeclaredTable]| {
+        tables
+            .iter()
+            .fold(ToldPasses::NONE, |read, table| read.with(*table, true))
+    };
+    for (read, handed, steps) in [
+        (some(&[]), std::vec![], 0),
+        (some(&[Keyexprs]), std::vec![key], 0),
+        (some(&[Interests]), std::vec![filter], 0),
+        (some(&[Tokens]), std::vec![token], 4),
+        (
+            some(&[Queryables, Subscribers]),
+            std::vec![sub, queryable],
+            8,
+        ),
+        (some(&[Tokens, Keyexprs]), std::vec![key, token], 4),
+    ] {
+        assert_eq!(rows(read), (handed, steps), "{read:?}");
+    }
+    assert_eq!(
+        some(&[Tokens]).with(Subscribers, false),
+        some(&[Tokens]),
+        "a table not to be read is not added"
+    );
+    assert_eq!(
+        ToldPasses::NONE.with(DeclaredTable::MatchingListeners, true),
+        ToldPasses::NONE,
+        "no row of a matching listener is told"
+    );
+    let mut past = Tables::told_place(sub).expect("a place") + 1;
+    assert_eq!(
+        tables.next_declared::<Said<'_>>(
+            &mut past,
+            some(&[Subscribers, Tokens]),
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut None
+        ),
+        Some(token),
+        "a walk goes on past the kind it is not to read"
     );
 }
 
@@ -2062,6 +2177,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let mut tables: Tables = of_build();
         tables.rule(&ruled(announce));

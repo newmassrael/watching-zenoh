@@ -531,7 +531,10 @@ def selftest() -> int:
 
     # Every module named counts. Red when one is renamed or loses its function.
     for name in MODULES:
-        expect(f"{name} counts", callable(getattr(importlib.import_module(name), "counted", None)), True)
+        module = importlib.import_module(name)
+        expect(f"{name} counts", callable(getattr(module, "counted", None)), True)
+        # Red when the door also runs the check of the tree this counted: the same sources, read twice.
+        expect(f"{name} is asked once at the door", "--check" in getattr(module, "ARM_READS", {}), False)
 
     # Red when a module's source, or one it imports, can move and its kept counts stay.
     from changed_gate_selftests import LIB_PREFIX, import_closure
