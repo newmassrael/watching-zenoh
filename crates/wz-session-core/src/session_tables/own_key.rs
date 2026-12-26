@@ -510,9 +510,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// is a peer read of `side` only where the rule asks it; its row keeps the id each group is
     /// asked by, asked or not. `side` says which entity an aggregate of its own stands for
     /// ([`DeclareSide::stands_on`]).
-    // Out of line, every kind's declaration this one body.
+    // Its one caller, the engine's decision, stands in a frame of its own already: a second one
+    // would hand it the ask by the stack and take the answer back there.
     #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    #[inline(always)]
     pub fn declare<'k, C>(
         &mut self,
         key: &'k str,

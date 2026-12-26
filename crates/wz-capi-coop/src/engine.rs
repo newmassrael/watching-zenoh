@@ -6949,6 +6949,16 @@ fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     decide(core, legs)
 }
 
+/// Run `step`, the tables' part of a declaration's decision, in a frame of its own where each change
+/// is told as it is decided, so the telling does not stand on what the row was worked out in.
+/// Elsewhere the decision's own frame has returned before the telling ([`decided_apart`]), and one
+/// more would only hand the ask down and the answer back.
+#[cfg_attr(wz_told_at_once, inline(never))]
+#[cfg_attr(not(wz_told_at_once), inline(always))]
+fn stepped_apart<R>(step: impl FnOnce() -> R) -> R {
+    step()
+}
+
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
 /// beside them ([`OwnIds`]), and what the tables' one declaration reads of the session beside
 /// them ([`TakeSide`]).
@@ -20998,24 +21008,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // numbered; its row holds the declaration its key is named by, so the entity keeps
             // no hold of its key and lends it from the row.
             let mut evicted = None;
-            let mut made = key_step(core, |tables, usable, mut side| {
-                let made = tables.declare(
-                    key,
-                    &stated,
-                    set,
-                    longest,
-                    &mut entity,
-                    make,
-                    usable,
-                    &mut side,
-                    &mut evicted,
-                    &mut refused,
-                );
-                #[cfg(feature = "open-plan")]
-                {
-                    stands_on = side.stood;
-                }
-                made
+            let mut made = stepped_apart(|| {
+                key_step(core, |tables, usable, mut side| {
+                    let made = tables.declare(
+                        key,
+                        &stated,
+                        set,
+                        longest,
+                        &mut entity,
+                        make,
+                        usable,
+                        &mut side,
+                        &mut evicted,
+                        &mut refused,
+                    );
+                    #[cfg(feature = "open-plan")]
+                    {
+                        stands_on = side.stood;
+                    }
+                    made
+                })
             });
             // The declaration a full table evicted on the way is retracted first, whether the
             // entity was refused or not: what the step took besides was told to no peer yet.
