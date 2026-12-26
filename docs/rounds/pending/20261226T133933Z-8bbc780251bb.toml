@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing that moves the verdict of a cell between compared and two answers (stronger, pico-defect) is refused where the item records no change of the public interface. A consumer reads such a change in the interface's record, not in the table of cells, and nothing asked for one.
+'''
+changes = '''
+- the arm of the pico differential that reads a range also reads the cells of both ends and the records the range writes
+- the landing's preflight asks that arm of an item that moves the cells
+'''
+verification = '''
+- the selftests of both modules changed; the rule is asked of a repository of four commits: a cell parts, a record says so, the register takes its place
+'''
+carry = '''
+- the rule reads verdicts, so it sees no answer of wz's own doors, none of a policy past the cell its defect names, and none that changes under a verdict that stands
+'''
