@@ -1331,3 +1331,69 @@ packed state of its receive.
 | | lines added, comments among them | deleted |
 | --- | ---: | ---: |
 | S2Q-18a, with its tests | 249 | 108 |
+
+### 9.16 S2Q-17: a reply is handed from where it was read, each kind under its own frame
+
+What a reply says was written to its place, read back into a record of its own, and that record copied once more before the
+get's callback was called over it. `hand_reply` now completes the record where `ReplyAsk::lent` made it and hands that one.
+A library that lends alone keeps no owned projection, so a reply it could not lend is left with its id and no view, and the
+second reader of a Response's view is not built.
+
+A reply and the end of a request's replies were handed under the frame a Request is handed under, for one body handed the
+three. `hand_asked` now only tells an answer from a Request and goes on to a body for each. With the answer's body called
+from the Request's, a reply's callback stood over 1,648 bytes in place of 1,600 **M**; the two had to stand apart.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `hand_asked` | 672 | 8 |
+| a Request's hand | in `hand_asked` | 656 |
+| an answer's hand | in `hand_asked` | 192 |
+| `hand_reply` | 928 | 800 |
+| under a reply's callback, of these | 1,600 | 992 |
+| under a query's callback, of these | 672 | 656 |
+| `ReplyAsk::lent` and `ReplyAsk::read_said`, returned before the callback | 240, 216 | within `hand_reply` and `leave` |
+
+**The images** over main `00b358ab6ac` **M**: nostd +16, pdef -636, api -604, RAM 0. The nostd's 16 are
+`hand_lent_push_held`, whose body's parts are written into a place it lends; they are S2Q-19's to pay with S2Q-18a's 48. The
+two hands apart cost 48 of the api image, which was -652 without them. The instructions are not measured.
+
+Of S2Q-16's 1,328 bytes the pdef has 656 left to pay after this step and S2Q-18a's 36.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-17, with its tests | 218 | 90 |
+
+### 9.17 S2Q-19: a reply passes through as few bodies as before it was left
+
+S2Q-16 took the frames of a read off a reply's callback and paid in code: a reply passes through four bodies more, and three
+that served a whole place run once for each record. The cells of a stream's queries lose by the lines of code they fetch,
+and the lines of data did not grow. Other landings lie between the two commits; these bodies are the step's. Code lines a run of 16 queries misses, the mean of twenty link orders **M**:
+
+| | stream-query-to, one thread | | stream-query-policy, threads | |
+| --- | ---: | ---: | ---: | ---: |
+| | `1ad0159f047` | `29c6441c7ad` | `1ad0159f047` | `29c6441c7ad` |
+| `hand_asked` | 0 | 62 | 0 | 104 |
+| `ReplyAsk::lent` | 0 | 88 | 0 | 125 |
+| `ReplyAsk::read_said` | 0 | 63 | 0 | 64 |
+| `AskPlace::leave` | 0 | 43 | 0 | 48 |
+| `take_held` and `walk_read` | 16 | 40 | 17 | 67 |
+| `receive_placed` and `let_go_lent` | 29 | 56 | 46 | 73 |
+| `hand_reply` | 117 | 82 | 185 | 143 |
+| `decode_responder_ext_body` | 23 | 0 | 20 | 0 |
+| all code lines | 5,986 | 6,616 | 7,565 | 8,656 |
+| all lines | 6,119 | 6,753 | 7,754 | 8,808 |
+| the reference, all lines | | 6,625 | | 8,293 |
+
+RXS's step 5d-1 reads on in the unit a record was left in, which is `take_held`, `walk_read` and `receive_placed`. S2Q-17
+took `ReplyAsk::lent` and `read_said` as bodies of their own. What stays is that a reply is written to a place by one body
+and read from it by another.
+
+**The design.** The walk is to stop at a Response with its bytes unread: it leaves where the record begins and what the walk
+judged of its header. The hand reads the record there, once, by a body that returns before the callback, straight into the
+record the callback is handed, and tells the walk where the next one begins. `ReplyAsk`, `AskPlace::leave`'s arm of it and
+`Asked::Viewed` go. The bodies a reply passes through are then the walk, the read and `hand_reply`. The read's frame is
+beside the callback's chain and not under it, so the 992 bytes above are kept.
+
+- Target: code lines under 5,986 and 7,565, and stream-reply-error with one thread under 190,017 instructions.
+- To be settled before it is built: where a Response that does not parse ends its link, for its walk will have returned.
+- To be measured first, with 5d-1 and S2Q-17 both on main: the stack and the lines of the three cells.

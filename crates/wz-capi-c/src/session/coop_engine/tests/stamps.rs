@@ -4,7 +4,9 @@
 //! Whose clock a sample is stamped by, between two sessions of this library that meet in the
 //! simulated world (`crate::sim_world`).
 
-use super::pair::{met, on_key, undeclare_subscriber, Sender, Via};
+use super::pair::{
+    met, on_key, publisher_of, undeclare_publisher, undeclare_subscriber, Sender, Via,
+};
 use super::*;
 
 use crate::abi::{z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t};
@@ -110,4 +112,110 @@ fn a_stamping_role_stamps_its_puts_and_its_new_timestamps_off_one_clock() {
         "CONTROL: stamped with the receiver's id, the client's role stamping nothing"
     );
     world.end([client, peer]);
+}
+
+/// A put and a delete that state a time of their own, on a publisher of a session whose
+/// `entity-timestamp-opt-in` is `on`, are answered `Z_EUNAVAILABLE` and reach nobody: zenoh-c has
+/// no publisher declared to stamp. The CONTROLS are the publisher's put that states no time and the
+/// session's own put that states one, which are heard under the same policy, and the four writes on
+/// a session whose policy is `off`, each heard with what it stated. Turned red by a door that does
+/// not ask the policy (`z_publisher_put`, `z_publisher_delete`), or one that asks it of a write that
+/// states no time or of the session's own put.
+#[test]
+fn a_publishers_write_with_a_time_is_refused_where_stamping_is_opted_in() {
+    let stated = z_timestamp_t {
+        _time: 42,
+        _id: [7; 16],
+    };
+    let halves = |stamp: &z_timestamp_t| (stamp._time, stamp._id);
+    for (policy, answered) in [("on", crate::result::Z_EUNAVAILABLE), ("off", Z_OK)] {
+        let opt_in = (
+            "zext/policies/entity-timestamp-opt-in",
+            format!("\"{policy}\""),
+        );
+        let (world, listener, dialler) = met(&[], &[opt_in]);
+        let stamps: &'static Stamps = Box::leak(Box::default());
+        let subscriber = subscriber_of(&listener, stamps);
+        let publisher = publisher_of(&dialler, ON);
+        world.turns_to_rest();
+        // What the subscriber heard of what `write` sent.
+        let heard = |write: &dyn Fn()| {
+            write();
+            world.turns_to_rest();
+            let heard = core::mem::take(&mut *stamps.lock().unwrap());
+            heard
+                .iter()
+                .map(|stamp| stamp.as_ref().map(halves))
+                .collect::<Vec<_>>()
+        };
+        let reached = match answered {
+            Z_OK => vec![Some(halves(&stated))],
+            _ => vec![],
+        };
+        // SAFETY: the publisher and the session are live; the options, the payloads and the
+        // timestamp are locals that stand for each call.
+        unsafe {
+            let loaned = crate::publisher::z_publisher_loan(&publisher);
+            let put = |timed: bool| {
+                let mut options: crate::publisher::z_publisher_put_options_t = std::mem::zeroed();
+                crate::publisher::z_publisher_put_options_default(&mut options);
+                if timed {
+                    options.timestamp = std::ptr::from_ref(&stated).cast();
+                }
+                let mut payload = payload_of(3);
+                crate::publisher::z_publisher_put(
+                    loaned,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    &mut options,
+                )
+            };
+            assert_eq!(
+                heard(&|| assert_eq!(put(true), answered, "{policy}: a put with a time")),
+                reached,
+                "{policy}: a put with a time"
+            );
+            let delete = || {
+                let mut options: crate::publisher::z_publisher_delete_options_t =
+                    std::mem::zeroed();
+                crate::publisher::z_publisher_delete_options_default(&mut options);
+                options.timestamp = &stated;
+                crate::publisher::z_publisher_delete(loaned, &mut options)
+            };
+            assert_eq!(
+                heard(&|| assert_eq!(delete(), answered, "{policy}: a delete with a time")),
+                reached,
+                "{policy}: a delete with a time"
+            );
+            assert_eq!(
+                heard(&|| assert_eq!(put(false), Z_OK, "{policy}: a put with no time")),
+                [None],
+                "CONTROL, {policy}: a put with no time"
+            );
+            let of_the_session = || {
+                let mut options: crate::put::z_put_options_t = std::mem::zeroed();
+                crate::put::z_put_options_default(&mut options);
+                options.timestamp = std::ptr::from_ref(&stated).cast();
+                let mut payload = payload_of(3);
+                let put = on_key(ON, |ke| {
+                    crate::put::z_put(
+                        z_session_loan(&*dialler),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<crate::abi::z_moved_bytes_t>(),
+                        &mut options,
+                    )
+                });
+                assert_eq!(put, Z_OK, "{policy}: the session's own put");
+            };
+            assert_eq!(
+                heard(&of_the_session),
+                [Some(halves(&stated))],
+                "CONTROL, {policy}: the session's own put"
+            );
+        }
+        undeclare_publisher(publisher);
+        undeclare_subscriber(subscriber);
+        world.end([dialler, listener]);
+    }
 }

@@ -28,7 +28,8 @@ are named where both are red.
 ## What a unit says
 
 bx keeps the last line a unit printed, cut to 240 characters, so that line tells every red leg first and then why, as far
-as it goes (`last_line`), and the lines before it say why of each. Where the names alone are longer, those it has no room
+as it goes (`last_line`), and the lines before it say why of each, and what the unit used: the core-seconds before its first leg and those of its dearest
+legs, all of which stand in the file `KEPT` names. Where the names alone are longer, those it has no room
 for are told by the code of each (`code_of`), four letters and figures. It says too how long the unit ran, how much of that went
 before its first leg and which leg took longest (`Times`): bx keeps when a unit was answered and not when it began, so
 without it the wait for a machine and the run read as one. `postsubmit_forms.py --show` reads it back
@@ -191,11 +192,24 @@ def code_of(leg: str) -> str:
     return code
 
 
-class Times:
-    """How long a unit runs from its making, by `clock`: when its first leg began, and the seconds of each leg that ended."""
+#: What the ledger writes of a leg at `WZ_RUNCI_LEGS_SPENT`: the lane, the leg, and its user and system time.
+_SPENT = re.compile(r"^(\S+) (\S+) (\d+)m([\d.,]+)s (\d+)m([\d.,]+)s$")
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock, self._from = clock, clock()
+
+def _used() -> float:
+    """The core-seconds of the processes this one has waited for, and of those they waited for."""
+    now = os.times()
+    return now.children_user + now.children_system
+
+
+class Times:
+    """How long a unit runs from its making, by `clock`: when its first leg began, and the seconds of each leg that ended. And
+    what its processes used, by `used`: the core-seconds that went before the first leg, and those of each leg."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, used: Callable[[], float] = _used) -> None:
+        self._clock, self._from, self._used, self._used_from = clock, clock(), used, used()
+        self.before = 0.0
+        self.cores: dict[str, float] = {}
         self._open: dict[str, float] = {}
         self.first: float | None = None
         self.legs: dict[str, float] = {}
@@ -204,7 +218,7 @@ class Times:
         """The seconds so far, at which a leg begins."""
         now = self._clock() - self._from
         if self.first is None:
-            self.first = now
+            self.first, self.before = now, self._used() - self._used_from
         return now
 
     def feed(self, line: str) -> None:
@@ -224,6 +238,21 @@ class Times:
 
     def longest(self) -> list[tuple[str, float]]:
         return sorted(self.legs.items(), key=lambda leg: (-leg[1], leg[0]))
+
+    def spent(self, written: str) -> None:
+        """Read what each leg used from the lines the ledger `written` (scripts/run-ci.sh, `WZ_RUNCI_LEGS_SPENT`)."""
+        for line in written.splitlines():
+            if (match := _SPENT.match(line)) is not None:
+                _, leg, *both = match.groups()
+                self.cores[leg] = sum(int(minutes) * 60 + float(secs.replace(",", ".")) for minutes, secs in zip(both[::2], both[1::2]))
+
+    def dearest(self) -> list[tuple[str, float]]:
+        return sorted(self.cores.items(), key=lambda leg: (-leg[1], leg[0]))
+
+    def used(self) -> str:
+        """What the unit used, and of that what went before its legs and what each of its dearest used."""
+        known = [f"{self.before:.0f} before the legs", *(f"{leg} {secs:.1f}" for leg, secs in self.dearest()[:LONGEST])]
+        return f"{self._used() - self._used_from:.0f} core-seconds: {', '.join(known)}"
 
     def said(self) -> str:
         """` in <n> s (<n> to begin, <longest leg> <n>)`, short of what is not known."""
@@ -366,9 +395,7 @@ def run_asked(legs: list[str], ran: dict[str, list[str]], hosted: dict[str, runc
               kept: dict[str, list[str]]) -> dict[str, str]:
     """The reds of the gates one call answers, asked in the environment the hosted job gives the lane."""
     of = hosted[LANE]
-    code = runci_plan.provision(LANE, of, dict(os.environ))
-    if code != 0:
-        raise ValueError(f"what the lane is provisioned with failed (exit {code})")
+    runci_plan.provision(LANE, of, dict(os.environ))
     gates = {asked_gate(ran[leg]): leg for leg in legs}
     times.begin()
     asked = subprocess.run(["bash", "scripts/wz-verify.sh", "ask", *gates], env={**os.environ, **of.env}, stdout=subprocess.PIPE,
@@ -465,7 +492,7 @@ class Hung(Exception):
 def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float) -> int:
     """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised."""
     sys.stdout.flush()
-    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE)
+    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert child.stdout is not None
     lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
     # What a run leaves behind may hold its stream open, so the reader is not waited for.
@@ -516,13 +543,17 @@ def run_legs(unit: str, legs: list[str], hosted: dict[str, runci_plan.Hosted], t
         if leg_words.LEG_SAID.search(line):
             ledger.append(line.rstrip())
 
-    try:
-        code = runci_plan.run_lane(LANE, hosted, unit.partition(":")[2], legs=legs,
-                                   call=lambda _lane, argv, env: call_watching(argv, env, feed, IDLE_SECS, LOOK_SECS))
-    except Hung as err:
-        reds = hung_reds(legs, leg_words.legs_said("\n".join(ledger), LANE), red.reds, times.running(), str(err))
-    else:
-        reds = red.ended(code)
+    with tempfile.TemporaryDirectory(prefix="wz-gate-turn-") as made:
+        spent = Path(made, "spent")
+        try:
+            code = runci_plan.run_lane(LANE, hosted, unit.partition(":")[2], legs=legs, call=lambda _lane, argv, env: call_watching(
+                argv, {**env, "WZ_RUNCI_LEGS_SPENT": str(spent)}, feed, IDLE_SECS, LOOK_SECS))
+        except Hung as err:
+            reds = hung_reds(legs, leg_words.legs_said("\n".join(ledger), LANE), red.reds, times.running(), str(err))
+        else:
+            reds = red.ended(code)
+        if spent.is_file():
+            times.spent(spent.read_text(encoding="utf-8"))
     return {leg: finding(leg, kept[leg], why) if leg in kept else why for leg, why in reds.items()}
 
 
@@ -537,12 +568,14 @@ def run(unit: str, body: str, judge: Callable[[str, list[str], Times, dict[str, 
         reds = judge(unit, units[unit], times, kept)
         place = root / KEPT.format(unit.partition(":")[2])
         place.parent.mkdir(parents=True, exist_ok=True)
-        place.write_text("".join(f"==== {leg}: {why}\n" + "".join(f"{line}\n" for line in kept.get(leg, ())) for leg, why in reds.items()),
+        place.write_text("".join(f"==== {leg}: {why}\n" + "".join(f"{line}\n" for line in kept.get(leg, ())) for leg, why in reds.items())
+                         + "".join(["==== the core-seconds of each leg\n"] * bool(times.cores) + [f"{secs:.1f} {leg}\n" for leg, secs in times.dearest()]),
                          encoding="utf-8")
     except (OSError, ValueError) as err:
         print(f"gates: {unit} was not judged: {err}", flush=True)
         return 2
     print(f"gates: the longest: {', '.join(f'{leg} {secs:.1f} s' for leg, secs in times.longest()[:LONGEST])}")
+    print(f"gates: {times.used()}")
     for leg, why in reds.items():
         print(f"gates: red: {leg}: {why}")
     print(last_line(reds, len(units[unit]), times.said(), KEPT.format(unit.partition(":")[2])), flush=True)
@@ -659,6 +692,16 @@ def selftest() -> int:
     expect("the line keeps every name beside it", len(line) <= SAID_CHARS and list(read_last(line, many) or {}) == list(many), line)
     expect("a unit with none red says it too", last_line({}, 4, times.said()) == "gates: none of 4 red in 231 s (80 to begin, b 105)")
 
+    # Red if what provisioning used is told as the legs', or a leg's minutes or a locale's comma are lost.
+    now, took = [0.0], [3.0]
+    times = Times(lambda: now[0], lambda: took[0])
+    took[0] = 34.0
+    times.feed(f"runci legs began: {LANE} a")
+    took[0] = 200.0
+    times.spent(f"{LANE} a 0m1.500s 0m0.250s\n{LANE} b.selftest 2m3,000s 0m7.000s\nno line of the ledger\n")
+    expect("a unit says the core-seconds it used, those before its legs and those of each leg", times.cores == {"a": 1.75, "b.selftest": 130.0}
+           and times.used() == "197 core-seconds: 31 before the legs, b.selftest 130.0, a 1.8", (times.cores, times.used()))
+
     printed = json.dumps({"gates": [{"gate": "a", "why": "a", "code": 0, "secs": 7.0, "said": "a: OK\n"},
                                     {"gate": "b_gate", "why": "b", "code": 1, "secs": 1.0, "said": "b: read\nb: FAIL -- no row\nlast\n"},
                                     {"gate": "d", "why": "d", "code": 101, "secs": 1.0, "said": ""}], "left": []})
@@ -746,7 +789,7 @@ def selftest() -> int:
 
     heard: list[str] = []
     with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
-        ended = call_watching(["bash", "-c", "echo one; echo two; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
+        ended = call_watching(["bash", "-c", "echo one; echo two >&2; exit 3"], dict(os.environ), heard.append, 60.0, 0.05)
         try:
             call_watching(["bash", "-c", "echo three; sleep 61 & wait"], dict(os.environ), heard.append, 0.5, 0.05)
             waits = "it was not ended"
@@ -772,7 +815,8 @@ def selftest() -> int:
         raise ValueError("no machine")
 
     # Red if a unit that judged nothing passes.
-    def finds(_unit: str, _legs: list[str], _times: Times, kept: dict[str, list[str]]) -> dict[str, str]:
+    def finds(_unit: str, _legs: list[str], took: Times, kept: dict[str, list[str]]) -> dict[str, str]:
+        took.cores.update(b=1.0, a=20.0)
         kept["a"] = ["a: FAIL", "  - x/y.rs:7: wrong"]
         return {"a": "x/y.rs:7: wrong"}
 
@@ -781,7 +825,7 @@ def selftest() -> int:
         left = Path(made, KEPT.format("asked")).read_text(encoding="utf-8")
         ended += [run(ASKED, body, judge, Path(made)) for judge in (lambda *_: {}, fails)] + [run("gates:none", body, fails, Path(made))]
     expect("how a unit ends", ended == [1, 0, 2, 2], ended)
-    expect("it leaves all a red leg said", left == "==== a: x/y.rs:7: wrong\na: FAIL\n  - x/y.rs:7: wrong\n" and "red: a: x/y.rs:7: wrong" in out.getvalue(), left)
+    expect("it leaves all a red leg said", left == "==== a: x/y.rs:7: wrong\na: FAIL\n  - x/y.rs:7: wrong\n==== the core-seconds of each leg\n20.0 a\n1.0 b\n" and "red: a: x/y.rs:7: wrong" in out.getvalue(), left)
     root = Path(__file__).resolve().parents[2]
     here = units_of(lane_body(root))
     # Red if the lane's own legs do not divide, which every turn would find first.
