@@ -16193,6 +16193,167 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
+/// Under `at-first-match` a write filter tells its key only where a peer already declared what the
+/// key names, its own declaration and its caller's alike, and answers a held-back one neither told
+/// nor to tell again; a listener's key is told with it as under `at-first-entity`, and so is a
+/// write filter's there. Turned red by a filter that tells its key whatever its side answers or a
+/// listener that waits for a peer (`SessionTables::declare`'s `held_back`), or a held-back key
+/// answered to be told again.
+#[test]
+fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    struct Peers(bool);
+    impl own_key::DeclareSide for Peers {
+        fn router_peer(&self) -> bool {
+            false
+        }
+        fn peer_reaches(&self, _key: &str) -> bool {
+            self.0
+        }
+    }
+    let first_match = DeclaredKeyAnnounce::AtFirstMatch;
+    for (announce, declares, stage) in [
+        (first_match, false, KeyexprStage::Local),
+        (first_match, true, KeyexprStage::OnWire),
+        (
+            DeclaredKeyAnnounce::AtFirstEntity,
+            false,
+            KeyexprStage::OnWire,
+        ),
+    ] {
+        let mut tables = of_build::<Calls>();
+        tables.rule(&keys_policy(
+            announce,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Again,
+        ));
+        let held = own_declared(&mut tables, "demo/given", |_| true)
+            .0
+            .expect("a key with room");
+        let given = given_stated(KeyexprRef {
+            id: held.id,
+            row: Some(held.handle),
+        });
+        for (key, stated, own) in [
+            ("demo/given", given, false),
+            (
+                "demo/own",
+                own_stated(own_key::OwnPrefix::Whole, None, false),
+                true,
+            ),
+        ] {
+            let ask = Asked {
+                key,
+                stated,
+                links: None,
+            };
+            let made = declare_routed(
+                &mut tables,
+                ask,
+                numbered(),
+                &mut Peers(declares),
+                &mut None,
+            )
+            .expect("a filter with room");
+            let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+            let named = tables.write_filters().get(filter).unwrap().own();
+            let named = named.expect("its key's declaration");
+            assert_eq!(
+                tables.keyexprs().declared(named).expect("its row").stage(),
+                stage,
+                "{announce:?}, a peer declares {declares}: {key}"
+            );
+            let told = (stage == KeyexprStage::OnWire).then_some(named);
+            assert_eq!(
+                (made.told, made.again),
+                (if own { [told, None] } else { [None, told] }, None),
+                "{announce:?}, a peer declares {declares}: {key}"
+            );
+            let ask = Asked {
+                key,
+                stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+                links: None,
+            };
+            let again = declare_routed(
+                &mut tables,
+                ask,
+                numbered(),
+                &mut Peers(declares),
+                &mut None,
+            )
+            .expect("a second filter with room");
+            assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
+        }
+        let ask = Asked {
+            key: "demo/heard",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        };
+        let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
+        let made = declare_routed(
+            &mut tables,
+            ask,
+            subscriber,
+            &mut Peers(declares),
+            &mut None,
+        )
+        .expect("a row with room");
+        assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
+    }
+}
+
+/// Under `at-first-match` a held-back key is found for a peer's subscriber or queryable that meets
+/// it or a key beneath it, once: not for a token's declaration, another key's, one already told, or
+/// under another rule. One made, or held back again, moves the count a peer's cached answer stands
+/// under. Turned red by a key looked for past its telling (`SessionTables::held_back_for`), a
+/// kind no write goes to (`SessionTables::held_back_reached`), or a held-back key that leaves
+/// the count where it was (`SessionTables::declare_keyexpr_on`,
+/// `SessionTables::untell_keyexprs`).
+#[test]
+fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
+    use crate::declare::remote::DeclKind;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    use crate::slot_observer::ObserverTables;
+    let mut tables = ruled(
+        DeclaredKeyAnnounce::AtFirstMatch,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let mut moves = tables.filter_moves();
+    let declared = tables.declare_keyexpr("demo/k").unwrap();
+    moves.moved();
+    assert_eq!(tables.filter_moves(), moves, "one held back more");
+    let watched = |tables: &SessionTables<Calls, _>, kind, key| tables.watches_declared(kind, key);
+    for (kind, key, reached) in [
+        (DeclKind::Subscriber, "demo/k", true),
+        (DeclKind::Queryable, "demo/k/beneath", true),
+        (DeclKind::Subscriber, "demo", false),
+        (DeclKind::Subscriber, "other/k", false),
+    ] {
+        assert_eq!(watched(&tables, kind, key), reached, "{kind:?} on {key}");
+    }
+    assert!(!tables.held_back_reached(DeclKind::Token, "demo/k"));
+    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+    assert_eq!(tables.held_back_for(|key| key != "demo/k"), None);
+
+    assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
+    assert_eq!(tables.held_back_for(|_| true), None, "told already");
+    assert!(!watched(&tables, DeclKind::Subscriber, "demo/k"));
+    tables.untell_keyexprs(&[Some(declared.handle)]);
+    moves.moved();
+    assert_eq!(tables.filter_moves(), moves, "held back again");
+    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+
+    let mut other = ruled(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let before = other.filter_moves();
+    other.declare_keyexpr("demo/k").unwrap();
+    assert_eq!(other.filter_moves(), before, "CONTROL: no peer is read");
+    assert_eq!(other.held_back_for(|_| true), None);
+    assert!(!watched(&other, DeclKind::Subscriber, "demo/k"));
+}
+
 /// Under `at-close` a told declaration's last holder retires it: its row and its id stay, nothing
 /// is answered to retract, an entity's going included, and the next declaration of its key holds
 /// it again under the same id with nothing new to tell. The take-back of a declaration no link
@@ -17802,6 +17963,7 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         (KeyexprStage::OnWire, false, false),
         "CONTROL"
     );
+    assert!(!unruled.waits_for_match(), "CONTROL");
     let stated = KeyexprRules::of(
         &keys_policy(
             DeclaredKeyAnnounce::AtFirstEntity,
@@ -17813,6 +17975,19 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
     assert_eq!(
         (stated.made(), stated.retires(), stated.again()),
         (KeyexprStage::Local, true, true)
+    );
+    assert!(!stated.waits_for_match(), "its first entity tells it");
+    let matched = KeyexprRules::of(
+        &keys_policy(
+            DeclaredKeyAnnounce::AtFirstMatch,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Once,
+        ),
+        false,
+    );
+    assert_eq!(
+        (matched.made(), matched.waits_for_match()),
+        (KeyexprStage::Local, true)
     );
     #[cfg(feature = "close-undeclarations")]
     {

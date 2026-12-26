@@ -105,6 +105,19 @@ when = "The LT sends an InitSyn whose role field is 0b11."
 then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
+id = "TP-INIT-8"
+asks = [
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "QoS id 0x1 unit,"] },
+    { of = "B-EXT-1", words = ["0b00 unit"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle and the LT listens on the locator the implementation is given."
+when = "The UT opens a client session that dials the LT."
+then = "The InitSyn the LT reads has an extension of the id 0x1 that is a unit and whose M is clear."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
@@ -435,6 +448,34 @@ when = "The LT sends a reliable Frame of the largest sequence number with a Push
 then = "The UT indicates both samples, the first Frame's first."
 
 [[purpose]]
+id = "TP-SN-7"
+asks = [
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority.", "On each channel the sequence number of a Frame", "is one more ... on the same channel,"] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority", "A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and whose InitAck states sequence numbers of 8 bits. The LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with congestion control block, of the priorities 2 and 5 by turns, each time once the LT has read the Push of the put before."
+then = "Of the reliable Frames whose QoS extension is of the priority 2, the first the LT reads is of the initial sequence number the OpenSyn states and each one after it of the next number, and so it is of those of the priority 5, which have that extension of 5 or none."
+
+[[purpose]]
+id = "TP-SN-8"
+asks = [
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame", "is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority", "A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+    { of = "B-SN-2", words = ["A receiver discards ... on the same channel,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends reliable Frames, each with a Push on a/b: one of the priority 2 and one with no QoS extension, both of the initial sequence number, then one of the priority 5 and that number, and one of the priority 5 and the next."
+then = "The UT indicates the samples of the first, the second and the last Frame, and not that of the third."
+
+[[purpose]]
 id = "TP-FRAG-1"
 asks = [
     { of = "B-FRAG-4", words = ["A message ... one network message."] },
@@ -550,6 +591,35 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Push on a/b in three Fragments with no marker, then another Push in three Fragments, the first with the first marker, then a Frame with a third."
 then = "The UT indicates the samples of the second and the third Push, and none of the first."
+
+[[purpose]]
+id = "TP-FRAG-10"
+asks = [
+    { of = "B-FRAG-2", words = ["QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame or a Fragment is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority"] },
+    { of = "B-FRAG-4", words = ["A message sent in fragments ... of one channel"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block and the priority 2."
+then = "Every Fragment the LT reads of the message has the QoS extension of the priority the first has."
+
+[[purpose]]
+id = "TP-FRAG-11"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-FRAG-2", words = ["QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"] },
+    { of = "B-FRAME-2", words = ["A Frame or a Fragment without it is of priority 5 (data)."] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends two Pushes on a/b in two Fragments each, one of the priority 2 and one with no QoS extension, by turns, each numbered from the initial sequence number."
+then = "The UT indicates the sample of each Push, whole."
 
 [[purpose]]
 id = "TP-JOIN-1"

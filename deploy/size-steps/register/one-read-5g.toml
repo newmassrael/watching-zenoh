@@ -1,0 +1,13 @@
+title = "one read, step 5g: a take of a link's units costs less than the bodies it replaced"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Why the replacement is not complete without it: a get with threads (e44a0a143d1 to 2505b20893b) pays its receive loop
+# 1,230 instructions more, bodies of 1,430 become about 2,450. 535 of them went by 5e (links_tell, unit_over, the set of
+# ready rows). RowRx::take_held runs five times a get at about 186 (932 against 132), CoreGuard::let_go is 324 against
+# the 240 of its drop. The sum is to be below 1,430.
+deletes = ["RowRx::take_held for a link with nothing held", "the second let go of the state in a turn (CoreGuard::let_go)"]
+after = ["one-read-5f"]

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The InitAck of send_init_ack with the QoS extension (id 0x1), a unit, which gives the session its
+  channels of priorities where the InitSyn offered them too (B-INIT-4, B-FRAME-2).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_init_ack_qos"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="resolution" sce:type="uint8" sce:direction="in"/>
+    <data id="batch_size" sce:type="uint16" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="transport_init">
+            <sce:record-match>
+              <sce:specific field="version" value="9"/>
+              <sce:record-match field="identity">
+                <sce:specific field="info_role" value="0"/>
+                <sce:specific field="info_reserved" value="0"/>
+                <sce:specific field="zid" value="a1b2c3d4e5f60718"/>
+              </sce:record-match>
+              <sce:record-match field="sizes">
+                <sce:specific field="resolution" param="resolution"/>
+                <sce:specific field="batch_size" param="batch_size"/>
+              </sce:record-match>
+              <sce:specific field="cookie" value="c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"/>
+              <sce:list-match field="extensions">
+                <sce:record-match>
+                  <sce:specific field="header_ext_id" value="1"/>
+                  <sce:specific field="header_m" value="false"/>
+                  <sce:specific field="header_enc" value="0"/>
+                  <sce:record-match field="body">
+                    <sce:union-match field="arm" variant="body_unit">
+                      <sce:record-match/>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

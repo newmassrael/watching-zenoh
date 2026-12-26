@@ -544,12 +544,13 @@ fn watched_with_history(
     (session, stand_ins, told)
 }
 
-/// Both values of `declared-key-announce`, whose held-back keys go to the wire by one body
+/// Every value of `declared-key-announce`, whose held-back keys go to the wire by one body
 /// (`SessionTables::tell_keyexpr`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
-const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 2] = [
+const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 3] = [
     wz_session_core::policy::DeclaredKeyAnnounce::AtDeclare,
     wz_session_core::policy::DeclaredKeyAnnounce::AtFirstEntity,
+    wz_session_core::policy::DeclaredKeyAnnounce::AtFirstMatch,
 ];
 
 /// The callback of a history that declares a subscriber on the key its own subscriber watches: each
@@ -683,7 +684,9 @@ fn a_key_the_program_takes_within_a_history_is_told_as_the_policy_says() {
             );
             let expected = match announce {
                 DeclaredKeyAnnounce::AtDeclare => vec![vec!["keyexpr"], vec!["interest-end"]],
-                DeclaredKeyAnnounce::AtFirstEntity => vec![vec!["interest-end"]],
+                DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
+                    vec![vec!["interest-end"]]
+                }
             };
             let retracted = expected.len() - 1;
             assert_eq!(told, [expected], "{announce:?}");

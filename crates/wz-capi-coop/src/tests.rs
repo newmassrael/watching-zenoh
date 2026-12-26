@@ -3754,6 +3754,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3783,7 +3784,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
                 assert_eq!(named, id, "upstream: the put names the declaration");
                 assert_eq!(router.seen(|s| s.keyexprs.clone()), [u64::from(id)]);
             }
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!(
                     (named, rest.as_deref()),
                     (0, Some("demo/first")),
@@ -3897,16 +3898,17 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
     }
 }
 
-/// What a session receives is read alike under either `declared-key-announce` value: a key the
+/// What a session receives is read alike under every `declared-key-announce` value: a key the
 /// router declares, then a push naming it, reaches the session's subscriber. Turned red by a
 /// policy that reaches the peers' declarations of the session (read in `DeclareKeyexpr`).
 #[test]
 #[cfg(feature = "push")]
-fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
+fn a_peers_declared_key_is_read_alike_under_every_announce_value() {
     use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3952,6 +3954,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3975,7 +3978,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
         let (named, rest) = router.seen(|s| s.request_wire[0].clone());
         match announce {
             DeclaredKeyAnnounce::AtDeclare => assert_eq!(named, id),
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!((named, rest.as_deref()), (0, Some("demo/asked")));
             }
         }
@@ -8569,6 +8572,9 @@ mod let_go;
 mod key_table;
 #[cfg(feature = "push")]
 mod plain_put;
+// A key told the peers as one first declares what it reaches (`at-first-match`).
+#[cfg(feature = "push")]
+mod key_at_first_match;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]

@@ -1325,7 +1325,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "declared-key-announce",
         "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
-        &["at-declare", "at-first-entity"],
+        &["at-declare", "at-first-entity", "at-first-match"],
         "at-declare",
     ),
     (
