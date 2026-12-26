@@ -78,9 +78,8 @@ use wz_codecs::encoding_ids::ENCODING_ID_DEFAULT;
 /// The bytes that complete the word `EncodingState::packed_id` begins.
 const STATE_FILL: usize = core::mem::size_of::<usize>() - core::mem::size_of::<u32>();
 
-// A state is as many bytes as its fields, so none of them is padding; a loaned encoding is words,
-// as many as the constants' table lays after each mark ([`MARKS`]); and no state lies at an
-// address a mark's bit is set in.
+// A state is as many bytes as its fields, so none of them is padding; a loaned encoding is words;
+// and no state lies at an address a mark's bit is set in.
 const _: () = {
     use core::mem::{align_of, size_of};
     assert!(
@@ -91,7 +90,6 @@ const _: () = {
                 + size_of::<usize>()
                 + size_of::<SplitCell>()
     );
-    assert!(size_of::<z_loaned_encoding_t>() == LOANED_WORDS * size_of::<usize>());
     // A state fills the words after the handle ([`z_loaned_encoding_t::holding`]).
     assert!(size_of::<EncodingState>() == 4 * size_of::<usize>());
     assert!(align_of::<z_loaned_encoding_t>() == align_of::<usize>());
@@ -327,7 +325,8 @@ const SPLIT_AT: u32 = usize::BITS - ID_BITS.leading_zeros();
 const LEN_AT: u32 = SPLIT_AT + usize::BITS - (HERE_BYTES + 1).leading_zeros();
 
 /// The most bytes of a schema an encoding holds in its own words: the four after its handle.
-const HERE_BYTES: usize = core::mem::size_of::<[*mut c_void; LOANED_WORDS - 1]>();
+const HERE_BYTES: usize =
+    core::mem::size_of::<z_loaned_encoding_t>() - core::mem::size_of::<*mut c_void>();
 
 // The id and the longest length held here fit a handle word, on a target of either width.
 const _: () = assert!(HERE_BYTES <= usize::MAX >> LEN_AT);
@@ -358,8 +357,8 @@ fn is_whole(handle: *mut c_void) -> bool {
 }
 
 /// An encoding a program moved into a call, let go of when this is dropped, in one word. One of no
-/// schema is its own handle word, taken as it is moved: a message that states a well-known encoding
-/// reads and lets go of nothing in the program's memory after that. Any other is the address of the
+/// schema is its own handle word, read as it is moved: a message that states a well-known encoding
+/// reads nothing in the program's memory after that, and writes nothing there at all. Any other is the address of the
 /// program's struct, which is no mark's, and is read there, as zenoh-pico's put reads the one it is
 /// handed in place and drops it at its end
 /// (`vendor/zenoh-pico/src/api/api.c` @ `_z_encoding_t *encoding = _z_encoding_from_moved(opt.encoding);`).
@@ -402,7 +401,7 @@ impl Drop for OwnedEncoding {
         let word = self.0.as_ptr();
         if !is_mark(word) {
             // SAFETY: the moved encoding this alone holds, let go of once.
-            unsafe { let_go(word.cast()) }
+            unsafe { z_encoding_drop(word.cast()) }
         }
     }
 }
@@ -433,7 +432,22 @@ pub struct z_moved_encoding_t {
     pub(crate) _this: z_owned_encoding_t,
 }
 
+// SAFETY: an encoding is written through a unique pointer to it alone. Behind a shared one it is
+// read, and the one word a reader writes there, the split of a state, is an atomic
+// (`EncodingState::split`).
+unsafe impl Sync for z_owned_encoding_t {}
+
 impl z_owned_encoding_t {
+    /// The well-known encoding of wire id `id`, with no schema: its mark, which is no address, so a
+    /// constant is read-only data that nothing relocates, as zenoh-pico's is.
+    const fn well_known(id: u32) -> Self {
+        Self {
+            // The wire word is `(id << 1) | has_schema`.
+            handle: core::ptr::without_provenance_mut(mark_of(id << 1, 0, Split::UNKNOWN)),
+            _pad: [core::ptr::null_mut(); 4],
+        }
+    }
+
     #[inline]
     pub(crate) fn null_value() -> Self {
         Self {
@@ -498,13 +512,14 @@ unsafe fn free_encoding(h: *mut c_void) {
     }
 }
 
-/// Let go of what the owned encoding at `owned` holds and leave it null, by the rule's one body in
-/// line: a message's end and the program's drop both let one go here.
+/// Whether the owned encoding at `obj` holds one, as zenoh-pico's check reads it
+/// (`vendor/zenoh-pico/include/zenoh-pico/net/encoding.h` @ `static inline bool _z_encoding_check(`):
+/// neither the null one nor the default id with no schema, whose word is the mark's bit alone.
 ///
 /// # Safety
-/// `owned` is an owned encoding, null or live.
-unsafe fn let_go(owned: *mut z_owned_encoding_t) {
-    crate::abi::obj_drop_in_line(owned.cast(), <z_owned_encoding_t>::facts());
+/// `obj` is null or points at an owned encoding.
+unsafe fn holds(obj: *const u8) -> bool {
+    !obj.is_null() && obj.cast::<usize>().read() & !MARK != 0
 }
 
 const _: () = assert!(
@@ -517,6 +532,7 @@ impl_owned_family!(
     z_loaned_encoding_t,
     z_moved_encoding_t,
     Some(free_encoding as unsafe fn(*mut c_void)),
+    checked by holds,
     z_internal_encoding_null,
     z_internal_encoding_check,
     z_encoding_loan,
@@ -533,7 +549,9 @@ impl_owned_family!(
 /// null encoding when the id is the default one, which zenoh-pico's check reports as unset
 /// (`_z_encoding_check`).
 ///
-/// Dropping it again changes nothing: an id is no slot's, and it is kept again.
+/// One of no schema holds nothing to let go of and is not written, so a drop of it again changes
+/// nothing, and a well-known constant (`ZP_ENCODING_TEXT_PLAIN`), which lies in read-only data, may be
+/// moved into a call as zenoh-pico's may.
 ///
 /// # Safety
 /// `this_` must be null or a moved owned encoding.
@@ -541,15 +559,15 @@ impl_owned_family!(
 pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     crate::abi::owned_row!(drop z_owned_encoding_t, z_encoding_drop, live live_for_rows);
     let owned = this_.cast::<z_owned_encoding_t>();
-    // SAFETY: the caller's: null or an owned encoding.
-    let Some(owned) = (unsafe { owned.as_mut() }) else {
+    if owned.is_null() {
         return;
-    };
-    let handle = owned.handle;
+    }
+    let handle = (*owned).handle;
+    if handle.is_null() || is_whole(handle) {
+        return;
+    }
     let packed_id = if is_mark(handle) {
         (handle.addr() & ID_BITS) as u32
-    } else if handle.is_null() {
-        return;
     } else {
         // SAFETY: the address of a live state, whose id is read before its slot is given back.
         let packed_id = unsafe { (*handle.cast::<EncodingState>()).packed_id };
@@ -574,16 +592,13 @@ unsafe fn live_for_rows(block: *mut u8) {
     (*block.cast::<z_owned_encoding_t>()).handle = handle_after_drop(last << 1);
 }
 
-/// The handle word a dropped encoding of wire word `packed_id` is left with: its id's, with no schema;
-/// null for the default id, which zenoh-pico's dropped encoding reads as unset.
+/// The handle word a dropped encoding of wire word `packed_id` is left with: its id's, with no schema.
 fn handle_after_drop(packed_id: u32) -> *mut c_void {
     let bare = EncodingRef {
         packed_id: packed_id & !1,
         schema: None,
     };
-    mark_for(bare, Split::UNKNOWN)
-        .filter(|_| bare != NULL_READS_AS)
-        .unwrap_or(core::ptr::null_mut())
+    mark_for(bare, Split::UNKNOWN).unwrap_or(core::ptr::null_mut())
 }
 
 /// Copy the `len` bytes at `from` to `to`, which may be some of the same bytes. A schema of four to
@@ -667,7 +682,7 @@ unsafe fn store_split(
 /// `ptr` is null or a loaned encoding whose handle is null, a word [`mark_of`] made, or the address of
 /// a state, and which stays where it is for `'a`.
 pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Option<EncodingRef<'a>> {
-    // SAFETY: the caller's: a constant's loan lies whole in [`MARKS`], every other in its struct.
+    // SAFETY: the caller's.
     let loaned = unsafe { ptr.as_ref() }?;
     let handle = loaned.handle;
     if !is_mark(handle) {
@@ -684,9 +699,10 @@ pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Optio
     })
 }
 
-/// Consume a moved encoding: it is the call's from here, read where the program holds it and left null
-/// when what is answered is dropped, so the caller's value cannot be released twice and a door copies
-/// none of it. `None` for a null one.
+/// Consume a moved encoding: it is the call's from here, read where the program holds it and dropped
+/// there when what is answered is (`z_encoding_drop`), so the caller's value cannot be released twice,
+/// a door copies none of it, and it is left as zenoh-pico's calls leave theirs, its id with no schema.
+/// `None` for a null one.
 ///
 /// The moved pointer is typed `*mut c_void` at the call sites that receive it
 /// inside an options struct, so this takes the concrete type and the callers
@@ -698,9 +714,9 @@ pub(crate) unsafe fn encoding_view<'a>(ptr: *const z_loaned_encoding_t) -> Optio
 pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEncoding> {
     let owned = core::ptr::NonNull::new(moved.cast::<z_owned_encoding_t>())?;
     // SAFETY: the caller's: a valid owned encoding, this call's alone.
-    let handle = unsafe { &mut (*owned.as_ptr()).handle };
-    let word = if is_whole(*handle) {
-        core::mem::replace(handle, core::ptr::null_mut())
+    let handle = unsafe { (*owned.as_ptr()).handle };
+    let word = if is_whole(handle) {
+        handle
     } else if handle.is_null() {
         return None;
     } else {
@@ -934,51 +950,22 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
 
 // --- the well-known constants ----------------------------------------------
 
-/// The words of a loaned encoding: its handle and the four the C side never reads.
-const LOANED_WORDS: usize = 5;
-
-/// Each well-known constant's loaned view, at the index of its wire id: its handle is the
-/// constant's mark, and the four words after it, which the C side never reads, are the marks
-/// after it, the table running on past the last constant's by four words of zero so that every
-/// view lies whole in it. It holds no address, so it is read-only data with no relocation, as
-/// zenoh-pico's table of constant encodings is; an owned encoding of a constant holds the mark too.
-static MARKS: [usize; ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1] = {
-    let mut marks = [0; ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1];
-    let mut rest: &mut [usize] = &mut marks;
-    let mut id: u32 = 0;
-    while let [word, tail @ ..] = rest {
-        if (id as usize) < ENCODING_ID_TO_STR.len() {
-            // The wire word is `(id << 1) | has_schema`, and a constant never carries a schema.
-            *word = mark_of(id << 1, 0, Split::UNKNOWN);
-        }
-        rest = tail;
-        id += 1;
-    }
-    marks
-};
-
-/// The loaned view of the well-known constant of wire id `id`, which lives for the whole program:
-/// a view of an id the id table names lies whole in [`MARKS`], and only those are listed, so the
-/// address is taken with no bound to test.
-fn loaned_constant(id: usize) -> *const z_loaned_encoding_t {
-    MARKS.as_ptr().wrapping_add(id).cast()
-}
-
 /// Emit the well-known encodings of pico's `ENCODING_CONSTANT_MACRO` entries
 /// (`vendor/zenoh-pico/src/api/encoding.c` @ `#define ENCODING_CONSTANT_MACRO(_cname, _fname, _id)`):
-/// one exported accessor per entry that hands back the address of its view in [`MARKS`]. Each
-/// accessor is then an address and a return.
+/// one exported constant per entry, the owned encoding a program names (`ZP_ENCODING_TEXT_PLAIN`), and
+/// one accessor that hands back its loan. Each accessor is then an address and a return.
 ///
 /// The (name -> id) pairing is the only transcribed fact, and it is adjudicated against upstream's
 /// COMPILED library by
 /// `tests/pico_pure_function_oracle.rs::encoding_constants_agree_with_the_real_pico_library`,
-/// which walks every accessor in both implementations and compares the rendered string. The MIME
+/// which walks every accessor in both implementations and compares the rendered string, and by
+/// `pico_encoding_values_twice_and_diff.rs`, which walks every constant upstream's header declares. The MIME
 /// string is not repeated here: it lives once in
 /// [`wz_codecs::encoding_ids::ENCODING_ID_TO_STR`], indexed by the same id, so
 /// `z_encoding_to_string` on a constant renders through the table the wire codec uses. An entry out
 /// of its id's place, or past the table, is refused when the library is compiled.
 macro_rules! encoding_constants {
-    ($(($fname:ident, $id:expr)),* $(,)?) => {
+    ($(($cname:ident, $fname:ident, $id:expr)),* $(,)?) => {
         // The entries are listed in the order of their ids.
         const _: () = {
             let mut rest: &[usize] = &[$($id),*];
@@ -991,74 +978,82 @@ macro_rules! encoding_constants {
             assert!(at == ENCODING_ID_TO_STR.len(), "every well-known encoding is listed");
         };
 
+        /// The loan of each well-known encoding, at its id.
+        #[cfg(test)]
+        const WELL_KNOWN: &[extern "C" fn() -> *const z_loaned_encoding_t] = &[$($fname),*];
+
         $(
-            /// A well-known encoding constant (pico `ENCODING_CONSTANT_MACRO`).
+            /// A well-known encoding, as a program names it (pico `ENCODING_CONSTANT_MACRO`).
+            #[no_mangle]
+            pub static $cname: z_owned_encoding_t = z_owned_encoding_t::well_known($id);
+
+            /// The loan of a well-known encoding (pico `ENCODING_CONSTANT_MACRO`).
             ///
             /// The returned pointer is valid for the whole program: it points at a
             /// `'static`, so a caller may hold it past any session, and there is
             /// nothing to release.
             #[no_mangle]
             pub extern "C" fn $fname() -> *const z_loaned_encoding_t {
-                loaned_constant($id)
+                core::ptr::from_ref(&$cname).cast()
             }
         )*
     };
 }
 
 encoding_constants! {
-    (z_encoding_zenoh_bytes, 0),
-    (z_encoding_zenoh_string, 1),
-    (z_encoding_zenoh_serialized, 2),
-    (z_encoding_application_octet_stream, 3),
-    (z_encoding_text_plain, 4),
-    (z_encoding_application_json, 5),
-    (z_encoding_text_json, 6),
-    (z_encoding_application_cdr, 7),
-    (z_encoding_application_cbor, 8),
-    (z_encoding_application_yaml, 9),
-    (z_encoding_text_yaml, 10),
-    (z_encoding_text_json5, 11),
-    (z_encoding_application_python_serialized_object, 12),
-    (z_encoding_application_protobuf, 13),
-    (z_encoding_application_java_serialized_object, 14),
-    (z_encoding_application_openmetrics_text, 15),
-    (z_encoding_image_png, 16),
-    (z_encoding_image_jpeg, 17),
-    (z_encoding_image_gif, 18),
-    (z_encoding_image_bmp, 19),
-    (z_encoding_image_webp, 20),
-    (z_encoding_application_xml, 21),
-    (z_encoding_application_x_www_form_urlencoded, 22),
-    (z_encoding_text_html, 23),
-    (z_encoding_text_xml, 24),
-    (z_encoding_text_css, 25),
-    (z_encoding_text_javascript, 26),
-    (z_encoding_text_markdown, 27),
-    (z_encoding_text_csv, 28),
-    (z_encoding_application_sql, 29),
-    (z_encoding_application_coap_payload, 30),
-    (z_encoding_application_json_patch_json, 31),
-    (z_encoding_application_json_seq, 32),
-    (z_encoding_application_jsonpath, 33),
-    (z_encoding_application_jwt, 34),
-    (z_encoding_application_mp4, 35),
-    (z_encoding_application_soap_xml, 36),
-    (z_encoding_application_yang, 37),
-    (z_encoding_audio_aac, 38),
-    (z_encoding_audio_flac, 39),
-    (z_encoding_audio_mp4, 40),
-    (z_encoding_audio_ogg, 41),
-    (z_encoding_audio_vorbis, 42),
-    (z_encoding_video_h261, 43),
-    (z_encoding_video_h263, 44),
-    (z_encoding_video_h264, 45),
-    (z_encoding_video_h265, 46),
-    (z_encoding_video_h266, 47),
-    (z_encoding_video_mp4, 48),
-    (z_encoding_video_ogg, 49),
-    (z_encoding_video_raw, 50),
-    (z_encoding_video_vp8, 51),
-    (z_encoding_video_vp9, 52),
+    (ZP_ENCODING_ZENOH_BYTES, z_encoding_zenoh_bytes, 0),
+    (ZP_ENCODING_ZENOH_STRING, z_encoding_zenoh_string, 1),
+    (ZP_ENCODING_ZENOH_SERIALIZED, z_encoding_zenoh_serialized, 2),
+    (ZP_ENCODING_APPLICATION_OCTET_STREAM, z_encoding_application_octet_stream, 3),
+    (ZP_ENCODING_TEXT_PLAIN, z_encoding_text_plain, 4),
+    (ZP_ENCODING_APPLICATION_JSON, z_encoding_application_json, 5),
+    (ZP_ENCODING_TEXT_JSON, z_encoding_text_json, 6),
+    (ZP_ENCODING_APPLICATION_CDR, z_encoding_application_cdr, 7),
+    (ZP_ENCODING_APPLICATION_CBOR, z_encoding_application_cbor, 8),
+    (ZP_ENCODING_APPLICATION_YAML, z_encoding_application_yaml, 9),
+    (ZP_ENCODING_TEXT_YAML, z_encoding_text_yaml, 10),
+    (ZP_ENCODING_TEXT_JSON5, z_encoding_text_json5, 11),
+    (ZP_ENCODING_APPLICATION_PYTHON_SERIALIZED_OBJECT, z_encoding_application_python_serialized_object, 12),
+    (ZP_ENCODING_APPLICATION_PROTOBUF, z_encoding_application_protobuf, 13),
+    (ZP_ENCODING_APPLICATION_JAVA_SERIALIZED_OBJECT, z_encoding_application_java_serialized_object, 14),
+    (ZP_ENCODING_APPLICATION_OPENMETRICS_TEXT, z_encoding_application_openmetrics_text, 15),
+    (ZP_ENCODING_IMAGE_PNG, z_encoding_image_png, 16),
+    (ZP_ENCODING_IMAGE_JPEG, z_encoding_image_jpeg, 17),
+    (ZP_ENCODING_IMAGE_GIF, z_encoding_image_gif, 18),
+    (ZP_ENCODING_IMAGE_BMP, z_encoding_image_bmp, 19),
+    (ZP_ENCODING_IMAGE_WEBP, z_encoding_image_webp, 20),
+    (ZP_ENCODING_APPLICATION_XML, z_encoding_application_xml, 21),
+    (ZP_ENCODING_APPLICATION_X_WWW_FORM_URLENCODED, z_encoding_application_x_www_form_urlencoded, 22),
+    (ZP_ENCODING_TEXT_HTML, z_encoding_text_html, 23),
+    (ZP_ENCODING_TEXT_XML, z_encoding_text_xml, 24),
+    (ZP_ENCODING_TEXT_CSS, z_encoding_text_css, 25),
+    (ZP_ENCODING_TEXT_JAVASCRIPT, z_encoding_text_javascript, 26),
+    (ZP_ENCODING_TEXT_MARKDOWN, z_encoding_text_markdown, 27),
+    (ZP_ENCODING_TEXT_CSV, z_encoding_text_csv, 28),
+    (ZP_ENCODING_APPLICATION_SQL, z_encoding_application_sql, 29),
+    (ZP_ENCODING_APPLICATION_COAP_PAYLOAD, z_encoding_application_coap_payload, 30),
+    (ZP_ENCODING_APPLICATION_JSON_PATCH_JSON, z_encoding_application_json_patch_json, 31),
+    (ZP_ENCODING_APPLICATION_JSON_SEQ, z_encoding_application_json_seq, 32),
+    (ZP_ENCODING_APPLICATION_JSONPATH, z_encoding_application_jsonpath, 33),
+    (ZP_ENCODING_APPLICATION_JWT, z_encoding_application_jwt, 34),
+    (ZP_ENCODING_APPLICATION_MP4, z_encoding_application_mp4, 35),
+    (ZP_ENCODING_APPLICATION_SOAP_XML, z_encoding_application_soap_xml, 36),
+    (ZP_ENCODING_APPLICATION_YANG, z_encoding_application_yang, 37),
+    (ZP_ENCODING_AUDIO_AAC, z_encoding_audio_aac, 38),
+    (ZP_ENCODING_AUDIO_FLAC, z_encoding_audio_flac, 39),
+    (ZP_ENCODING_AUDIO_MP4, z_encoding_audio_mp4, 40),
+    (ZP_ENCODING_AUDIO_OGG, z_encoding_audio_ogg, 41),
+    (ZP_ENCODING_AUDIO_VORBIS, z_encoding_audio_vorbis, 42),
+    (ZP_ENCODING_VIDEO_H261, z_encoding_video_h261, 43),
+    (ZP_ENCODING_VIDEO_H263, z_encoding_video_h263, 44),
+    (ZP_ENCODING_VIDEO_H264, z_encoding_video_h264, 45),
+    (ZP_ENCODING_VIDEO_H265, z_encoding_video_h265, 46),
+    (ZP_ENCODING_VIDEO_H266, z_encoding_video_h266, 47),
+    (ZP_ENCODING_VIDEO_MP4, z_encoding_video_mp4, 48),
+    (ZP_ENCODING_VIDEO_OGG, z_encoding_video_ogg, 49),
+    (ZP_ENCODING_VIDEO_RAW, z_encoding_video_raw, 50),
+    (ZP_ENCODING_VIDEO_VP8, z_encoding_video_vp8, 51),
+    (ZP_ENCODING_VIDEO_VP9, z_encoding_video_vp9, 52),
 }
 
 /// The encoding a default-constructed value means (pico
@@ -1094,7 +1089,7 @@ pub unsafe extern "C" fn z_encoding_clone(
             .as_ref()
             .map_or(core::ptr::null_mut(), |this_| this_.handle);
         if is_mark(handle) {
-            // Its words are the whole of it, wherever they lie; a constant's are the marks after its own.
+            // Its words are the whole of it, wherever they lie.
             this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
             return Z_OK;
         }
@@ -1131,6 +1126,13 @@ pub unsafe extern "C" fn z_encoding_take_from_loaned(
         src.cast(),
         core::mem::size_of::<z_owned_encoding_t>(),
     )
+}
+
+/// Whether a call let go of `owned`, made of `text/plain` with a schema and moved into it: its id is
+/// left, with no schema.
+#[cfg(test)]
+pub(crate) fn spent(owned: &z_owned_encoding_t) -> bool {
+    owned.handle == ZP_ENCODING_TEXT_PLAIN.handle
 }
 
 #[cfg(test)]
@@ -1687,9 +1689,10 @@ mod tests {
     /// is a mark or one of the zero words past the last view. Turned red by a view whose handle is an
     /// address, an accessor off its id's place, or a mark that reads another id.
     #[test]
-    fn each_constant_is_its_mark_at_the_index_of_its_id() {
-        for id in 0..ENCODING_ID_TO_STR.len() {
-            let view = loaned_constant(id);
+    fn each_constant_is_its_mark_and_nothing_else() {
+        assert_eq!(WELL_KNOWN.len(), ENCODING_ID_TO_STR.len());
+        for (id, constant) in WELL_KNOWN.iter().enumerate() {
+            let view = constant();
             // SAFETY: a `'static` view this module minted.
             let handle = unsafe { (*view).handle };
             assert!(is_mark(handle), "the view at an id holds a mark");
@@ -1698,12 +1701,13 @@ mod tests {
             let read = unsafe { encoding_view(view) }.expect("a constant is never absent");
             assert_eq!(read.packed_id, (id as u32) << 1);
             assert_eq!(read.schema, None);
+            // SAFETY: as above.
+            assert!(unsafe { (*view)._pad }.iter().all(|word| word.is_null()));
         }
-        assert_eq!(MARKS.len(), ENCODING_ID_TO_STR.len() + LOANED_WORDS - 1);
-        assert!(MARKS[ENCODING_ID_TO_STR.len()..].iter().all(|w| *w == 0));
-        assert_eq!(z_encoding_zenoh_bytes(), MARKS.as_ptr().cast());
-        assert_eq!(z_encoding_text_plain(), MARKS[4..].as_ptr().cast());
-        assert_eq!(z_encoding_video_vp9(), MARKS[52..].as_ptr().cast());
+        assert_eq!(
+            z_encoding_text_plain(),
+            core::ptr::from_ref(&ZP_ENCODING_TEXT_PLAIN).cast()
+        );
     }
 
     /// A state is read as a state whatever it reads: one that reads as a well-known encoding of no
@@ -1731,10 +1735,10 @@ mod tests {
     }
 
     /// A moved encoding with a schema is read where the program holds it, and let go of when the call's
-    /// hold of it is dropped: its struct reads as null then and its slot is given back. One of no
-    /// schema is its word, and its struct reads as null at once; a null one is none. Turned red by a
-    /// take that copies a schema out or that takes one with a schema for its id alone, or by a hold
-    /// whose drop leaves the slot out.
+    /// hold of it is dropped: its slot is given back then and its struct keeps the id, as zenoh-pico's
+    /// drop at the end of a put leaves it. One of no schema is its word, and its struct is left as it
+    /// is; a null one is none. Turned red by a take that copies a schema out or that takes one with a
+    /// schema for its id alone, or by a hold whose drop leaves the slot out.
     #[test]
     fn a_moved_encoding_is_read_in_place_and_let_go_of_at_the_calls_end() {
         for schema in [&b""[..], &b"utf8"[..], &PAST_WORDS[..]] {
@@ -1748,18 +1752,68 @@ mod tests {
                     let taken = taken.expect("an encoding");
                     let by_word = is_mark(taken.0.as_ptr());
                     assert_eq!(by_word, schema.is_empty());
-                    assert_eq!(z_internal_encoding_check(&owned), !by_word);
+                    assert!(z_internal_encoding_check(&owned));
                     assert_eq!(taken.view().packed_id >> 1, 4);
                     assert_eq!(taken.view().schema.unwrap_or_default(), schema);
                     assert_eq!(taken.view().schema.map(<[u8]>::as_ptr), lent, "not copied");
                     drop(taken);
-                    assert!(!z_internal_encoding_check(&owned));
-                    assert!(take_moved_encoding(z_encoding_move(&mut owned).cast()).is_none());
+                    assert_eq!(
+                        owned.handle, ZP_ENCODING_TEXT_PLAIN.handle,
+                        "its id is left"
+                    );
+                    let again = take_moved_encoding(z_encoding_move(&mut owned).cast());
+                    assert_eq!(again.expect("the id").view().schema, None);
                 }
             }
         }
         // SAFETY: null moves nothing.
         assert!(unsafe { take_moved_encoding(core::ptr::null_mut()) }.is_none());
+    }
+
+    /// A constant moved straight into a call is read and nothing of it is written, whether the call sends
+    /// it or lets it go unsent: it lies in read-only data. Killed by a take or a drop that writes the
+    /// struct of an encoding of no schema.
+    #[test]
+    fn a_constant_moved_into_a_call_is_not_written() {
+        for constant in [&ZP_ENCODING_ZENOH_BYTES, &ZP_ENCODING_TEXT_PLAIN] {
+            let moved = core::ptr::from_ref(constant)
+                .cast_mut()
+                .cast::<z_moved_encoding_t>();
+            let before = constant.handle;
+            // SAFETY: neither the take, the hold's end nor the drop writes an encoding of no schema,
+            // which is what is under test.
+            unsafe {
+                let taken = take_moved_encoding(moved.cast()).expect("an encoding");
+                assert_eq!(taken.view().packed_id, (before.addr() & ID_BITS) as u32);
+                drop(taken);
+                z_encoding_drop(moved);
+            }
+            assert_eq!(constant.handle, before);
+        }
+    }
+
+    /// The check reads an encoding as zenoh-pico's does: set for an id other than the default or for a
+    /// schema, unset for the default id with none however it was made. Turned red by the check every
+    /// other owned value has, which reads any handle word but null as a value.
+    #[test]
+    fn the_default_encoding_reads_as_unset() {
+        // SAFETY: live locals, constants and NUL-terminated strings.
+        unsafe {
+            assert!(!z_internal_encoding_check(core::ptr::null()));
+            assert!(!z_internal_encoding_check(&ZP_ENCODING_ZENOH_BYTES));
+            assert!(z_internal_encoding_check(&ZP_ENCODING_ZENOH_STRING));
+            for (text, set) in [
+                (c"zenoh/bytes", false),
+                (c"zenoh/bytes;s", true),
+                (c"text/plain", true),
+                (c"custom", true),
+            ] {
+                let mut owned = z_owned_encoding_t::null_value();
+                assert_eq!(z_encoding_from_str(&mut owned, text.as_ptr()), Z_OK);
+                assert_eq!(z_internal_encoding_check(&owned), set, "{text:?}");
+                z_encoding_drop(z_encoding_move(&mut owned));
+            }
+        }
     }
 
     /// A clone is a value of its own of the same encoding whichever form holds it, and two encodings
