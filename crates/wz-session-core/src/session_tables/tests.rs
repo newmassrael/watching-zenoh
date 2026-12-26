@@ -1083,8 +1083,9 @@ fn a_key_expression_declaration_names_its_row() {
 pub(super) struct GivenBack(core::sync::atomic::AtomicUsize);
 
 impl KeyHolds for GivenBack {
-    fn release_keyexpr(&self, _: KeyexprHandle) {
+    fn release_keyexpr(&self, _: KeyexprHandle) -> bool {
         self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        false
     }
 
     fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {

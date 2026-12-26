@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration whose link failed its send was answered Z_OK where zenoh-pico answers the failed send, so a program took a subscriber for standing that its router never heard of. It is answered as pico answers it now, in both library forms.
+
+The link's drop was found by nobody. A declaration went out as a message nobody is told the loss of, on the rule that a session finds a dead link at its next send. Two sends of one call hid it, the second meeting the gate the first one closed. 21e643cdabc put a key expression and the entity on it in one frame, which left no second send, and a declaration of one message had always been answered wrong. A message that declares, retracts or asks is told its loss now, and a client under send-without-link refuse answers it. A peer and a router still take one link's refusal as that link's alone.
+
+The answer reaches the call by the row the call already waits on. What an operation writes after its decision names the one change whose refusal is the operation's answer: each declaration of one that declares, the retraction of an undeclaration, the ask of a liveliness subscriber. The row of a refused declaration is taken back. A refused retraction leaves the row gone and is answered as unsent, as pico does.
+
+A key declared again is told again under redeclared-key-announce again, the default, and that send's loss was dropped too. It is the call's answer now, for the key and for an entity on it. A session that tells a key once sends nothing for the second declaration: Z_OK where a link took the first, refused where the first was still owed and the link failed it.
+'''
+changes = '''
+- wz-session-core: OutboundMessage::declaration and interest are told their link's drop; interest_build::asked_once is deleted with its three callers
+- wz-session-core: KeyHolds::release_keyexpr and KeyHold::release answer whether a retraction was taken by no link of a client's session
+- wz-capi-coop: MadeRows::whole names the declaration or the retraction whose refusal is the operation's answer; Replays::announce_again answers it for a key told again and Replays::declared_again for one told once
+- wz-capi-coop: a liveliness subscriber whose ask its link refused is taken back whole
+- wz-capi-pico: z_undeclare_keyexpr answers the failed send; a filter's refused Interest is Z_ERR_GENERIC
+- tests: one table of every declaration and undeclaration by every answer of the program's stack in send_failure_world, one table in the coop engine's entity_tables, and one of a key declared again
+'''
+verification = '''
+- wz-capi-pico, the library of many threads, send_failure_world:: 8 passed, 0 failed: every declaration and undeclaration answers as pico rules, with no exception listed; before the fix 125 answers of that table differed.
+- wz-capi-coop, tests::entity_tables::, before main was merged: every feature 50 passed, leg 8dc7a778's form 46 passed, the default form green; the merge changed no line of these bodies.
+- wz-capi-coop, every feature, clippy --all-targets with -D warnings: green on the tip.
+- wz-session-core, every feature, transport_tx:: 17 passed, 0 failed on the tip.
+'''
+carry = '''
+- None.
+'''
