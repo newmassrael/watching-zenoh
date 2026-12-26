@@ -1219,6 +1219,7 @@ mod tests {
         let rows = crate::peer_tables::PeerPoolRows {
             aliases: 4,
             remote_decls: 4,
+            shared_decls: 0,
             interests: 4,
         };
         crate::peer_tables::lend_peer_pools(

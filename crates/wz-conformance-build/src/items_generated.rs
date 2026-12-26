@@ -353,7 +353,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("MAX_SHARED_KEY_IDS", "WZ_LIMIT_MAX_SHARED_KEY_IDS", 256),
     ("STATS_KEY_SERIES", "WZ_LIMIT_STATS_KEY_SERIES", 8),
-    ("MAX_REMOTE_DECLS", "WZ_LIMIT_MAX_REMOTE_DECLS", 16),
+    ("MAX_REMOTE_DECLS", "WZ_LIMIT_MAX_REMOTE_DECLS", 256),
     ("MAX_PENDING_REPLIES", "WZ_LIMIT_MAX_PENDING_REPLIES", 8),
     ("MAX_PENDING_FINALS", "WZ_LIMIT_MAX_PENDING_FINALS", 8),
     (
@@ -660,6 +660,7 @@ pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
 /// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
 /// environment name and that value.
 pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_PENDING_QUERIES", 1024),
     ("WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS", 10000),
     ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
 ];
@@ -692,7 +693,10 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
-pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
+pub const NO_OS_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
+    ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and its declared default, zenoh-pico's own value.

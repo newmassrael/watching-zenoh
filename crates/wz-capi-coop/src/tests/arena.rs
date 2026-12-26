@@ -22,6 +22,7 @@ use wz_session_core::caps;
 use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
 use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::row_pool::{MAX_POOL_ROWS, OWN_ROWS};
 
 use super::entity_tables::lowered;
 #[cfg(feature = "liveliness")]
@@ -1801,7 +1802,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
             .expect("the build's own")
             .pending_queries,
         if cfg!(feature = "query") {
-            caps::MAX_PENDING_QUERIES
+            caps::MAX_PENDING_QUERIES_UNRAISED
         } else {
             0
         },
@@ -1963,12 +1964,13 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     let face = |each: usize, session: usize, sets: usize| (each * sets).min(session);
+    let own = caps::MAX_REMOTE_DECLS.min(OWN_ROWS);
     for (plan, sets) in [(&one, 1), (&four, 4)] {
         let pools = plan.peers().pools;
         assert_eq!(
             (pools.remote_decls, pools.aliases, pools.interests),
             (
-                face(caps::MAX_REMOTE_DECLS, caps::SESSION_MAX_REMOTE_DECLS, sets),
+                face(own, caps::SESSION_MAX_REMOTE_DECLS, sets),
                 face(
                     caps::MAX_PEER_KEYEXPR_ALIASES,
                     caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
@@ -2003,13 +2005,75 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
+/// The declarations' pool keeps sixteen rows of each kind for a face and shares the rest: a session
+/// of one face lends that face its bound of one kind, one of a few faces no more than the rest a
+/// session shares, one of many faces the kept rows alone, one that raises the face's bound more, and
+/// one of a lower limit of its own no more than that. Turned red by rows counted for each face past
+/// the kept ones, by a face alone that reaches less than its bound, or by a session's limit not read.
+#[test]
+fn the_declarations_pool_shares_what_no_face_was_kept() {
+    use crate::arena::decl_rows;
+    let rows = |faces, bound, session| {
+        decl_rows(
+            faces,
+            (ArenaLimit::MaxRemoteDecls, bound),
+            (ArenaLimit::SessionMaxRemoteDecls, session),
+        )
+    };
+    let unstated = caps::SESSION_MAX_REMOTE_DECLS;
+    if unstated < 64 * OWN_ROWS {
+        // The session's limit bounds a pool of many faces before their own rows do.
+        return;
+    }
+    assert_eq!(rows(1, 256, unstated), Ok((16, 240)), "its bound of a kind");
+    assert_eq!(rows(4, 256, unstated), Ok((64, 832)), "1,024 in all");
+    assert_eq!(rows(10, 256, unstated), Ok((160, 544)), "1,024 in all");
+    assert_eq!(
+        rows(64, 256, unstated),
+        Ok((1024, 0)),
+        "the kept rows alone"
+    );
+    assert_eq!(
+        rows(4, 16, unstated),
+        Ok((64, 0)),
+        "a bound no more than kept"
+    );
+    assert_eq!(
+        rows(2, 5, unstated),
+        Ok((10, 0)),
+        "a bound below the kept rows"
+    );
+    assert_eq!(
+        rows(4, 1_000, unstated),
+        Ok((64, 3_808)),
+        "four times a raised bound in all"
+    );
+    assert_eq!(
+        rows(1, MAX_POOL_ROWS, MAX_POOL_ROWS),
+        Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
+        "no more than a pool names"
+    );
+    assert_eq!(rows(4, 256, 500), Ok((64, 308)), "500 stated in all");
+    assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");
+    assert_eq!(
+        rows(2_000, 16, MAX_POOL_ROWS),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::SessionMaxRemoteDecls,
+            why: UnlentRows::OverCeiling {
+                value: 3 * 2_000 * OWN_ROWS,
+                ceiling: MAX_POOL_ROWS,
+            },
+        }),
+        "the three kinds lie in one pool"
+    );
+}
+
 /// A pool names its rows by `u16`: a count past `MAX_POOL_ROWS` refuses the open by the limit
 /// that set it, the session's for a pool of many faces and the face's for a pool of one, and a
 /// count at it is lent.
 #[test]
 fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
     use crate::arena::kind_rows;
-    use wz_session_core::row_pool::MAX_POOL_ROWS;
     let over = |limit| {
         Err(ArenaRefused::Limit {
             limit,
@@ -2502,7 +2566,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     };
     assert_eq!(
         (tables.pending_queries, tables.pending_snapshots),
-        (caps::MAX_PENDING_QUERIES, snapshots),
+        (caps::MAX_PENDING_QUERIES_UNRAISED, snapshots),
         "a row of the tables for each query and each snapshot pending at once, each kind its own"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
@@ -3254,7 +3318,11 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         assert_eq!(
             (pools.remote_decls, pools.aliases, pools.interests),
             (
-                shared(caps::MAX_REMOTE_DECLS, "SESSION_MAX_REMOTE_DECLS", sets),
+                shared(
+                    caps::MAX_REMOTE_DECLS.min(OWN_ROWS),
+                    "SESSION_MAX_REMOTE_DECLS",
+                    sets
+                ),
                 shared(
                     caps::MAX_PEER_KEYEXPR_ALIASES,
                     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
