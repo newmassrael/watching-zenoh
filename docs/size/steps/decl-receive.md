@@ -1546,3 +1546,24 @@ run saves the last. The whole key is answered at the seven places the resolver i
 once. A table of rows whose ids do not follow one another walks as before.
 
 Not taken: the walk of the key arena beside a new key (`KeySpace::kept`), which two bodies call. Memory: none.
+
+## 23. An Interest no one reads, lent to no one: DRX-25
+
+A link whose session answers no peer's Interest (`interest-answer` off, the default) dropped each one it was handed. The walk
+had read it into its view, laid the view out in the place it is lent from, made the record and handed it to the sink, which
+matched its kind and let it go. zenoh-pico's unicast session reads one and drops it too
+(`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so its read is a cost both pay.
+
+The walk now asks its host before the read whether it does anything with an Interest (`EventSink::passes_interests`). One
+it passes is read by the same body and judged by the same hook, with the same refusals, and the walk goes on past it.
+
+| in the read of one Interest | before (M, the `pdef` image of tree 0f20eae3937b) | after (E) |
+|---|---:|---:|
+| the body's bytes past the read and before the frame's end | 631 | 0 |
+| instructions | 151 | 60 to 90 |
+
+Still handed: one of a group, one the session's ingress rules judge, one whose key interests the link keeps
+(`south-on-interest`), and one a build counts or strips a namespace of. What goes: the dispatch's drop of an Interest nobody
+reads, which is now met only behind those. Memory: none.
+
+Not measured.
