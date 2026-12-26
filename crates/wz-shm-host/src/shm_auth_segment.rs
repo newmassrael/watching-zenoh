@@ -359,9 +359,13 @@ impl Unacknowledged {
         Self(Mutex::new(VecDeque::new()))
     }
 
-    /// Keep the slices of one message, each counted in the band's counter before this.
-    fn keep(&self, slices: Vec<Option<ShmBufHardRef>>) {
-        self.0.lock().extend(slices);
+    /// Keep the slices of one message, each counted in the band's counter before this. Answers
+    /// whether they are the first the band keeps: what no poll is due for yet.
+    fn keep(&self, slices: Vec<Option<ShmBufHardRef>>) -> bool {
+        let mut queue = self.0.lock();
+        let first = queue.is_empty() && !slices.is_empty();
+        queue.extend(slices);
+        first
     }
 
     /// Let go of the oldest `len - counter` chunks: the receiver has lowered the counter by one per
@@ -373,15 +377,15 @@ impl Unacknowledged {
     /// The counter is read with the queue held: every slice in the queue was counted before it was
     /// kept, so what is read there counts each one its receiver has not acknowledged. Read before
     /// the queue is taken, it misses a message sent between the two, whose chunk would go back to
-    /// its provider with its receiver still to read it.
-    fn let_go(&self, counter: &AtomicU32) {
+    /// its provider with its receiver still to read it. Answers whether any is left.
+    fn let_go(&self, counter: &AtomicU32) -> bool {
         loop {
             let acknowledged = {
                 let mut queue = self.0.lock();
                 // Acquire, with the receiver's Release: what it read of the chunk it read before
                 // the chunk is let go of.
                 if queue.len() <= counter.load(Ordering::Acquire) as usize {
-                    return;
+                    return !queue.is_empty();
                 }
                 queue.pop_front()
             };
@@ -393,11 +397,13 @@ impl Unacknowledged {
 }
 
 impl TxInner {
-    /// Let go of the chunks each band's receiver has acknowledged.
-    fn poll(&self) {
+    /// Let go of the chunks each band's receiver has acknowledged. Answers whether any is left.
+    fn poll(&self) -> bool {
+        let mut left = false;
         for (band, queue) in self.queues.iter().enumerate() {
-            queue.let_go(self.segment.counter(self.ids[band]));
+            left |= queue.let_go(self.segment.counter(self.ids[band]));
         }
+        left
     }
 
     /// How many sent chunks this handoff keeps confirmed.
@@ -423,7 +429,8 @@ impl Drop for TxInner {
 }
 
 /// The transmit handoffs this process operates, so one thread can poll them all: upstream's
-/// `GLOBAL_HANDOFF_REACTOR`. A handoff leaves when its session lets go of it.
+/// `GLOBAL_HANDOFF_REACTOR`. A handoff its session let go of leaves as the next one comes
+/// ([`PosixTxHandoff::new`]), so nothing here takes memory after the handoff's open.
 fn tx_registry() -> &'static Mutex<Vec<Weak<TxInner>>> {
     static REGISTRY: Mutex<Vec<Weak<TxInner>>> = Mutex::new(Vec::new());
     &REGISTRY
@@ -431,17 +438,31 @@ fn tx_registry() -> &'static Mutex<Vec<Weak<TxInner>>> {
 
 /// The transmit handoffs alive now.
 fn live_tx_handoffs() -> Vec<Arc<TxInner>> {
-    let mut registry = tx_registry().lock();
-    registry.retain(|handoff| handoff.strong_count() > 0);
-    registry.iter().filter_map(Weak::upgrade).collect()
+    tx_registry()
+        .lock()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect()
 }
 
-/// One poll of every transmit handoff of the process: run by the reactor of `crate::shm_buffer`
-/// on the validator's clock, which is the interval upstream's reactor sleeps.
-pub(crate) fn poll_tx_handoffs() {
-    for handoff in live_tx_handoffs() {
-        handoff.poll();
+/// One poll of every transmit handoff of the process, which answers whether any keeps a chunk
+/// still: run by the reactor of `crate::shm_buffer` on the validator's clock, which is the
+/// interval upstream's reactor sleeps.
+///
+/// Each handoff is taken alone, with the registry let go of before its poll: it takes no memory
+/// for a list of them, and the last hold of one drops with no lock held. From the last to the
+/// first, so one that leaves the registry beside the walk moves none past it unpolled.
+pub(crate) fn poll_tx_handoffs() -> bool {
+    let mut left = false;
+    let mut at = tx_registry().lock().len();
+    while at > 0 {
+        at -= 1;
+        let handoff = tx_registry().lock().get(at).and_then(Weak::upgrade);
+        if let Some(handoff) = handoff {
+            left |= handoff.poll();
+        }
     }
+    left
 }
 
 /// How many sent chunks the transmit handoffs of the process keep confirmed for receivers that
@@ -470,7 +491,10 @@ impl PosixTxHandoff {
             queues: std::array::from_fn(|_| Unacknowledged::new()),
             _reactor: crate::shm_buffer::hold_reactor(),
         });
-        tx_registry().lock().push(Arc::downgrade(&inner));
+        let mut registry = tx_registry().lock();
+        registry.retain(|handoff| handoff.strong_count() > 0);
+        registry.push(Arc::downgrade(&inner));
+        drop(registry);
         Some(Self { inner })
     }
 }
@@ -511,7 +535,9 @@ impl ShmTxTransaction for PosixTxTransaction {
     fn commit(mut self: Box<Self>) {
         self.committed = true;
         let held = std::mem::take(&mut self.held);
-        self.inner.queues[self.band].keep(held);
+        if self.inner.queues[self.band].keep(held) {
+            crate::shm_buffer::wake_reactor();
+        }
     }
 }
 
@@ -1080,6 +1106,53 @@ mod tests {
             0,
             "and start at zero however the last peer left them"
         );
+    }
+
+    /// A poll reaches every handoff that lives, past one its session let go of, and answers whether
+    /// any keeps a chunk its receiver has not acknowledged: what the reactor ticks on for. Turned
+    /// red by a walk that ends at a handoff let go of, or an answer read off the last one alone.
+    #[test]
+    fn a_poll_reaches_the_handoffs_on_either_side_of_one_let_go_of() {
+        let (first_segment, first) = a_handoff();
+        let (_gone_segment, gone) = a_handoff();
+        let (last_segment, last) = a_handoff();
+        for tx in [&first, &last] {
+            let mut transaction = tx.begin(2);
+            transaction.on_tx(&[0xff, 0xff]);
+            transaction.commit();
+        }
+        drop(gone);
+        let kept = |tx: &PosixTxHandoff| tx.inner.queues[2].0.lock().len();
+        assert!(poll_tx_handoffs(), "two slices nobody acknowledged");
+        assert_eq!((kept(&first), kept(&last)), (1, 1));
+
+        let acknowledge = |segment: &ShmAuthSegment, tx: &PosixTxHandoff| {
+            segment
+                .counter(tx.counters()[2])
+                .fetch_sub(1, Ordering::SeqCst);
+        };
+        acknowledge(&last_segment, &last);
+        assert!(poll_tx_handoffs(), "the first keeps its slice still");
+        assert_eq!((kept(&first), kept(&last)), (1, 0));
+        acknowledge(&first_segment, &first);
+        poll_tx_handoffs();
+        assert_eq!((kept(&first), kept(&last)), (0, 0));
+    }
+
+    /// A band answers its first slice kept, which wakes the reactor, and no later one while it
+    /// keeps any: a poll is due already. Turned red by a wake left out, whose chunk no poll lets
+    /// go of, or one made for every message.
+    #[test]
+    fn a_band_answers_the_first_slice_it_keeps() {
+        let counter = AtomicU32::new(2);
+        let band = Unacknowledged::new();
+        assert!(!band.keep(Vec::new()), "a message of no slice keeps none");
+        assert!(band.keep(vec![None]));
+        assert!(!band.keep(vec![None]));
+        assert!(band.let_go(&counter), "neither is acknowledged");
+        counter.store(0, Ordering::SeqCst);
+        assert!(!band.let_go(&counter));
+        assert!(band.keep(vec![None]), "the first after the band emptied");
     }
 
     /// Only the sender's handoff keeps a chunk once its owner let go of it, and only until its
