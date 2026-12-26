@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's read is walked by one loop, a unit a take.
+The walk's loop asked its receive for a run of units, and the receive ran a loop of its own over the link, each with a count, a bound and an answer for what the link holds. A take is one unit now, and the walk alone counts and bounds the run. The unit stays the receive's until the next take or the walk's end, so the link is still told of a unit and asked for the next at once and asked nothing twice. The session is asked whether it stands after each unit and not after a run of them: what the link holds behind the peer's Close is not read.
+'''
+changes = '''
+- wz-session-core face_read/walk.rs: TakeEnd, FaceRx::take, FaceRx::runs and FaceRx::over; FaceRx::take_held, leaves_record and holds_input deleted, and run_rx rewritten. group_step.rs: StepReads by the new receive. wz-runtime-coop session_drive.rs: LinkSession::take_input_now takes one unit, LinkSession::over; TakeRest::holds_input, LinkSession::end_unit and the let_go of LinkSession and LinkRecord deleted. wz-capi-coop engine/direct.rs and wz-runtime-tokio session_glue.rs: their receives. Register row one-read-5i and docs/design/one-read.md.
+'''
+verification = '''
+- wz-session-core face_read and group_step: 28 passed. wz-runtime-coop session_drive with its links and codecs on: 36 passed. wz-capi-coop direct_receive, listen, group and app_step in the wide form: 364 passed; with every value under the session's lock: 82 passed; with one thread: 86 passed. wz-runtime-tokio session_glue: 115 passed. Clippy of the four crates in their default forms, of wz-runtime-coop and wz-session-core in the heap form and of wz-capi-coop with every feature, the 18 static gates and land_preflight.py --tip: 0.
+'''
+carry = '''
+- The register row's measured images and the lines of a declaration received, read again at this change. The three bodies that find a link's row by its handle (hold_input, let_go_stream, received_meta) have no step yet.
+'''
