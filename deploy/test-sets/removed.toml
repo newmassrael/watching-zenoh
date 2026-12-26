@@ -1497,3 +1497,4 @@
 "Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_readers_under_a_busy_writer_measured_by_what_the_writes_change" = "times threads beside each other, in table_sharing_tests::benches::threads"
 "Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan" = "times one thread, in table_sharing_tests::benches"
 "Msr :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up" = "times one thread, in table_sharing_tests::benches"
+"Msr :: zenoh|src/lib.rs|api::session::tests::router_session::the_declarations_a_client_brings_its_router_measured_end_to_end" = "timed the tokio engine's router, which is gone; the tables are timed in table_sharing_tests::benches"

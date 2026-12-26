@@ -1300,29 +1300,12 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
-# The Rust API's engine swap (docs/design/tokio-engine-exit.md, T7): the cells of the rust-api swap of
-# deploy/engine_swap_perf.json, read off the fan-in with the engine pair (arm W the family on the tokio
-# engine, arm C on the cooperative one), 24 rounds of each arm so the ratio's interval has as many draws
-# as the parity's boots, and the fan-in's own load (3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
-# block). The run writes swap-cells.json, which `engine_swap_perf_gate.py --fill` puts in the table.
-# Its memory does not grow with what it is given: the arms' build and the rounds peaked at 2.4 to 3.8
-# GB in the fan-in runs of 2026-11-23 to 11-26, so the floor leaves room above the largest and the want
-# lets the build's linker run beside the cache without waiting.
-[commands.fanin-engines]
-run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
-artifacts = ["target/pico-compare/last/fanin"]
-memory = { floor_mb = 6144, want_mb = 8192 }
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-# The same fan-in against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on both sides
-# (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board `rust-stock`).
+# The fan-in of large samples against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on
+# both sides (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board
+# `rust-stock`), 24 rounds of each so a ratio's interval has as many draws as the parity's boots. Its memory does
+# not grow with what it is given: the arms' build and the rounds peaked at 2.4 to 3.8 GB in the fan-in runs of
+# 2026-11-23 to 11-26, so the floor leaves room above the largest and the want lets the build's linker run beside
+# the cache without waiting.
 [commands.fanin-stock]
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block PP,WW"
 artifacts = ["target/pico-compare/last/fanin"]
@@ -2599,10 +2582,11 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): the C interface with every feature a host holds at once, once
-# what it is made of moved and no more often than its plan says; between two of it the library that ships; and one
-# `cargo check` in the default form where no part of that is among the packages of the merged tree that are made of
-# files neither its item nor main had together. The others are `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
+# WHAT A LANDING CHANGES COMPILES (scripts/lib/land_compiles.py): one `cargo check` in the default form of the library that ships,
+# where what it is built by moved, and of the packages that changed. The landing waits for these (pre-push gate 1p and
+# `[land.ahead]` below), which hand the units to the plan. Its own plan is of the turn after the landing: the C interface with
+# every feature a host holds at once, no more often than that plan says, and what stands red. Every other form is
+# `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
 [checks.land-compiles]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
 cache = true
@@ -2781,6 +2765,13 @@ units   = 1
 minutes = 1
 bisect  = true
 
+# WHAT A LANDING CHANGES IS COMPILED FROM THE MOMENT ITS CANDIDATE STANDS (bx RFC 0024, 4.5j and 4.5k). Pre-push gate 1p waits for
+# these builds, and it is the hook's last. The integrator starts this command beside the derive and again beside the hook; a
+# unit two of them ask for runs once, and a build that fails ends the judging there. The hook is still the judge. The
+# words are the gate's own, held to them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
+[land.ahead]
+command = ["python3", "-I", "-B", "scripts/lib/land_compiles.py", "--ahead", "{base}", "{tip}"]
+
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
 # of the clone's info/attributes for each path; a session's clone merges by .gitattributes, which
@@ -2862,7 +2853,7 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
           "deploy/c11/footprint.tsv", "deploy/c11/refusals.tsv", "docs/config-key-effect-witnesses.tsv",
-          "docs/z8-examples-expected.tsv", "docs/z8-expected-coop.tsv", "docs/z8-expected.tsv",
+          "docs/z8-examples-expected.tsv", "docs/z8-expected.tsv",
           "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",
           "scripts/lib/c1bzr_crate_weights.tsv", "scripts/lib/c1cf_member_weights.tsv",
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",

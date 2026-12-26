@@ -240,7 +240,6 @@
         "nightly.yml:reduced-docs",
         "nightly.yml:z8-upstream",
         "nightly.yml:z8-examples",
-        "nightly.yml:z8c-upstream",
         "nightly.yml:each-feature"
       ],
       "budget_mb": 700,
