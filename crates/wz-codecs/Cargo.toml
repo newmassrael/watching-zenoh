@@ -270,6 +270,10 @@ sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", d
 wz-codegen-build = { path = "../wz-codegen-build" }
 wz-test-panics = { path = "../wz-test-panics" }
 
+# Why a value of this crate stands, for each that upstream has none like (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+encoding-names-ended = "use: A program reads the MIME type of an encoding as a C string where the library keeps it, with no copy and no length to carry."
+
 [lints]
 workspace = true
 
