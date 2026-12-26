@@ -758,5 +758,5 @@ asks = [
 configuration = "CF-MC-GROUP"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
-when = "The LT sends a Join stating a batch size other than the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b."
+when = "The LT sends a Join stating a batch size other than the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
 then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
