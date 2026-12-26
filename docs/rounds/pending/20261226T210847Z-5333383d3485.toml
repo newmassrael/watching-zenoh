@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that shares memory keeps each chunk it sent confirmed until its receiver has lowered a count in shared memory, and one thread of the process polled those counts. The poll read a band's count before it took the band's queue, so a chunk sent between the two read as acknowledged and went back to its provider with its receiver still to read it. The count is read with the queue held. The same thread woke every 100 ms for as long as a session stood, and made a list of the sessions' handoffs each time, which was memory taken after the open. It walks them where they are, and it sleeps with no clock until a chunk is kept or a provider waits for a receiver.
+'''
+changes = '''
+- The slices of a band sent and not acknowledged are a type of their own, which the send and the poll both reach.
+- The reactor of the shared memory ticks from a wake until a tick leaves nothing, and a sweep takes out one finished provider at a time.
+- Two doors only tests reach stand under the condition of those tests.
+'''
+verification = '''
+- The model search of a send beside a poll fails in the old order; its six tests pass in the new one.
+- 25 tests of the shared auth segment pass, and 11 of the shared buffer.
+- The red of Layer C1cc, a_put_over_a_link_allocates_nothing_after_open with zenoh-c-shared-memory, is reproduced before the change: one allocation over tcp, two over ws and one over a unix socket, each in live_tx_handoffs.
+- The same command counts no allocation over tcp, udp, ws, a unix socket and a group after it.
+- Clippy of wz-shm-host in its default form is clean; two more of its forms and one of wz-capi-coop wait in the build queue.
+- No size verdict was run on this tip.
+'''
+carry = '''
+- A put of a shared chunk still takes a transaction and a list of its slices from the heap for each message.
+'''
