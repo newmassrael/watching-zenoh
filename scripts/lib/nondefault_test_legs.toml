@@ -1599,6 +1599,7 @@
 "wz-capi-coop:open_plan::tests:::0b8d3072 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8" = "wz-capi-coop|hook|open_plan::tests::|"
 "wz-capi-coop:open_plan::tests:::2a1042a8 listen" = ""
+"wz-capi-coop:open_plan::tests:::2a1042a8 listen-in-background" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 region-name" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 routing-namespace" = ""
