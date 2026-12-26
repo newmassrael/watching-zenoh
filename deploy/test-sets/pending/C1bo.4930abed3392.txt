@@ -1,6 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_step_under_half_the_ceiling_loses_no_body_whatever_older_messages_left" = ""
