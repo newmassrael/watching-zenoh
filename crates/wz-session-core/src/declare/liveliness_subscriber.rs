@@ -2240,9 +2240,10 @@ impl<P: Storage> RemoteTokens<P> {
     /// token. The subscribers told at once and the news a caller hands
     /// out later are both read here. A key the declaration's frame does not hold whole is composed
     /// in `composed`, the caller's.
-    // Out of line: the fan to the subscribers and the news both read a token through it.
+    // Written into each caller: a build hands its tokens out by the fan or by the news, so it holds
+    // one body, whose `told` is then no call through a table.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[inline(never)]
+    #[inline(always)]
     fn read_token_view<PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
