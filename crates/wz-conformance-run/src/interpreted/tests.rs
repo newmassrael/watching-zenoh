@@ -115,6 +115,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the link with a message it gives up, as one that took a batch in part must end.
+    EndsLinkAtCut,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -232,6 +234,9 @@ faults! {
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
     MatchesNotNone,
+    /// It declares a key expression just before what it puts by it, and names those of its other
+    /// declarations whole.
+    NamesAtUse,
     /// It names a key expression after one it declared before its last.
     NamesOneOfSeveral,
     /// It names another key expression than the user's.
@@ -553,6 +558,9 @@ impl Implementation {
         for batch in std::mem::take(&mut self.line) {
             self.says(self.link, now, batch);
         }
+        if self.fault == Fault::EndsLinkAtCut && self.closed {
+            self.says("ac", now, Vec::new());
+        }
         if let Some(number) = self.owed.take() {
             self.confirms(now, number, 0);
         }
@@ -671,6 +679,7 @@ impl Implementation {
                         let number = self.number(priority);
                         self.puts(now, &[&[0x26], &number[..]].concat());
                     }
+                    Fault::EndsLinkAtCut => self.closed = true,
                     // The number of the Fragment that did not leave.
                     _ => drop(self.number(priority)),
                 };
@@ -701,10 +710,6 @@ impl Implementation {
 
     /// The flags N and M and the wire expression of `key`, which it first declares a part of.
     fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
-        let of_text = |scope: u8, text: &str| {
-            let length = u8::try_from(text.len()).unwrap();
-            [&[scope, length], text.as_bytes()].concat()
-        };
         let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
         let key = match self.fault {
             Fault::NamesOther => "a/c",
@@ -1256,12 +1261,16 @@ impl Implementation {
                 self.frames(now, &[0x79, 1, 0x32, 0, 3, b'a', b'/', b'b']);
             }
         } else if holds("SESSION_PUT") {
+            if self.fault == Fault::EndsLinkAtCut && self.closed {
+                return self.confirms(now, number, 5);
+            }
             if self.fault == Fault::WaitsForRoom && self.room == Some(0) {
                 self.owed = Some(number);
                 return;
             }
             // Told once it is seen how much of the put left.
-            let told_after = self.fault == Fault::RefusesCutMessage && self.room.is_some();
+            let refuses = matches!(self.fault, Fault::EndsLinkAtCut | Fault::RefusesCutMessage);
+            let told_after = refuses && self.room.is_some();
             if !told_after {
                 self.confirms(now, number, 0);
             }
@@ -1452,7 +1461,10 @@ impl Implementation {
 
     /// The declaration of an entity, with the queryable info where it is complete.
     fn declaration(&mut self, now: Instant, of: Declared, id: u8, keyexpr: &str) -> Vec<u8> {
-        let (flags, key) = self.names(now, keyexpr);
+        let (flags, key) = match self.fault {
+            Fault::NamesAtUse => (0x20, of_text(0, keyexpr)),
+            _ => self.names(now, keyexpr),
+        };
         let (extended, info): (u8, &[u8]) = match of {
             (_, true) => (EXTENDED, &[0x21, 1]),
             _ => (0, &[]),
@@ -2120,6 +2132,12 @@ fn past_extensions(octets: &[u8]) -> &[u8] {
         0 => rest,
         _ => past_extensions(rest),
     }
+}
+
+/// The wire expression of the scope `scope` and the suffix `text`.
+fn of_text(scope: u8, text: &str) -> Vec<u8> {
+    let length = u8::try_from(text.len()).unwrap();
+    [&[scope, length], text.as_bytes()].concat()
 }
 
 /// The extension of the header `BESIDE`, the last of its chain, that holds `bytes`.
