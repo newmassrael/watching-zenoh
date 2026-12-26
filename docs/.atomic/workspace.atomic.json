@@ -13477,6 +13477,25 @@
         "the history gate of an advanced publisher holds nothing once its session has become a node",
         "a blocking put behind a stalled callback waits earlier since a program's stream is read in its queue"
       ]
+    },
+    "Round 7917": {
+      "decision_summary": "bx makes a declared tool anew when a file its install reads moves. shellcheck's install read .github/workflows/nightly.yml, which 45 commits of the last two weeks moved, for two lines of it. Those lines, and actionlint's, stand in scripts/lint-binaries.pins now, which the nightly job, the installer, the tool's declaration, Layer 0's note and the build image's lock all read.",
+      "changes_bullets": [
+        "scripts/lint-binaries.pins: the releases and digests of shellcheck and actionlint, the one place either is written",
+        "nightly.yml hands them to its two install steps through GITHUB_ENV; bx.toml's shellcheck names the file as its input",
+        "image_lock.py takes one line a pin and refuses a missing, empty or doubled one"
+      ],
+      "verification_bullets": [
+        "image_lock.py --selftest (68 cases) and --check, actionlint of nightly.yml, shellcheck of the installer: rc 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: the installer itself, a hosted night, a provisioning of the tool on a machine"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
