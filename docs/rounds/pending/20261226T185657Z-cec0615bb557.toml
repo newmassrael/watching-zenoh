@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the model checker has a thread of its own take a lock a deadlocked run keeps, and reads the panic that take ends in. The rule that ends a test process on a panic off its tests ended it there, since the thread did not say it was meant to panic. It says so now; the model checker is unchanged.
+'''
+changes = '''
+- crates/wz-host-sync/tests/system/files/outside.rs: the thread that takes the kept lock marks its panics as expected
+'''
+verification = '''
+- land_preflight.py --tip: rc 0 onto main
+- The test itself was queued on the fleet and had not run when this was written; leg C1bnl of wz-host-sync files runs it
+'''
+carry = '''
+- The first result of leg C1bnl of wz-host-sync files after this lands is to be read
+'''
