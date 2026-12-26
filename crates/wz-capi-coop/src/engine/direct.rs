@@ -4043,7 +4043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
 
     /// The place a link's pump is written in, and what its receive stages its fragments in: where
     /// the face holds a Router, the handle on the cell the receive looks for it in, else buffers of
-    /// the link's own, one for each reliability, claimed of the session's chain buffers `chains`.
+    /// the link's own, one for each channel, claimed of the session's chain buffers `chains`.
     /// The row lies where it was made for the session's life, so the cell does too, longer than
     /// any pump it is handed to; the pump is dropped by the holder of the row's read slot
     /// (`DirectFace::drop_pump`), never inside a lend.
@@ -4061,13 +4061,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         } else {
             ChosenStage::Own(OwnStage::new(<crate::ChainPolicy as ChainStore<
                 crate::arena::LinkCellFlag,
-            >>::chains(chains)))
+            >>::own_chains(chains)))
         };
         (self.link_place(), stage)
     }
 
     /// The place a link's pump is written in, and the buffers its receive rejoins the link's
-    /// messages in, one for each reliability, claimed of the session's chain buffers `chains` as
+    /// messages in, one for each channel, claimed of the session's chain buffers `chains` as
     /// each message's first fragment comes and given back as it ends or the pump goes.
     #[cfg(not(feature = "reassembly-router"))]
     fn placing(
@@ -4076,7 +4076,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
-        >>::chains(chains));
+        >>::own_chains(chains));
         (self.link_place(), stage)
     }
 

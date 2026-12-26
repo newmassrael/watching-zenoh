@@ -11896,10 +11896,13 @@ layer_c1pc_capi_pico_engines() {
     # reserving through it the share of the programs it runs in one process
     # (`crates/wz-capi-pico/Cargo.toml`). The runs above leave it out, so the library and the other
     # targets are tested in the forms that ship; it runs here, with the door.
-    # Two of its tests send through the stock router, whose recipe fetches: they run in the isolated
-    # network, which reaches nothing past its stack, so a leg of the lane makes the router first.
+    # Two clients of the library send through the stock router. Its recipe fetches and the tests run in
+    # the isolated network, which reaches nothing past its stack, so a leg of the lane makes it first.
     _runci_leg router -- _runci_fixture zenohd
-    _runci_leg it-cooperative-engine --after router -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
+    wz_test_args wz-capi-pico zenohd_relays_fragments
+    _runci_leg through-the-router --after router -- _runci_guarded_test "C1pc wz-capi-pico through the stock router" \
+        cargo test -p wz-capi-pico --features link-times,config-policy "${WZ_TEST_ARGS[@]}"
+    _runci_leg it-cooperative-engine -- _runci_guarded_test "C1pc wz-capi-pico it, the cooperative engine" \
         cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it --no-fail-fast
     _runci_leg clippy-capi-pico-it.object-pool -- _c1pc_cargo clippy -p wz-capi-pico --features object-pool --test wz_capi_pico_it --quiet \
         -- -D warnings
@@ -14264,12 +14267,13 @@ layer_c1p32_pico_i686() {
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
-    # The stock router, which tests of `it` send through: its recipe fetches and they run in the
-    # isolated network, so a leg of the lane makes it first.
+    # The stock router, which tests of the system target send through: its recipe fetches and they run
+    # in the isolated network, so a leg of the lane makes it first.
     _runci_leg router -- _runci_fixture zenohd
-    # Every test target of the profile's build: `it` requires the pools' door, which its form may name.
+    # Every test target of the profile's build: `it` requires the pools' door, which its form may
+    # name, and those tests state the times of their links.
     _runci_leg pico-profile --after kconfig,router -- pico_host_profile_tests C1p32 \
-        --target "$target" --features object-pool --tests
+        --target "$target" --features object-pool,link-times --tests
     _runci_leg pico-coop -- _runci_guarded_test "C1p32 pico cooperative engine" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features --features "$coop" --lib \
         --no-fail-fast
@@ -28394,10 +28398,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message as its original does" \
+    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
     _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \
