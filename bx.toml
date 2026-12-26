@@ -2638,7 +2638,9 @@ local = "never"
 # and the next one's range starts where this one's did.
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
-# the fleet's lowest band, so that no landing waits for a machine a turn holds.
+# a band below a landing's, so that no landing waits for a machine a turn holds. The forms and the legs ask for `after`,
+# which is before a run that names no band on a quarter of each machine's memory and in the lowest band past it; the others ask for
+# the lowest, `measurement`, in which whatever else runs goes first.
 #
 # `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
 # answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
@@ -2655,14 +2657,14 @@ priority = "measurement"
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
 local = "never"
-priority = "measurement"
+priority = "after"
 
 # `postsubmit-legs` judges the test legs: a set of its own, so that whether main compiles is answered without waiting for
 # them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
 [checks.postsubmit-legs]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
 local = "never"
-priority = "measurement"
+priority = "after"
 
 # `postsubmit-rest` judges every other lane that `nightly.yml` does not run, the ones that waited longest first and a few a
 # landing: the push runs of `ci.yml`, which judged them, are cancelled by the next landing's, and few of its nights end.
