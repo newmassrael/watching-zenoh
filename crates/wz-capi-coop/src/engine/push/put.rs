@@ -3218,81 +3218,84 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The put's one wait, which every pass of its legs spends and the groups beside its faces
         // are told of as its faces are.
         let wait = SendWait::of(droppable);
-        let (answer, sent) = 'sent: {
-            // A put addressed to a list of nodes goes on as any put does, to the faces of those
-            // reached; one addressed to a set goes to the face of every node of the set under its
-            // promise of room, or to none (`Self::nodes_on_faces`), and to no group.
-            #[cfg(all(feature = "publish-targets", wz_promises))]
-            if let PutBy::Options(opts) = put.by {
-                if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
-                    let pass = self.nodes_on_faces(&leg, &reached, droppable, &wait);
-                    break 'sent self.nodes_answer(pass, droppable, keyexpr);
-                }
-            }
-            // A put that states the all-or-none form reaches every face and group it may use or none
-            // (`Self::atomic_on_faces`), a retry it states asking them again. One that reached none is
-            // handed to no subscriber of the session either.
-            #[cfg(wz_atomic_tx)]
-            if let PutBy::Options(PublishOptions {
-                atomic_tx: true,
-                admission_retry,
-                ..
-            }) = put.by
-            {
-                let sent = self.atomic_on_faces(
-                    &leg,
-                    &reached,
-                    #[cfg(feature = "group")]
-                    groups_to,
-                    *admission_retry,
-                    &wait,
-                );
-                break 'sent match sent {
-                    Ok(Some(sent)) => (Answer::Through(keyexpr), Ok(sent)),
-                    Ok(None) => (Answer::Dropped, atomic::unsent(*admission_retry)),
-                    Err(error) => (Answer::Through(keyexpr), Err(error)),
-                };
-            }
-            // Where groups lie beside the links, each group's row is sent its leg on the row's own
-            // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
-            // so the put is decided once for faces and groups alike. Where the session's transport is
-            // its links or its group, a put that reached the faces is no group's.
-            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-            let groups = if self.joins_groups {
-                wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
-            } else {
-                Ok(0)
-            };
-            #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
-            let groups: Result<usize, FanoutError> = Ok(0);
-            // A put that states an admission retry offers its faces the leg by passes
-            // (`Self::retry_on_faces`); the groups' rows were sent it once, above.
-            #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
-            if let PutBy::Options(PublishOptions {
-                admission_retry: Some(retry),
-                ..
-            }) = put.by
-            {
-                let sent = wait.answer(groups.and(self.retry_on_faces(
-                    &leg,
-                    droppable,
-                    &wait,
-                    &reached,
-                    *retry,
-                    #[cfg(feature = "publish-reached-targets")]
-                    put.by.listed(),
-                )));
-                break 'sent (Answer::Through(keyexpr), sent);
-            }
-            // Every put waits for a face's room with none of the face's send place held, within its
-            // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
-            // failure would, a drop told answered as sent where a face or a group took the put.
-            let faces = self.legs_unheld(Leg::Taken(&leg), &reached, &wait);
-            let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
-            (Answer::Through(keyexpr), sent)
+        // Every end of the put is told through here, its links' loss read once whatever it states.
+        let told = |answer, sent| {
+            #[cfg(wz_puts_let_go)]
+            let answer = self.unless_lost(answer, &sent, &wait, &reached);
+            (Some(answer), sent)
         };
-        let answer = self.unless_lost(answer, &sent, &wait, &reached);
-        (Some(answer), sent)
+        // A put addressed to a list of nodes goes on as any put does, to the faces of those
+        // reached; one addressed to a set goes to the face of every node of the set under its
+        // promise of room, or to none (`Self::nodes_on_faces`), and to no group.
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        if let PutBy::Options(opts) = put.by {
+            if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
+                let pass = self.nodes_on_faces(&leg, &reached, droppable, &wait);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                return told(answer, sent);
+            }
+        }
+        // A put that states the all-or-none form reaches every face and group it may use or none
+        // (`Self::atomic_on_faces`), a retry it states asking them again. One that reached none is
+        // handed to no subscriber of the session either.
+        #[cfg(wz_atomic_tx)]
+        if let PutBy::Options(PublishOptions {
+            atomic_tx: true,
+            admission_retry,
+            ..
+        }) = put.by
+        {
+            let sent = self.atomic_on_faces(
+                &leg,
+                &reached,
+                #[cfg(feature = "group")]
+                groups_to,
+                *admission_retry,
+                &wait,
+            );
+            return match sent {
+                Ok(Some(sent)) => told(Answer::Through(keyexpr), Ok(sent)),
+                Ok(None) => told(Answer::Dropped, atomic::unsent(*admission_retry)),
+                Err(error) => told(Answer::Through(keyexpr), Err(error)),
+            };
+        }
+        // Where groups lie beside the links, each group's row is sent its leg on the row's own
+        // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
+        // so the put is decided once for faces and groups alike. Where the session's transport is
+        // its links or its group, a put that reached the faces is no group's.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        let groups = if self.joins_groups {
+            wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
+        } else {
+            Ok(0)
+        };
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
+        let groups: Result<usize, FanoutError> = Ok(0);
+        // A put that states an admission retry offers its faces the leg by passes
+        // (`Self::retry_on_faces`); the groups' rows were sent it once, above.
+        #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+        if let PutBy::Options(PublishOptions {
+            admission_retry: Some(retry),
+            ..
+        }) = put.by
+        {
+            let sent = wait.answer(groups.and(self.retry_on_faces(
+                &leg,
+                droppable,
+                &wait,
+                &reached,
+                *retry,
+                #[cfg(feature = "publish-reached-targets")]
+                put.by.listed(),
+            )));
+            return told(Answer::Through(keyexpr), sent);
+        }
+        // Every put waits for a face's room with none of the face's send place held, within its
+        // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
+        // failure would, a drop told answered as sent where a face or a group took the put.
+        let faces = self.legs_unheld(Leg::Taken(&leg), &reached, &wait);
+        let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
+        told(Answer::Through(keyexpr), sent)
     }
 
     /// The faces' part of `put` where every face shares the session's send lock
@@ -3384,154 +3387,143 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // legs walks, and the one a bare put is kept for.
         let reach = publication.body.reach;
         let reached = self.faces_reached(&core.0, reach);
-        // Written where it is known, not carried out of the block: it holds the put's key, and in the
-        // pico form it is the one the take gave.
-        let answer;
-        let sent = 'sent: {
-            // A put addressed to a list of nodes goes on as any put does, to the faces of those
-            // reached; one addressed to a set goes to the face of every node of the set under its
-            // promise of room, or to none (`Self::nodes_on_links`).
-            #[cfg(all(feature = "publish-targets", wz_promises))]
-            if let PutBy::Options(opts) = put.by {
-                if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
-                    let core = core.keeping(send);
-                    let pass = self.nodes_on_links(core, publication, droppable, wait);
-                    let (answered, sent) = self.nodes_answer(pass, droppable, keyexpr);
-                    answer = answered;
-                    break 'sent sent;
-                }
-            }
-            let tx = self.every_face();
-            #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
-            if let PutBy::Options(opts) = put.by {
-                #[cfg(wz_atomic_tx)]
-                if opts.atomic_tx {
-                    let core = core.keeping(send);
-                    let sent = self.atomic_on_links(core, publication, opts.admission_retry, wait);
-                    // Sent to no face, it is handed to no subscriber of the session either.
-                    answer = match sent {
-                        Ok(None) => Answer::Dropped,
-                        _ => Answer::Through(keyexpr),
-                    };
-                    break 'sent sent.and_then(|sent| {
-                        sent.map_or_else(|| atomic::unsent(opts.admission_retry), Ok)
-                    });
-                }
-                #[cfg(all(feature = "admission-retry", feature = "listen"))]
-                if let Some(retry) = opts.admission_retry {
-                    let sent = self.retry_on_links(
-                        core.keeping(send),
-                        publication,
-                        retry,
-                        #[cfg(feature = "publish-reached-targets")]
-                        put.by.listed(),
-                        #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
-                        reported.as_ref(),
-                        wait,
-                    );
-                    answer = Answer::Through(keyexpr);
-                    break 'sent wait.answer(sent);
-                }
-            }
-            // An empty key names nothing a link carries.
-            let Some(leg) = Self::leg_of(&core.0, publication) else {
-                answer = Answer::Through(keyexpr);
-                break 'sent Err(FanoutError::ExceedsCapacity);
-            };
-            #[cfg(wz_write_reports)]
-            if let Some(report) = &reported {
-                core.0.note_reached(report, &reached);
-            }
-            #[cfg(wz_write_reports)]
-            let leg = LinkLeg {
-                report: reported.as_ref(),
-                ..leg
-            };
-            // Kept where the set names each face it reached; one that reached none is decided again, as
-            // a face may come up.
-            if *plans && !reached.is_every() && !reached.is_empty() {
-                // For every face the entity's puts go to, of which the put may name some.
-                #[cfg(wz_kept_lists)]
-                let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
-                #[cfg(wz_kept_lists)]
-                let reached = whole.as_ref().unwrap_or(&reached);
-                #[cfg(not(wz_kept_lists))]
-                let reached = &reached;
-                self.keep_plan(&core.0, put, publication, leg.named, reached, tx);
-            }
-            // The groups the put reaches, read under the take.
-            #[cfg(feature = "group")]
-            let groups = core.0.groups_reached(reach);
-            // Planned once the put's key is named, before any leg is sent.
-            #[cfg(feature = "transport-shm")]
-            self.plan_shm_uses(
-                &core.0,
-                put,
-                keyexpr,
-                publication.body.kind,
-                Self::places_of_legs(&core.0, &reached),
-                #[cfg(feature = "group")]
-                Some(groups),
-            );
-            // A session whose transport is its group sends the put there alone.
-            #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            let to_group = core.0.engine.config.groups > 0;
-            // The groups' members after the faces, read under the take, where the groups are sent it.
-            #[cfg(all(feature = "group", wz_write_reports))]
-            if let Some(report) = leg.report {
-                #[cfg(not(feature = "multicast-beside-unicast"))]
-                let to_groups = to_group;
-                #[cfg(feature = "multicast-beside-unicast")]
-                let to_groups = true;
-                if to_groups {
-                    core.0.note_group_members(report, groups);
-                }
-            }
-            // One it sends to its groups alone and to every one is kept for the
-            // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
-            #[cfg(wz_prepared_group_puts)]
-            if groups.is_none() && self.puts_to_groups_alone() {
-                self.keep_group_put(&core.0, put, publication);
-            }
-            drop(core);
-            #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            if to_group {
-                let sent = self
-                    .put_on_group_rows_after_take(
-                        Self::group_put(
-                            publication,
-                            leg.put.send,
-                            #[cfg(wz_write_reports)]
-                            leg.report,
-                        ),
-                        groups,
-                    )
-                    .answer();
-                drop(send);
-                answer = Answer::Through(keyexpr);
-                break 'sent sent;
-            }
-            // The groups beside the links are sent the put once, under the send lock the faces' first
-            // pass is made under; a group that took it is a face that took it for the put's answer.
-            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-            let groups = wait.beside(self.put_on_group_rows_after_take(
-                Self::group_put(
-                    publication,
-                    leg.put.send,
-                    #[cfg(wz_write_reports)]
-                    leg.report,
-                ),
-                groups,
-            ));
-            #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
-            let groups: Result<usize, FanoutError> = Ok(0);
-            let sent = self.put_by_passes(Leg::Taken(&leg), &reached, wait, send);
-            answer = Answer::Through(keyexpr);
-            wait.answer(groups.and(sent))
+        // Every end of the put is told through here, its links' loss read once whatever it states.
+        let told = |answer, sent| {
+            #[cfg(wz_puts_let_go)]
+            let answer = self.unless_lost(answer, &sent, wait, &reached);
+            (Some(answer), sent)
         };
-        #[cfg(wz_puts_let_go)]
-        let answer = self.unless_lost(answer, &sent, wait, &reached);
-        (Some(answer), sent)
+        // A put addressed to a list of nodes goes on as any put does, to the faces of those
+        // reached; one addressed to a set goes to the face of every node of the set under its
+        // promise of room, or to none (`Self::nodes_on_links`).
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        if let PutBy::Options(opts) = put.by {
+            if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
+                let pass = self.nodes_on_links(core.keeping(send), publication, droppable, wait);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                return told(answer, sent);
+            }
+        }
+        let tx = self.every_face();
+        #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
+        if let PutBy::Options(opts) = put.by {
+            #[cfg(wz_atomic_tx)]
+            if opts.atomic_tx {
+                let core = core.keeping(send);
+                return match self.atomic_on_links(core, publication, opts.admission_retry, wait) {
+                    Ok(Some(sent)) => told(Answer::Through(keyexpr), Ok(sent)),
+                    // Sent to no face, and so handed to no subscriber of the session.
+                    Ok(None) => told(Answer::Dropped, atomic::unsent(opts.admission_retry)),
+                    Err(error) => told(Answer::Through(keyexpr), Err(error)),
+                };
+            }
+            #[cfg(all(feature = "admission-retry", feature = "listen"))]
+            if let Some(retry) = opts.admission_retry {
+                let sent = self.retry_on_links(
+                    core.keeping(send),
+                    publication,
+                    retry,
+                    #[cfg(feature = "publish-reached-targets")]
+                    put.by.listed(),
+                    #[cfg(all(wz_write_reports, feature = "publish-reached-targets"))]
+                    reported.as_ref(),
+                    wait,
+                );
+                return told(Answer::Through(keyexpr), wait.answer(sent));
+            }
+        }
+        // An empty key names nothing a link carries.
+        let Some(leg) = Self::leg_of(&core.0, publication) else {
+            return told(Answer::Through(keyexpr), Err(FanoutError::ExceedsCapacity));
+        };
+        #[cfg(wz_write_reports)]
+        if let Some(report) = &reported {
+            core.0.note_reached(report, &reached);
+        }
+        #[cfg(wz_write_reports)]
+        let leg = LinkLeg {
+            report: reported.as_ref(),
+            ..leg
+        };
+        // Kept where the set names each face it reached; one that reached none is decided again, as
+        // a face may come up.
+        if *plans && !reached.is_every() && !reached.is_empty() {
+            // For every face the entity's puts go to, of which the put may name some.
+            #[cfg(wz_kept_lists)]
+            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
+            #[cfg(wz_kept_lists)]
+            let reached = whole.as_ref().unwrap_or(&reached);
+            #[cfg(not(wz_kept_lists))]
+            let reached = &reached;
+            self.keep_plan(&core.0, put, publication, leg.named, reached, tx);
+        }
+        // The groups the put reaches, read under the take.
+        #[cfg(feature = "group")]
+        let groups = core.0.groups_reached(reach);
+        // Planned once the put's key is named, before any leg is sent.
+        #[cfg(feature = "transport-shm")]
+        self.plan_shm_uses(
+            &core.0,
+            put,
+            keyexpr,
+            publication.body.kind,
+            Self::places_of_legs(&core.0, &reached),
+            #[cfg(feature = "group")]
+            Some(groups),
+        );
+        // A session whose transport is its group sends the put there alone.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        let to_group = core.0.engine.config.groups > 0;
+        // The groups' members after the faces, read under the take, where the groups are sent it.
+        #[cfg(all(feature = "group", wz_write_reports))]
+        if let Some(report) = leg.report {
+            #[cfg(not(feature = "multicast-beside-unicast"))]
+            let to_groups = to_group;
+            #[cfg(feature = "multicast-beside-unicast")]
+            let to_groups = true;
+            if to_groups {
+                core.0.note_group_members(report, groups);
+            }
+        }
+        // One it sends to its groups alone and to every one is kept for the
+        // bare puts after it, which send it under the send lock alone (`Self::put_prepared_group`).
+        #[cfg(wz_prepared_group_puts)]
+        if groups.is_none() && self.puts_to_groups_alone() {
+            self.keep_group_put(&core.0, put, publication);
+        }
+        drop(core);
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if to_group {
+            let sent = self
+                .put_on_group_rows_after_take(
+                    Self::group_put(
+                        publication,
+                        leg.put.send,
+                        #[cfg(wz_write_reports)]
+                        leg.report,
+                    ),
+                    groups,
+                )
+                .answer();
+            drop(send);
+            return told(Answer::Through(keyexpr), sent);
+        }
+        // The groups beside the links are sent the put once, under the send lock the faces' first
+        // pass is made under; a group that took it is a face that took it for the put's answer.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        let groups = wait.beside(self.put_on_group_rows_after_take(
+            Self::group_put(
+                publication,
+                leg.put.send,
+                #[cfg(wz_write_reports)]
+                leg.report,
+            ),
+            groups,
+        ));
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
+        let groups: Result<usize, FanoutError> = Ok(0);
+        let sent = self.put_by_passes(Leg::Taken(&leg), &reached, wait, send);
+        told(Answer::Through(keyexpr), wait.answer(groups.and(sent)))
     }
 
     /// Tell a buffer of shared memory the put sends how many references its legs take, under the
