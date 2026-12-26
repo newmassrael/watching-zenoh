@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::the_values_window_of_a_full_handle_counts_the_rows_gone_and_folds_no_row_twice" = ""

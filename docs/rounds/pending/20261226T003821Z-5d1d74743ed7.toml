@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a commit of the C ABIs grew from is read off its own history. The checks of the register and of the policies, and the baselines' check of their own history, took it from the merge base with the clone's origin/main, which is as old as that clone's last fetch. So one commit had as many verdicts as there are clones, and main was red for a policy value a commit of 2026-12-17 had taken away. The base is now the last landing the commit holds before itself, told by the message bx.toml gives the integrator: for an item it is the main the item stands on, for a landing's candidate and for a commit of main it is the landing before.
+'''
+changes = '''
+- scripts/lib/abi_register.py: landed_before and landing_message in place of merge_base; section Check says why no ref is read
+- scripts/lib/capi_abi_baseline_gate.py: --check without --against judges since the same landing
+- docs/design/abi-revision-at-landing.md: section 7 item 3 names the base
+'''
+verification = '''
+- abi_register.py --selftest 357 of 357 arms, --check rc 0; new arms hold five kinds of commit to their base, and the same answers whatever origin/main is
+- capi_abi_baseline_gate.py --selftest rc 0; its --check was not run, as it is too heavy for this machine
+- land_preflight.py --tip rc 0, and the fourteen static gates rc 0
+- the check was not run at the commit that was red
+'''
+carry = '''
+- opcount_ratchet.py takes what it grew from out of origin/main too
+'''
