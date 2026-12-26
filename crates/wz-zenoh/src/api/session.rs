@@ -15707,6 +15707,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_exchange_publications_through_it() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_exchange_publications_through_it
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let node_of = |id: &str, mode: &str, gossip: bool, port: u16| {
@@ -15788,6 +15798,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn two_peers_of_one_router_query_each_other_whoever_comes_first() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    two_peers_of_one_router_query_each_other_whoever_comes_first
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let peer_of = |id: &str, port: u16| {
@@ -15851,6 +15871,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn an_asker_that_began_before_the_router_and_the_queryable_is_answered() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    an_asker_that_began_before_the_router_and_the_queryable_is_answered
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -15929,6 +15959,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_publisher_is_heard_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_publisher_is_heard_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16051,6 +16091,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn peers_of_a_router_are_answered_fifty_times_in_every_start_order() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    peers_of_a_router_are_answered_fifty_times_in_every_start_order
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let orders = [
@@ -16198,6 +16248,16 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
         async fn a_queryable_declared_before_its_router_exists_answers_when_the_link_comes() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(
+                    a_queryable_declared_before_its_router_exists_answers_when_the_link_comes
+                ),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             use std::time::{Duration, Instant};
 
             let port = unautoselected_port();
@@ -17012,6 +17072,14 @@ mod tests {
         #[cfg(feature = "unstable")]
         #[test]
         fn a_router_node_listens_on_a_multicast_group() {
+            if wz_codegen_build::enter_network(
+                "multicast-loopback",
+                &wz_codegen_build::libtest_name!(a_router_node_listens_on_a_multicast_group),
+                &[],
+            ) == wz_codegen_build::NetworkRun::RanInChild
+            {
+                return;
+            }
             let router = open(
                 Config::from_json5(
                     r#"{ id: "a1b2f1", mode: "router",
