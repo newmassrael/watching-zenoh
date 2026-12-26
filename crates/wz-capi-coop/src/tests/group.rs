@@ -2564,6 +2564,54 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
     SessionDrive::close(&*member);
 }
 
+/// A group's beacon states the terms its config's profile states, the lease, the width of its
+/// sequence numbers, that of its request ids and its batch, and one leaves each interval the
+/// profile states: a member that compares them with its own admits the session by what it was
+/// told. Each term differs from the one the tests' profile states. Turned red by a term of the
+/// JOIN read from anywhere but the group's profile (`GroupProfile::params`, `group_params`), or by
+/// a beacon that keeps another interval.
+#[test]
+fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
+    use wz_session_core::join_decode::decode_join;
+    use wz_session_core::policy::SnResolution;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    // A build that holds one width alone states that one.
+    let width = SnResolution::WIDTHS
+        .into_iter()
+        .find(|width| {
+            *width != profile().seq_num_res
+                && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+        })
+        .unwrap_or(profile().seq_num_res);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let stated = &mut config.groups[0].profile;
+        stated.lease_ms = 7_500;
+        stated.join_interval_ms = 500;
+        stated.seq_num_res = width;
+        stated.req_id_res = 0x01;
+        stated.batch_size = 1_024;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(450);
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        turns.for_ms(100);
+        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+            let Some(join) = decode_join(datagram) else {
+                continue;
+            };
+            assert_eq!(
+                (join.lease, join.s.map(|s| (s.sn_res, s.batch_size))),
+                (7_500, Some((width.wire_code() | 0x01 << 2, 1_024)))
+            );
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
 /// place, its join up once the open's turn joined it, and a put on the group moves no row: the

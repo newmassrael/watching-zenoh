@@ -14,11 +14,14 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
   is that of the session core, the engine and the C interface over it;
 - each package that changed and that no build asked for compiles, in the fewest builds that compile them all (`cover`): one that
   uses another compiles it too. The programs of a package are compiled by its own build alone, so one that has any and
-  changed is asked for by itself.
+  changed is asked for by itself;
+- the library of the session core with every feature off (`BARE`, `bare_of`), where what that build compiles moved. An item
+  whose uses each stand under a feature, and which stands under none, is used by nobody there and is an error: no
+  default build says so, and the packages that ask the core for little of it do not compile.
 
-A build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test is
-compiled, no lint is asked and nothing is run: those, and every other form, are `postsubmit-forms`'s after the landing. So is a
-package that did not change and uses one that did, where no build asked for compiles it.
+Any other build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test
+is compiled, no lint is asked and nothing is run: those, and every other form, are `postsubmit-forms`'s after the landing. So
+is a package that did not change and uses one that did, where no build asked for compiles it.
 
 ## What is compiled after it
 
@@ -85,6 +88,8 @@ LIBRARY = "wz-capi-pico-lib"
 #: The package of its C interface and, of the sets of features its manifest declares (`feature-sets`), the one of a host: the
 #: most it holds at once there.
 WIDE = ("wz-capi-pico", "host")
+#: The package whose library is also asked for with every feature off, and what that build is called.
+BARE = ("wz-session-core", "bare")
 #: The directory below which a package's generated sources are, in one of its name.
 GENERATED = "out"
 #: The files every package of the workspace is built by.
@@ -165,10 +170,9 @@ def forms_of(tree, ws: lane_graph.Workspace) -> dict[str, leg_forms.Form]:
             for key, p in ws.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
 
 
-def compiled(tree, ws: lane_graph.Workspace, key: str) -> frozenset[str]:
-    """The packages the plain build of the package `key` compiles."""
-    plain = lane_graph.Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
-    return frozenset(lane_graph.feature_closure(tree, ws, {key: plain}))
+def compiled(tree, ws: lane_graph.Workspace, form: leg_forms.Form) -> frozenset[str]:
+    """The packages the build `form` compiles."""
+    return frozenset(lane_graph.feature_closure(tree, ws, {form.key: form.ask()}))
 
 
 def has_programs(tree, package: lane_graph.Package) -> bool:
@@ -189,8 +193,8 @@ def cover(left: Iterable[str], builds: Callable[[str], frozenset[str]]) -> dict[
 
 
 class Asked(NamedTuple):
-    """What a range asks for: the packages that changed, and the builds asked for, by package, with those of the packages that
-    changed each is asked for."""
+    """What a range asks for: the packages that changed, and the plain builds asked for, by package, with those of the packages
+    that changed each is asked for."""
     changed: set[str]
     builds: dict[str, frozenset[str]]
     forms: dict[str, leg_forms.Form]
@@ -198,13 +202,20 @@ class Asked(NamedTuple):
     tree: GitTree
     #: the build of `WIDE`, asked for whatever the range changed
     wide: leg_forms.Form
+    #: the build of `BARE`, and whether the range asks for it
+    bare: leg_forms.Form
+    bared: bool
+
+    def asked(self) -> list[leg_forms.Form]:
+        """The builds asked for."""
+        return [*(self.forms[key] for key in self.builds), *([self.bare] if self.bared else [])]
 
     def names(self) -> list[str]:
-        return [self.forms[key].unit_id() for key in self.builds]
+        return [form.unit_id() for form in self.asked()]
 
     def every(self) -> dict[str, leg_forms.Form]:
         """The builds of the tree the set can ask for, by unit."""
-        return {form.unit_id(): form for form in (*self.forms.values(), self.wide)}
+        return {form.unit_id(): form for form in (*self.forms.values(), self.wide, self.bare)}
 
     def line(self, form: leg_forms.Form) -> dict:
         """The line of a bx plan that asks for a build. Its pass is kept: it is of what the unit names."""
@@ -223,6 +234,15 @@ def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
     raise ValueError(f"no package {package} of the host declares the set of features `{label}`")
 
 
+def bare_of(forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
+    """The build of `BARE`."""
+    package, label = BARE
+    for form in forms.values():
+        if form.package == package:
+            return dataclasses.replace(form, tokens=("-default",), label=label, words=("--lib", "--no-default-features"))
+    raise ValueError(f"no package of the host is named {package}")
+
+
 def asked_of(root: Path, base: str, tip: str) -> Asked:
     """What the range `base`..`tip` asks for; no build where no `base` is named, since nothing says then what changed."""
     tree = GitTree(root, tip)
@@ -231,22 +251,25 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
     library = next((key for key, form in forms.items() if form.package == LIBRARY), "")
     if not library:
         raise ValueError(f"no package of the host is named {LIBRARY}")
+    bare, bared = bare_of(forms), False
     changed: set[str] = set()
     builds: dict[str, frozenset[str]] = {}
     if base:
         old = GitTree(root, base)
         was, old_ws = made_of(old), workspace(old)
         changed = {key for key in forms if now.files[key] != was.files.get(key)}
-        shipped = compiled(tree, ws, library)
-        moved = [key for key in shipped if now.files[key] != was.files.get(key)
-                 or ws.packages[key].checksum != (old_ws.packages[key].checksum if key in old_ws.packages else None)]
-        if moved or any(tree.entries.get(path) != old.entries.get(path) for path in EVERY):
+        shipped = compiled(tree, ws, forms[library])
+        moved = {key for key in ws.packages if now.files[key] != was.files.get(key)
+                 or ws.packages[key].checksum != (old_ws.packages[key].checksum if key in old_ws.packages else None)}
+        every = any(tree.entries.get(path) != old.entries.get(path) for path in EVERY)
+        if every or moved & shipped:
             builds[library] = frozenset(changed & shipped)
+        bared = every or bool(moved & compiled(tree, ws, bare))
         left = {key for key in changed if key not in builds
                 and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
         alone = {key for key in left if has_programs(tree, ws.packages[key])}
-        builds.update(cover(left, lambda key: compiled(tree, ws, key) - alone))
-    return Asked(changed, builds, forms, now.whole, tree, wide_of(tree, forms))
+        builds.update(cover(left, lambda key: compiled(tree, ws, forms[key]) - alone))
+    return Asked(changed, builds, forms, now.whole, tree, wide_of(tree, forms), bare, bared)
 
 
 def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = preflight.find_bx,
@@ -254,7 +277,7 @@ def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = prefligh
     """Asks for the units of `base`..`tip` in place of this process, or nothing where there is none: a set asked for nothing would
     take a place of the queue's to say so."""
     asked = asked_of(root, base, tip)
-    units = [asked.line(asked.forms[key]) for key in asked.builds]
+    units = [asked.line(form) for form in asked.asked()]
     print(f"{SET}: {said(asked)}", flush=True)
     if not units:
         return EXIT_OK
@@ -268,9 +291,9 @@ def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = prefligh
 
 
 def said(asked: Asked) -> str:
-    if not asked.builds:
+    if not asked.asked():
         return "no package of the host changed, nor what the library that ships is built by"
-    return (f"{len(asked.changed)} package(s) changed, compiled in {len(asked.builds)} build(s): "
+    return (f"{len(asked.changed)} package(s) changed, compiled in {len(asked.asked())} build(s): "
             + ", ".join(asked.names()))
 
 
@@ -299,7 +322,8 @@ def met_at(root: Path, landing: str, package: str) -> list[str]:
 
 
 #: The packages of the selftest's tree, each with those it uses.
-USES = {"engine": (), "app": ("engine",), LIBRARY: ("engine",), WIDE[0]: ("engine",), "other": (), "tool": ("other",), "meet": ("engine", "other")}
+USES = {"engine": (), "app": ("engine",), LIBRARY: ("engine",), WIDE[0]: ("engine",), "other": (), "tool": ("other",), "meet": ("engine", "other"),
+        BARE[0]: ("spare",), "spare": ()}
 #: The sets of features the package of `WIDE` declares there: its default build holds one of the three of its host's.
 SETS = """
 [package.metadata.wz-docs]
@@ -393,6 +417,34 @@ def selftest() -> int:
         expect("so is its manifest", asks({"app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + "# new\n"}) == {"app": ["app"]})
         pinned = asks({"rust-toolchain.toml": "# new\n"})
         expect("a file every package is built by asks for the library", pinned == {LIBRARY: []}, pinned)
+
+        def bared(change: dict[str, str], start: dict[str, str] | None = None) -> list[str]:
+            """The builds a landing that made `change` asks for."""
+            start = start or fixture_tree()
+            base = made(start)
+            return asked_of(root, base, made({**start, **change}, base)).names()
+
+        # Red if the core is compiled before a landing with its default features alone: an item only they use then enters main.
+        core, below = {f"{BARE[0]}/src/lib.rs": "//! new\n"}, {"spare/src/lib.rs": "//! new\n"}
+        bare = "compile:wz-session-core.bare"
+        expect("the core is built with no feature beside its own build", bared(core) == [f"compile:{BARE[0]}", bare], bared(core))
+        expect("so it is where what it is made of changed", bared(below) == ["compile:spare", bare], bared(below))
+        expect("and where a file every package is built by did", bared({"rust-toolchain.toml": "# new\n"}) == [f"compile:{LIBRARY}", bare])
+        expect("no other package asks for that", bared({**engine, **app}) == [f"compile:{LIBRARY}", "compile:app"], bared({**engine, **app}))
+        lean = {**fixture_tree(), f"{BARE[0]}/Cargo.toml": fixture_tree()[f"{BARE[0]}/Cargo.toml"].replace(
+            'default = ["extra"]\nextra = []', 'default = ["extra"]\nextra = ["dep:spare"]').replace(
+            'spare = { path = "../spare" }', 'spare = { path = "../spare", optional = true }')}
+        expect("nor one it holds only with a feature", bared(below, lean) == ["compile:spare"], bared(below, lean))
+        lone = both.bare
+        expect("it is its library alone, with no feature", (lone.unit_id(), lone.cargo(), lone.features, lone.default)
+               == (bare, ["check", "--manifest-path", "Cargo.toml", "-p", BARE[0], "--lib", "--no-default-features"], (), False), lone.cargo())
+        expect("the set names it among its builds, so a red one is asked for again after the landing that mends it", bare in both.every())
+        try:
+            asks(app, {path: text.replace(BARE[0], "renamed") for path, text in fixture_tree().items()})
+            lost = ""
+        except ValueError as err:
+            lost = str(err)
+        expect("a tree with no such package is an error, and no smaller question", BARE[0] in lost, lost)
         image = {**fixture_tree(), leg_forms.LAYERS: '[[form]]\nmanifest = "app/Cargo.toml"\ntarget = "thumbv7m-none-eabi"\n',
                  "app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + '\n[lib]\ncrate-type = ["staticlib"]\n'}
         expect("an image of a board is not built for the host", asks(app, image) == {}, asks(app, image))
@@ -466,7 +518,7 @@ def selftest() -> int:
     # Red if this tree's own packages cannot be asked for, which the hook would say of a candidate, or its library is read as one that
     # compiles none of what it stands on.
     (library,) = ws.find(LIBRARY)
-    names = {ws.packages[key].name for key in compiled(tree, ws, library)}
+    names = {ws.packages[key].name for key in compiled(tree, ws, forms_of(tree, ws)[library])}
     expect("the library of this tree is asked for with the packages below it", {LIBRARY, "wz-session-core", WIDE[0]} <= names, names)
     expect("and a commit of it asks for nothing against itself", asked_of(ROOT, "HEAD", "HEAD").builds == {})
     print(f"land_compiles selftest: {cases} case(s) passed")

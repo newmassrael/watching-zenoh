@@ -437,7 +437,16 @@ fn lay_identity(out: &mut [u8; IDENTITY_ROOM], zid: &[u8], numbers: &[u32]) -> u
     end
 }
 
-/// A length as the VLE that writes it.
+/// A length as the VLE that writes it: of the control messages and a chain's entries, which the
+/// storage profile builds, and of [`Layout::zbuf`] and `Layout::zbuf_run`, each under its own gate.
+#[cfg(any(
+    feature = "storage-profile",
+    feature = "codec-response",
+    feature = "request-query",
+    all(feature = "codec-push", feature = "alloc"),
+    feature = "codec-init-body",
+    feature = "codec-open-body"
+))]
 pub(crate) fn len_of(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }

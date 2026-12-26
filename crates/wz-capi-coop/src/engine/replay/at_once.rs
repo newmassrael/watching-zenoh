@@ -369,7 +369,6 @@ pub(super) fn ahead<
                 .filter(|place| {
                     super::super::FaceRec::up(place).is_some()
                         && !place.replay.reaches(*told_at)
-                        && !place.replay.waits_for_gateways()
                         && place.replay.admits_changes()
                         && super::super::FaceRec::told_face(place).hears(*on)
                         && place.replay.asks().asked(*row, change)
