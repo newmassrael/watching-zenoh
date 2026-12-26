@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A unit of the static gates judged after a landing now says what it used: the core-seconds that went before its first leg and those of its dearest legs, and the file it leaves holds those of every leg. The gates cost more core-minutes a day than every compile of a feature form, and nothing told which of over five hundred legs it was: a unit said how long its longest legs took and the fleet's records hold a unit as a whole.
+'''
+changes = '''
+- scripts/run-ci.sh: a leg ledger that runs its legs side by side writes each one's time to the file WZ_RUNCI_LEGS_SPENT names
+- scripts/lib/gate_turn.py: reads it, prints the dearest and keeps the whole table
+'''
+verification = '''
+- gate_turn.py --selftest: 68 cases; shellcheck of scripts/run-ci.sh is clean
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+- the leg ledger's own selftest, two arms of it new, was not run by the lane
+'''
+carry = '''
+- which of the legs are asked for only where what they read has moved is decided on the table
+'''
