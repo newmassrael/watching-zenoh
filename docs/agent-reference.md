@@ -129,7 +129,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
-  round the other lanes that the hosted night does not run, the longest unjudged first
+  round the other lanes that the hosted night does not run, half of a turn's places to the answered
+  ones that moved since and half to the longest unjudged, and `[checks.postsubmit-long]` round their
+  units of over an hour, each a day after its last answer
   (`docs/verdicts-in-the-fleet.md` § 8). bx keeps the answers with
   the queue's record, and `scripts/land.sh` prints what is red there after
   each submission, as `--status` does: each red unit of either set with the
