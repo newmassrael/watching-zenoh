@@ -1236,7 +1236,7 @@ impl QueryReply {
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
-                source_info: source_info.map(crate::sample::SourceRef::to_info),
+                source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: parts.ts_stack.cloned(),
@@ -1690,7 +1690,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
                 None => of.keyexpr,
             };
             // Minted after the admission, so a refused reply takes no time of the clock.
-            stamp = if parts.auto_stamp {
+            stamp = if parts.wants_stamp() {
                 auto_stamp(of.reply_clock)
             } else {
                 None
@@ -2419,6 +2419,17 @@ impl QueryPeer {
         handoff: Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
     ) {
         self.shm.set_handoff(handoff);
+    }
+
+    /// transport-shm -- whether this registry acknowledges the peer's slices through `handoff`
+    /// ([`crate::extshm::ShmReceiveState::acknowledges_through`]): what a face of several links
+    /// asks before each record, whose slices are owed to the peer of the link they came in on.
+    #[cfg(feature = "transport-shm")]
+    pub fn acknowledges_shm_through(
+        &self,
+        handoff: Option<&alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
+    ) -> bool {
+        self.shm.acknowledges_through(handoff)
     }
 
     /// transport-shm -- let go of the resolver and the handoff the session installed, with the
@@ -5911,7 +5922,7 @@ mod tests {
                     b"v",
                     None,
                     (&ts_cb).into(),
-                    Some(si_cb.view()),
+                    Some(&si_cb),
                 ))
                 .unwrap();
         })
@@ -5959,7 +5970,7 @@ mod tests {
         let si_cb = si.clone();
         let mut reg = QueryableRegistry::new();
         reg.register("demo/data", move |_q, responder| {
-            let _ = responder.send(AnswerParts::del_sourced(Some(si_cb.view())));
+            let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
         })
         .expect("no quota is stated on this table");
         let mut replies = KeptReplies::new();
@@ -6110,7 +6121,7 @@ mod tests {
                 .send(AnswerParts::keyed_del_sourced(
                     "demo/data",
                     (&ts_cb).into(),
-                    Some(si_cb.view()),
+                    Some(&si_cb),
                 ))
                 .unwrap();
         })

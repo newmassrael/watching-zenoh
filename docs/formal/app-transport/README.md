@@ -32,7 +32,7 @@ prove the invariant and the refinement for every size with TLAPS ("TLAPS" below)
 | `AppTransportEndCause.cfg`, `AppTransportEndCause_datagram.cfg`, `AppTransportEndCause_coop.cfg`, `AppTransportEndCause_accept.cfg` | Hold: the bounds of `AppTransport.cfg`, `AppTransport_datagram.cfg`, `AppTransport_coop.cfg` and `AppTransport_accept.cfg`; every invariant of the table and of the cause, `DecidedOnce`, and `Refines`. |
 | `AppTransportEndCause_without_end_by_event.cfg` | Fails: each reach picks its own cause (`EndToldAsDecided`). |
 | `LentPlaceService.tla` | The promise of a stream's places lent to the program's stack (`app-transport-lend`): one loan at a time, ended by its commit alone, the memory of the place standing until then; the bytes committed on a link that is up read in the order they came; a program told none is free told drained at the latest once every byte is read; the memory given back before the program's drop, and neither with a loan out. |
-| `LentPlaces.tla`, `LentPlaces.cfg`, `LentPlaces_live.cfg` | The protocol, one link from when it is up: the two places, the loan, the refusal and the drained it owes, the row freed, the commit's tail out of the table's lock, and the references of the transport. A module beside `AppTransport`, not over it: a loan adds to the table's free rule, which the proofs of `proof/` are of. "A place lent to the program's stack" below. |
+| `LentPlaces.tla`, `LentPlaces.cfg`, `LentPlaces_live.cfg` | The protocol, one link from when it is up: the ring, the run of it lent, the loan, the refusal and the drained it owes, the row freed, the commit's tail out of the table's lock, and the references of the transport. A module beside `AppTransport`, not over it: a loan adds to the table's free rule, which the proofs of `proof/` are of. "A place lent to the program's stack" below. |
 | `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 37 typing conjuncts, the 12 global and the 43 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
 | `AppTransport_inductive.cfg`, `AppTransport_inductive_wide.cfg`, `AppTransport_inductive_accept.cfg`, `AppTransport_inductive_coop.cfg` | Not TLC runs: the four sizes at which Apalache checks `IndInvBounded` inductive, the bounds of `AppTransport.cfg`; a stream and a datagram link at those bounds; a listener and a link accepted on it; the cooperative engine's remainder. Strings where the TLC runs have model values, since the judge gives Apalache a configuration that gives `AcceptedOn` by a definition only beside values a module can name. |
 | `AppTransport_inductive_without_*.cfg` | One part taken out each, at the constants of the TLC run of that part: the step of `IndInvBounded` fails. |
@@ -379,7 +379,8 @@ and a step refused inside a call). It is the next configuration of this model.
 
 `LentPlaces` is of `zext_transport_receive_lend` and `zext_transport_receive_commit`. Its first
 sentence is that no drained is lost: a program told that no place is free has one owed from the
-moment one is.
+moment the stream is read down to half (`RefusalOwed`), and a stream read down to half has a place to
+lend (`ReadDownHasRun`).
 
 | Part (constant) | What it keeps | Without it TLC finds | Promise |
 |---|---|---|---|
@@ -388,12 +389,13 @@ moment one is.
 | `KeepLentRow` | no row is freed with a place of it lent | the stack writing into a row that is free (`LentStands`) | broken |
 | `KeepReadRow` | no row is freed while the session reads a place of it | a free row read (`ReadRowHeld`) | kept: the promise names no row |
 | `CloseKeepsLoan` | the session's close ends no loan | a loan the program holds and the table does not know (`LoanIsTheTables`) | broken |
-| `OldestFirst` | the place read is the one the oldest unread byte lies in | a byte read before an older one (`ReadInOrder`) | broken |
+| `RestPassedOver` | the reader goes on at the front where a loan passed the rest of the storage over | a byte read that is not the next committed (`ReadInOrder`) | broken |
+| `LeastFits` | a place is lent wherever the least of its bytes lie free in one run, which a stream read down to half always has | a stream read down to half with nothing to lend (`ReadDownHasRun`) | kept: the promise is owed at the latest once every byte is read, and an empty ring has all its storage free |
 | `HoldTransport` | a loan holds a reference of the transport | the program's drop run with a place lent (`DropAfterLoans`) | broken |
 | `RefLast` | a commit lets go of that reference after all else it does | the drop run before the commit gave the session's memory back (`NothingAfterDrop`) | broken |
 
 `Forgotten` (a link let go is forgotten once no place of it is lent) fails without the fairness.
-A program that asks again before its drained came may be lent a place, fill both and be refused
+A program that asks again before its drained came may be lent a place, fill the ring and be refused
 again; the drained of the first refusal then finds none free, and another is owed for the second.
 Not modelled: a commit that names another link, `zext_transport_received` between loans, and the
 mark that wakes the reader.

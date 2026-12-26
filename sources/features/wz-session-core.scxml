@@ -259,7 +259,9 @@
   <sce:feature name="switchboard" requires="codec-push"/>
   <sce:feature name="tcp-mss-batch"/>
   <sce:feature name="test-doors"/>
+  <sce:feature name="told-group-faces"/>
   <sce:feature name="told-link-facts"/>
+  <sce:feature name="told-rows"/>
   <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
   <sce:feature name="transport-closed-whole" requires="face-departures"/>

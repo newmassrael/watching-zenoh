@@ -737,6 +737,15 @@ def selftest() -> int:
         expect("a run over its budget is a finding naming it",
                "over its budget of 40 MB" in (verdict("holds.py --big", 40, large) or ""))
 
+        # In an action of bx. Red if the table were read there: a tool with no row fails for it, and prints that it is held.
+        (lib / "acts.py").write_text(tool("print(tool_memory.held_room_mb())"))
+        told_of = {name: subprocess.run([sys.executable, "-I", str(lib / "acts.py")], capture_output=True, text=True, check=False,
+                                        env={**os.environ, **env}) for name, env in (("out", {}), ("in", {tool_memory.ACTION_ENV: "a"}))}
+        expect("a tool with no budget runs in an action of bx, not held, and nowhere else",
+               told_of["out"].returncode == 1 and "LookupError" in told_of["out"].stderr
+               and (told_of["in"].returncode, told_of["in"].stdout) == (0, "None\n"), told_of)
+        (lib / "acts.py").unlink()
+
         # Held: red if hold did not read, read against another table, or did not raise.
         grown = subprocess.run([sys.executable, "-I", str(lib / "grows.py")], capture_output=True, text=True,
                                timeout=hang)

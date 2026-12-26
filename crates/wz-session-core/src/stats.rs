@@ -142,8 +142,7 @@
 //! rendering. R2843 replaced that consumer: `AdminAnswerCtx` now carries a
 //! `stats_registry::StatsRegistry`, a one-session host builds it with
 //! `SessionLinkActions::session_stats_registry`, and the leg's body is that
-//! registry's document. Covered end to end by
-//! `declare_adminspace_metrics_get_returns_openmetrics_text`.
+//! registry's document.
 //!
 //! AP-only: `transport-stats` is never enabled on an MCU lane, so the
 //! [`core::sync::atomic`] counters here never reach a target without 64-bit /

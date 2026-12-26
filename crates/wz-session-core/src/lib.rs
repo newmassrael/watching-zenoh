@@ -271,6 +271,9 @@ pub mod session_tables;
 #[cfg(test)]
 mod built_tables;
 
+// A list of a few values that takes nothing of the heap while it is short.
+#[cfg(feature = "alloc")]
+pub mod few;
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.
@@ -369,6 +372,11 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// What a config states of its session's policies, held as the snapshot an open reads and composed as
+// each layer states it. Unconditional, no_std and no_alloc, like `policy_document`; documented from
+// inside.
+pub mod stated_policies;
+
 // The profiles a build holds beside those the declaration states (an original's, and those the
 // build declares from a file outside the tree) and the checks the build makes of them when it is
 // compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
@@ -378,6 +386,11 @@ pub mod profile_table;
 // the crate for its tests alone.
 #[cfg(test)]
 mod profile_rows;
+
+// The names of policies a build's environment states and no policy has, which the build script
+// refuses; compiled into the crate for its tests alone.
+#[cfg(test)]
+mod policy_env;
 
 // The `zext/limits` members every door that reads a document is held to, and what each kind of
 // creator resolves each one to: support for the tests of the doors, which live in other crates.
@@ -449,10 +462,9 @@ pub mod link_settings;
 pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
-// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
-// no_alloc.
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), and
+// the entity's own option ([`timestamp_visibility::ExposeTimestamp`]). Unconditional, no_std
+// and no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
@@ -1355,10 +1367,14 @@ pub mod send_wire_error;
 #[cfg(feature = "storage-profile")]
 pub mod sample;
 
-// Who sent a message, as the bytes the wire writes it by: what a sample, a query and a reply name
+// Who sent a message and which of theirs it is: what a sample, a query and a reply name
 // their source by (`sample::SourceInfo` re-exports it).
 #[cfg(feature = "storage-profile")]
 pub mod source_info;
+
+// What tells one publication from every other of its key.
+#[cfg(feature = "storage-profile")]
+pub mod message_name;
 
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
 // rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine

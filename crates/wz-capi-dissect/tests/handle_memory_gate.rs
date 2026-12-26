@@ -51,19 +51,24 @@ use wz_test_panics as _;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, CStr, CString};
 
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
     wz_dissect_live_census, wz_dissect_live_close, wz_dissect_live_drain,
     wz_dissect_live_field_values_since, wz_dissect_live_fields_since_window,
-    wz_dissect_live_memory, wz_dissect_live_open_with, wz_dissect_live_push,
-    wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
-    wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent, wz_dissect_string_free,
-    WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_LIMITS_NONE,
-    WZ_DISSECT_OK,
+    wz_dissect_live_health, wz_dissect_live_memory, wz_dissect_live_open_with,
+    wz_dissect_live_push, wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
+    wz_dissect_live_selection_since_declaring, wz_dissect_live_session_table_since,
+    wz_dissect_live_transfers_since, wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent,
+    wz_dissect_string_free, WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP,
+    WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
 };
-use wz_capture::fixtures::{large_message_stream_capture, push_run_capture, RunTransport};
+use wz_capture::fixtures::{
+    chain_sequence_capture, declared_push_run_capture, large_message_stream_capture,
+    push_run_capture, stream_chain_sequence_capture, turning_over_capture, RunTransport,
+};
+use wz_capture::segment_profile::synthetic;
 
 thread_local! {
     /// Bytes this thread has allocated and not yet freed. `const`-initialised, so
@@ -766,4 +771,308 @@ fn a_long_run_of_large_messages_measured() {
         "{} B",
         held.now
     );
+}
+
+/// The rows a flow keeps in the runs past the ceiling.
+const KEPT: u64 = 1_000;
+
+/// One thing a reader asks of a tap as it grows: the document of the rows after a
+/// cursor, or of the whole, which the caller gives back.
+type Ask = unsafe fn(*mut LiveDissection, &CStr, u64, &mut *mut c_char) -> c_int;
+
+/// A frame profile whose counter the end-to-end judge follows from sample to sample.
+const FRAMES: &str = concat!(
+    r#"{"name":"demo-frame","fields":[{"name":"crc","bytes":4},{"name":"length","bytes":2},"#,
+    r#"{"name":"counter","bytes":2}],"crc":{"field":"crc","width":32,"poly":"0xF4ACFB13","#,
+    r#""init":"0xFFFFFFFF","refin":true,"refout":true,"xorout":"0xFFFFFFFF","#,
+    r#""cover":["length","counter","@payload"]},"length":{"field":"length","counts":"frame"},"#,
+    r#""counter":{"field":"counter","max_gap":10,"timeout_ms":1000}}"#
+);
+
+/// Every kind of rule whose reading of a payload depends on the ones before it, and a rule
+/// for every key.
+fn run_rules() -> CString {
+    let split = synthetic::PROFILE;
+    CString::new(format!(
+        "#demo-split={split}\n#demo-frame={FRAMES}\nframe/**=demo-frame\n**=demo-split\n**=text"
+    ))
+    .expect("no NUL")
+}
+
+/// What a round publishes beside its own: a message in two pieces.
+fn pieces(round: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let half = |at: u32| synthetic::piece(1, round as u8, 16, at, b"12345678");
+    vec![("split/large", half(0)), ("split/large", half(8))]
+}
+
+/// And a counted frame.
+fn counted(round: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let mut frame = vec![0u8; 4];
+    frame.extend_from_slice(&12u16.to_be_bytes());
+    frame.extend_from_slice(&(round as u16).to_be_bytes());
+    frame.extend_from_slice(b"body");
+    vec![("frame/one", frame)]
+}
+
+unsafe fn ask_values(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_field_values_since(
+            h,
+            rules.as_ptr(),
+            c"kind == put".as_ptr(),
+            c"$".as_ptr(),
+            after,
+            out,
+        )
+    }
+}
+
+unsafe fn ask_fields(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_fields_since_window(h, core::ptr::null(), 0, rules.as_ptr(), after, 0, out)
+    }
+}
+
+unsafe fn ask_selection(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe {
+        wz_dissect_live_selection_since_declaring(
+            h,
+            rules.as_ptr(),
+            c"kind == put".as_ptr(),
+            after,
+            out,
+        )
+    }
+}
+
+unsafe fn ask_census(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
+    unsafe { wz_dissect_live_census(h, c"".as_ptr(), out) }
+}
+
+unsafe fn ask_sessions(
+    h: *mut LiveDissection,
+    _: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe { wz_dissect_live_session_table_since(h, after, out) }
+}
+
+unsafe fn ask_transfers(
+    h: *mut LiveDissection,
+    rules: &CStr,
+    after: u64,
+    out: &mut *mut c_char,
+) -> c_int {
+    unsafe { wz_dissect_live_transfers_since(h, rules.as_ptr(), after, out) }
+}
+
+unsafe fn ask_health(h: *mut LiveDissection, _: &CStr, _: u64, out: &mut *mut c_char) -> c_int {
+    unsafe { wz_dissect_live_health(h, out) }
+}
+
+const DOORS: [(&str, Ask); 7] = [
+    ("values", ask_values),
+    ("fields", ask_fields),
+    ("selection", ask_selection),
+    ("census", ask_census),
+    ("sessions", ask_sessions),
+    ("transfers", ask_transfers),
+    ("health", ask_health),
+];
+
+/// The most a tap that keeps [`KEPT`] rows held, asked by `doors` every hundred packets, in
+/// each of `spans` of the packets of `file`, with the report it made of itself at that point.
+fn held_along(
+    file: &[u8],
+    doors: &[(&str, Ask)],
+    spans: &[core::ops::Range<usize>],
+) -> Vec<(isize, String)> {
+    let options = WzDissectLiveOptions {
+        size: core::mem::size_of::<WzDissectLiveOptions>(),
+        limits: WZ_DISSECT_LIMITS_LIVE_TAP,
+        serial_link_type_count: 0,
+        serial_link_types: core::ptr::null(),
+        frames_per_flow: KEPT,
+        frames_total: 0,
+        stream_bytes_per_direction: 0,
+        reassembly_window_ms: 0,
+        chain_bytes: 0,
+        stream_bytes_total: 0,
+    };
+    let rules = run_rules();
+    let mut records = vec![blank(); 4096];
+    let mut held: Vec<(isize, String)> = spans
+        .iter()
+        .map(|_| (0, String::with_capacity(4096)))
+        .collect();
+    let mut cursors = vec![0u64; doors.len()];
+    let base = outstanding();
+    let mut handle: *mut LiveDissection = core::ptr::null_mut();
+    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    assert_eq!(rc, WZ_DISSECT_OK, "open rc");
+    let (mut at, mut packets) = (24, 0usize);
+    while at < file.len() {
+        let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()) as usize;
+        push_packet(
+            handle,
+            packets as u64 * 100_000,
+            &file[at + 16..at + 16 + len],
+        );
+        at += 16 + len;
+        packets += 1;
+        if packets % 100 != 0 {
+            continue;
+        }
+        let mut written = 0;
+        let rc = unsafe { wz_dissect_live_drain(handle, records.as_mut_ptr(), 4096, &mut written) };
+        assert_eq!(rc, WZ_DISSECT_OK, "drain rc");
+        for ((name, ask), cursor) in doors.iter().zip(&mut cursors) {
+            let mut out: *mut c_char = core::ptr::null_mut();
+            let rc = unsafe { ask(handle, &rules, *cursor, &mut out) };
+            let doc = take_string(rc, out, name);
+            if doc.contains("\"through_seq\":") {
+                *cursor = number_after(&doc, "\"through_seq\":") as u64;
+            }
+        }
+        let now = outstanding() - base;
+        for (span, held) in spans.iter().zip(&mut held) {
+            if span.contains(&packets) && now > held.0 {
+                held.0 = now;
+                report(handle, &mut held.1);
+            }
+        }
+    }
+    unsafe { wz_dissect_live_close(handle) };
+    let last = spans.last().expect("a span");
+    assert!(
+        last.contains(&packets) && last.end - packets < 100,
+        "the spans cover the {packets} packets"
+    );
+    held
+}
+
+/// Packets a tap at its ceiling has taken at the first of the points it is measured at; the
+/// others are at twice and at four times as many.
+const FIRST: usize = 6_000;
+
+/// The most packets of a flow of the growth tests below.
+const LAST: usize = 4 * FIRST;
+
+/// All the traffic that makes a reader keep something beside the rows, together.
+fn all_of_them(packets: usize) -> Vec<u8> {
+    turning_over_capture((packets - HANDSHAKE_ROWS) / 8, true, true, &|round| {
+        [pieces(round), counted(round)].concat()
+    })
+}
+
+/// Asserts that no door holds more over `file`, which is four times `first` packets, for the
+/// packets doubled the last time.
+///
+/// A tap at its row ceiling holds what it held, however long it runs, whichever door asks and
+/// whatever the traffic makes it keep beside the rows. The most held since the half is
+/// compared and not two moments, because the buffers turn over a chunk at a time and the
+/// tables give up what no row held needs when they have doubled; and the packets are doubled
+/// twice, because what follows the capture adds twice as much the second time and what fills
+/// a buffer does not.
+fn assert_no_growth(first: usize, flow: &str, file: &[u8]) {
+    let grew = growth_of(first, flow, file);
+    assert!(grew.is_empty(), "{}", grew.join("\n"));
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_samples() {
+    let file = declared_push_run_capture("gate/row", LAST - HANDSHAKE_ROWS - 1, 16);
+    assert_no_growth(FIRST, "samples", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_datagram_chains() {
+    let file = chain_sequence_capture((LAST - HANDSHAKE_ROWS) / 2);
+    assert_no_growth(FIRST, "datagram chains", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_stream_chains() {
+    let file = stream_chain_sequence_capture((LAST - HANDSHAKE_ROWS) / 2);
+    assert_no_growth(FIRST, "stream chains", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_keys_declared_again() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 2, true, false, &|_| Vec::new());
+    assert_no_growth(FIRST, "keys", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_queries() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 3, false, true, &|_| Vec::new());
+    assert_no_growth(FIRST, "queries", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_transfer_pieces() {
+    let file = turning_over_capture((LAST - HANDSHAKE_ROWS) / 2, false, false, &pieces);
+    assert_no_growth(FIRST, "pieces", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_counted_frames() {
+    let file = turning_over_capture(LAST - HANDSHAKE_ROWS, false, false, &counted);
+    assert_no_growth(FIRST, "frames", &file);
+}
+
+#[test]
+fn a_tap_at_its_row_ceiling_stops_growing_over_all_traffic_together() {
+    assert_no_growth(FIRST, "all of them", &all_of_them(LAST));
+}
+
+/// The same over eight times as many packets, of all the traffic together: whether what still
+/// moves at the last doubling above is a table turning over or one that grows.
+#[test]
+#[ignore = "a measurement by hand of 192,000 packets"]
+fn a_tap_at_its_row_ceiling_measured_over_a_long_run() {
+    assert_no_growth(8 * FIRST, "all of them", &all_of_them(8 * LAST));
+}
+
+/// The doors, each alone and then all of them, that held more over `file` for the packets
+/// doubled the last time than a buffer's chunk and a byte for each packet of the doubling.
+fn growth_of(first: usize, flow: &str, file: &[u8]) -> Vec<String> {
+    let spans = [first, 2 * first, 4 * first].map(|end| end / 2..end + 1);
+    let allowed = 32_768 + 2 * first as isize;
+    let mut grew = Vec::new();
+    for at in 0..=DOORS.len() {
+        let (name, doors) = match DOORS.get(at) {
+            Some(door) => (door.0, core::slice::from_ref(door)),
+            None => ("every door", &DOORS[..]),
+        };
+        let held = held_along(file, doors, &spans);
+        let more = [held[1].0 - held[0].0, held[2].0 - held[1].0];
+        eprintln!(
+            "GROWTH {flow}, {name}: {} B at most, {} more at twice, {} more at four times",
+            held[0].0, more[0], more[1]
+        );
+        if more[1] > allowed {
+            grew.push(format!(
+                "{flow}, {name}: {more:?} B more\n  {}\n  {}",
+                held[1].1, held[2].1
+            ));
+        }
+    }
+    grew
 }

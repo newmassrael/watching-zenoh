@@ -22,6 +22,8 @@
         <sce:any-value-or-none field="handle"/>
         <sce:any-value-or-none field="detail"/>
         <sce:any-value-or-none field="answer"/>
+        <sce:any-value-or-none field="timestamp_time"/>
+        <sce:any-value-or-none field="timestamp_id"/>
       </sce:record-match>
     </sce:union-match>
   </sce:record-match>

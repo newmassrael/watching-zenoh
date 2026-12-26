@@ -12,8 +12,8 @@
 //! routes a metadata-bearing publish through `push_metadata()` ->
 //! `build_push_literal_with_meta` -> `build_push_outer_extensions`, which emits
 //! the `_Z_MSG_EXT_ENC_ZINT | 0x01` QoS ext when the packed byte differs from
-//! `QosLevel::DEFAULT` — and it is wz<->wz proven (session/tests.rs field
-//! threading + the outer-ext unit tests in push_build.rs). But the byte had
+//! `QosLevel::DEFAULT` — and it is wz<->wz proven (the field
+//! threading in publish_options.rs + the outer-ext unit tests in push_build.rs). But the byte had
 //! NEVER been decoded by a foreign peer: encoding (y207), timestamp (y208) and
 //! attachment (y209) each gained a wz->pico witness, while the qos byte had
 //! none. This test closes the PRIORITY SUB-FIELD wz->pico gap.

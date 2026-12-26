@@ -133,7 +133,7 @@ ring of the session's width when the statement leaves the width to the session; 
 `zext/transport = "application"` without one is refused. A link the statement moves to the system's
 sockets is then judged as the same locator over the system's sockets is
 (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` for a scheme the build has no link of), and one it moves to
-the program's transport as a locator over that transport is (`refused_open`).
+the program's transport as a locator over that transport is (`app_transport::carries`).
 `ZEXT_ERR_UNSUPPORTED` on the tokio engine for any statement at all (below); the cooperative
 engine opens every statement the config admits, a session whose links ride both stacks included
 (section 2.3). `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy of the

@@ -82,6 +82,7 @@ The modules mirror the Python files, so a reviewer can read them side by side. T
 | `lane_decl` | `lane_decl.py` | `scripts/lib/lanes.toml` |
 | `lane_graph` | `lane_graph.py` | Cargo workspaces, closures, lock projection |
 | `runci_plan` | `runci_plan.py` | the dispatch table, the units, the hosted runs |
+| `lane_units` | `lane_units.py` | `lane_units.toml`: what a lane asks, its parts, the armings' oracles |
 | `yaml` (wz-corpus) | PyYAML `safe_load` | the hosted workflows |
 | `shell` (wz-corpus), `calls` | `lane_digest.py` | the shell reader and the cargo calls |
 | `pytok`, `pyparse`, `ast` (wz-corpus) | CPython `ast` | a Python 3.12 parser, enough for `ast.walk` |
@@ -154,7 +155,7 @@ Python's module-level caches (contexts, analyses, machine readings) are fields o
     - they run with stdin closed, where Python inherits it;
     - a program that is missing is written as Python names the error, for example
       `unavailable: FileNotFoundError`.
-15. The planner's tables (`LANE_PACKAGES`, the lane commands, the parted listers) are this
-    binary's constants. They are not read from `runci_plan.py` at run time. A change to that file
-    needs the same change here.
+15. The planner's tables (what each lane asks, the parted listers, the armings' oracles) are one file,
+    `lane_units.toml` here, which `scripts/lib/lane_units.py` reads too. It is built into this binary,
+    so a planner reads the table of the checkout it was built from.
 16. JSON values have no float type. The planner never writes a float.

@@ -301,6 +301,7 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             | Unsent::Value(_)
             | Unsent::Octets(_)
             | Unsent::Unknown(_)
+            | Unsent::GroupHeld
             | Unsent::Refused(
                 WriteRefused::FirstWriteEmpty
                 | WriteRefused::SecondWriteEmpty { .. }
@@ -481,6 +482,7 @@ mod tests {
             (ended("ut", closed()), true, Some(At::UpperTester)),
             (ended("ut", closed()), false, None),
             (on("ac", Unsent::Unknown("X".into())), true, Some(At::Suite)),
+            (on("ac", Unsent::GroupHeld), true, Some(At::Suite)),
             (on("x", Unsent::NotHeld), true, Some(At::Suite)),
             (
                 ended("link", Ended::Unread(host())),

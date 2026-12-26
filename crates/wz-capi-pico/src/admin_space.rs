@@ -224,8 +224,6 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
         let pico = match PlainQueryable::declare(
             PicoSession::of(handle),
             &key,
-            None,
-            false,
             sink,
             wz_session_core::link_restriction::EntityLinks::ANY,
         ) {
@@ -281,8 +279,6 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     PlainQueryable::declare(
         PicoSession::of(handle),
         &declared,
-        None,
-        false,
         sink,
         wz_session_core::link_restriction::EntityLinks::ANY,
     )

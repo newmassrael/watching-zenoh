@@ -132,7 +132,7 @@ impl<P: Storage, R> FaceRow<P, R> {
     /// dictionary is the session's, so each link the face is opened over installs the same one
     /// again.
     #[cfg(feature = "shared-key-ids")]
-    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.subscribers.set_shared_key_ids(ids);
     }
 

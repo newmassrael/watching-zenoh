@@ -31,10 +31,15 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| the functions declared | the compiler's AST of the public headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the public include trees |
-| prototypes, layouts, enumerators | DWARF of a probe object: the public headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the public macros the public headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator of one translation unit, whose value the same AST dump says |
+| the functions declared | the compiler's AST of the public headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the public include trees, whatever they start with; a function the headers define `static` is held with that word |
+| prototypes, layouts, enumerators | DWARF of a probe object: the public headers compiled with `-g`, one translation unit holding a variable of the pointer type of each function and variable (clang leaves an unused declaration out of DWARF) |
+| integer macros | the same compiler's `-E -dD`, kept to the macros the public headers define, the arm's capability macros `ZEXT_FEATURE_*` among them, but for the one a header guards itself by, each evaluated as an enumerator of one translation unit, whose value the same AST dump says |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
+
+What tells a public name from a system header's is where its header lies, never how it is spelled: a list of
+prefixes once kept every `ze_` function and type out of the baselines. A name C reserves, an underscore
+first, is left out: zenoh-pico writes what is its own so. A type a public one holds by value is held whatever its name, since a
+program that allocates the one allocates the other.
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
 nor the spelling of its name says that: a function returning `bool` starts with stdbool.h's macro,
@@ -213,15 +218,13 @@ the host's compiler:
   without it fails by the function's name, and a static inline function, which the object
   defines, is not a finding;
 - a fixture only C reads (`restrict`) fails as a C++ compile, with the compiler's words;
-- a format 1 baseline of the same headers holds without a revision move and is rewritten as their
-  format 2 facts, and a committed change of format is judged against the headers' reading
-  (section 8);
+- a baseline that holds the names of the prefixes alone is judged by those, moves no revision for the
+  names it lacks, and is rewritten whole by the next `--write` (section 8);
 - a function returning stdbool.h's `bool`, one a public macro declares under a pasted name, and
   one a macro of a header outside the public tree declares in a public header are read; one that
   outside header declares itself is not;
 - an array member is spelled with its length in each dimension;
-- the arm's capability macros (`ZEXT_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
-  `WZ_` macro is not. A program compiles by them (`#if ZEXT_FEATURE_X == 1`), so a capability that
+- the arm's capability macros (`ZEXT_FEATURE_*`) and `ZEXT_HAS_*` are in the population. A program compiles by them (`#if ZEXT_FEATURE_X == 1`), so a capability that
   goes or changes its value is a break of the arm, as any macro is;
 - a function declared under a capability guard the arm turns off is dropped within its major as
   an erratum; the same removal is refused when the arm's `config.h` turns the guard on, when a
@@ -241,7 +244,7 @@ the host's compiler:
   prefix, a function, a capability statement and a function-like macro under a guard, error names
   a macro or an enumerator defines).
 - the population as a value (section 11): the core's value is `zenoh-pico.h` then `zext.h` and
-  `zext_spi.h` by the core's prefixes on the target's platform; a population file is refused for
+  `zext_spi.h` on the target's platform, every name they declare; a population file is refused for
   a key it does not know, a required key it lacks, a target the gate does not hold, a root that is
   no directory, no prefix or a prefix that starts no identifier; a fixture library of other
   prefixes (`qx_`, `QX_`) is extracted as a model holding exactly its own functions and macros
@@ -299,14 +302,15 @@ changing the ABI, and the gate proves that rather than leaving it to a reading o
   `const char *`, and keyed such a type by its tag. A Windows target's compiler gives an anonymous
   struct its typedef's name as a tag, so the same struct had two keys across targets.
 
-Format 1 loses information, so its text cannot be turned back into format 2's. The probe instead
-spells the headers in both notations from one reading of their DWARF. A baseline of format 1 is
-compared with the headers' format 1 spelling, so a change of notation alone is no change, and every
-change format 1 can see is judged as before. `--write` rewrites the baseline in format 2 and
-records `format 2: notation` in its `changes`. `--check` judges a committed change of format
-against the headers' own reading in both notations: the rewritten baseline must be the headers'
-format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
-that judgement is deferred.
+Every baseline is of format 2, and the gate refuses another. A baseline rewritten from format 1 says
+`format 2: notation` in its `changes`.
+
+**Which names it holds.** A baseline that states `"names": "declared"` holds the population of section 1 whole. One that states none was
+written while the gate kept the names of `z_`, `zp_` and `zext_` alone. What it lacks is no change of the
+headers, so it takes no revision: the probe reads both populations from one DWARF, such a baseline is
+judged by the names it holds, and the next `--write` rewrites it whole and records `names: every one
+the headers declare` in its `changes`. `--check` says how many are left, and judges a committed rewrite against
+the headers' own reading. The names of wz's own headers were always held.
 
 An array is spelled with its length in each dimension (`uint8_t[16]`, `uint8_t[2][3]`), read from
 each subrange's `DW_AT_count`, which clang writes, or its `DW_AT_upper_bound`; `[]` is left for
@@ -408,18 +412,16 @@ readings of the same facts that drift apart.
 | `overlay` | generated headers, written ahead of the roots and counted with them | the arm's `zenoh-pico/config.h` |
 | `search` | include directories searched after the roots; their declarations are not the population's | none |
 | `entries` | the headers a program includes, in order | `zenoh-pico.h`, `zext.h`, `zext_spi.h` |
-| `prefixes` | the names of functions and types kept | `z_`, `zp_`, `zext_` |
-| `macro_prefixes` | the names of object-like macros kept | `Z_`, `ZP_`, `ZEXT_` |
+| `prefixes` | the names of functions, variables and types kept, by what they start with | none stated: every one but the reserved |
+| `macro_prefixes` | the same of object-like macros | none stated: every one but the reserved and the guards |
 | `defines` | `-D` the compiler reads them with | the target's platform (`ZENOH_LINUX`, `ZENOH_WINDOWS`) |
 | `std`, `flags` | the language standard and any other compile flag | `gnu11`, none |
 | `target` | one of the gate's targets (section 3), with its flags | each target in turn |
 | `prelude` | text before the entries | the Windows target's system headers and its `__asm__` rename |
 | `rule_roots` | the directories whose headers the header rules (section 9) hold | `crates/wz-capi-port/include` |
 
-Every place the probe read a fixed prefix now reads the population's; the baseline's own rules (the
-erratum's public types, the header rules) keep the core's. The AST dump's filter is the
-longest text every prefix holds (the core's `z`, as before) or, when the prefixes hold none in
-common, one dump per prefix, since an empty filter dumps the translation unit as one object.
+Another library's headers may hold what is not its interface, so its population states the prefixes that are. The AST
+dump is of the whole translation unit, read a declaration at a time and never held whole.
 
 **The core's results do not move.** `--check` compares every committed baseline with the core's
 population read through the value, fact by fact as before, and also rewrites each baseline from
@@ -449,12 +451,12 @@ Extraction needs the pinned compiler, as `--write` does; without it nothing is w
 
 **The model** holds the keys `format` (`wz-capi-abi-model`), `version` (2, the baseline's
 format, section 8), `population`, `target`, `prefixes`, `macro_prefixes`, then `functions`,
-`types` and `macros`, spelled exactly as a baseline of format 2 spells them. It holds no
+`variables`, `types` and `macros`, spelled exactly as a baseline of format 2 spells them. It holds no
 `major`, `revision`, `open_enums` or `changes`, and it is judged by neither the header rules
 nor C++ linkage. Those belong to the core's own surface: which change the core may make, and
 what the core's headers must be. A model only states what a library's headers are.
 
-**Comparing two readings.** The comparable form of a model and of a baseline is the same: its three
+**Comparing two readings.** The comparable form of a model and of a baseline is the same: its four
 kinds, each a map from a name to its spelling (the gate's `current`). Two readings are the same
 ABI when those maps are equal. `classify` sorts their difference into additions and breaks by
 section 4's rules, given the enums the comparer declares open. Both readings must be of the same
@@ -474,7 +476,7 @@ exit is 0 whenever the two were compared, the same or not. It is a JSON object:
 | `a`, `b` | each input: `file` as given, `format`, `population` and `target` (`null` for a baseline) |
 | `open_enums` | the enums the first input declares open (a baseline's `open_enums`; none for a model) |
 | `same` | `true` when no name differs |
-| `differences` | one object per name that differs, by kind (`functions`, `types`, `macros`) and then by name |
+| `differences` | one object per name that differs, by kind (`functions`, `variables`, `types`, `macros`) and then by name |
 
 Each difference holds `kind`, `name`, `change` (`added`, `removed` or `changed`), `class` and
 the name's spelling in each input, `a` and `b` (`null` where it is absent). `class` is

@@ -41,8 +41,8 @@ use zenoh::{Config, Session, Wait};
 
 use crate::args::{SessionAdminSpec, TransportTuning};
 use crate::coop_demo::{
-    admin_members, json_list, json_text, listening_lines, locator_of, tokio_engine_refusal,
-    tuning_is_carried, tuning_members, TUNING_NOT_CARRIED,
+    admin_members, json_list, json_text, listening_lines, locator_of, tuning_is_carried,
+    tuning_members, TUNING_NOT_CARRIED,
 };
 
 /// The plugin this host starts, beside the plugins of a library the node loads itself.
@@ -319,9 +319,6 @@ fn hosted_now(session: &Session) -> Vec<(String, String)> {
 
 /// Run the storage host `host` asks until the shutdown signal.
 pub(crate) async fn run(host: CoopStorageHost) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = host.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(

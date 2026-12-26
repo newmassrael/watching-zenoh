@@ -312,8 +312,10 @@ import textwrap
 from collections.abc import Callable
 from typing import NamedTuple
 
-# The siblings this module imports where it needs them.
+# The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -427,257 +429,6 @@ COPYRIGHT = "SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael"
 # ---------------------------------------------------------------------------------------------
 
 
-# A key of a table header as the reader takes it: bare, or quoted with no escape in it.
-TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""
-
-
-def _header_key(written: str) -> str:
-    """The key a header names: a quoted one without its quotes."""
-    return written[1:-1] if written[:1] in ("'", '"') else written
-
-
-_INLINE_KEY = re.compile(r"\s*([A-Za-z0-9_-]+)\s*=\s*")
-_INLINE_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-_INLINE_INTEGER = re.compile(r"-?[0-9]+(?![0-9A-Za-z_.:+-])")
-_INLINE_BOOLEAN = re.compile(r"(?:true|false)(?![A-Za-z0-9_-])")
-
-
-def _inline_value(text: str, at: int, number: int) -> tuple[object, int]:
-    """The value of `text` that starts at `at` past any blank, of the shapes an inline table holds
-    (`read_decl_toml`), and where it ends: a basic string, an integer, a boolean, an inline table
-    of bare keys, each once, to such values, or an array of such values, the last comma there or
-    not."""
-    at = len(text) - len(text[at:].lstrip())
-    if text.startswith("{", at):
-        table: dict = {}
-        at = len(text) - len(text[at + 1:].lstrip())
-        if text.startswith("}", at):
-            return table, at + 1
-        while True:
-            key = _INLINE_KEY.match(text, at)
-            if key is None:
-                raise ValueError(f"line {number}: an inline table's key is bare: {text[at:]!r}")
-            if key.group(1) in table:
-                raise ValueError(f"line {number}: key `{key.group(1)}` of an inline table is set twice")
-            table[key.group(1)], at = _inline_value(text, key.end(), number)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-                continue
-            if text.startswith("}", at):
-                return table, at + 1
-            raise ValueError(f"line {number}: an inline table's entries are parted by commas and it "
-                             f"closes on its line: {text[at:]!r}")
-    if text.startswith("[", at):
-        items: list = []
-        at += 1
-        while True:
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith("]", at):
-                return items, at + 1
-            item, at = _inline_value(text, at, number)
-            items.append(item)
-            at = len(text) - len(text[at:].lstrip())
-            if text.startswith(",", at):
-                at += 1
-            elif not text.startswith("]", at):
-                raise ValueError(f"line {number}: an array's elements are parted by commas and it "
-                                 f"closes on its line: {text[at:]!r}")
-    for shape, read in ((_INLINE_STRING, json.loads), (_INLINE_INTEGER, int),
-                        (_INLINE_BOOLEAN, lambda word: word == "true")):
-        found = shape.match(text, at)
-        if found:
-            return read(found.group(0)), found.end()
-    raise ValueError(f"line {number}: not a string, an integer, a boolean, an inline table or an "
-                     f"array: {text[at:]!r}")
-
-
-def _inline_line(rest: str, number: int) -> object:
-    """The value `rest`, the whole of what follows a key's `=` on line `number`: an inline table
-    or an array of inline tables (`_inline_value`), nothing after it."""
-    value, end = _inline_value(rest, 0, number)
-    if rest[end:].strip():
-        raise ValueError(f"line {number}: something follows an inline value: {rest[end:].strip()!r}")
-    return value
-
-
-#: How many texts `read_decl_toml` keeps the reading of: more than a run over one tree asks again and
-#: again (the declaration, the registers and their pending records), and few enough that one over
-#: many commits holds little.
-TOML_TEXTS_KEPT = 64
-
-
-@functools.lru_cache(maxsize=TOML_TEXTS_KEPT)
-def _toml_read(text: str) -> bytes:
-    """`_read_toml` of `text`, as bytes a caller's copy is made from."""
-    return pickle.dumps(_read_toml(text), pickle.HIGHEST_PROTOCOL)
-
-
-def read_decl_toml(text: str) -> dict:
-    """The TOML of `text` (`_read_toml`), a copy of the caller's own: one text is read once a process
-    however many ask, since one run resolves many builds from one declaration."""
-    return pickle.loads(_toml_read(text))
-
-
-def _read_toml(text: str) -> dict:
-    """The declaration file's TOML, read without `tomllib`.
-
-    `tomllib` is stdlib from python 3.11 and the hosted floor is 3.10, so importing it died in
-    Layer C0 on the first hosted run of the reader this one grew from. The declaration uses one
-    small shape and this reads exactly that: `[table]` and `[[array of tables]]` headers, and
-    `[array.table]`, a table of the last element of an array of tables opened before it (a
-    profile's `[profile.policies]`), or of a table, which it defines when nothing has, as TOML
-    does (a cargo configuration's `[target.<triple>]`), and so on for a header of more keys, each
-    key before the last a table it defines when nothing has (a cargo configuration's
-    `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
-    escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
-    line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys, each once, to strings, integers,
-    booleans, inline tables and arrays of them (a policy's `wire_codes`), or an array of such tables
-    (an action's `sources` in bx.toml), each on its line; an
-    array of strings that runs over lines, its strings parted by commas, as many to a line as the lines
-    hold, the last comma there or not, whether its first string is on the line of its `[` or after it
-    (a Cargo.lock's `dependencies`, which `derived_merge.py` reads with this, or bx.toml's
-    `[land.merge.<name>] paths`, which `merge_keeps_parents_gate.py` reads); a `'''`
-    literal string whose lines run to the closing `'''` (the newline right after the opening
-    delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
-    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
-    number rather than skipped, so the file cannot grow a shape this reader silently drops.
-    `--selftest` holds it to `tomllib` wherever the interpreter has one.
-
-    It is the repository's one reader of TOML for a script that runs on the floor interpreter:
-    a ledger round's descriptor (`round_descriptor.py`) and the cargo configuration files a size
-    case names (`capability_cost_gate.read_config_tables`) are read with it too.
-    """
-    root: dict = {}
-    table = root
-    lines = text.splitlines()
-    number = 0
-    while number < len(lines):
-        raw = lines[number]
-        number += 1
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        header = re.fullmatch(rf"\[\[({TOML_HEADER_KEY})\]\]|\[({TOML_HEADER_KEY})\]", line)
-        if header:
-            if header.group(1) is not None:
-                name = _header_key(header.group(1))
-                tables = root.setdefault(name, [])
-                if not isinstance(tables, list):
-                    raise ValueError(f"line {number}: `[[{name}]]` names a key set before it as "
-                                     "no array of tables")
-                table = {}
-                tables.append(table)
-            else:
-                name = _header_key(header.group(2))
-                table = root.setdefault(name, {})
-                if not isinstance(table, dict):
-                    raise ValueError(f"line {number}: `[{name}]` names a key set before it as "
-                                     "no table")
-            continue
-        sub = re.fullmatch(rf"\[((?:{TOML_HEADER_KEY})(?:\.(?:{TOML_HEADER_KEY}))+)\]", line)
-        if sub:
-            keys = [_header_key(key) for key in re.findall(TOML_HEADER_KEY, sub.group(1))]
-            owner = root
-            for depth, key in enumerate(keys[:-1]):
-                node = owner.setdefault(key, {})
-                if isinstance(node, list):
-                    node = node[-1] if node else None
-                if not isinstance(node, dict):
-                    raise ValueError(f"line {number}: `[{'.'.join(keys)}]` names a value at "
-                                     f"`{'.'.join(keys[:depth + 1])}`, not a table or an array of tables")
-                owner = node
-            child = keys[-1]
-            if child in owner:
-                raise ValueError(f"line {number}: `{child}` of `{'.'.join(keys[:-1])}` is set twice")
-            table = owner[child] = {}
-            continue
-        pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", line)
-        if not pair:
-            raise ValueError(f"line {number}: not a shape this reader knows: {line!r}")
-        key, rest = pair.group(1), pair.group(2)
-        if rest == "'''":
-            start = number
-            body: list[str] = []
-            while number < len(lines) and lines[number] != "'''":
-                body.append(lines[number])
-                number += 1
-            if number == len(lines):
-                raise ValueError(f"line {start}: a ''' string is never closed")
-            number += 1
-            value: object = "\n".join(body) + "\n"
-        elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
-            value = rest[3:-3]
-        elif rest.startswith("'''"):
-            raise ValueError(f"line {number}: a ''' string opens a line of its own")
-        elif re.fullmatch(r"'[^'\n]*'", rest):
-            value = rest[1:-1]
-        elif rest.startswith("{") or re.match(r"\[\s*\{", rest):
-            # An inline table on one line (a policy's `wire_codes`), or an array of them (bx.toml's
-            # `sources` of an action).
-            value = _inline_line(rest, number)
-        else:
-            try:
-                value = json.loads(rest)
-            except ValueError:
-                if not rest.startswith("["):
-                    raise ValueError(
-                        f"line {number}: value is not a one-line string, integer, boolean or array"
-                    ) from None
-                value, number = _string_array_lines(lines, number, rest[1:])
-            # `true` and `false` are spelled alike in TOML and JSON; a bool is an int to Python, so it
-            # is named first and on purpose.
-            if not (
-                isinstance(value, (bool, str, int))
-                or (isinstance(value, list) and all(isinstance(x, str) for x in value))
-                or (isinstance(value, list) and value
-                    and all(isinstance(x, int) and not isinstance(x, bool) for x in value))
-            ):
-                raise ValueError(f"line {number}: value is not a string, integer, boolean, string "
-                                 "array or integer array")
-        if key in table:
-            raise ValueError(f"line {number}: key `{key}` is set twice")
-        table[key] = value
-    return root
-
-
-_ARRAY_STRING = re.compile(r'\s*("(?:[^"\\\n]|\\.)*")\s*(,?)')
-
-
-def _string_array_lines(lines: list[str], opened: int, first: str) -> tuple[list[str], int]:
-    """The strings of the array whose `[` opens on line `opened` (1-based), `first` being what
-    follows the `[` there, and the line of the `]` that closes it: strings parted by commas, as
-    many to a line as the lines hold, the last comma there or not."""
-    items: list[str] = []
-    parted = True
-    for number in range(opened, len(lines) + 1):
-        text = (first if number == opened else lines[number - 1]).strip()
-        at = 0
-        while at < len(text):
-            if text[at] == "]":
-                if text[at + 1:].strip():
-                    raise ValueError(f"line {number}: something follows the `]` that closes an array: "
-                                     f"{text[at + 1:].strip()!r}")
-                return items, number
-            m = _ARRAY_STRING.match(text, at)
-            if m is None:
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a "
-                                 f"string: {text[at:]!r}")
-            if not parted:
-                raise ValueError(f"line {number}: no comma parts this element from the one before it")
-            item = json.loads(m.group(1))
-            if not isinstance(item, str):
-                raise ValueError(f"line {number}: an element of an array that runs over lines is a string")
-            items.append(item)
-            parted = m.group(2) == ","
-            at = m.end()
-            while at < len(text) and text[at].isspace():
-                at += 1
-    raise ValueError(f"line {opened}: an array that runs over lines is never closed")
-
-
 class DeclarationRefused(ValueError):
     """A declaration this reader's rules refuse, the findings in its words: what the declaration
     says, not a fault of the reader, so a reader of many commits can tell the two apart."""
@@ -696,13 +447,31 @@ def _decl_kept(text: str) -> bytes:
     return pickle.dumps(read_decl_toml(text), pickle.HIGHEST_PROTOCOL)
 
 
+#: The declarations this process found nothing wrong with, by their text: the ABIs whose lib.rs each was held to
+#: (`rider_findings`, the one rule that reads beside the declaration), and what those held.
+_JUDGED: collections.OrderedDict[str, tuple[list[str], dict[str, str]]] = collections.OrderedDict()
+JUDGED_KEPT = 4
+
+
 def load_decl(path: pathlib.Path = DECL, *, validate: bool | None = None) -> dict:
     """The declaration at `path`, validated (`decl_of`), or with `validate` false read as it
-    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set."""
-    data = pickle.loads(_decl_kept(path.read_text(encoding="utf-8")))
+    stands (`decl_shape`); `validate` None validates unless `UNJUDGED_ENV` is set. A declaration that passed is
+    judged again only once its text or what it was held to is another."""
+    text = path.read_text(encoding="utf-8")
+    data = pickle.loads(_decl_kept(text))
     if validate is None:
         validate = not os.environ.get(UNJUDGED_ENV)
-    return decl_of(data) if validate else decl_shape(data)
+    if not validate:
+        return decl_shape(data)
+    held = _JUDGED.get(text)
+    if held is None or abi_lib_sources(held[0]) != held[1]:
+        decl = decl_of(data)
+        abis = sorted({abi for cap in data["capability"] if "rides_on_any" in cap for abi in cap["abis"]})
+        _JUDGED[text] = (abis, abi_lib_sources(abis))
+        if len(_JUDGED) > JUDGED_KEPT:
+            _JUDGED.popitem(last=False)
+        return decl
+    return decl_shape(data)
 
 
 def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
@@ -3549,9 +3318,18 @@ def validate_limits(limits: list[dict]) -> list[str]:
 
 POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+# Who does what a policy says once a session's router speaks for it: one of the words, or the
+# values the router does as. `any` is the router in one way whatever the value.
+ON_NODE_KEY = "on_node"
+ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               ON_NODE_KEY}
+
+# The crates whose sources are the router: a policy one of them reads is the router's
+# (`router_policy_findings`).
+ROUTER_CRATES = ("wz-router-core", "wz-routing-graph", "wz-node-time")
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3582,6 +3360,76 @@ def policy_binding_problems(pid: str, pol: dict) -> list[str]:
     elif mutability is not None and "boundary" in pol:
         out.append(f"{where}: `boundary` is stated only by a 'quiescent' policy; its `mutability` "
                    f"is {mutability!r}")
+    return out
+
+
+def on_node_problems(pid: str, pol: dict) -> list[str]:
+    """Who does what a policy says once the session's router speaks for it (`on_node`): the
+    session, the router, the router in one way whatever the value, or the values the router does
+    as, some of the policy's and not all of them. Every policy states it: one that did
+    not would be a value a node was told and does not run."""
+    where = f"policy `{pid}`"
+    if ON_NODE_KEY not in pol:
+        return [f"{where}: it states no `{ON_NODE_KEY}`, who does what it says once the session's "
+                f"router speaks for it: one of {', '.join(ON_NODE_WORDS)}, or the values the "
+                "router does as"]
+    said = pol[ON_NODE_KEY]
+    if isinstance(said, str):
+        return [] if said in ON_NODE_WORDS else [
+            f"{where}: `{ON_NODE_KEY}` is {said!r}, one of {', '.join(ON_NODE_WORDS)} or a list"]
+    values = policy_values(pol)
+    if (not isinstance(said, list) or not said or len(set(map(str, said))) != len(said)
+            or any(v not in values for v in said)):
+        return [f"{where}: `{ON_NODE_KEY}` lists values of the policy, each once: {', '.join(values)}"]
+    if len(said) == len(values):
+        return [f"{where}: `{ON_NODE_KEY}` lists every value, which is `any`"]
+    return []
+
+
+def on_node_bits(pol: dict) -> int:
+    """The values of `pol` a session may run and become a node, a bit for each by its place."""
+    said = pol[ON_NODE_KEY]
+    values = policy_values(pol)
+    return sum(1 << at for at, value in enumerate(values) if isinstance(said, str) or value in said)
+
+
+def router_sources() -> dict[str, str]:
+    """What each source of the router (`ROUTER_CRATES`) but its tests says outside its comments."""
+    out: dict[str, str] = {}
+    for crate in ROUTER_CRATES:
+        for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if "tests" in path.stem or path.stem.startswith("test_") or "tests" in rel.parts:
+                continue
+            out[str(rel)] = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+    return out
+
+
+def policy_forms(text: str) -> dict[str, set[str]]:
+    """The accessors each form of the session core's `policy.rs` reads off a snapshot at once
+    (`ErrForm::of`), so what takes a form reads each of them."""
+    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of\(policy: &SessionPolicy\)"
+                        r" -> Self \{([\s\S]*?)\n    \}", text)
+    return {form[1]: set(re.findall(r"policy\.(\w+)\(\)", form[2])) for form in forms}
+
+
+def router_policy_findings(policies: list[dict], sources: dict[str, str],
+                           forms: dict[str, set[str]]) -> list[str]:
+    """Each policy's `on_node` against what the router's sources read: a policy that is the
+    router's is read there, by its accessor, by its type or in a form of several (`forms`), and one
+    that is not is read nowhere in it."""
+    out: list[str] = []
+    for pol in policies:
+        pid = pol["id"]
+        held_in = "".join(rf"|\b{form}::of\(" for form, read in forms.items() if snake(pid) in read)
+        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b{held_in}")
+        readers = [name for name, text in sources.items() if reads.search(text)]
+        if pol[ON_NODE_KEY] == "router" and not readers:
+            out.append(f"policy `{pid}`: `{ON_NODE_KEY}` is 'router', and no source of "
+                       f"{', '.join(ROUTER_CRATES)} reads it")
+        elif pol[ON_NODE_KEY] != "router" and readers:
+            out.append(f"policy `{pid}`: {', '.join(readers)} reads it, so its `{ON_NODE_KEY}` is "
+                       f"'router', not {pol[ON_NODE_KEY]!r}")
     return out
 
 
@@ -3976,6 +3824,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
         out += package_item_problems(pid, pol)
+        out += on_node_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -5858,11 +5707,11 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "each domain bundle of the facade",
             {bundle: bundle for bundle in bundles}),
         "zenoh-examples": (
-            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples",
-             "# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
+            ("# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the Rust examples build it over the family",
+             "# (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment",
              "# `--resolve-stand-in-env` gives that build (C1cn)."),
-            "the family's zenoh as the Rust examples build it on an engine its default does not name",
-            {"coop": ",".join(z8_upstream_suite.examples_zenoh_features("coop"))}),
+            "the family's zenoh as the Rust examples build it",
+            {"wz": ",".join(z8_upstream_suite.examples_zenoh_features())}),
     }
     # A set with no form is left out, not written empty: a lane that reads it fails on a set the
     # tables do not hold (`row_table.forms`), where an empty one would build nothing and pass.
@@ -8556,13 +8405,17 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
     for pol in pols:
         out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
     out += ["}", "", "impl SnapshotField {",
-            "    /// The policy's id, then each value's after a NUL: its part of `POLICY_NAMES`.",
+            "    /// The policy's id, then each value's after a byte of its length: its part of",
+            "    /// `POLICY_NAMES`.",
             "    pub(crate) const fn names(self) -> &'static str {",
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
             "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
-            "    pub(crate) fn held_at(self) -> HeldAt {",
-            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    pub(crate) const fn held_at(self) -> HeldAt {",
+            "        match HELD_AT.split_at_checked(self as usize) {",
+            "            Some((_, [held, ..])) => *held,",
+            "            _ => HeldAt::NONE,",
+            "        }",
             "    }", "}", "",
             "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
             "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
@@ -8570,6 +8423,25 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "/// compiler specializes that reader and writer into, a body of code for each policy."]
     out += per_policy_table_rust(pols, "static HELD_AT: [HeldAt; POLICY_COUNT] =",
                                  lambda pol: f"field_held!({camel(pol['id'])}, {snake(pol['id'])})")
+    out += ["",
+            "/// The values of each policy a session may run and become a node, a bit for each by its place",
+            "/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router",
+            "/// does as some of them alone (`on_node` of the declaration), which",
+            "/// [`SessionPolicy::kept_from_node`] reads."]
+    out += per_policy_table_rust(pols, "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] =",
+                                 lambda pol: f"{on_node_bits(pol):#b}")
+    # A policy of a capability the build leaves out runs its first value and has no row.
+    alone = [pol for pol in pols if carrier_feature(pol) is not None and not on_node_bits(pol) & 1]
+    out += ["",
+            "/// The policies the build has no row of, as it does not carry their capability, whose one value",
+            "/// keeps a session from becoming a node."]
+    if alone:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &["]
+        for pol in alone:
+            out += [f'    #[cfg(not(feature = "{carrier_feature(pol)}"))]', f'    "{pol["id"]}",']
+        out += ["];"]
+    else:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];"]
     out += ["", "/// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`]."]
     out += per_policy_table_rust(pols, "const NAME_PARTS: [&str; POLICY_COUNT] =",
                                  lambda pol: f"{camel(pol['id'])}::NAMES")
@@ -8662,9 +8534,10 @@ def statable_names_rust(pols: list[dict]) -> list[str]:
     statable = [pol for pol in pols if pol["binding"] != BUILD_BINDING]
     return ["",
             "/// The names of every policy a profile or a document may state, whether or not the build",
-            "/// carries its capability: its id, then each of its values after a NUL, as its value type",
-            "/// keeps them (`NAMES`). What a profile the build declares may state for a build that has the",
-            "/// policy (`crate::profile_table::check_when_built`); read as the build compiles."
+            "/// carries its capability: its id, then each of its values after a byte of its length, as",
+            "/// its value type keeps them (`NAMES`). What a profile the build declares may state for a",
+            "/// build that has the policy (`crate::profile_table::check_when_built`); read as the build",
+            "/// compiles."
             ] + rust_static_array(f"pub const STATABLE_POLICY_NAMES: [&str; {len(statable)}] =",
                                   [f"{camel(pol['id'])}::NAMES" for pol in statable])
 
@@ -9108,10 +8981,11 @@ def rust_domain_keeping(pol: dict, index: str, carrier: str | None) -> list[str]
 
 
 def rust_policy_names(pid: str, values: list[str]) -> list[str]:
-    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
-    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
-    literal on a line of its own."""
-    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    """`const NAMES`, the policy's id and then each of its values after a byte of its length, the
+    text its row of the table keeps its names in; as rustfmt lays it out: on one line when it fits,
+    else the literal on a line of its own."""
+    named = "".join(f"\\x{len(value.encode()):02x}{rust_word(value)[1:-1]}" for value in values)
+    literal = f'"{rust_word(pid)[1:-1]}{named}"'
     one = f"    const NAMES: &'static str = {literal};"
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
@@ -10230,6 +10104,11 @@ def tool_table_text(text: str, name: str) -> str | None:
     return None
 
 
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
 def tool_entry(text: str, name: str) -> dict | None:
     """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
     the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
@@ -10261,7 +10140,7 @@ def kconfig_tool_prefix(tool: str = KCONFIG_TOOL) -> pathlib.Path | None:
     entry."""
     if not BX_TOML.is_file():
         return None
-    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), tool)
+    entry = tool_entry(decl_toml.read_part(BX_TOML, tool_table_part(tool)), tool)
     if entry is None:
         return None
     return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
@@ -10730,11 +10609,11 @@ def stand_in_domain_findings(decl: dict, abi: str, carries: set[str], env: dict[
 
 def stand_in_builds() -> list[tuple[str, str, list[str]]]:
     """The builds a lane resolves with `--resolve-stand-in-env`, as (ABI, crate, features): the
-    family's zenoh of the cooperative arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
+    family's zenoh of the wz arm of pico-compare.sh's Rust examples (`parity_stand_in_env`),
     with the features its examples package builds (`z8_upstream_suite.examples_zenoh_features`)."""
     import z8_upstream_suite
 
-    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features("coop"))]
+    return [("core", "wz-zenoh", z8_upstream_suite.examples_zenoh_features())]
 
 
 def stand_in_build_findings(decl: dict) -> list[str]:
@@ -11562,6 +11441,9 @@ def cmd_check() -> int:
                     decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
                     path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
+        findings += router_policy_findings(
+            decl["policies"], router_sources(),
+            policy_forms((ROOT / "crates/wz-session-core/src/policy.rs").read_text(encoding="utf-8")))
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -11844,6 +11726,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the next time the link opens"
 wire = "visible"
+on_node = "session"
 since = 3
 help = '''
 How the wire is set.
@@ -11859,6 +11742,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = ["on"]
 since = 3
 help = '''
 Flush early.
@@ -12745,7 +12629,7 @@ def cmd_selftest() -> int:
         # Red if the row C1cn builds names other features than the build its environment is
         # resolved and judged for (`stand_in_builds`).
         expect("the form of the family's zenoh on the cooperative engine is the stand-in build judged here",
-               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "coop").split(","))]
+               [("core", "wz-zenoh", row_table.form(emitted, "zenoh-examples", "wz").split(","))]
                == stand_in_builds())
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
@@ -13185,10 +13069,10 @@ def cmd_selftest() -> int:
     other_reading = read_decl_toml(SAMPLE)
     other_reading["limit"][0]["help"] = "changed"
     other_reading["limit"].append({})
-    read_before = _toml_read.cache_info().misses
+    read_before = decl_toml._toml_read.cache_info().misses
     expect("a text asked for again is not read again, and each caller's reading is its own to change",
            read_decl_toml(SAMPLE) == sample != other_reading
-           and _toml_read.cache_info().misses == read_before)
+           and decl_toml._toml_read.cache_info().misses == read_before)
     expect("a text the reader refuses is refused each time it is asked for",
            _refuses_toml("a = 1\na = 2") and _refuses_toml("a = 1\na = 2"))
     sdecl = {"limits": sample["limit"]}
@@ -13686,6 +13570,33 @@ def cmd_selftest() -> int:
            policy_refused('boundary = "the next time the link opens"\n', "", "states its `boundary`"))
     expect("a live policy that changes at once, with no boundary, validates",
            validate_decl(read_decl_toml(with_policy.replace(quiescent, 'mutability = "hot"\n'))) == [])
+    # Who does what a policy says once the session's router speaks for it (`on_node`).
+    expect("a policy that does not say who does it on a node is refused",
+           policy_refused('on_node = "session"\n', "", "policy `wire-mode`: it states no `on_node`"))
+    expect("a word that says no one is refused",
+           policy_refused('on_node = "session"', 'on_node = "nobody"', "`on_node` is 'nobody'"))
+    expect("a list of what a node does as names values of the policy, each once and not all",
+           policy_refused('on_node = ["on"]', 'on_node = ["loud"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["on", "on"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', "on_node = []", "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["off", "on"]', "which is `any`"))
+    rpolicies = emit_rust_policies(pdecl)
+    expect("each policy's row says which of its values a session becomes a node with",
+           "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [0b111, 0b10];\n" in rpolicies)
+    on_router = [{**p, ON_NODE_KEY: "router"} for p in pdecl["policies"]]
+    reads_both = {"a.rs": "if policy.eager_flush() {}\nuse x::policy::WireMode;\n"}
+    expect("a policy is the router's exactly where the router's sources read it",
+           router_policy_findings(on_router, reads_both, {}) == []
+           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}, {}) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"}, {})) == 2
+           and len(router_policy_findings(pdecl["policies"], reads_both, {})) == 2)
+    forms = policy_forms("impl Other {\n    pub const fn new() -> Self {\n    }\n}\n\n"
+                         "impl BothForm {\n    pub const fn of(policy: &SessionPolicy) -> Self {\n"
+                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n")
+    expect("a form read off a snapshot at once reads each policy it holds",
+           forms == {"BothForm": {"eager_flush", "wire_mode"}}
+           and router_policy_findings(on_router, {"a.rs": "let f = BothForm::of(&p);"}, forms) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn f(f: BothForm) {}"}, forms)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).
     carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
@@ -13700,6 +13611,11 @@ def cmd_selftest() -> int:
         '\n[policy.original_default]\nzenoh-pico = "on"\nzenoh = "off"\n')
     expect("a bool policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(carried_text)) == [])
+    expect("a policy of a capability the build leaves out keeps every session off a node where its "
+           "first value does",
+           "pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];\n" in rpolicies
+           and '= &[\n    #[cfg(not(feature = "carries-a"))]\n    "eager-flush",\n];\n' in
+               emit_rust_policies(decl_of(read_decl_toml(carried_text))))
     expect("a policy that turns on a capability the declaration does not have is refused",
            any("`capability` is 'zz', which names no declared capability" in p
                for p in validate_decl(read_decl_toml(carried_text.replace('capability = "a"',
@@ -13744,6 +13660,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "any"
 since = 3
 help = '''
 Close early.
@@ -14338,10 +14255,10 @@ Close early.
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
-           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\x03off\\x02on";\n' in rpolicies
            and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
            == ["    const NAMES: &'static str =",
-               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
+               '        "' + "p" * 60 + "\\x14" + "v" * 20 + "\\x14" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
@@ -14433,7 +14350,7 @@ Close early.
            and "=> WireMode::NAMES" not in rpolicies
            and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
                "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
-           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "        match HELD_AT.split_at_checked(self as usize) {\n" in rpolicies
            and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
@@ -15249,13 +15166,11 @@ Close early.
            "keeps none, without its defaults",
            ("y", "g") in fixture_on(["named"]) and ("y", "default") not in fixture_on(["named"]))
     coop_examples = features_turned_on("wz-zenoh", ["", "engine-coop", "transport_tcp", "transport_udp"])
-    expect("the family's zenoh on the cooperative engine does not carry what only its tokio "
-           "engine's crate turns on, through a weak edge of its transports; its default does",
+    expect("the family's zenoh does not carry a feature of the session core that none of its "
+           "crates turns on, and carries what its own manifest does",
            (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask") not in coop_examples
            and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "tls-material-at-link") not in coop_examples
-           and (SESSION_CORE, "original-zenoh") in coop_examples
-           and (SESSION_CORE, CARRIER_FEATURE_PREFIX + "scout-wildcard-ask")
-           in features_turned_on("wz-zenoh", ["", "default"]))
+           and (SESSION_CORE, "original-zenoh") in coop_examples)
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)
     expect("a dependency whose entry spans lines is read: the cooperative engine's own on the "
            "session core, with what the entry turns on",
@@ -16303,6 +16218,33 @@ Close early.
                {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
            and any("never one it brings" in f for f in rider_findings(
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
+    # another; or when one that did not change is judged at each load.
+    judged_anew: list[int] = []
+    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
+        crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
+        (crate / "src").mkdir(parents=True)
+
+        def load_of(text: str, lib: str) -> str:
+            there.write_text(text, encoding="utf-8")
+            (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            try:
+                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+            except DeclarationRefused:
+                return "refused"
+
+        try:
+            MANIFESTS["pico"] = crate / "Cargo.toml"
+            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
+            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+                (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
+                (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
+        finally:
+            MANIFESTS["pico"] = pico_manifest
+            globals()["validate_decl"] = judge_of
+    expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
+           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
@@ -16614,6 +16556,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
            tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
            and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    # Red where a run that reads one tool's table sees another table than the whole file's reader does, or is asked
+    # again for a change to a table beside it.
+    expect("the part of bx.toml that is a tool's table reads as the table in the whole file, in either form",
+           all(tool_table_text(decl_toml.part_of_text(text, tool_table_part(name)), name) == tool_table_text(text, name)
+               for text in (fleet, tabled, *([] if bx_text is None else [bx_text]))
+               for name in (KCONFIG_TOOL, KCONFIG_HOOK_TOOL, "zig", "cmake")))
+    expect("and is the same text where another table changed",
+           decl_toml.part_of_text(tabled.replace('path = "z"', 'path = "y"'), tool_table_part("kconfiglib"))
+           == decl_toml.part_of_text(tabled, tool_table_part("kconfiglib")) != "")
     expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
            bx_tools({"tools": {"a": {}}}) == {"a": {}}
            and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}
@@ -16909,19 +16860,18 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    _run_here("--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop")
                    == (0, "".join(f"{line}\n" for line in stand_in_build_env(
                        decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
-            # The cooperative arm of pico-compare's Rust examples builds the family's zenoh with its
-            # default moved to that engine, transports and all (`parity_stand_in_env`), under this
-            # environment. Red when it states a policy of code that build does not carry: Cargo takes
+            # The wz arm of pico-compare's Rust examples builds the family's zenoh at its default,
+            # transports and all (`parity_stand_in_env`), under this environment. Red when it states a policy of code that build does not carry: Cargo takes
             # no weak edge (`x?/f`) into a crate the build leaves out, and a default stated outside
             # the build's domain stops it (`default_is_allowed` of the generated module).
             import z8_upstream_suite
 
-            examples_coop = z8_upstream_suite.examples_zenoh_features("coop")
-            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_coop))
-            expect("the cooperative examples arm is stated no policy whose code its build does not carry",
+            examples_feats = z8_upstream_suite.examples_zenoh_features()
+            examples_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", examples_feats))
+            expect("the examples' wz arm is stated no policy whose code its build does not carry",
                    "WZ_POLICY_SCOUT_WILDCARD_ASK" not in examples_env
                    and "WZ_POLICY_TLS_MATERIAL_AT_LINK" not in examples_env)
-            examples_carries = stand_in_session_core("wz-zenoh", examples_coop, "zenoh")
+            examples_carries = stand_in_session_core("wz-zenoh", examples_feats, "zenoh")
             over_read = examples_carries | {"keyexpr-declare-on-interest", "scout-wildcard-ask", "tls-material-at-link"}
             over_findings = stand_in_domain_findings(
                 decl, "core", examples_carries,

@@ -588,6 +588,9 @@ pub unsafe extern "C" fn z_string_array_push_by_alias(
 /// Sound for the same reason every other handle deref in this crate is: the C
 /// side owns the array and pico's contract makes it single-threaded for the
 /// duration of a call.
+///
+/// Kept out of line: its body inlined into each of the two exports is paid for twice.
+#[inline(never)]
 unsafe fn string_array_push(
     array: *mut z_loaned_string_array_t,
     value: *const z_loaned_string_t,

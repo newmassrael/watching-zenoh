@@ -33,5 +33,6 @@ owner = "rx-session-1223"
 # 246 to 283; the door is write_family +36, put_by +21, publish_stated +12 and a copy of 12. The door's are
 # lc9-p1c's, which sends that put from the kept head; the take's are here, and every write by options pays
 # them. Not told apart by line yet.
+# Of those, PushForm::Head and HeadBody went by the general way's own step (Change-Id I8277818a3c36a65f4780e2b0099ad28fb548e524).
 deletes = ["Session::lend_kept", "the report handed by value with each leg of a kept put"]
 after = ["LC-K"]

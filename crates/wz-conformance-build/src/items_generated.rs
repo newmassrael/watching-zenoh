@@ -916,8 +916,8 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "fragment-first-after-gap",
         "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP",
-        &["drop", "restart"],
-        "drop",
+        &["restart", "drop"],
+        "restart",
     ),
     (
         "stale-sn-chain",
@@ -1227,12 +1227,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
-        "reply-ext-chain",
-        "WZ_POLICY_REPLY_EXT_CHAIN",
-        &["refuse", "read-past"],
-        "refuse",
-    ),
-    (
         "tls-material-at-link",
         "WZ_POLICY_TLS_MATERIAL_AT_LINK",
         &["off", "on"],
@@ -1305,12 +1299,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "carry",
     ),
     (
-        "consolidation-numbering",
-        "WZ_POLICY_CONSOLIDATION_NUMBERING",
-        &["none-at-zero", "auto-at-zero"],
-        "none-at-zero",
-    ),
-    (
         "liveliness-interest-qos",
         "WZ_POLICY_LIVELINESS_INTEREST_QOS",
         &["omit", "carry"],
@@ -1331,7 +1319,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "declared-key-announce",
         "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
-        &["at-declare", "at-first-entity"],
+        &["at-declare", "at-first-entity", "at-first-match"],
         "at-declare",
     ),
     (
@@ -1498,7 +1486,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-session-rules"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
@@ -1507,7 +1494,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-session-rules"),
     ("WZ_POLICY_REQUEST_TARGET", "zenoh-session-rules"),
-    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh-session-rules"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-session-rules"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-session-rules"),
     (
@@ -1546,8 +1532,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-c", "restart"),
-    ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh", "restart"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh-c", "keep"),
     ("WZ_POLICY_STALE_SN_CHAIN", "zenoh", "keep"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
@@ -1603,8 +1587,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-c", "read-past"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh", "read-past"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-c", "off"),
@@ -1623,12 +1605,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_REPLY_ERR_QOS", "zenoh", "query"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh-c", "answer-err"),
     ("WZ_POLICY_UNWRITABLE_REPLY", "zenoh", "answer-err"),
-    (
-        "WZ_POLICY_CONSOLIDATION_NUMBERING",
-        "zenoh-c",
-        "auto-at-zero",
-    ),
-    ("WZ_POLICY_CONSOLIDATION_NUMBERING", "zenoh", "auto-at-zero"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh-c", "carry"),
     ("WZ_POLICY_LIVELINESS_INTEREST_QOS", "zenoh", "carry"),
     ("WZ_POLICY_CLOSED_ENTITY_KEY", "zenoh-c", "keep"),

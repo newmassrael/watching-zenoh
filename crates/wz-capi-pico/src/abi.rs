@@ -418,9 +418,30 @@ impl z_owned_string_t {
 /// `bytes` read as UTF-8 text, or `None` for bytes that are not. One body out of line for every
 /// door that reads a caller's text (a key, a config value): each is a call answering the text in
 /// two registers, where each held the check's call and the reading of its result of its own.
+///
+/// Most such text is ASCII, which is told a word of its bytes at a time: the reading of UTF-8 goes a
+/// byte at a time over a text as short as a key.
 #[inline(never)]
 pub(crate) fn text_of(bytes: &[u8]) -> Option<&str> {
+    if is_ascii(bytes) {
+        // SAFETY: ASCII is UTF-8.
+        return Some(unsafe { core::str::from_utf8_unchecked(bytes) });
+    }
     core::str::from_utf8(bytes).ok()
+}
+
+/// Whether every one of `bytes` is ASCII. The last word is read where it ends the text, over bytes
+/// the words before it read too, so only a text shorter than one word is read by its bytes.
+fn is_ascii(bytes: &[u8]) -> bool {
+    const WORD: usize = core::mem::size_of::<usize>();
+    // Each reading ends at the first byte past ASCII: one that gathered every byte first is turned
+    // into vector code several times its size, over texts of a few words.
+    let ascii =
+        |word: &[u8; WORD]| usize::from_ne_bytes(*word) & usize::from_ne_bytes([0x80; WORD]) == 0;
+    match bytes.last_chunk() {
+        Some(last) => ascii(last) && bytes.as_chunks().0.iter().all(ascii),
+        None => bytes.iter().all(u8::is_ascii),
+    }
 }
 
 /// The length of the NUL-terminated `text`, `0` for a null one: what each `_from_str` door hands
@@ -1588,6 +1609,31 @@ mod tests {
         assert_eq!(text_of(b"demo/key"), Some("demo/key"));
         assert_eq!(text_of(b""), Some(""));
         assert_eq!(text_of(&[b'a', 0xff]), None, "not UTF-8");
+    }
+
+    /// Wherever a byte past ASCII stands in a text, of any length about a word's, the text is read as
+    /// UTF-8: taken where it is, refused where it is not. Turned red by a word of the text left
+    /// unread, the last one or the bytes after the last whole one.
+    #[test]
+    fn a_byte_past_ascii_is_found_wherever_it_stands() {
+        for len in 0..=3 * core::mem::size_of::<usize>() + 1 {
+            let ascii = vec![b'a'; len];
+            assert_eq!(text_of(&ascii).map(str::len), Some(len), "ASCII of {len}");
+            for at in 0..len {
+                let mut broken = ascii.clone();
+                broken[at] = 0xff;
+                assert_eq!(text_of(&broken), None, "byte {at} of {len}");
+            }
+            for at in 1..len {
+                let mut accented = ascii.clone();
+                accented[at - 1..=at].copy_from_slice("\u{e9}".as_bytes());
+                assert_eq!(
+                    text_of(&accented).map(str::as_bytes),
+                    Some(accented.as_slice()),
+                    "two bytes at {at} of {len}"
+                );
+            }
+        }
     }
 
     /// A NUL-terminated string's length is its bytes before the terminator, and a null one's is

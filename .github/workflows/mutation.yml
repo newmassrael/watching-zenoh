@@ -76,9 +76,9 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
-      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["mutants"]' }}
+      # Where the plan step wrote no outputs (a planner that did not plan) or the plan job did not
+      # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
+      jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence","session-core-establishment","session-core-liveness","codecs-hand-written","capi-pico-doors"]}' }}
     steps:
@@ -109,8 +109,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
         # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
-        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
-        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # syntax) has the outputs it may have written emptied, so every job runs by its guard
+        # and each matrix has every row, and keeps a plan saying so for the record of the run's unjudged
         # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
         # parser and this fallback.
         run: |
@@ -148,7 +148,7 @@ jobs:
 
   mutants:
     name: mutants ${{ matrix.scope }}
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'mutants')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'mutants')) }}
     needs: plan
     runs-on: ubuntu-22.04
     # A scope is cut so that it ends well inside this; its first measured night says how long

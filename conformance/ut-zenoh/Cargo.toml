@@ -23,6 +23,8 @@ path = "src/main.rs"
 # `unstable` for the two optional fields of the primitives the API keeps behind it: a publisher's
 # reliability and a subscriber's locality.
 zenoh = { version = "=1.10.2", features = ["unstable"] }
+# The advanced publisher, which publishes as the API's own publisher does.
+zenoh-ext = { version = "=1.10.2", features = ["unstable"] }
 wz-conformance-ut = { path = "../../crates/wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../../crates/wz-conformance-ut-c" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }

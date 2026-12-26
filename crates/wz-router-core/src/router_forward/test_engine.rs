@@ -7,10 +7,6 @@
 
 use core::time::Duration;
 use std::io;
-#[cfg(any(
-    feature = "access-downsampling",
-    feature = "routing-interest-pending-gc"
-))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

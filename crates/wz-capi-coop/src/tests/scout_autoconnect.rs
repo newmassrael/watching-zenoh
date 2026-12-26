@@ -27,18 +27,12 @@ fn reaches(engine: &Engine, zid: &[u8]) -> bool {
     found
 }
 
-/// One step of a session no read task reads.
-fn step(engine: &Engine) {
-    SessionDrive::step_once(engine, 5).expect("a session without its read task steps");
-}
-
 /// A peer that answers the Scouts of a group of its own on the host's loopback, listening on
 /// `listens`, and one that autoconnects on that group, each opened over `config` and read by a
-/// read task of its own where `by_tasks`, by this thread where not, until the one reaches the other:
-/// the one found, the one that finds it, and its autoconnect.
+/// read task of its own, until the one reaches the other: the one found, the one that finds it, and
+/// its autoconnect.
 fn found_by_scouts(
     group: IpAddr,
-    by_tasks: bool,
     listens: &[&str],
     config: impl Fn() -> super::Stated,
 ) -> (EngineHold<Engine>, EngineHold<Engine>, Connecting) {
@@ -62,9 +56,7 @@ fn found_by_scouts(
                 })
                 .listen(listens.iter().copied()),
         );
-        if by_tasks {
-            SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        }
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
         engine
     };
     let found = peer(0xa2, true, listens);
@@ -99,10 +91,6 @@ fn found_by_scouts(
     )
     .expect("a thread to scout on");
     until("the found peer to be reached", || {
-        if !by_tasks {
-            step(&found);
-            step(&finding);
-        }
         reaches(&finding, &[0xa2; 4]) && connecting.has_reached()
     });
     (found, finding, connecting)
@@ -116,8 +104,7 @@ fn found_by_scouts(
 #[test]
 fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
     let group = IpAddr::from([239, 255, 77, 31]);
-    let (found, finding, connecting) =
-        found_by_scouts(group, true, &["tcp/127.0.0.1:0"], client_config);
+    let (found, finding, connecting) = found_by_scouts(group, &["tcp/127.0.0.1:0"], client_config);
     drop(connecting);
     SessionDrive::close(&*finding);
     SessionDrive::close(&*found);
@@ -139,7 +126,6 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
 fn a_peer_found_by_scouts_is_given_a_link_for_each_band_it_names() {
     let (found, finding, connecting) = found_by_scouts(
         IpAddr::from([239, 255, 77, 34]),
-        false,
         &[
             "tcp/127.0.0.1:0?prio=0-3",
             "tcp/127.0.0.1:0?prio=0-3",
@@ -155,7 +141,6 @@ fn a_peer_found_by_scouts_is_given_a_link_for_each_band_it_names() {
     drop(connecting);
     assert_eq!((finding.faces_up(), finding.joined_links()), (1, 1));
     until("the found peer to join the link", || {
-        step(&found);
         found.joined_links() == 1
     });
     SessionDrive::close(&*finding);

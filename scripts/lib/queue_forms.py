@@ -81,7 +81,6 @@ import io
 import itertools
 import json
 import os
-import select
 import shutil
 import subprocess
 import sys
@@ -93,6 +92,7 @@ from typing import Callable, Iterator, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import land_preflight as preflight  # noqa: E402
+from apart import loaded, started  # noqa: E402
 import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import preflight_shapes  # noqa: E402, F401 -- leg_forms reads it later, when the checkout may have moved
@@ -112,8 +112,6 @@ HOME = preflight.MAIN_RED[0]
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
 #: The name of the worktree the judge runs in (`preflight.own_copy`). scripts/land.sh asks its `--watch`.
 COPY = "queue-forms"
-#: The descriptor a judgment started apart says it is loaded on, and how long who started it waits for the word.
-LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
 #: How often a judgment is asked again for a main that moved under it.
 TRIES = 5
 #: Where the clone keeps main as this reads it, and the tip it compiled last.
@@ -513,33 +511,6 @@ def judge_queue(root: Path, base: str) -> int:
     return EXIT_OK
 
 
-def started(argv: list[str], root: Path, log: Path, secs: float = LOADED_SECS) -> str:
-    """Start a python program apart from the caller, its words in `log`, and wait until it is `loaded`: the tree it was
-    started from may be moved then. "" when it is, else what came of it; one that only waits for memory runs on."""
-    told, tells = os.pipe()
-    with open(log, "a", encoding="utf-8") as said:
-        child = subprocess.Popen([sys.executable, "-I", "-B", *argv], cwd=root, stdin=subprocess.DEVNULL, stdout=said,
-                                 stderr=said, start_new_session=True, pass_fds=(tells,), env={**os.environ, LOADED_ENV: str(tells)})
-    os.close(tells)
-    try:
-        if not select.select([told], [], [], secs)[0]:
-            return f"it is not loaded after {secs:.0f} s"
-        if os.read(told, 1):
-            return ""
-    finally:
-        os.close(told)
-    return f"it ended {child.wait()} before it was loaded"
-
-
-def loaded() -> None:
-    """Tell who started this program that it reads nothing more of the tree it was started from."""
-    said = os.environ.pop(LOADED_ENV, "")
-    if said.isdigit():
-        with contextlib.suppress(OSError):
-            os.write(int(said), b".")
-            os.close(int(said))
-
-
 def start(root: Path) -> int:
     at = home(root)
     at.mkdir(exist_ok=True)
@@ -884,14 +855,26 @@ def selftest() -> int:
 
         # Who starts a judgment hears that it is loaded, or that it ended before it was.
         slow = Path(scratch) / "slow.py"
-        slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport queue_forms\n"
-                        "if 'broken' in sys.argv:\n    sys.exit(3)\nif 'deaf' not in sys.argv:\n    queue_forms.loaded()\n"
+        slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport apart\n"
+                        "if 'broken' in sys.argv:\n    sys.exit(3)\nif 'deaf' not in sys.argv:\n    apart.loaded()\n"
                         "sys.stdin.read()\n", encoding="utf-8")
         log = Path(scratch) / "log"
         # Red if the caller goes on, and moves its tree, before the program has read what it runs.
         expect("a program that loaded is said so", started([str(slow)], root, log) == "")
         expect("one that ended before it is said with its status", "ended 3" in started([str(slow), "broken"], root, log))
         expect("and so is one that never says it", "ended 0" in started([str(slow), "deaf"], root, log))
+        stays, life = Path(scratch) / "stays.py", Path(scratch) / "life"
+        stays.write_text(f"import fcntl, signal\nheld = open({str(life)!r}, 'a')\nfcntl.flock(held, fcntl.LOCK_EX)\nsignal.pause()\n",
+                         encoding="utf-8")
+        said = started([str(stays)], root, log, 1.0, ends=True)
+        with open(life, "a", encoding="utf-8") as held:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                gone_too = True
+            except BlockingIOError:
+                gone_too = False
+        # Red if what its caller says never ran goes on, and does it after all.
+        expect("one its caller gave up is ended", "not loaded" in said and gone_too, said)
     print(f"queue_forms selftest: {cases} cases pass")
     return 0
 

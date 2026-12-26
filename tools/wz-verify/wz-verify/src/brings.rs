@@ -32,8 +32,9 @@ use crate::kept::KeptReports;
 const BASE: &str = "the commit a change stands on";
 /// The sources of the crates the binary is of. A file of [`GATES`] is one gate's; any other every
 /// gate may use.
-const SHARED: [&str; 2] = [
+const SHARED: [&str; 3] = [
     "tools/wz-verify/wz-corpus/src/",
+    "tools/wz-verify/wz-round-prose/src/",
     "tools/wz-verify/wz-verify/src/",
 ];
 const GATES: &str = "tools/wz-verify/wz-verify/src/gates/";

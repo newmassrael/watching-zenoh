@@ -1811,6 +1811,8 @@ fn issue_get<E: SubscriberHost>(
 
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
 /// that was not asked, as the engine walks the end of one it asked.
+// Out of line: a get no session sends and an owed history are ended by this one body.
+#[inline(never)]
 fn finish_get<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
     walk(shared.walker(), Entry::GetEnd { tag: finish.tag() });
 }
@@ -1938,13 +1940,13 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     if !unsafe { decide(shared, State::takes_owed_history) } {
         return;
     }
-    if last {
-        finish_get(shared, Finish::History);
     // SAFETY: the caller's.
-    } else if unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
+    if !last && unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
         return;
     }
-    finish_get(shared, Finish::History);
+    for _ in 0..1 + u8::from(last) {
+        finish_get(shared, Finish::History);
+    }
 }
 
 /// A late publisher's liveliness token, walked: on a `Put`, open a slot for the detected publisher
@@ -1960,6 +1962,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     shared: &Shared<E>,
     token: &LivelinessSample<'_>,
     now: u64,
+    missed: bool,
 ) {
     let Some(source) = parse_heartbeat_source(shared.contract, token.keyexpr) else {
         return;
@@ -1968,6 +1971,12 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     // SAFETY: the caller's.
     let finish = unsafe {
         decide(shared, |state| {
+            // Its going would not be told, so it is not marked alive, and one get of every
+            // publisher's history covers however many are missed until it is asked.
+            if missed {
+                state.owe_history(false);
+                return None;
+            }
             if token.kind != LivelinessSampleKind::Put {
                 // A departed publisher has nothing to recover, but its retention flag is how the
                 // sweep learns it is not alive any more.
@@ -2102,7 +2111,9 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
         // SAFETY: as above.
-        Entry::Token(token) => unsafe { walk_late_publisher(shared, token, now) },
+        Entry::Token(token) | Entry::TokenMissed(token) => unsafe {
+            walk_late_publisher(shared, token, now, matches!(entry, Entry::TokenMissed(_)));
+        },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.

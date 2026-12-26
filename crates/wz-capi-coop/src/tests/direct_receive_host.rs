@@ -126,3 +126,69 @@ fn a_put_beside_a_run_of_declarations_waits_for_no_more_than_one() {
         }
     });
 }
+
+/// Where a session's reads lead and follow each other (`concurrent-reads`), a step another thread
+/// makes while a read's callback runs is let into the reader's seat and returns at its own bound: the
+/// read stood up before it turned the row whose message it hands out. CONTROL: under the policy off
+/// the same step finds the seat taken, and the message is handed out once under each. Turned red by a
+/// read that keeps the seat while it hands out (`Session::lead_read`), whatever faces the session
+/// takes.
+#[cfg(all(wz_leaders, not(wz_owners)))]
+#[test]
+fn a_step_beside_a_reads_callback_leads_where_reads_lead_and_follow() {
+    use wz_capi_port::{SessionDrive, StepRefused, SubscriberSink};
+    use wz_session_core::policy::ConcurrentReads;
+    use wz_session_core::sink::SampleRef;
+    each_seed(|seed| {
+        for (reads, stepped) in [
+            (ConcurrentReads::On, Ok(())),
+            (ConcurrentReads::Off, Err(StepRefused::ReadUnderWay)),
+        ] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_concurrent_reads(reads)
+                .expect("a build carrying concurrent-reads admits it");
+            let engine = sim.open_under(config, policy);
+            let answers: Arc<Mutex<Vec<Result<(), StepRefused>>>> = Arc::default();
+            let session = EngineHold::downgrade(&engine);
+            let declares_before = router.seen(|s| s.declares);
+            engine
+                .declare_entity_on_wire(
+                    "demo/beside",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                        let answers = answers.clone();
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            let engine = session.upgrade().expect("the session stands");
+                            let step = std::thread::scope(|scope| {
+                                scope
+                                    .spawn(|| SessionDrive::step_once(&*engine, 0))
+                                    .join()
+                                    .expect("the step beside the callback returned")
+                            });
+                            answers.lock().unwrap().push(step);
+                        })
+                    }),
+                )
+                .expect("the session declares the subscriber");
+            sim.reads_until(&engine, "the router to see the subscriber", || {
+                router.seen(|s| s.declares) > declares_before
+            });
+            sim.rest(&engine);
+            router.send(super::Command::Push("demo/beside", b"p"));
+            sim.reads_until(&engine, "the sample", || {
+                !answers.lock().unwrap().is_empty()
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                *answers.lock().unwrap(),
+                [stepped],
+                "what the step beside the callback answered under {reads:?} (seed {seed:#x})"
+            );
+        }
+    });
+}

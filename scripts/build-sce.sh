@@ -11,7 +11,7 @@
 #
 # Output: <the artifact root's place for vendor/sce>/target/release/sce-codegen, which is
 # vendor/sce/target/release/sce-codegen when no WZ_ARTIFACT_ROOT is set
-# (WZ_SCE_CODEGEN_BIN in scripts/lib/sce-codegen-oracle.sh), and, when vendor/sce has no
+# (WZ_SCE_CODEGEN_BIN in scripts/lib/sce-codegen-store.sh), and, when vendor/sce has no
 # changes of its own, a copy in the machine's oracle store that every checkout of the machine
 # runs (`sce_codegen_store_entry`; "The store" in that file). When the store holds the build
 # already, nothing is built.
@@ -24,7 +24,7 @@
 #
 # `--product <dir>`: make <dir>, a path from the checkout's root or an absolute one, a store that
 # holds this tree's build and nothing else: the run of bx.toml's action `sce-codegen` ("The
-# products" in that file). The machine's store is neither read nor written, and a build that cannot
+# products" in scripts/lib/sce-codegen-oracle.sh). The machine's store is neither read nor written, and a build that cannot
 # be put there fails.
 
 set -euo pipefail
@@ -56,8 +56,8 @@ wz_artifact_root_init "$ROOT" || exit 2
 # marker, and its mtime answers a different question. Every consumer reads it
 # through the same library. See scripts/lib/sce-codegen-oracle.sh for why
 # existence and mtime were both the wrong question.
-# shellcheck source=scripts/lib/sce-codegen-oracle.sh
-source "$ROOT/scripts/lib/sce-codegen-oracle.sh"
+# shellcheck source=scripts/lib/sce-codegen-store.sh
+source "$ROOT/scripts/lib/sce-codegen-store.sh"
 # The library states where the checkout's binary and its stamp are, and where the store keeps a
 # copy; this script writes both and every reader asks the library which one to run, so each place
 # is written once.
@@ -106,27 +106,7 @@ report() {
     echo "  version: $("$bin" 2>&1 | head -1 || true)"
 }
 
-# Hold the lock of a store entry on fd 9 until this script ends, saying so each
-# minute while another build of the entry holds it: a remote run that prints
-# nothing for an hour is ended as hung, and that build can take longer. 1 when no
-# lock can be taken here (no flock, or a store that cannot be written).
-lock_entry() {
-    local lock="$1" rc
-    command -v flock >/dev/null 2>&1 || return 1
-    mkdir -p -- "$(dirname "$lock")" 2>/dev/null || return 1
-    { exec 9>>"$lock"; } 2>/dev/null || return 1
-    while :; do
-        rc=0
-        flock -w 60 -E 75 9 || rc=$?
-        case "$rc" in
-            0) return 0 ;;
-            75) echo "build-sce: another build of this sce-codegen holds $lock; waiting" ;;
-            *) return 1 ;;
-        esac
-    done
-}
-
-# THE STORE ("The store" in scripts/lib/sce-codegen-oracle.sh). The entry is
+# THE STORE ("The store" in scripts/lib/sce-codegen-store.sh). The entry is
 # named by the source state, this script and the toolchain, so an entry that
 # holds a build is the binary this run would make. A vendor/sce with changes of
 # its own is no other checkout's, so it is built here and not kept there.
@@ -153,7 +133,7 @@ if [[ -n "$ENTRY" ]]; then
         report "$ENTRY/sce-codegen"
         exit 0
     fi
-    if lock_entry "$ENTRY.lock"; then
+    if sce_codegen_store_lock build-sce "$ENTRY"; then
         if sce_codegen_entry_holds "$ENTRY" "$WANT"; then
             echo "build-sce: another build put this build in the oracle store; nothing built"
             sce_codegen_store_mark_used "$ENTRY/sce-codegen"

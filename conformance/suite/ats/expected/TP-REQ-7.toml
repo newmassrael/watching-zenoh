@@ -5,20 +5,9 @@ format_version = 1
 zenoh-pico = "pass"
 wz-pico = "pass"
 zenoh = "pass"
-wz-zenoh = "fail"
+wz-zenoh = "pass"
 zenoh-c = "pass"
 wz-zenoh-c = "inconc"
-
-[[why]]
-libraries = ["wz-zenoh"]
-text = '''
-A session of wz's that listens becomes a node as its first client comes. The node does not take over
-the ids the session declared its key expressions under, so it ends a Request that names one, and no
-queryable is asked. This is being mended.
-'''
-sources = [
-    '`zenoh/src/net/routing/dispatcher/face.rs` @ `Mapping::Receiver => self.local_mappings.get(prefixid),`',
-]
 
 [[why]]
 libraries = ["wz-zenoh-c"]

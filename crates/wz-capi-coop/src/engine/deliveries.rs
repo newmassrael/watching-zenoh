@@ -83,6 +83,11 @@ pub(super) type Deliveries = OneThreadDeliveries;
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 pub(super) struct OneThreadDeliveries {
     delivering: core::sync::atomic::AtomicBool,
+    /// Whether the read under way takes one unit of input, a link's batch or a datagram, and leaves
+    /// what lies past it to the next ([`Self::reading_one`]). It lies here and not in the session,
+    /// which it would make eight bytes larger.
+    #[cfg(not(feature = "threads"))]
+    single: core::sync::atomic::AtomicBool,
     /// The let-goes deferred inside the delivery in flight, run where it returns.
     deferred: core::sync::atomic::AtomicPtr<DeferredLetGo>,
 }
@@ -92,6 +97,8 @@ impl OneThreadDeliveries {
     pub(super) fn new() -> Self {
         Self {
             delivering: core::sync::atomic::AtomicBool::new(false),
+            #[cfg(not(feature = "threads"))]
+            single: core::sync::atomic::AtomicBool::new(false),
             deferred: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -105,6 +112,25 @@ impl OneThreadDeliveries {
     pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         // SAFETY: the caller's.
         unsafe { at.as_ptr().write(Self::new()) };
+    }
+
+    /// Make `read`, which takes one unit of input where it is `single`. One made from a callback of
+    /// another read takes nothing, and leaves that read's asking as it was.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    pub(super) fn reading_one<R>(&self, single: bool, read: impl FnOnce() -> R) -> R {
+        let outer = self.single.load(Ordering::Relaxed);
+        self.single.store(single, Ordering::Relaxed);
+        let took = read();
+        self.single.store(outer, Ordering::Relaxed);
+        took
+    }
+
+    /// Whether the read under way takes one unit of input ([`Self::reading_one`]).
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    pub(super) fn reads_one(&self) -> bool {
+        self.single.load(Ordering::Relaxed)
     }
 
     /// Let go of what `node` names once the delivery in flight has returned, or now with none in
@@ -139,13 +165,12 @@ impl OneThreadDeliveries {
 
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
     /// which a callback that steps its session again is.
+    // One call of `f` for both answers: a hand-out's body, laid here, is then the callback's own loop.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        if self.delivering.load(Ordering::Relaxed) {
-            return f(false);
-        }
+        let outer = !self.delivering.load(Ordering::Relaxed);
         self.delivering.store(true, Ordering::Relaxed);
-        let _delivering = Delivering(self);
-        f(true)
+        let _delivering = outer.then(|| Delivering(self));
+        f(outer)
     }
 
     /// Run `f`, the hand-out of a read's record, as a delivery ([`Self::within`]).

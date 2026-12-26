@@ -323,7 +323,7 @@ fn chained_beside_plain(entry: u8) -> Responder {
 fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
     // Id 5, unit, mandatory, the last.
     let responder = chained_beside_plain(0x15);
-    for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
+    for &chains in ScoutingExtRule::HELD {
         let mut seen = Vec::new();
         crate::scout_datagram::run_scout::<host::UdpSocket, _>(
             &host::Clock,

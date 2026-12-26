@@ -64,7 +64,6 @@ use wz_session_core::bounded::ZeroOption;
 use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
-use wz_session_core::WhatAmI;
 
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
@@ -643,6 +642,18 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     })
 }
 
+/// The encoding moved in the plain options inside `options`, taken, so the program's slot is empty
+/// whatever the declaration answers; `None` for null options and for none.
+///
+/// # Safety
+/// `options` is null or valid advanced publisher options.
+pub(crate) unsafe fn moved_publisher_encoding(
+    options: *const ze_advanced_publisher_options_t,
+) -> Option<crate::encoding::OwnedEncoding> {
+    let options = options.as_ref()?;
+    crate::encoding::take_moved_encoding(options.publisher_options.encoding)
+}
+
 /// The body of every door that declares an advanced publisher: pico's, and the one whose cache
 /// keeps its samples in bytes the program lends (`storage`, given back on every refusal and once
 /// the publisher is undeclared; refused with `Z_EINVAL` when the options ask for no cache).
@@ -660,6 +671,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
     #[cfg(feature = "link-history-gate")] link_history: Option<core::num::NonZeroU32>,
 ) -> ZResult {
     {
+        let encoding = moved_publisher_encoding(options);
         if pub_.is_null() {
             return Z_ERR_NULL;
         }
@@ -693,16 +705,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
         };
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
-        // publisher, and consumed at the point pico's `z_declare_publisher`
-        // consumes them.
-        let (inner, encoding) = if options.is_null() {
-            (core::ptr::null(), None)
+        // publisher, and the encoding taken from them.
+        let inner = if options.is_null() {
+            core::ptr::null()
         } else {
-            let inner = &(*options).publisher_options;
-            (
-                core::ptr::from_ref(inner),
-                crate::encoding::take_moved_encoding(inner.encoding),
-            )
+            core::ptr::from_ref(&(*options).publisher_options)
         };
         let declared = (inner, encoding);
         // The publisher lies in a place of its session's, taken before anything is declared, so a
@@ -1270,15 +1277,12 @@ unsafe fn miss_row_of<'a>(state: *const AdvSubState) -> &'a AtomicU64 {
 /// Each entity's key is declared as its plain entry point declares it, and the session's record of
 /// the entity holds what names it from its declaration on, so nothing is kept for it here and a
 /// refusal of any of them refuses the subscriber, as zenoh-pico's does.
-struct PlainEntities {
+struct PlainEntities<'a> {
     /// The caller's key: what the subscription is announced on, and what the heartbeat's key is
     /// joined to (`z_keyexpr_join`).
     caller: *const z_loaned_keyexpr_t,
-    /// The session's role, which decides whether a subscription's retraction names its key.
-    mode: WhatAmI,
-    /// The session's `entity-key-declaration`, which every entity of the subscriber declares its
-    /// key by.
-    keys: crate::session_ext::EntityKeys,
+    /// What every entity of the subscriber is declared on.
+    of: crate::door::PartsOf<'a>,
     /// The links every entity of the subscriber is declared on: the set its session's config gives
     /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
     /// where the subscription is not.
@@ -1288,22 +1292,20 @@ struct PlainEntities {
     refused: core::cell::Cell<ZResult>,
 }
 
-impl PlainEntities {
-    /// The entities of a subscriber on the caller's key `caller` of a session whose role is
-    /// `mode` and whose `entity-key-declaration` is `keys`, declared on the links of `links`.
+impl<'a> PlainEntities<'a> {
+    /// The entities of a subscriber on the caller's key `caller`, declared as `of` states on the
+    /// links of `links`.
     ///
     /// # Safety
     /// `caller` is null or a live loan for as long as these stand.
     unsafe fn new(
         caller: *const z_loaned_keyexpr_t,
-        mode: WhatAmI,
-        keys: crate::session_ext::EntityKeys,
+        of: crate::door::PartsOf<'a>,
         links: EntityLinks,
     ) -> Self {
         Self {
             caller,
-            mode,
-            keys,
+            of,
             links,
             refused: core::cell::Cell::new(Z_ERR_GENERIC),
         }
@@ -1317,7 +1319,7 @@ impl PlainEntities {
     }
 }
 
-impl Declarer<crate::session::EngineUnder> for PlainEntities {
+impl Declarer<crate::session::EngineUnder> for PlainEntities<'_> {
     // Out of line: each entity of a subscriber, its token's included, is declared through this one
     // body.
     #[inline(never)]
@@ -1328,19 +1330,18 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         role: EntityRole,
         order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
-        let facts = facts_of(role);
-        crate::door::declare_by(
-            &facts,
-            engine,
-            self.keys,
-            Some(self.mode),
+        // The host's own reach of the one engine the entities are of.
+        debug_assert!(core::ptr::eq::<crate::session::Engine>(
+            &**engine,
+            EngineHold::as_ref(self.of.engine)
+        ));
+        crate::door::declare_part(
+            facts_of(role),
+            self.of,
             keyexpr,
             self.existing(),
-            facts.announced_on_callers(self.keys),
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
-            core::ptr::null(),
-            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
@@ -1353,11 +1354,11 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
 /// The facts of the plain kind each entity of an advanced subscriber is: its subscription and its
 /// heartbeat subscription are subscribers, its late-publisher subscription a liveliness
 /// subscriber, and its token a token, each declared as that kind's own door declares it.
-fn facts_of(role: EntityRole) -> crate::door::EntityFacts {
+fn facts_of(role: EntityRole) -> &'static crate::door::EntityFacts {
     match role {
-        EntityRole::Subscriber | EntityRole::Heartbeat => crate::pubsub::SUBSCRIBER_FACTS,
-        EntityRole::LatePublishers => crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-        EntityRole::Token => crate::liveliness::TOKEN_FACTS,
+        EntityRole::Subscriber | EntityRole::Heartbeat => &crate::pubsub::SUBSCRIBER_FACTS,
+        EntityRole::LatePublishers => &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+        EntityRole::Token => &crate::liveliness::TOKEN_FACTS,
     }
 }
 
@@ -1577,7 +1578,7 @@ pub(crate) unsafe fn declare_advanced_subscriber(
 ///
 /// # Safety
 /// `callback` is a valid moved closure.
-pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
+unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
     let owned = &mut (*callback)._this;
     let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
     *owned = z_owned_closure_sample_t::null_value();
@@ -1758,8 +1759,7 @@ unsafe fn declare_subscriber_state(
     let entities = unsafe {
         PlainEntities::new(
             keyexpr,
-            crate::write_filter::session_mode(handle),
-            handle.ext.entity_keys(),
+            crate::write_filter::PicoSession::of(handle).parts(),
             links,
         )
     };
@@ -2389,7 +2389,6 @@ unsafe fn detect_publishers_on(
             &engine,
             state.entity_keys,
             ke,
-            None,
             closure,
             history,
             session,
@@ -2889,7 +2888,7 @@ mod tests {
             (EntityRole::Token, crate::liveliness::TOKEN_FACTS),
         ] {
             assert_eq!(
-                facts_of(role),
+                *facts_of(role),
                 facts,
                 "{role:?} is declared by another kind's facts"
             );
@@ -3092,7 +3091,6 @@ mod tests {
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
-        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
@@ -5843,10 +5841,10 @@ mod tests {
 
     /// Lent bytes a subscriber's declaration refuses are released before the door answers, and
     /// its closure is dropped: an unknown overflow, bytes too short for a hold-back of one sample, a
-    /// session with every place held; a null handle releases the bytes and leaves the closure the
-    /// caller's; options the size rule refuses, and a storage of null bytes with a release named,
-    /// are not released. Turned red by a refusal that returns with the program's bytes still the
-    /// library's, a release called for bytes never lent, or a closure not consumed.
+    /// session with every place held, a null handle; options the size rule refuses, under a null
+    /// handle too, and a storage of null bytes with a release named, are not released. Turned red by
+    /// a refusal that returns with the program's bytes still the library's, a release called for
+    /// bytes never lent, or a closure not consumed.
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
@@ -5946,11 +5944,7 @@ mod tests {
             Z_ERR_NULL
         );
         assert_eq!(released.load(Ordering::SeqCst), 3, "no handle to write");
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            2,
-            "the closure stays the caller's"
-        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
 
         let held: alloc::vec::Vec<Slot<u64>> =
             core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedSubscriber))
@@ -5960,7 +5954,7 @@ mod tests {
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         );
         assert_eq!(released.load(Ordering::SeqCst), 4, "no place for it");
-        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
         assert!(subscriber.handle.is_null());
         drop(held);
 
@@ -5972,7 +5966,14 @@ mod tests {
             4,
             "options not read are not released"
         );
-        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        assert_eq!(drops.load(Ordering::SeqCst), 5);
+        assert_eq!(declare(core::ptr::null_mut(), &unsized_), Z_EINVAL);
+        assert_eq!(released.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            6,
+            "consumed with no handle to write"
+        );
         let unlent = zext_history_storage_t {
             bytes: core::ptr::null_mut(),
             ..whole
@@ -5986,7 +5987,7 @@ mod tests {
             4,
             "null bytes lend nothing to release"
         );
-        assert_eq!(drops.load(Ordering::SeqCst), 5);
+        assert_eq!(drops.load(Ordering::SeqCst), 7);
         assert!(subscriber.handle.is_null());
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -6321,5 +6322,63 @@ mod last_holder_tests {
             unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
         assert_eq!(code, Z_OK);
         assert!(publisher.handle.is_null(), "the block is null");
+    }
+
+    /// The encoding moved in the plain options inside a publisher's is taken on every refusal: no
+    /// handle to write, no session, and the lending door's own options refused. Turned red by an
+    /// encoding taken once the session is read, or by the lending door's refusal returning first.
+    #[test]
+    fn a_refused_advanced_publisher_takes_its_moved_encoding() {
+        use crate::encoding::{z_encoding_from_str, z_owned_encoding_t};
+
+        let refused = |declare: &dyn Fn(*const ze_advanced_publisher_options_t) -> ZResult| {
+            let mut encoding = z_owned_encoding_t::null_value();
+            // SAFETY: a live encoding block and a NUL-terminated text.
+            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+            assert_eq!(made, Z_OK);
+            assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+            // SAFETY: a zeroed options value the default writes over.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: a live options value.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.publisher_options.encoding = core::ptr::from_mut(&mut encoding).cast();
+            let code = declare(&options);
+            assert!(encoding.handle.is_null(), "taken by the refusal {code}");
+            code
+        };
+        // SAFETY: a null session, handle and key; live options.
+        let no_handle = refused(&|options| unsafe {
+            ze_declare_advanced_publisher(
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+                options,
+            )
+        });
+        assert_eq!(no_handle, Z_ERR_NULL);
+        // SAFETY: a null session and key; a handle of this frame and live options.
+        let no_session = refused(&|options| unsafe {
+            let mut out: ze_owned_advanced_publisher_t = core::mem::zeroed();
+            ze_declare_advanced_publisher(core::ptr::null(), &mut out, core::ptr::null(), options)
+        });
+        assert_ne!(no_session, Z_OK);
+        #[cfg(feature = "advanced-lent-storage")]
+        {
+            // SAFETY: as above; the lending options state a size short of their struct.
+            let unsized_ = refused(&|options| unsafe {
+                let mut out: ze_owned_advanced_publisher_t = core::mem::zeroed();
+                let mut ext: crate::history_storage::zext_advanced_publisher_options_t =
+                    core::mem::zeroed();
+                ext.struct_size = 1;
+                crate::history_storage::zext_declare_advanced_publisher(
+                    core::ptr::null(),
+                    &mut out,
+                    core::ptr::null(),
+                    options,
+                    &ext,
+                )
+            });
+            assert_eq!(unsized_, crate::result::Z_EINVAL);
+        }
     }
 }

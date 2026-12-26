@@ -24,8 +24,14 @@
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
 
+#[path = "src/policy_env.rs"]
+mod policy_env;
+
 #[path = "src/profile_rows.rs"]
 mod profile_rows;
+
+/// The policies the build has, as the crate reads them.
+const POLICIES: &str = include_str!("src/policy_generated.rs");
 
 fn on(feature: &str) -> bool {
     std::env::var_os(feature).is_some()
@@ -34,6 +40,19 @@ fn on(feature: &str) -> bool {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/ext_chains_cfg.rs");
+    for name in policy_env::declared(POLICIES) {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let unread = policy_env::undeclared(
+        std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()),
+        POLICIES,
+    );
+    assert!(
+        unread.is_empty(),
+        "the environment states {}, which no policy of this build is stated by: \
+         deploy/wz-config.toml declares the names",
+        unread.join(", ")
+    );
     println!("cargo:rustc-check-cfg=cfg(wz_ext_chains)");
     let build = ext_chains_cfg::ExtChainFeatures {
         fixed_storage: on("CARGO_FEATURE_SESSION_FIXED_STORAGE"),
@@ -227,6 +246,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_asked_replies");
     }
 
+    // Whether a delivery of this build reads the source info of a body lent where its frame lies
+    // (`network_message::LentBody`): a publication's and a reply's do, each under the feature its
+    // record says it by. A body of any other build keeps none.
+    println!("cargo:rustc-check-cfg=cfg(wz_lent_source_info)");
+    if (on("CARGO_FEATURE_PUBSUB_SOURCE_INFO")
+        && (on("CARGO_FEATURE_PUBSUB_PUT") || on("CARGO_FEATURE_PUBSUB_DELETE")))
+        || (on("CARGO_FEATURE_CODEC_RESPONSE") && on("CARGO_FEATURE_REPLY_SOURCE_INFO"))
+    {
+        println!("cargo:rustc-cfg=wz_lent_source_info");
+    }
+
     // Whether this build reads a group's Frame (`multicast_rx`, `group_step`): the condition of
     // that arm, which the crate-private record walk it lends a group's records through reads as
     // this cfg, so that a group build missing one of these codecs compiles neither instead of a
@@ -298,6 +328,17 @@ fn main() {
         && unicast_runtime_items
     {
         println!("cargo:rustc-cfg=wz_chain_to_end");
+    }
+
+    // Whether a send made under promised room may be a message of the group its link sends to
+    // (`FramesRoom::on_group`): a build whose links promise room, in one that sends to groups.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_promises)");
+    if on("CARGO_FEATURE_ROOM_PROMISES")
+        && on("CARGO_FEATURE_SESSION_MULTICAST")
+        && on("CARGO_FEATURE_CODEC_PUSH")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_group_promises");
     }
 
     // Whether a link's send place keeps a batch its link had no room to begin
@@ -411,19 +452,6 @@ fn main() {
         u8::from(!(batch_ring && link_batches <= 1))
     );
 
-    // Whether a link's walk hands a host the records it knows by their bytes, for the host to
-    // hand itself as a run (`LentWalk::lends_repeats`): not where something between the walk and
-    // the host reads each record, the transport's counters (`transport-stats`) or the shared bytes
-    // a record is read into (`rx-shared-bytes`), which a record the host handed itself would pass
-    // by. Said to the runtime crates (`links`) too, whose runs of Pushes stand only where the walk
-    // hands them.
-    println!("cargo:rustc-check-cfg=cfg(wz_walk_repeats)");
-    let walk_repeats = !on("CARGO_FEATURE_TRANSPORT_STATS") && !on("CARGO_FEATURE_RX_SHARED_BYTES");
-    if walk_repeats {
-        println!("cargo:rustc-cfg=wz_walk_repeats");
-    }
-    println!("cargo:walk_repeats={}", u8::from(walk_repeats));
-
     // Whether a put on a conduit at rest is laid into the one ring record its link lends and handed
     // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send
     // place opens is written whole in that record and leaves from it, over links that each lend a
@@ -472,8 +500,8 @@ fn main() {
 
     // Whether the link bundle's tests hand a frame to wait behind what the link holds
     // (`session_actions::bundle_tests`: the keepalive's marks, a frame the link did not write):
-    // the conditions of their module and of those tests, so that a test build holds that hand-over
-    // where they make it and not in a build that hands none.
+    // the conditions of their module, so that a test build holds that hand-over where they make
+    // it and not in a build that hands none.
     println!("cargo:rustc-check-cfg=cfg(wz_tests_hand_queued)");
     let bundle_tests = unicast_runtime_items
         && on("CARGO_FEATURE_ALLOC")
@@ -482,9 +510,7 @@ fn main() {
             || (on("CARGO_FEATURE_REPLY_EGRESS_GATE") && on("CARGO_FEATURE_CODEC_RESPONSE"))
             || on("CARGO_FEATURE_CODEC_INIT_BODY")
             || on("CARGO_FEATURE_CODEC_OPEN_BODY"));
-    let tests_hand = on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
-        || (on("CARGO_FEATURE_LINK_LOSS_COUNT") && on("CARGO_FEATURE_CODEC_PUSH"));
-    if bundle_tests && tests_hand {
+    if bundle_tests {
         println!("cargo:rustc-cfg=wz_tests_hand_queued");
     }
 

@@ -307,7 +307,8 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * ZEXT_ERR_CONFIG_INVALID_VALUE a config whose session resolves
  * entity-link-restriction off and that states sets or an entity naming one, a
  * config with an entity naming a set past its table, and a config with sets
- * and no closed key set.
+ * and no closed key set, which a library with this call always takes
+ * (key-set-closed).
  *
  * The config's document may state the same sets (zext_config_apply_document,
  * in a build with the config-document capability) as zext/link-sets, a list of
@@ -696,7 +697,8 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names
- * no group (one past MAX_GROUP_ENDPOINT_LEN among them), an id outside the
+ * no group or no interface to join it on ("udp/224.0.0.225:7447" without
+ * "#iface=eth0"), one past MAX_GROUP_ENDPOINT_LEN, an id outside the
  * name rule, a loopback code no constant names, a member cap of 0 or past
  * MAX_GROUP_MEMBERS, a batch under 64 and a reserved byte set;
  * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this
@@ -795,10 +797,10 @@ typedef struct zext_moved_link_event_with_cause_t {
 
 /* Declare the listener above on session, its handle in listener, undeclared
  * with z_undeclare_link_events_listener; options as
- * z_declare_link_events_listener's, NULL for none. Z_OK; ZEXT_ERR_NULL for a
- * NULL listener or callback, the closure left as it was. Past those the
- * closure is moved in, the library's on every path: Z_EINVAL for an options
- * transport that holds nothing; ZEXT_ERR_SESSION_CLOSED for a NULL or closed
+ * z_declare_link_events_listener's, NULL for none. The closure and the
+ * options' transport are the library's on every path. Z_OK; ZEXT_ERR_NULL for
+ * a NULL listener or callback; Z_EINVAL for an options transport that holds
+ * nothing; ZEXT_ERR_SESSION_CLOSED for a NULL or closed
  * session; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when every place is held; each
  * leaves listener null and drops the closure, its drop run once.
  * Requires: link-event-cause, Z_FEATURE_CONNECTIVITY. Stable. */

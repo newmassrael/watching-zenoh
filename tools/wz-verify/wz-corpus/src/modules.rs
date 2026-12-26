@@ -76,6 +76,72 @@ pub(crate) fn resolve(corpus: &Corpus, declarer: &str, decl: &ModDecl) -> Option
     })
 }
 
+/// The file the module path at the head of `path` opens, with how many of its segments that path
+/// is: `path` is one a `use` of the file at `from` writes from `crate`, `self` or `super`. None for
+/// a path from another crate, and where no file declares the one the path goes up from.
+pub(crate) fn opened(corpus: &Corpus, from: &str, path: &[String]) -> Option<(String, usize)> {
+    let mut at = match path.first()?.as_str() {
+        "crate" => {
+            let mut root = from.to_string();
+            while let Some(above) = declarer(corpus, &root) {
+                root = above;
+            }
+            root
+        }
+        "self" => from.to_string(),
+        "super" => declarer(corpus, from)?,
+        _ => return None,
+    };
+    let mut taken = 1;
+    while let Some(name) = path.get(taken) {
+        let next = if name == "super" {
+            declarer(corpus, &at)
+        } else {
+            declared(corpus, &at, |decl| decl.name == *name).next()
+        };
+        let Some(next) = next else {
+            break;
+        };
+        at = next;
+        taken += 1;
+    }
+    Some((at, taken))
+}
+
+/// The files the declarations of the file at `declarer` that `takes` holds of name, of those
+/// inside no inline module.
+fn declared<'c>(
+    corpus: &'c Corpus,
+    declarer: &'c str,
+    takes: impl Fn(&ModDecl) -> bool + 'c,
+) -> impl Iterator<Item = String> + 'c {
+    corpus
+        .file(declarer)
+        .and_then(|file| file.syntax().ok())
+        .into_iter()
+        .flat_map(|syntax| syntax.mod_decls())
+        .filter(move |decl| decl.inline.is_empty() && takes(decl))
+        .filter_map(move |decl| resolve(corpus, declarer, decl))
+}
+
+/// The file above the one at `path` that declares it as a module: the `mod.rs` or the crate root
+/// beside it, or the file its directory is named after. A file another place declares by a
+/// `#[path]` alone has none.
+fn declarer(corpus: &Corpus, path: &str) -> Option<String> {
+    let (dir, name) = path.rsplit_once('/')?;
+    let dir = if name == "mod.rs" {
+        dir.rsplit_once('/')?.0
+    } else {
+        dir
+    };
+    ["mod.rs", "lib.rs", "main.rs"]
+        .map(|name| join(dir, name))
+        .into_iter()
+        .chain([format!("{dir}.rs")])
+        .filter(|above| above != path)
+        .find(|above| declared(corpus, above, |_| true).any(|file| file == path))
+}
+
 fn join(dir: &str, rest: &str) -> String {
     match (dir.is_empty(), rest.is_empty()) {
         (true, _) => rest.to_string(),
@@ -169,6 +235,46 @@ mod tests {
                 "crates/a/src/tests/nested.rs"
             ]
         );
+    }
+
+    /// Red when a `use` of a test file is taken to a file its path does not name: by a `#[path]`
+    /// the module's declaration writes, by `super` twice, from the crate's root, or by the file its
+    /// directory is named after.
+    #[test]
+    fn a_path_of_a_use_opens_the_file_its_module_is_declared_as() {
+        let corpus = Corpus::in_memory([
+            ("crates/a/tests/it/main.rs", "mod common;\nmod files;\n"),
+            ("crates/a/tests/it/common.rs", "mod inner;\n"),
+            ("crates/a/tests/it/common/inner.rs", ""),
+            (
+                "crates/a/tests/it/files/mod.rs",
+                "mod one;\n#[path = \"../../system/files/shared.rs\"]\nmod shared;\nmod gone;\n",
+            ),
+            ("crates/a/tests/it/files/one.rs", ""),
+            ("crates/a/tests/it/files/undeclared.rs", ""),
+            ("crates/a/tests/system/files/shared.rs", ""),
+        ]);
+        let opened = |from: &str, path: &str| {
+            let path: Vec<String> = path.split("::").map(str::to_string).collect();
+            corpus.opened_module(&format!("crates/a/tests/{from}.rs"), &path)
+        };
+        let at = |file: &str, taken: usize| Some((format!("crates/a/tests/{file}.rs"), taken));
+        let one = "it/files/one";
+        assert_eq!(
+            opened(one, "super::shared::f"),
+            at("system/files/shared", 2)
+        );
+        assert_eq!(opened(one, "super::shared"), at("system/files/shared", 2));
+        assert_eq!(opened(one, "super::super::common::f"), at("it/common", 3));
+        assert_eq!(
+            opened(one, "crate::common::inner::f"),
+            at("it/common/inner", 3)
+        );
+        assert_eq!(opened("it/common/inner", "super::f"), at("it/common", 1));
+        assert_eq!(opened(one, "self::f"), at(one, 1));
+        assert_eq!(opened(one, "super::gone::f"), at("it/files/mod", 1));
+        assert_eq!(opened(one, "other::f"), None);
+        assert_eq!(opened("it/files/undeclared", "super::shared::f"), None);
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 //! What the log says of a message of the link's peer the session drops with the link kept: a
 //! network message whose id names no kind, as an error, and a reply or the end of the replies to a
-//! request no get waits for, as a warning. Each is told once with the link it came by, a repeat at
-//! each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
+//! request no get waits for, as a warning; and a declaration its face's rows have no place for, as a
+//! warning too. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
 //! reply and Final are told of nowhere.
 //!
 //! No build sends a kind it does not know, so the world rewrites one on its way
@@ -13,7 +13,7 @@
 
 use super::get::{ask, remote_get, settle};
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
-use super::{warnings, CatchAll, Command};
+use super::{warnings, CatchAll, Command, Stated};
 use crate::EngineHold;
 
 /// A request no get of the session carries.
@@ -24,9 +24,16 @@ const FINAL: [u8; 3] = [0x1A, 0xE7, 0x07];
 
 /// A session of the world and the stand-in it dials, which answers a get on `demo/dropped/**`.
 fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+    opened_with(sim, |_| {})
+}
+
+/// [`opened`], what the session states of its own made by `states`.
+fn opened_with(sim: &Sim, states: impl FnOnce(&mut Stated)) -> (StandIn, EngineHold<SimEngine>) {
     warnings::keep();
     let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
+    let mut config = sim.config();
+    states(&mut config);
+    let engine = sim.open(config);
     settle(
         sim,
         &router,
@@ -108,6 +115,52 @@ fn an_answer_nobody_waits_for_is_told_with_its_request() {
         settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
         told(false, "the end of the replies to request 999,");
         answers_on(&sim, &engine);
+    });
+}
+
+/// A declaration past the rows of its kind is told as a warning that names the kind, and the one
+/// they hold is told of nowhere; a peer that declares on is told of at each doubling, and the link
+/// reads on. Turned red by an engine that hands on no refusal of the rows
+/// (`ControlParts::dispatch_declare_record`), or tells one of a declaration that was kept
+/// (`dropped::tell_refused`).
+#[test]
+fn a_declaration_past_the_rows_is_told_with_its_kind() {
+    use wz_session_core::limit_binding::Quota;
+    type Declares = fn(wz_session_core::wire_id::EntityId, &'static str) -> Command;
+    let kinds: &[(&str, Declares)] = &[
+        ("subscriber", Command::DeclareSubscriber),
+        #[cfg(feature = "liveliness")]
+        ("liveliness token", Command::DeclareToken),
+    ];
+    // A build whose domain is one value states no lower quota.
+    if wz_session_core::limits::SessionLimits::defaults()
+        .select_max_remote_decls(Quota::at_most(1))
+        .is_err()
+    {
+        return;
+    }
+    each_seed(|seed| {
+        for (named, declares) in kinds {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened_with(&sim, |config| {
+                config
+                    .limits
+                    .select_max_remote_decls(Quota::at_most(1))
+                    .expect("the quota the test began by asking for");
+            });
+            settle(&sim, &router, &engine, declares(1, "demo/held"));
+            assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
+            settle(&sim, &router, &engine, declares(2, "demo/past"));
+            told(
+                false,
+                &format!("kept no row of a {named} the peer declared"),
+            );
+            settle(&sim, &router, &engine, declares(3, "demo/past/more"));
+            told(false, "; 2 so far");
+            settle(&sim, &router, &engine, declares(4, "demo/past/again"));
+            assert_eq!(warnings::take(), [""; 0], "{named}: between two doublings");
+            answers_on(&sim, &engine);
+        }
     });
 }
 

@@ -49,7 +49,10 @@ workers of a size it has room for. Before it runs, a tool outside bx reserves it
 ledger every held tool of the machine reads under a lock (`reserve`), and waits while the
 reservations would pass `MACHINE_SHARE` of the machine: a caller that starts one per commit and
 lane starts as many as the machine holds. A tool another held tool runs is inside that one's
-reservation (`HELD_ENV`), and a bx run inside its grant. A copy of a tool in a tree with no table (a selftest's scratch
+reservation (`HELD_ENV`), and a bx run inside its grant. In an action of bx (`ACTION_ENV`) a tool reads no table
+and is not held: bx makes an action's product again when a file it reads moves, and a budget changes
+no byte of one, so a table read there made every tool's products again for the row of any. What
+bounds such a run is the memory its action declares, or what bx learned it takes. A copy of a tool in a tree with no table (a selftest's scratch
 tree) is not held; nor is a tool on a platform with no /proc (Windows, macOS).
 
 A budget is measured and judged by `tool_memory_gate.py`, not here: every tool imports this module,
@@ -81,6 +84,8 @@ KILLED = -9
 HOLD_SECONDS = 0.05
 #: The variable a bx run is told the memory it was granted by, in MB.
 GRANT_ENV = "BX_GRANT_MEM_MB"
+#: What bx names the action by to a run of one.
+ACTION_ENV = "BX_ACTION"
 #: Where the cgroups are, and the share of the line one ends a run at that a tool holds itself to.
 CGROUP_ROOT = pathlib.Path("/sys/fs/cgroup")
 CEILING_SHARE = 15 / 16
@@ -379,8 +384,11 @@ def limit_mb(budget: Budget, ceiling: int | None = None) -> int:
 
 def hold(script: str, argv: list[str] | None = None) -> int:
     """Hold this process and its forks under the budget of this run of `script` (its `__file__`); the
-    MB it holds itself to. Called from the main thread, first. A tool with no table is a
+    MB it holds itself to, 0 where it is not held. Called from the main thread, first. A tool with no table is a
     `LookupError` its author meets on its first run."""
+    if os.environ.get(ACTION_ENV):
+        # Before the table is looked at: bx refuses an action's run that looks at a file it does not declare.
+        return 0
     path = pathlib.Path(script).resolve()
     table = path.with_name(TABLE)
     name = path.name

@@ -991,12 +991,12 @@ impl E2eMemory {
     ) -> Option<E2eTable> {
         if !map.judges_samples() {
             self.key = None;
-            self.fold = crate::ordered_fold::Resumable::default();
+            self.fold.begin_again();
             return Some(E2eTable::default());
         }
         if self.key.as_deref() != Some(text) {
             self.key = Some(String::from(text));
-            self.fold = crate::ordered_fold::Resumable::default();
+            self.fold.begin_again();
         }
         let grouping = crate::node::SessionGrouping::of(&self.nodes.nodes(dissection));
         self.fold

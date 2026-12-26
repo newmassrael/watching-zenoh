@@ -17,7 +17,8 @@
 //! are each record's own to say, so a publisher that changes any of them is known all the same, and
 //! nothing of a body is kept. Two of them seldom change among the records of one frame: the body's
 //! header, and an encoding right behind it, where no time comes between. A record is compared with
-//! the one before it up to there in one go, and the two are read again only where they differ.
+//! the one before it up to there in one go, and where the two differ it is read as the first of a frame
+//! is, from the Push kept.
 //!
 //! What is read here is what the walk of a whole Push reads and judges, and a record the walk may
 //! refuse is left to it. One thing it asks is not asked here: whether a sample's source is the
@@ -30,8 +31,8 @@ use wz_codecs::ext_entry::ExtEntryView;
 use wz_codecs::timestamp::TimestampView;
 use wz_codecs::wire_const::{FLAG_Z_PUT_E, FLAG_Z_PUT_T, FLAG_Z_PUT_Z};
 
-use crate::bounded::{BoundedVec, Static};
 use crate::ext_header::{body_eid, network_eid, EXT_FLAG_Z};
+use crate::link::UnitFrame;
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::sample::{extract_qos_in, QosLevel, SourceRef};
@@ -65,12 +66,15 @@ const CHAIN: u8 = FLAG_Z_PUT_Z;
 /// A Push one link's frame carried, kept to be known again by its bytes: those up to its body's
 /// header, and what they say of its sample. Its key is told apart, and again wherever what the peer
 /// names by it may have changed ([`Self::unname`]).
+///
+/// Laid out as declared (`repr(C)`), what tells the kept bytes from the next ones last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct RepeatedPush {
     /// The key and the front, one room for both: the front behind the key, or, of a Push that names
     /// its key whole, the front alone, the key among it.
-    room: BoundedVec<u8, KEPT_BYTES, Static>,
+    room: [u8; KEPT_BYTES],
     /// Where the front lies, the bytes up to the body's header, and how many they are: none of them
-    /// where nothing is kept.
+    /// where nothing is kept. The room holds nothing past the front's end.
     front_at: u8,
     front_len: u8,
     /// How many bytes at the front's end lie behind the key's naming: the extensions.
@@ -91,11 +95,11 @@ impl Default for RepeatedPush {
 }
 
 impl RepeatedPush {
-    /// Nothing kept: no byte of the room of what would be is written.
+    /// Nothing kept.
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            room: BoundedVec::new_static(),
+            room: [0; KEPT_BYTES],
             front_at: 0,
             front_len: 0,
             behind_len: 0,
@@ -155,7 +159,7 @@ impl RepeatedPush {
         let mut sample = SampleRef::new("", &[], SampleKind::Put, Reliability::BestEffort);
         let repeats_itself = u8::try_from(front.len())
             .ok()
-            .and_then(|len| FrameRepeat::of(len, wire, &mut sample))
+            .and_then(|len| FrameRepeat::of(len, wire, UnitFrame::default(), &mut sample))
             .and_then(|frame| frame.behind(wire, &mut sample))
             .is_some_and(<[u8]>::is_empty);
         if !repeats_itself || !self.rename("", front) {
@@ -164,12 +168,6 @@ impl RepeatedPush {
         self.behind_len = behind_len;
         (self.reliable, self.priority, self.qos) = (reliable, priority, qos);
         true
-    }
-
-    /// Nothing is kept.
-    fn clear(&mut self) {
-        self.key_len = 0;
-        self.front_len = 0;
     }
 
     /// The key the record at the front of `rest` names, on a frame of `reliable` and `priority`, and its
@@ -197,7 +195,11 @@ impl RepeatedPush {
             .front_at
             .wrapping_add(self.front_len)
             .wrapping_sub(self.behind_len);
-        if !peer_names(&key) || !behind.starts_with(self.bytes_at(extensions, self.behind_len)) {
+        if !peer_names(&key) {
+            return None;
+        }
+        // A Push of no extension has nothing to compare: the header has said so of both.
+        if self.behind_len != 0 && !behind.starts_with(self.bytes_at(extensions, self.behind_len)) {
             return None;
         }
         let named = rest.len().checked_sub(behind.len())?;
@@ -215,16 +217,14 @@ impl RepeatedPush {
             .get(usize::from(KEY_AT)..)
             .is_some_and(|behind| behind.starts_with(key.as_bytes()));
         let beside = if holds_key { "" } else { key };
-        if beside.len().saturating_add(front.len()) > KEPT_BYTES {
+        let Some((named, behind)) = self.room.split_at_mut_checked(beside.len()) else {
             return false;
-        }
-        self.clear();
-        self.room.clear();
-        if self.room.extend_from_slice(beside.as_bytes()).is_err()
-            || self.room.extend_from_slice(front).is_err()
-        {
+        };
+        let Some(fronts) = behind.get_mut(..front.len()) else {
             return false;
-        }
+        };
+        named.copy_from_slice(beside.as_bytes());
+        fronts.copy_from_slice(front);
         // None is cut: each is of no more bytes than the room.
         self.front_at = beside.len() as u8;
         self.front_len = front.len() as u8;
@@ -257,32 +257,31 @@ impl RepeatedPush {
         sample
     }
 
-    /// Write what the record at the front of `rest`, which [repeats](Self::repeated_by) the Push kept,
-    /// says of its own to `sample`, the Push's ([`Self::sample`]): what the records behind it are read
-    /// by, and the bytes of `rest` after it. `None` where its body is no whole read of what a repeat
-    /// says, `sample` then saying nothing to go by.
+    /// What the records at the front of `rest` are read by, the first of them and those behind it
+    /// ([`FrameRepeat::next`]), where the first [repeats](Self::repeated_by) the Push kept: what each says
+    /// alike is written to `sample`, the Push's ([`Self::sample`]). `None` where no repeat is read after
+    /// the first's header, `sample` then saying nothing to go by.
     #[inline(always)]
-    pub fn first<'s, 'f: 's>(
+    pub fn reads<'s, 'f: 's>(
         &self,
         rest: &'f [u8],
+        frame: UnitFrame<'f>,
         sample: &mut SampleRef<'s>,
-    ) -> Option<(FrameRepeat<'f>, &'f [u8])> {
-        let frame = FrameRepeat::of(self.front_len, rest, sample)?;
-        let behind = frame.behind(rest, sample)?;
-        Some((frame, behind))
+    ) -> Option<FrameRepeat<'f>> {
+        FrameRepeat::of(self.front_len, rest, frame, sample)
     }
 }
 
-/// The record of a frame that repeated a Push kept last, as the one behind it is read by
-/// ([`RepeatedPush::first`]).
+/// The first record of a frame that repeats a Push kept, as it and those behind it are read by
+/// ([`RepeatedPush::reads`]).
 #[derive(Clone, Copy)]
 pub struct FrameRepeat<'f> {
     /// The front, the body's header and an encoding behind it, as that record says them.
     known: &'f [u8],
-    /// How many of them are the front.
-    front_len: u8,
     /// The body's header, less the flag of an encoding among them: what is to be read behind them.
     header: u8,
+    /// The frame the records lie in, where a sample's payload is named as a range of it.
+    frame: UnitFrame<'f>,
 }
 
 impl<'f> FrameRepeat<'f> {
@@ -290,7 +289,12 @@ impl<'f> FrameRepeat<'f> {
     /// an encoding right behind its header are written to `sample`. `None` where no repeat is read
     /// after its header, or where it is cut.
     #[inline(always)]
-    fn of<'s>(front_len: u8, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<Self>
+    fn of<'s>(
+        front_len: u8,
+        rest: &'f [u8],
+        frame: UnitFrame<'f>,
+        sample: &mut SampleRef<'s>,
+    ) -> Option<Self>
     where
         'f: 's,
     {
@@ -311,8 +315,8 @@ impl<'f> FrameRepeat<'f> {
         }
         Some(Self {
             known: rest.get(..rest.len().checked_sub(behind.len())?)?,
-            front_len,
             header: left,
+            frame,
         })
     }
 
@@ -331,49 +335,30 @@ impl<'f> FrameRepeat<'f> {
         read_body(self.header, after, sample)
     }
 
-    /// Write what the record at the front of `rest` says of its own to `sample`, what the record before
-    /// it was handed as, where it is one more that repeats the Push kept, whatever its body says: the
-    /// bytes of `rest` after it.
+    /// Whether the records known by this one may carry what names a publication, a time or a source
+    /// (`crate::message_name::MessageName`): they carry neither where their body's header says that no
+    /// time and no extension follows.
+    pub fn may_be_named(&self) -> bool {
+        self.header & (TIME | CHAIN) != 0
+    }
+
+    /// Write what the record at the front of `rest` says of its own to `sample`, which says what the first
+    /// one's bytes do or what the record before it was handed as, where it begins as the first did up to
+    /// its body's header and an encoding behind it: the bytes of `rest` after it. One that repeats the Push
+    /// kept under another header is read by [`RepeatedPush::reads`] again, to a sample that says nothing of
+    /// the one before.
     #[inline(always)]
-    pub fn next<'s>(&mut self, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<&'f [u8]>
+    pub fn next<'s>(&self, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<&'f [u8]>
     where
         'f: 's,
     {
         if !rest.starts_with(self.known) {
             core::hint::cold_path();
-            // A frame's records end here most often.
-            if rest.is_empty() {
-                return None;
-            }
-            // By its value: a frame named by its address lies in memory, read again for each record.
-            *self = Self::turned(self.known, self.front_len, rest, sample)?;
-        }
-        self.behind(rest, sample)
-    }
-
-    /// The record at the front of `rest`, where it repeats the Push kept but says another header or
-    /// another encoding than the one before it, which began with `known`, `front_len` bytes of them
-    /// the front: `sample` is left saying nothing else of a body.
-    #[inline(never)]
-    fn turned<'s>(
-        known: &'f [u8],
-        front_len: u8,
-        rest: &'f [u8],
-        sample: &mut SampleRef<'s>,
-    ) -> Option<Self>
-    where
-        'f: 's,
-    {
-        if !rest.starts_with(known.get(..usize::from(front_len))?) {
             return None;
         }
-        sample.kind = SampleKind::Put;
-        sample.payload = &[];
-        sample.timestamp = None;
-        sample.encoding = None;
-        sample.source_info = None;
-        sample.attachment = None;
-        Self::of(front_len, rest, sample)
+        let behind = self.behind(rest, sample)?;
+        sample.lie_in(self.frame);
+        Some(behind)
     }
 }
 
@@ -499,9 +484,8 @@ fn read_body<'s, 'f: 's>(
 /// any other written so, a zid's zeros at its end being left out.
 #[inline(always)]
 fn source_at(said: &[u8]) -> Option<SourceRef<'_>> {
-    let source = SourceRef::read(said)?;
-    (source.bytes().len() == said.len() && source.zid().last().is_some_and(|last| *last != 0))
-        .then_some(source)
+    let (source, behind) = SourceRef::read(said)?;
+    (behind.is_empty() && source.zid().last().is_some_and(|last| *last != 0)).then_some(source)
 }
 
 /// Write the time and the encoding the body's header `header` says follow it to `sample`, the time read
@@ -630,7 +614,7 @@ mod tests {
     use crate::ext_view::ExtEntryBytes;
     use crate::network_message::PushRead;
     use crate::reliability::Reliability;
-    use crate::sample::{extract_source_info_in, SourceRef};
+    use crate::sample::{kept_source_info, SourceRef};
     use alloc::vec::Vec;
     use wz_codecs::vle::zint_len;
 
@@ -680,6 +664,19 @@ mod tests {
         }
     }
 
+    /// The first of the records at the front of `rest` read to `sample`: what it and those behind it are read
+    /// by, and the bytes after it.
+    fn first_of<'s, 'f: 's>(
+        kept: &'s RepeatedPush,
+        rest: &'f [u8],
+        frame: UnitFrame<'f>,
+        sample: &mut SampleRef<'s>,
+    ) -> Option<(FrameRepeat<'f>, &'f [u8])> {
+        let read = kept.reads(rest, frame, sample)?;
+        let behind = read.next(rest, sample)?;
+        Some((read, behind))
+    }
+
     /// The sample of the record at the front of `rest` where it repeats the Push `kept` keeps on
     /// `frame`, and the bytes after the record.
     fn next_of<'s, 'f: 's>(
@@ -691,8 +688,30 @@ mod tests {
             return None;
         }
         let mut sample = kept.sample();
-        let (_, behind) = kept.first(rest, &mut sample)?;
+        let (_, behind) = first_of(kept, rest, UnitFrame::default(), &mut sample)?;
         Some((sample, behind))
+    }
+
+    /// Write what the record at the front of `rest` says to `sample`, as a run hands the records of a
+    /// frame: by the record `last` before it, and from the Push kept again where it repeats that under
+    /// another header. Whether it was read again, and the bytes after it.
+    fn read_on<'s, 'f: 's>(
+        kept: &'s RepeatedPush,
+        last: &mut FrameRepeat<'f>,
+        rest: &'f [u8],
+        frame: UnitFrame<'f>,
+        sample: &mut SampleRef<'s>,
+    ) -> Option<(bool, &'f [u8])> {
+        if let Some(after) = last.next(rest, sample) {
+            return Some((false, after));
+        }
+        if !kept.repeated_by(rest, kept.reliable, kept.priority) {
+            return None;
+        }
+        *sample = kept.sample();
+        let after;
+        (*last, after) = first_of(kept, rest, frame, sample)?;
+        Some((true, after))
     }
 
     /// The payload of the record at the front of `rest` where it repeats the Push `kept` keeps, on
@@ -924,7 +943,7 @@ mod tests {
                     payload: payload.into_inner().as_slice(),
                     timestamp: put.timestamp.as_option().map(time_of),
                     encoding: put.encoding.as_option().map(encoding_of),
-                    source: extract_source_info_in(put.source_info.as_option()),
+                    source: kept_source_info(put.source_info.as_option()),
                     attachment: put
                         .attachment
                         .as_option()
@@ -936,7 +955,7 @@ mod tests {
                 payload: &[],
                 timestamp: del.timestamp.as_option().map(time_of),
                 encoding: None,
-                source: extract_source_info_in(del.source_info.as_option()),
+                source: kept_source_info(del.source_info.as_option()),
                 attachment: del
                     .attachment
                     .as_option()
@@ -1328,15 +1347,53 @@ mod tests {
         for first in &records {
             let kept = kept_of(first).expect("kept");
             let mut sample = kept.sample();
-            let (mut frame, mut rest) = kept.first(&bytes, &mut sample).expect("a repeat");
+            let (mut frame, mut rest) =
+                first_of(&kept, &bytes, UnitFrame::default(), &mut sample).expect("a repeat");
             assert_says(&sample, turns[0]);
-            for wire in &turns[1..] {
-                rest = frame.next(rest, &mut sample).expect("a repeat");
+            for pair in turns.windows(2) {
+                let (before, wire) = (pair[0], pair[1]);
+                let again;
+                (again, rest) = read_on(&kept, &mut frame, rest, UnitFrame::default(), &mut sample)
+                    .expect("a repeat");
+                assert!(!again || before != wire, "the same record is read on");
                 assert_eq!(sample.keyexpr, "demo/a");
                 assert_says(&sample, wire);
             }
             assert!(rest.is_empty());
             assert!(frame.next(rest, &mut sample).is_none(), "the records end");
+        }
+    }
+
+    /// Each sample of a stretch whose records lie in a shared frame names its own payload as its range of
+    /// it, so a keeper takes a reference to that range and copies nothing, whatever the header its record
+    /// says; one of no payload names none. CONTROL: records in no frame name none. Red on a sample that
+    /// keeps the range of the one before it, and on one named by its first record alone.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn each_payload_of_a_stretch_is_its_own_range_of_the_frame() {
+        let encoded = put_saying(FLAG_Z_PUT_E, &[0x0D, 2, b'x', b'y'], b"encoded");
+        let records = [put(b"one"), put(b"longer"), put(b""), encoded, put(b"last")];
+        let bodies: [&[u8]; 5] = [b"one", b"longer", b"", b"encoded", b"last"];
+        let kept = kept_of(&records[0]).expect("kept");
+        let bytes = crate::link::RxBytes::lend(records.concat());
+        for frame in [Some(&bytes), None] {
+            let mut sample = kept.sample();
+            let (mut repeat, mut rest) =
+                first_of(&kept, bytes.as_slice(), frame, &mut sample).expect("a repeat");
+            for (at, body) in bodies.iter().enumerate() {
+                if at != 0 {
+                    (_, rest) =
+                        read_on(&kept, &mut repeat, rest, frame, &mut sample).expect("a repeat");
+                }
+                assert_eq!(sample.payload, *body);
+                let held = sample.payload_shared_owned();
+                assert_eq!(held.is_some(), frame.is_some() && !body.is_empty());
+                if let Some(held) = held {
+                    assert_eq!(held.as_slice(), *body);
+                    assert_eq!(held.as_slice().as_ptr(), sample.payload.as_ptr());
+                }
+            }
+            assert!(rest.is_empty());
         }
     }
 
@@ -1367,10 +1424,18 @@ mod tests {
             ] {
                 let bytes = [before, after].concat();
                 let mut sample = kept.sample();
-                let (mut frame, rest) = kept.first(&bytes, &mut sample).expect("a repeat");
+                let (mut frame, rest) =
+                    first_of(&kept, &bytes, UnitFrame::default(), &mut sample).expect("a repeat");
                 assert_eq!(rest, after);
-                let next = frame.next(rest, &mut sample);
-                assert_eq!(next.map(<[u8]>::len), repeats.then_some(0), "{after:x?}");
+                let next = read_on(&kept, &mut frame, rest, UnitFrame::default(), &mut sample);
+                // One of another header or of another encoding is read from the Push kept again.
+                let known = &before[..before.len() - b"one".len() - 1];
+                let again = repeats.then_some((!after.starts_with(known), 0));
+                assert_eq!(
+                    next.map(|(again, rest)| (again, rest.len())),
+                    again,
+                    "{after:x?}"
+                );
             }
         }
     }
@@ -1556,7 +1621,7 @@ mod tests {
         let said = |key: &str, wire: &[u8], room: usize| {
             let mut kept = RepeatedPush::new();
             assert!(keep(&mut kept, wire, key), "{key}");
-            assert_eq!(kept.room.len(), room, "{key}");
+            assert_eq!(usize::from(kept.front_at + kept.front_len), room, "{key}");
             let frame = kept
                 .on_frame(true, Priority::DataHigh)
                 .expect("the frame it was kept on");
@@ -1583,15 +1648,12 @@ mod tests {
     }
 
     /// What a Push kept takes of its link's records: its room and what is said of it, for each
-    /// publisher a link's read keeps one of. Red on a second room or on words where bytes do.
+    /// publisher a link's read keeps one of. Red on a second room, on words where bytes do, and on a
+    /// length of the room kept beside what tells it.
     #[test]
     fn a_push_kept_takes_one_room_and_little_beside_it() {
-        let beside = core::mem::size_of::<usize>() + 16;
         let kept = core::mem::size_of::<RepeatedPush>();
-        assert!(
-            kept <= (KEPT_BYTES + beside).next_multiple_of(core::mem::align_of::<RepeatedPush>()),
-            "{kept} bytes"
-        );
+        assert!(kept <= KEPT_BYTES + 8, "{kept} bytes");
     }
 
     /// A Put with a part not written shortest is known by its front, and hands the part as it is
@@ -1771,7 +1833,8 @@ mod tests {
                     let same = first == other;
                     assert_eq!(kept.repeated_by(&first, true, Priority::DataHigh), same);
                     let holds = if next_id == 0 { 0 } else { next.len() };
-                    assert_eq!(kept.room.len(), holds + front.len(), "its key once");
+                    let held = usize::from(kept.front_at + kept.front_len);
+                    assert_eq!(held, holds + front.len(), "its key once");
                 }
             }
         }

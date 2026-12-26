@@ -149,6 +149,13 @@ only an item macro's words could make cannot be read: it is said (`UNREAD`) and 
 one whose `fn` went where such a macro could still make it. Not read: a doctest, a test a `cfg` or
 a manifest turns off, a name a macro pastes together. Those the lanes still judge.
 
+A row's reason often says which test holds the promise now: a package, by its name or its directory,
+and the test's path as a run prints it, or a module of its tests (`wz-capi-coop
+tests::group::a_member_joins`, `_HOLDER`). The row stands for that promise only while the test does,
+so the same judge asks it (`unheld_by_change`): of each reason the change writes, that the tree holds
+the test it names; and of a test or a module the change takes away, that no reason names it. A
+test named otherwise ("its twin", a bare name) is not read. That a leg runs the test is not asked here.
+
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
@@ -2030,6 +2037,13 @@ def recorded_rows(tree: _Tree, patterns: list[str]) -> set[tuple[str, str]]:
     return out
 
 
+def moved_files(was: TestPlaces, now: TestPlaces, changed: list[str]) -> set[str]:
+    """The files whose tests a change of `changed` may move: a `mod` with a path that went or came moves
+    those of a file the change does not touch."""
+    return set(changed) | {target for places in (was, now) for path in changed
+                           for target, _ in places.named_files(path)}
+
+
 def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """The recorded tests a change of the Rust files `changed` takes away with no row of removed.toml,
     each as (layer, name): those whose `fn` went, and those only a macro could make, of which it
@@ -2038,10 +2052,7 @@ def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple
     if not changed:
         return [], []
     was, now = TestPlaces(before), TestPlaces(after)
-    files = set(changed)
-    # A `mod` with a path that went or came moves the tests of a file the change does not touch.
-    for places in (was, now):
-        files |= {target for path in changed for target, _ in places.named_files(path)}
+    files = moved_files(was, now, changed)
     held, holds = held_by(was, files), held_by(now, files)
     lost = held.tests - holds.tests
     if lost:
@@ -2060,16 +2071,94 @@ def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple
     return [row for row in owed if row not in unread], unread
 
 
-def dropped_at(root: pathlib.Path, base: str, head: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """`dropped` of the change from the commit `base` to the commit `head`, or to the index (":")."""
+#: A test, or a module of tests, a reason names: its package's name or directory, and its path in it.
+_HOLDER = re.compile(r"\b(wz(?:-[a-z0-9]+)+|zenoh)(?:'s)? ((?:\w+::)+\w+)")
+
+
+def reasons(tree: _Tree) -> dict[str, str]:
+    """The rows of the tree's removed.toml."""
+    text = tree.texts([REMOVED_FILE]).get(REMOVED_FILE)
+    return {} if text is None else {row.key: row.value for row in row_table.parse(text).rows}
+
+
+def held_names(places: TestPlaces, holder: tuple[str, str]) -> tuple[list[str], set[str]]:
+    """The names a run could print for `holder` (a package, by name or directory, and a path), one a target of
+    the package, and the files that stand under the path; nothing for a package the tree has not."""
+    package, path = holder
+    pkg = next((p for p in places.by_root if package in (p.name, posixpath.basename(p.root))), None)
+    if pkg is None:
+        return [], set()
+    files = places.files_of.get(pkg.name, [])
+    targets = {key.partition("|")[2] for key in _all_keys(pkg, files)}
+    return ([f"{pkg.name}|{target}|{path}" for target in sorted(targets) if target.endswith(".rs")],
+            {f"{pkg.root}/{rel}" for rel in files
+             if rel.endswith(".rs") and f"{'::'.join(file_modules(rel))}::".startswith(f"{path}::")})
+
+
+def unheld(places: TestPlaces, asked: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Those of the holders `asked` that name no test of the tree and no module above one."""
+    names = {holder: held_names(places, holder) for holder in asked}
+    given = {name for run, _ in names.values() for name in run}
+    if not given:
+        return set(names)
+    # A name may be a module's: its own file is on the way to a test in it, and those under it hold some.
+    under = set().union(*(files for _, files in names.values()))
+    there = held_by(places, under | places.could_hold(given | {f"{name}::_" for name in given}))
+    stand = with_modules(there.tests)
+    return {holder for holder, (run, _) in names.items() if not any(n in stand or there.makes(n) for n in run)}
+
+
+def with_modules(tests: Iterable[str]) -> set[str]:
+    """The names of `tests` and of each module above one."""
+    out: set[str] = set()
+    for test in tests:
+        while test and test not in out:
+            out.add(test)
+            test = test.rpartition("::")[0]
+    return out
+
+
+def unheld_by_change(before: _Tree, after: _Tree, changed: list[str]) -> list[tuple[str, str, str]]:
+    """(the row's key, package, path) of each holder a reason of `after` names that no test there is: of
+    the reasons the change writes, and of the others where it takes a test of that path away."""
+    said, now = reasons(before), reasons(after)
+    named = {key: set(_HOLDER.findall(why)) for key, why in now.items()}
+    ask = {holder for key, holders in named.items() if said.get(key) != now[key] for holder in holders}
+    stands = TestPlaces(after)
+    if changed:
+        was = TestPlaces(before)
+        files = moved_files(was, stands, changed)
+        went = with_modules(held_by(was, files).tests - held_by(stands, files).tests)
+        if went:
+            ask |= {holder for holder in set().union(*named.values()) if went & set(held_names(was, holder)[0])}
+    lost = unheld(stands, ask) if ask else set()
+    return sorted((key, *holder) for key, holders in named.items() for holder in holders & lost)
+
+
+def changed_sources(root: pathlib.Path, base: str, head: str) -> list[str]:
+    """The Rust files the change from `base` to `head`, a commit or the index (":"), moves."""
     ends = ["--cached", base] if head == ":" else [base, head]
     listed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", *ends, "--", RUST_SOURCES],
                             cwd=root, check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")
-    return dropped(_Tree(root, base), _Tree(root, head), [p for p in listed.split("\0") if p])
+    return [p for p in listed.split("\0") if p]
+
+
+def unheld_at(root: pathlib.Path, base: str, head: str) -> list[tuple[str, str, str]]:
+    """`unheld_by_change` of the change `dropped_at` reads."""
+    return unheld_by_change(_Tree(root, base), _Tree(root, head), changed_sources(root, base, head))
+
+
+def dropped_at(root: pathlib.Path, base: str, head: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """`dropped` of the change from the commit `base` to the commit `head`, or to the index (":")."""
+    return dropped(_Tree(root, base), _Tree(root, head), changed_sources(root, base, head))
 
 
 def check_range(root: pathlib.Path, base: str, head: str) -> int:
     refused, unread = dropped_at(root, base, head)
+    unheld_rows = unheld_at(root, base, head)
+    for key, package, path in unheld_rows:
+        print(f"test-sets: FAIL the row {key!r} says {package} {path} holds what went, and the tree has no such "
+              "test: name the one that holds it, by the path a run prints")
     for layer, name in unread:
         print(f"test-sets: UNREAD {layer}{SEP}{name}: only a macro's words name it, so whether the test went "
               "is not read; where it did, give it a removed row")
@@ -2079,8 +2168,10 @@ def check_range(root: pathlib.Path, base: str, head: str) -> int:
         print(f"test-sets: a test that goes is said by whoever takes it away, in the same change: in {REMOVED_FILE},")
         for layer, name in refused:
             print(f'"{escape(layer)}{SEP}{name}" = "<why it went>"')
+    if refused or unheld_rows:
         return 1
-    print(f"test-sets: PASS -- every recorded test whose fn {base}..{head} takes away has its removed row"
+    print(f"test-sets: PASS -- every recorded test whose fn {base}..{head} takes away has its removed row, "
+          "and the tests the rows it moves name are in the tree"
           + (f"; {len(unread)} a macro may have made not read" if unread else ""))
     return 0
 
@@ -3427,6 +3518,45 @@ def selftest() -> int:
     got = change(helper=tests_of("other"))
     expect("a helper directory's test is a module of the target that names it",
            got == ([("C1f", "wz-runtime-tokio|tests/other.rs|support::tests::helps")], []), got)
+    # A reason that names the test that holds the promise now. Red if a name no run prints is taken, if the
+    # test it names may go in silence, or if a change is asked for a row it did not write and did not break.
+    def names(why: str) -> str:
+        return row_table.render(row_table.Table(REMOVED_HEADER, (row_table.Row(f"C1f{SEP}x|src/lib.rs|y", why),)))
+
+    def broken(was: dict[str, str], **to: str | None) -> list[tuple[str, str]]:
+        """What the reasons name in vain after the change that writes each file of `to` over `was`."""
+        given = {files_at[k]: v for k, v in to.items()}
+        after = {k: v for k, v in {**stood, **was, **given}.items() if v is not None}
+        rows = unheld_by_change(Texts({**stood, **was}), Texts(after), [p for p in given if p.endswith(".rs")])
+        return [(package, path) for _, package, path in rows]
+
+    tokio = "wz-runtime-tokio"
+    got = [broken({}, removed=names(f"held by {why}")) for why in (
+        f"{tokio} a::tests::one", f"{tokio} a::tests", f"{tokio}'s a::tests::two and wz-capi-c option_defaults::tests")]
+    expect("a reason names a test or a module of the tree", got == [[], [], []], got)
+    got = broken({}, removed=names(f"held by {tokio} a::one and {tokio} a::tests::two and wz-none a::tests::one"))
+    expect("a name without its inline module, or of a package the tree has not, is refused, and the one beside it is not",
+           got == [("wz-none", "a::tests::one"), (tokio, "a::one")], got)
+    got = broken({}, removed=names("held by its twin, one, and by a_bare_name"))
+    expect("a reason that names no path is not read", got == [], got)
+    by_dir = {"Cargo.toml": '[workspace]\nmembers = [\n    "crates/wz-z",\n]\n', "crates/wz-z/src/lib.rs": tests_of("in_z"),
+              "crates/wz-z/src/deep/links/tests.rs": fns("in_deep"), "crates/wz-z/Cargo.toml": '[package]\nname = "zenoh"\n'}
+    got = [broken(by_dir, removed=names(f"held by {package} {path}")) for package, path in (
+        ("wz-z", "tests::in_z"), ("zenoh", "tests::in_z"), ("wz-z", "tests::in_y"))]
+    expect("a package is named by its directory or its name", got == [[], [], [("wz-z", "tests::in_y")]], got)
+    got = [broken(by_dir, removed=names(f"held by wz-z {path}")) for path in ("deep::links", "deep::link")]
+    expect("a module is held by the tests of a file under it", got == [[], [("wz-z", "deep::link")]], got)
+    said = {REMOVED_FILE: names(f"held by {tokio} a::tests::one")}
+    got = broken(said, a=tests_of("two"))
+    expect("a test a standing reason names does not go in silence", got == [(tokio, "a::tests::one")], got)
+    got = broken(said, a=tests_of("two"), removed=names(f"held by {tokio} a::tests::two"))
+    expect("CONTROL: it goes with the reason named anew", got == [], got)
+    got = broken({REMOVED_FILE: names(f"held by {tokio} a::tests")}, a="")
+    expect("nor does a module of tests one names", got == [(tokio, "a::tests")], got)
+    got = broken(said, a=tests_of("one"))
+    expect("a test no reason names goes with none asked", got == [], got)
+    got = broken({REMOVED_FILE: names(f"held by {tokio} a::never")}, a=tests_of("one"))
+    expect("a reason that stood broken is not asked of a change that did not break it", got == [], got)
     # Red if git is asked for another tree than the one named: the parent, the index or a commit.
     with tempfile.TemporaryDirectory() as scratch:
         root = pathlib.Path(scratch)

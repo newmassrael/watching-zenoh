@@ -19,5 +19,9 @@ after = ["LC-K6"]
 # Images MEASURED at b60e9801d3a over main d32355cdfae: nostd 0, pdef 0, api 0, ship 0, RAM 0 in each. The code of
 # TxRoute::push and dispatch_network_message_in is the same byte for byte in nostd, pdef and api: none of the four counts
 # loss (link-loss-count), so their byte has two values, which one bit told apart already. The 67 is of the library that
-# counts loss, and is not measured there.
+# counts loss.
+# Sixteen in one batch MEASURED there, one thread, this step over LC-K6: put-gathered-reset 20,286 to 20,125 (reference
+# 20,200, a cell won), a bare put 20,145 (20,316), a delete with a report 49,185 (49,634). Lost still:
+# put-gathered-segments 46,113 (45,358), segments with a timestamp 54,784 (53,507), express 46,188 (43,382). LC-K8 to
+# LC-K10 changed the same puts since, and the three are not read again.
 deletes = ["the comparisons of Rides in Rides::messages, Rides::is_held and window_joins", "the count of a put's messages made before every send, for a loss alone"]

@@ -284,9 +284,9 @@ impl Setting {
         }
     }
 
-    /// The adapter control port of the link on the system port `link`: the one the component of
-    /// that link has, if it has one. A component of two links is refused one, which would not say
-    /// which link it is of.
+    /// The adapter control port of the link on the system port `link`, if it has one. That of a
+    /// component of one link is of that link. A component of several names each after the link it is
+    /// of, `ac_lt1` after `lt1`, and is refused one that names none of them.
     fn control_of(&self, link: &str) -> Result<Option<AdapterControl>, String> {
         let mappings = &self.configuration.mappings;
         let Some((held, _)) = mappings.iter().find(|(_, port)| port == link) else {
@@ -304,16 +304,27 @@ impl Setting {
                 })
                 .collect()
         };
-        match taking(control::LINK_CLOSED)[..] {
-            [] => Ok(None),
-            [port] if taking(&self.inbound(link)?).len() == 1 => {
-                Ok(Some(control::control(port.clone())))
+        let controls = taking(control::LINK_CLOSED);
+        let links = taking(&self.inbound(link)?);
+        let is_of = |control: &str, link: &str| control.strip_prefix("ac_") == Some(link);
+        let own = match (&controls[..], &links[..]) {
+            ([], _) => None,
+            ([port], [_]) => Some(*port),
+            (several, [_, _, ..])
+                if several
+                    .iter()
+                    .all(|port| links.iter().any(|link| is_of(port, link))) =>
+            {
+                several.iter().copied().find(|port| is_of(port, link))
             }
-            _ => Err(format!(
-                "{} has not one link for one adapter control port",
-                held.component
-            )),
-        }
+            _ => {
+                return Err(format!(
+                    "{} has not one link for one adapter control port, nor names it after one",
+                    held.component
+                ))
+            }
+        };
+        Ok(own.map(|port| control::control(port.clone())))
     }
 }
 

@@ -770,7 +770,7 @@ impl SampleParts {
     /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema, its timestamp's id and
-    /// its source. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// its source's. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
@@ -806,7 +806,7 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::bytes),
+            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
         let lent = [
@@ -846,9 +846,9 @@ impl SampleParts {
                     (packed_id, held.map(|_| at(schema_at, schema.len())))
                 }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
-                source_info: source_info.map(|source| {
-                    // Its bytes, as `laid` copied them.
-                    wz_session_core::sample::SourceRef::kept(at(source_at, source.bytes().len()))
+                source_info: source_info.map(|info| {
+                    let zid = at(source_at, source.len());
+                    wz_session_core::sample::SourceRef::of_parts(zid, info.eid(), info.sn())
                 }),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
@@ -1236,10 +1236,10 @@ pub(crate) unsafe fn marshal_sample(
 }
 
 /// [`marshal_sample`] of a stretch of samples of one key (`SampleCallback::hand_each`): one marshal
-/// over `sample`, a cell of its own lent for each sample `next` writes over it, and the thread
-/// marked inside a callback once for the stretch. A view an accessor wrote of one sample is
-/// forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is written of the
-/// sample it is asked of.
+/// over `sample`, whose key alone is read of it, a cell of its own lent for each sample `next` writes
+/// over it, and the thread marked inside a callback once for the stretch. A view an accessor wrote of
+/// one sample is forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is
+/// written of the sample it is asked of.
 ///
 /// # Safety
 /// [`marshal_sample`]'s, for every sample of the stretch.
@@ -1255,18 +1255,17 @@ pub(crate) unsafe fn marshal_samples<'s>(
     let at: *mut SampleRef<'s> = sample;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
     let marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
-    crate::ffi::InCallback::run(|| loop {
-        // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
-        // cell of the one before.
-        let mut cell = marshal.cell();
-        // SAFETY: the caller's; the marshal outlives the call.
-        unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
-        // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
-        // through the marshal returned.
-        if !next.next(unsafe { &mut *at }) {
-            break;
+    // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
+    // through the marshal returned.
+    crate::ffi::InCallback::run(|| {
+        while next.next(unsafe { &mut *at }) {
+            // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
+            // cell of the one before.
+            let mut cell = marshal.cell();
+            // SAFETY: the caller's; the marshal outlives the call.
+            unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
+            marshal.forget_views();
         }
-        marshal.forget_views();
     });
 }
 
@@ -2352,8 +2351,8 @@ impl PublisherBits {
         }
     }
 
-    /// Whether each write of the publisher carries the session's time.
-    #[cfg(feature = "publisher-settings")]
+    /// Whether each write of the publisher carries the session's time; none does in a build whose
+    /// publishers' settings are not changed, which never sets the bit.
     fn timestamps(self) -> bool {
         self.0 & TIMESTAMPS != 0
     }
@@ -2552,7 +2551,7 @@ impl WriteFilter {
     fn stamp(
         engine: &crate::session::EngineHold,
     ) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
-        let value = crate::session_value::SessionValue::of(engine).ok_or(Z_ERR_GENERIC)?;
+        let value = crate::session_value::SessionValue::of(engine);
         let mut ts = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),
@@ -5752,8 +5751,10 @@ impl Drop for Spent {
 /// is. `retry` and `stated` are as [`write_family`]'s. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
 /// null pointer `Z_ERR_NULL`. A retry the publisher's session does not let a publish state is
-/// `ZEXT_ERR_POLICY_OFF`. What is refused of what the write states is answered next, and then the
-/// write is sent ([`WriteFilter::publish_stated`]).
+/// `ZEXT_ERR_POLICY_OFF`. What is refused of what the write states is answered next, a time of its
+/// own among it where the publisher is not set to timestamp its writes and its session's
+/// `entity-timestamp-opt-in` is on (`ZEXT_ERR_UNSUPPORTED`), and then the write is sent
+/// ([`WriteFilter::publish_stated`]).
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher; `payload` and the options as their door
@@ -5815,6 +5816,17 @@ pub(crate) unsafe fn publisher_write(
         let beside = stated.and_then(WriteStatements::attachment);
         let mut brought = None;
         parts.bring(write.kind, beside, &mut brought);
+        // A time the write states is taken of a publisher set to timestamp its writes, or by a
+        // session that takes one of any publisher.
+        let unasked = || {
+            brought
+                .as_ref()
+                .is_some_and(|body| body.timestamp.is_some())
+                && !handle.publisher.bits(&handle.engine).timestamps()
+        };
+        if let Err(refused) = handle.engine.admit_stamped_put(unasked) {
+            return refused_code(FanoutError::NotHonoured(refused));
+        }
         let mut publish = |payload: &ByteBuf| {
             handle.publisher.publish_stated(
                 &handle.engine,
@@ -6272,6 +6284,8 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
+// Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
+#[inline(never)]
 pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
@@ -6319,7 +6333,7 @@ fn publisher_ask<'k>(
     )
 }
 
-/// Declare a publisher on `keyexpr` of `session` by its door's body ([`crate::door::declare_read`]),
+/// Declare a publisher on `keyexpr` of `session` as its door does ([`crate::door::declare_part`]),
 /// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
 /// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
 /// composite took for its own key. Its owner retracts it on the session's engine.
@@ -6338,27 +6352,17 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let mut block = core::mem::MaybeUninit::<crate::write_filter::FilterHandle>::uninit();
-    // SAFETY: the caller's, for a publisher's options; a declaration that answers `Z_OK` wrote the
-    // block whole.
-    unsafe {
-        crate::door::declare_read(
-            &PUBLISHER_FACTS,
-            PUBLISHER_MOVES,
-            session.handle,
-            keyexpr,
-            None,
-            (links, None),
-            core::ptr::null_mut(),
+    // SAFETY: the caller's, for a publisher's options.
+    let ask = unsafe {
+        publisher_asks(
             options.cast(),
             encoding.map(OwnedEncoding::view),
-            block.as_mut_ptr().cast(),
-            false,
-            #[cfg(feature = "publisher-metadata")]
-            crate::door::Stated::NONE,
-        )?;
-        Ok(block.assume_init().into_entity())
-    }
+            session.handle,
+            None,
+        )
+    }?;
+    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+        .map(WriteFilter::declared)
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
@@ -6690,15 +6694,14 @@ pub(crate) unsafe fn source_info_at(
     at: *mut z_source_info_t,
     info: wz_session_core::sample::SourceRef<'_>,
 ) {
-    let (eid, sn) = info.eid_and_sn();
     // SAFETY: the caller's.
     unsafe {
         at.write(z_source_info_t {
             _source_id: crate::entity::z_entity_global_id_t {
                 zid: crate::zid::z_id_t::from_wire(info.zid()),
-                eid,
+                eid: info.eid(),
             },
-            _source_sn: sn,
+            _source_sn: info.sn(),
         });
     }
 }
@@ -7216,7 +7219,7 @@ mod tests {
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
     /// callback through one marshal, its payload read anew for each, the thread marked inside a
-    /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
+    /// callback once for the stretch; a stretch whose step writes no sample hands none.
     /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
     /// whose payload view is not written again.
     #[test]
@@ -7228,11 +7231,11 @@ mod tests {
         let payloads: [&[u8]; 3] = [b"one", b"two-two", b"3"];
         let mut sample = SampleRef::new(
             "demo/run",
-            payloads[0],
+            b"unsaid",
             SampleKind::Put,
             Reliability::Reliable,
         );
-        let mut at = 1;
+        let mut at = 0;
         let marks = crate::ffi::InCallback::marks();
         let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
@@ -7257,11 +7260,8 @@ mod tests {
         // SAFETY: the vector the sink's context points at, emptied through that pointer: a borrow
         // of it by name would end the pointer the sink calls with.
         unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
-        let mut alone =
-            SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
-        sink.hand_each(&mut alone, true, By::step(|_| false));
-        assert_eq!(read.len(), 1, "the first sample is handed alone");
-        assert_eq!(read[0].0, b"alone");
+        sink.hand_each(&mut sample, true, By::step(|_| false));
+        assert!(read.is_empty(), "none is written");
         drop(sink);
     }
 
@@ -7302,8 +7302,7 @@ mod tests {
         let context = core::ptr::from_mut(&mut read).cast::<c_void>();
         let sink = subscriber_sink(CClosure::uncounted(context, Some(read_each), None), None);
         let mut sample = SampleRef::new("demo/run", b"v", SampleKind::Put, Reliability::Reliable);
-        (sample.timestamp, sample.encoding, sample.attachment) = each[0];
-        let mut at = 1;
+        let mut at = 0;
         let rest = By::step(|sample| {
             let Some(parts) = each.get(at) else {
                 return false;

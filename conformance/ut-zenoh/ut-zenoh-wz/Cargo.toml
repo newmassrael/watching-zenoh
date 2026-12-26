@@ -20,6 +20,7 @@ path = "../src/main.rs"
 # `unstable` as `..` takes it of upstream's crate, and of its links the ones a test configuration
 # opens a session over: a stream, and by `transport_udp` a datagram and a multicast group.
 zenoh = { path = "../../../crates/wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "transport_udp", "unstable"] }
+zenoh-ext = { path = "../../../crates/wz-zenoh-ext", default-features = false, features = ["unstable"] }
 wz-conformance-ut = { path = "../../../crates/wz-conformance-ut" }
 wz-conformance-ut-c = { path = "../../../crates/wz-conformance-ut-c" }
 sce-forge-runtime = { path = "../../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = ["alloc"] }

@@ -466,8 +466,8 @@ on a finding.
   wz's headers are written in wz's default names and packaged in the package's (`copy_text_named`),
   so a header names wz's header by the name the package gives it. A header, an example and a
   configuration document each hold the text of the package's threading arm alone (`copy_packaged`,
-  `capi_headers.arm_text`), and `--check` refuses one that names the other arm (`carried_texts`,
-  `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
+  `capi_headers.arm_text`), and `--check` refuses one that names an arm, apart from a text that arm's
+  packages alone carry (`carried_texts`, `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
 * The package DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
@@ -535,6 +535,7 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import decl_toml  # noqa: E402  (a read of part of a file)
 import wz_config  # noqa: E402
 import profile_input  # noqa: E402  (the one reading of a profile, registered or kept outside this tree)
 from profile_input import PRESETS, PROFILE_ID_RE, preset_word  # noqa: E402
@@ -563,14 +564,20 @@ ARM_READS = {
         "deploy/Kconfig",
         "deploy/Kconfig.*",
         "configs/**",
-        "bx.toml",
+        # Of a file many changes touch, the text the selftest reads and no more (`READ_PARTS`): where bx keeps
+        # the Kconfig interpreter, the parts the lane of the sizes is cut in, the door of each threading arm.
+        ("bx.toml", r"^\[(?:platform\.linux\.)?tools\.kconfiglib\](?:\n(?!\[).*)*"),
+        ("bx.toml", r"^\[(?:platform\.linux\.)?tools\.kconfiglib\-hooks\](?:\n(?!\[).*)*"),
+        (".github/workflows/platform.yml", r"^  pico-size-libraries:\n(?:.*\n)*?        part: \[[\d, ]+\]$"),
+        ("crates/wz-capi-pico/src/session.rs",
+         r"^#\[cfg\((?:not\()?feature = \"multi-thread\"\)?\)\]\n#\[no_mangle\]\n"
+         r"pub unsafe extern \"C\" fn (?:zp_start_read_task|zp_spin_once)\("),
         "scripts/requirements-*.txt",
         "Cargo.toml",
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
         ".github/actions/pico-windows-toolchain/action.yml",
-        ".github/workflows/platform.yml",
         "crates/wz-app-frame/catalog/synthetic.json5",
         "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
@@ -578,7 +585,6 @@ ARM_READS = {
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/src/lib.rs",
         "crates/wz-capi-port/include/**",
-        "crates/wz-capi-pico/src/session.rs",
         "crates/wz-capi-pico/src/revision_generated.rs",
         "crates/wz-capi-pico/tests/c/*.c",
         "crates/wz-cdylib-build/no-unwind.cflags",
@@ -598,6 +604,15 @@ ARM_READS = {
         "vendor/zenoh-pico",
     ),
 }
+# The part the selftest reads of each file it reads by its part alone, beside bx.toml's, which wz_config reads.
+READ_PARTS = {read[0]: read[1] for read in ARM_READS["--selftest"] if isinstance(read, tuple) and read[0] != "bx.toml"}
+
+
+def declared_part(rel: str) -> str:
+    """The part `ARM_READS` declares of the file `rel` of this tree."""
+    return decl_toml.read_part(ROOT / rel, READ_PARTS[rel])
+
+
 # The options that say how the one library's code is laid out (`Layout`), of which a build of it names one.
 PLAN_OPTION = "--plan"
 RUN_TEXT_OPTION = "--run-text"
@@ -958,7 +973,7 @@ MSVC_DEFAULT_TOOLSET = ("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.de
 # built from a commit where one of them differs from this tree would be paired with another build of
 # pico than its own.
 DERIVATION_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", "vendor/zenoh-pico",
-                     "scripts/lib/wz_config.py")
+                     "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py")
 # A PE section's characteristics (the image format's section flags): stored nowhere in the file,
 # written at run time, and dropped once the image is loaded.
 SCN_CNT_UNINITIALIZED_DATA = 0x00000080
@@ -5455,10 +5470,10 @@ def check(notes: pathlib.Path | None) -> int:
     """`--check`: the texts a package carries of its source, with the usage notes and the written
     part of the release notes of the directory `notes` its maker gives when it is not None, staged
     and held as `staged_text_findings` holds them, those of its source held to naming no threading
-    arm but the package's (`capi_headers.arm_findings`), and the rows of this lane's cases held to the
-    toolchain the lane builds with (`off_pin_findings`). No build and no Windows host: a text that
-    would refuse every package, or a row no run of the lane can grade, is found where the change that
-    wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
+    arm, or no other than the one whose packages alone carry them (`capi_headers.arm_findings`), and the
+    rows of this lane's cases held to the toolchain the lane builds with (`off_pin_findings`). No build
+    and no Windows host: a text that would refuse every package, or a row no run of the lane can grade,
+    is found where the change that wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
     found, stagings = staged_text_findings(notes, revision_summaries(abi_register.corrected_register(ROOT)))
     for finding, where in found.items():
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
@@ -5468,8 +5483,8 @@ def check(notes: pathlib.Path | None) -> int:
     other_arm = capi_headers.arm_findings(ROOT, texts)
     for finding in other_arm:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: the {len(texts)} texts of its source, each naming no threading arm but the "
-          f"package's: {'FAIL' if other_arm else 'OK'}")
+    print(f"  pico-package check: the {len(texts)} texts of its source, each naming no threading arm but one "
+          f"whose packages alone carry it: {'FAIL' if other_arm else 'OK'}")
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
@@ -5891,6 +5906,17 @@ def shipped_target(decl: Mapping, platform: str) -> str:
     return found[0]
 
 
+def cargo_checked(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+    """The exit of `cmd`, a cargo command whose words go on to standard error as it says them, and the
+    compiler's first error of them."""
+    import first_error  # noqa: PLC0415 -- an ABI's filing imports this module, and is keyed by all it reads
+
+    with subprocess.Popen(cmd, cwd=CRATES, env={**os.environ, **env}, stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="replace") as cargo:
+        error = first_error.heard(cargo.stderr, sys.stderr)
+    return cargo.returncode, error
+
+
 def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped: str | None = None) -> int:
     """`--type-check`: every check `type_check_commands` composes of each registered profile of
     `profiles` for each width of `arches` in each form of `forms`, or for the platform `shipped` in the
@@ -5914,6 +5940,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
     if shipped is not None:
         targets, target_root = {shipped: shipped_target(decl, shipped)}, target_root / shipped
     failed = 0
+    errors: list[str] = []
     for name in profiles:
         plan = resolve_build(decl, "--profile", name)
         features = library_features(plan["features"], table)
@@ -5922,9 +5949,16 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
                                                           target, form, target_root):
                     trace(cmd)
-                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    code, error = cargo_checked(cmd, env)
                     failed += code != 0
+                    if code != 0 and error:
+                        errors.append(error)
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    if errors:
+        import first_error  # noqa: PLC0415 -- as in `cargo_checked`
+
+        # Last, since bx carries only the last lines of the form this is run as (leg_forms.error_of).
+        say(first_error.told(errors[0]))
     return 1 if failed else 0
 
 
@@ -10552,7 +10586,8 @@ def selftest() -> int:
             expect(f"a text whose mark is refused is not packaged, and is named ({err})",
                    "armed.h cannot be packaged" in str(err))
         # Red where a text of the package is copied by another door than its arm's, or is one the
-        # check of the arms is not given.
+        # check of the arms is not given. Each arm by a sentence of its block in session.h.
+        said = {True: "The library's read task makes them on its thread", False: "No task reads a session"}
         carried = carried_texts()
         for multi, word in THREAD_WORDS.items():
             staged_arm = pathlib.Path(tmp) / f"staged-{multi}"
@@ -10563,7 +10598,8 @@ def selftest() -> int:
                      if re.search(rf"{re.escape(THREAD_WORDS[not multi])}|{capi_headers.MARK.pattern}",
                                   path.read_text(encoding="utf-8"))]
             expect(f"the texts of a package of the {word} library hold that arm's text alone, and no mark ({wrong})",
-                   wrong == [] and word in (staged_arm / "include" / EXT_DIR.name / "session.h").read_text(encoding="utf-8"))
+                   wrong == [] and [sentence in (staged_arm / "include" / EXT_DIR.name / "session.h").read_text(encoding="utf-8")
+                                    for sentence in (said[multi], said[not multi])] == [True, False])
             named_as = {fixed.src.relative_to(ROOT): pathlib.PurePath(fixed.rel).name for fixed in FIXED_FILES}
             read = {named_as.get(rel, rel.name) for rel, arms in carried.items() if word in arms}
             unjudged = sorted({path.name for path in own} - read)
@@ -10739,7 +10775,8 @@ def selftest() -> int:
     records = [pathlib.PurePosixPath(abi_register.PICO_REGISTER.as_posix()),
                pathlib.PurePosixPath((abi_register.PENDING / "lane.toml").as_posix())]
     expect("the selftest declares the registers and the pending records it reads",
-           all(any(record.match(glob) for glob in ARM_READS["--selftest"]) for record in records))
+           all(any(record.match(glob) for glob in ARM_READS["--selftest"] if isinstance(glob, str))
+               for record in records))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
@@ -10913,7 +10950,7 @@ def selftest() -> int:
         expect("an example whose functions its package's config.h has on is not",
                config_off_findings(shipped_tree) == [])
         (shipped_tree / "README.md").write_text(
-            "See `examples/`, `zext.h`, `include/zenoh-pico/config.h`, `manual.md` and `docs/`.\n",
+            "See `examples/`, `zext.h`, `include/zenoh-pico/config.h`, `manual.md` and `guide/`.\n",
             encoding="utf-8")
         (shipped_tree / "RELEASE-NOTES.md").write_text("Read `include\\zext.h`.\n", encoding="utf-8")
         staged_whole = shipped_tree / "whole"
@@ -10932,7 +10969,7 @@ def selftest() -> int:
                reference_findings(staged_whole) == [])
         expect("the notes' names of files the package does not carry are found, and the rest are not",
                reference_findings(shipped_tree) == ["README.md names `manual.md`, which the package does not carry",
-                                                    "README.md names `docs/`, which the package does not carry"])
+                                                    "README.md names `guide/`, which the package does not carry"])
     # A package carries a configuration document only where its build has the capability a program
     # reads it through, so a build without the catalog carries no catalog sample nor its schema; its
     # notes list what it carries and its own check refuses a document its build has no door for.
@@ -11292,6 +11329,13 @@ def selftest() -> int:
         expect("the split form of a preset's package is refused", False)
     except Refusal:
         pass
+
+    # Red if a type check that fails is told by cargo's word that something did, or its words do not go on.
+    words = "error[E0080]: evaluation panicked: too wide\n  --> w/src/lib.rs:2:9\nerror: could not compile `w` (lib)\n"
+    with contextlib.redirect_stderr(io.StringIO()) as went_on:
+        told = cargo_checked([sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1]); sys.exit(101)", words], {})
+    expect("a failed type check is told by the compiler's first error and its place", told == (
+        101, "error[E0080]: evaluation panicked: too wide --> w/src/lib.rs:2:9") and went_on.getvalue() == words)
 
     # A profile's type checks: each build of each library of the form, composed as its link is.
     root = pathlib.Path("/t")
@@ -12621,7 +12665,7 @@ def selftest() -> int:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
         return pe_exports(pe_with_tables([], list(names)))
 
-    session_rs = (CRATES / CRATE / "src" / "session.rs").read_text(encoding="utf-8")
+    session_rs = declared_part("crates/wz-capi-pico/src/session.rs")
 
     # The threading arm of a package: its build statement, its config.h and each DLL's exports say
     # one arm, since a DLL of either has one file name.
@@ -13194,8 +13238,8 @@ def selftest() -> int:
     # The libraries read in parts: the lane's own jobs, then the rows graded from their texts alone.
     places_read = library_places(wz_config.load_decl())
     every = [kept_library_dir(library) for library in feature_builds(places_read)]
-    lane_parts = re.search(r"^  pico-size-libraries:\n(?:.*\n)*?        part: \[([\d, ]+)\]$",
-                           (ROOT / ".github/workflows/platform.yml").read_text(encoding="utf-8"), re.MULTILINE)
+    lane_parts = re.search(r"^        part: \[([\d, ]+)\]$", declared_part(".github/workflows/platform.yml"),
+                           re.MULTILINE)
     parts = [int(word) for word in lane_parts.group(1).split(",")] if lane_parts else [1]
     cut = [part_of(every, at, len(parts)) for at in parts]
     expect("the lane's parts are the whole of the libraries, each in one, and none is longer than a job's half",

@@ -548,6 +548,13 @@ pub mod version_info;
 pub mod cancellation;
 pub mod codec;
 pub mod config;
+// What the doors beside the numbered keys state in tables of a config's own.
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
+mod config_beside;
 // The policies a config states for its session, from code and from a zenoh document: wz doors
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.

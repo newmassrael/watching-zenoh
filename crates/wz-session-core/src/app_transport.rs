@@ -528,7 +528,8 @@ impl AppTransport {
         self.thread.is_some() && self.is_bound()
     }
 
-    /// Count a datagram send not made because the calling thread may not call the program.
+    /// Count a datagram lost because the calling thread may not call the program, on a link that
+    /// does not keep it for the thread that may.
     pub fn count_send_not_made(&self) {
         self.sends_not_made.fetch_add(1, Ordering::Relaxed);
     }
@@ -1381,7 +1382,7 @@ mod tests {
         );
         let left = transport.with(|table| {
             let _ = table.hold_stream(other, None);
-            table.let_go_stream(other, 32)
+            table.let_go_stream(other, 32).0
         });
         assert!(
             !left.is_empty(),

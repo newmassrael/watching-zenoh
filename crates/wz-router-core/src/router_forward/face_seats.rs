@@ -15,7 +15,8 @@
 //!   before it is held ([`TablesHold::synchronize`](crate::tables_hold::TablesHold::synchronize)),
 //!   and not before: until then the face lies in it, and no other is put there.
 //!
-//! Seats are made as faces come up, in runs each twice as long as the one before. A run is made once
+//! The first seats are made with the router and the others as faces come up, in runs each twice as
+//! long as the one before. A run is made once
 //! and let go with [`FaceSeats`] itself, which every version of the tables and every seat not given
 //! back yet hold: where a seat was is memory of a seat for as long as anything reads the tables, and
 //! no name of one outlives it but a route kept for an alias, which is served only by the memo it
@@ -31,7 +32,7 @@ use crate::face_marks::{FaceMark, MarkRun};
 use crate::router_engine::RouterEngine;
 
 /// The seats of the first run, a power of two.
-const FIRST_RUN: usize = 8;
+pub(super) const FIRST_RUN: usize = 8;
 
 /// The runs there may be: 33 million seats, past what a process has links for.
 const RUNS: usize = 22;
@@ -94,8 +95,10 @@ pub(super) struct FaceSeats<F: FaceIo, L: RouterEngine> {
 
 impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
     pub(super) fn new() -> Self {
+        let runs = [const { OnceLock::new() }; RUNS];
+        let _ = runs[0].set(Self::run_of(FIRST_RUN));
         Self {
-            runs: [const { OnceLock::new() }; RUNS],
+            runs,
             free: L::mutex(FreeSeats {
                 last: None,
                 made: 0,

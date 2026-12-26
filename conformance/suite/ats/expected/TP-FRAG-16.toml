@@ -1,0 +1,32 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "error"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh leaves the patch out of the InitAck to an InitSyn that states none, and Z with it. zenoh-pico
+sets Z as it makes the InitAck, lowers the patch to that of the InitSyn after, and writes no
+extension for the patch 0: the message ends where Z says that an extension begins, and no codec
+reads it. wz's library writes it whole.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `iam._body._init._patch = tmsg._body._init._patch;`',
+    '`vendor/zenoh-pico/src/protocol/codec/transport.c` @ `if (msg->_patch != _Z_NO_PATCH) {`',
+]
+
+[faults]
+SharesSessions = "fail"
+DropsFragments = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

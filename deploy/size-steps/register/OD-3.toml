@@ -1,0 +1,24 @@
+title = "a document judged as it is read, a profile when it is built"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.8"
+status = "branch"
+branch = "open-document-door-1226"
+change = "I062d35d085c51e0a227a4bd638c4e6c1bbf83093"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 640 instructions of a session's prepare in the plain cell and 2,200 under a profile whose
+# document states a dictionary, estimated of the bodies the design names. Measured over twenty link
+# orders at f60eb73fa64 on f05949b629a: the plain cell 580 less in one thread and 49 more in several,
+# whose config is handed no document, so the open composes there as before; under the profile 1,714
+# less in one thread and 1,715 in several. The four images are judged at the same pair, each section
+# of the same size.
+estimate = [-400, 200]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = [
+    "the composition of every layer at the door of a profile and of a document",
+    "DocumentRows::check_key_ids and its second judgement at the open",
+    "PolicySet::state_once",
+    "LimitSet::state in every image",
+]
+adds = ["Profile::composes", "PlacedLayers::max_shared_key_ids", "LimitSet::admit"]

@@ -356,7 +356,8 @@ pub fn read_suite(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let tests = file_tests(stem, &recorded(&layers)?);
+        let names = recorded(&layers)?;
+        let tests = file_tests(stem, &names);
         if tests == 0 {
             // A record is written only from what a run of the layer that passed printed: main's
             // hosted runs keep theirs and a landing carries them, so the remedy is a run that passes.
@@ -373,6 +374,12 @@ pub fn read_suite(
                 );
                 (named, remedy)
             };
+            if names.is_empty() && !layers.is_empty() {
+                // What was never measured is not what a record lost, and neither is a count.
+                return Err(format!(
+                    "no run of {named} was ever recorded, so {stem} is not measured ({TEST_SETS}): {remedy}"
+                ));
+            }
             return Err(format!(
                 "the test record of {named} holds no test of {stem} ({TEST_SETS}): {remedy}"
             ));
@@ -1667,7 +1674,7 @@ pub fn selftest() -> Report {
     );
     let empty = |_: &[String]| -> Result<BTreeSet<String>, Fatal> { Ok(BTreeSet::new()) };
     c.expect(
-        "a file whose layer's test record holds none of its tests is refused",
+        "a file of a layer no run of which was recorded is refused as not measured",
         raises(read_suite(
             &suite,
             RUNCI_SAMPLE,
@@ -1677,7 +1684,26 @@ pub fn selftest() -> Report {
             &none,
             &empty,
         ))
-        .contains("holds no test of one_file"),
+        .contains("no run of X was ever recorded, so one_file is not measured"),
+        true,
+    );
+    let another = |_: &[String]| -> Result<BTreeSet<String>, Fatal> {
+        Ok(BTreeSet::from([
+            "wz-integration-tests|it|files::other::t".to_string()
+        ]))
+    };
+    c.expect(
+        "a file whose layer's test record holds none of its tests is refused as lost",
+        raises(read_suite(
+            &suite,
+            RUNCI_SAMPLE,
+            &one(&three),
+            &lanes,
+            None,
+            &none,
+            &another,
+        ))
+        .contains("the test record of X holds no test of one_file"),
         true,
     );
     c.expect(
@@ -2122,7 +2148,7 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report.stdout.ends_with("completeness selftest: OK\n"));
-        assert_eq!(report.stdout.matches(": ok\n").count(), 58);
+        assert_eq!(report.stdout.matches(": ok\n").count(), 59);
         assert!(!report.stdout.contains("FAIL"));
     }
 

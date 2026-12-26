@@ -1,0 +1,19 @@
+title = "one read, step 5b: every step waits by the one wait and turns its rows in the pump's one loop"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-5b-1225"
+change = "I01685679a9f84516b082f19990947ba48f5a479f"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1). Product lines -198.
+# Images read over main a8f80274054 with the fix of a single read (Change-Id I580e11e9d74c007c6e31f5683a66cadf9e321d28)
+# above the step, RAM 0 in each. The 144 of nostd are that fix's alone: zp_read 61, Session::walk_read 29, zp_spin_once 28,
+# StreamFlow::receive 16. The rest are the step's: Session::pump -53 in pdef and api, +98 in ship; Session::seat_wait +24
+# and +16. None of the images holds step_asks or turn_marked, which only links of the program's transport reach, so what
+# the step gives back is read in that library (step_asks 2,264 and turn_marked 1,637 at 57d5640d7da).
+# Owed by 5b to 5d together, from 5a: pdef +112 and api +160. This step gives 16 of each back.
+measured = ["nostd=+144", "pdef=-16", "api=-16", "ship=+96"]
+deletes = ["Session::step_asks", "StepFinds", "Session::step_found", "Session::turn_marked", "Session::read_unmarked", "Session::asks_after", "Session::look_after", "Session::stand_up", "Session::stands_up", "Session::session_came", "ReaderOwn::others", "the walk of the rows' dues that Session::rows_due_us made of its own"]
+after = ["one-read-5a"]

@@ -170,7 +170,7 @@ flag it replaced at compile time), the session is marked that some row owes
 (`Session::owes_parts`, one of the engine's flags), and a tell is left to the face's place.
 
 The tell is the one way back. The holder wakes the session's reader as it lets go; the pass's own
-entry sees that mark (`Session::session_came`) and walks the rows that owe once, trying each
+entry sees that mark (`Session::session_due_us`) and walks the rows that owe once, trying each
 place again (`Session::pay_owed_parts`); the mark goes when nothing is owed. A row that owes its parts
 is not emptied by anything else: a link the port's take or the dial role's redial hands that row
 waits at its placing (`Session::begin_handshake`), which tries the payment first and, finding the

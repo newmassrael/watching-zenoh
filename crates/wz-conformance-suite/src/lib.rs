@@ -65,6 +65,7 @@ mod selection;
 pub mod structure;
 pub mod tmp_codec;
 pub mod upper;
+mod words;
 
 use std::collections::BTreeMap;
 

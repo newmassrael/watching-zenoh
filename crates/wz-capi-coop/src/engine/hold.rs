@@ -32,6 +32,16 @@ impl<E> EngineHold<E> {
         Self(shared)
     }
 
+    /// Count the holder promised of the engine `this` holds in place of this one
+    /// ([`Shared::keep_promise`]).
+    ///
+    /// # Safety
+    /// As [`Shared::keep_promise`]'s.
+    pub(super) unsafe fn keep_promise(this: Self) {
+        // SAFETY: the caller's.
+        unsafe { Shared::keep_promise(this.0) }
+    }
+
     /// Where the engine lies.
     pub fn as_ptr(this: &Self) -> *const E {
         Shared::as_ptr(&this.0).as_ptr().cast_const()
@@ -125,6 +135,18 @@ impl<E> EngineWeak<E> {
     /// A holder of the engine while one is left; `None` once its last holder let go.
     pub fn hold(&self) -> Option<EngineHold<E>> {
         self.0.upgrade().map(EngineHold)
+    }
+
+    /// What `read` reads of the engine while a holder of it is left, no count taken for it where
+    /// one thread runs the session (`SharedWeak::read`); `None` once its last holder let go.
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the engine, and runs nothing that may: no call of the
+    /// program's.
+    #[inline(always)]
+    pub unsafe fn read<R>(&self, read: impl FnOnce(&E) -> R) -> Option<R> {
+        // SAFETY: the caller's.
+        unsafe { self.0.read(read) }
     }
 
     /// Where the engine lies, whether or not it still stands.

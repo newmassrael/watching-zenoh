@@ -3,22 +3,25 @@
 
 //! Which test case asks each sentence of the requirements, and why the others are asked by none.
 //!
-//! A purpose names the requirements its test case judges, so what is asked is read from the
-//! purposes that have one. What is not is said in `unasked.toml`: a requirement no test case asks,
-//! or the words of one that the cases naming it leave out, each with why. [`Coverage`] joins the
-//! two and refuses a file that does not fit the purposes, so a requirement cannot be without both a
-//! test case and a reason, and a reason goes with the case that takes it up.
+//! A purpose quotes the words of the requirements its test case judges, so what is asked is read
+//! from the purposes that have one. What is not is said in `unasked.toml`: a requirement no test
+//! case asks, or the words of one, each with why. [`Coverage`] joins the two and refuses what does
+//! not come out even: every word of a requirement is asked by a test case or has its row, and has
+//! both only where the row names the test cases and says what of the words they do not ask. So a
+//! test case that leaves a part of a requirement out leaves words nobody accounts for, and one
+//! that takes a part up meets the row that says none does.
 //!
-//! What it cannot see is a test case that names a requirement and leaves a part of it out with no
-//! row that says so: a sentence with no row is taken as asked by every case that names its
-//! requirement.
+//! What it cannot see is whether the verdict of a test case rests on the words its purpose quotes:
+//! that is read in the case.
 
 use std::fmt;
+use std::ops::Range;
 
 use serde::Deserialize;
 
 use crate::ats::AtsFile;
 use crate::structure::{Purpose, Structure};
+use crate::words::{find, overlap, plain};
 use crate::{Requirement, Strength, Suite};
 
 /// The format name and the one version of `unasked.toml` this module reads.
@@ -43,9 +46,12 @@ pub struct UnaskedFile {
 #[serde(deny_unknown_fields)]
 pub struct Unasked {
     pub requirement: String,
-    /// The words that are not asked, as the requirement has them, within one of its sentences;
-    /// absent, no test case asks any of the requirement.
+    /// The words that are not asked, quoted as a purpose quotes those it asks, within one sentence
+    /// of the requirement; absent, no test case asks any of it.
     pub text: Option<String>,
+    /// The test cases that do ask the words, where `why` says what of them those leave out.
+    #[serde(default)]
+    pub beside: Vec<String>,
     pub because: Because,
     pub why: String,
     /// The purpose that would ask it, where one is written and has no test case.
@@ -90,7 +96,7 @@ pub struct Row {
     pub requirement: String,
     pub strength: Strength,
     pub sentence: String,
-    /// The test cases that name the requirement, by their purposes.
+    /// The test cases that ask some of the sentence, by their purposes.
     pub cases: Vec<String>,
     /// What of the sentence none of them asks.
     pub unasked: Vec<Unasked>,
@@ -98,13 +104,9 @@ pub struct Row {
 
 impl Row {
     pub fn asked(&self) -> Asked {
-        let whole = |row: &Unasked| {
-            let of = row.text.as_deref();
-            of.is_none_or(|text| plain(text).trim_end_matches('.') == bare(&self.sentence))
-        };
         if self.unasked.is_empty() {
             Asked::Whole
-        } else if self.unasked.iter().any(whole) {
+        } else if self.cases.is_empty() {
             Asked::No
         } else {
             Asked::InPart
@@ -155,26 +157,30 @@ impl Coverage {
     }
 }
 
-/// `text` with one space where it has any run of white space.
-fn plain(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+/// Where the sentences of `text`, which is [`plain`], stand in it.
+fn sentences(text: &str) -> Vec<Range<usize>> {
+    let mut end = 0;
+    let ends = text.split_inclusive(". ").map(|sentence| {
+        let start = end;
+        end += sentence.len();
+        start..start + sentence.trim_end().len()
+    });
+    ends.collect()
 }
 
-/// `sentence` without the stop that ends it.
-fn bare(sentence: &str) -> &str {
-    sentence.trim_end_matches('.')
+/// Where the words of `text`, which is [`plain`], stand in it.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let mut end = 0;
+    let ends = text.split_inclusive(' ').map(|word| {
+        let start = end;
+        end += word.len();
+        start..start + word.trim_end().len()
+    });
+    ends.collect()
 }
 
-/// The sentences of a requirement's text.
-fn sentences(text: &str) -> Vec<String> {
-    plain(text)
-        .split_inclusive(". ")
-        .map(|sentence| sentence.trim_end().to_owned())
-        .collect()
-}
-
-/// Every sentence of `requirements` with the `purposes` that have a test case and name it, and what
-/// `rows` says is not asked. Each purpose comes with whether it has a test case.
+/// Every sentence of `requirements` with the `purposes` that have a test case and ask some of it, and
+/// what `rows` says is not asked. Each purpose comes with whether it has a test case.
 fn join(
     requirements: &[&Requirement],
     purposes: &[(&Purpose, bool)],
@@ -193,10 +199,7 @@ fn join(
             match purposes.iter().find(|(one, _)| one.id == *purpose) {
                 None => violations.push(format!("{id}: {purpose} is no purpose")),
                 Some((_, true)) => violations.push(format!("{id}: {purpose} has its test case")),
-                Some((one, false)) if !one.requirements.contains(id) => {
-                    violations.push(format!("{id}: {purpose} does not name it"));
-                }
-                Some(_) => {}
+                Some((_, false)) => {}
             }
         }
     }
@@ -228,73 +231,105 @@ fn rows_of(
     violations: &mut Vec<String>,
 ) -> Vec<Row> {
     let id = &requirement.id;
-    let naming = purposes
-        .iter()
-        .filter(|(purpose, has_case)| *has_case && purpose.requirements.contains(id));
-    let cases: Vec<String> = naming.map(|(purpose, _)| purpose.id.clone()).collect();
-    let mut out: Vec<Row> = sentences(&requirement.text)
-        .into_iter()
-        .map(|sentence| Row {
-            requirement: id.clone(),
-            strength: requirement.strength,
-            sentence,
-            cases: cases.clone(),
-            unasked: Vec::new(),
-        })
-        .collect();
-    let of_it: Vec<&Unasked> = rows.iter().filter(|row| row.requirement == *id).collect();
-    let whole = of_it.iter().filter(|row| row.text.is_none()).count();
-    if whole > 0 && of_it.len() > 1 {
-        violations.push(format!(
-            "{id}: a row says that none of it is asked, and another says more"
-        ));
-        return out;
+    let text = plain(&requirement.text);
+    let sentences = sentences(&text);
+    let mut asked: Vec<(&str, Range<usize>)> = Vec::new();
+    let mut waiting: Vec<(&str, Range<usize>)> = Vec::new();
+    for (purpose, has_case) in purposes {
+        let (parts, of_it) = purpose.asked_of(requirement);
+        violations.extend(of_it);
+        let to = if *has_case { &mut asked } else { &mut waiting };
+        to.extend(parts.into_iter().map(|part| (purpose.id.as_str(), part)));
     }
-    if cases.is_empty() && whole == 0 {
-        violations.push(format!("{id}: no test case asks it, and no row says why"));
-    }
-    for row in of_it {
-        match &row.text {
-            None => out.iter_mut().for_each(|of| of.unasked.push(row.clone())),
-            Some(text) => {
-                if let Err(why) = place(&mut out, row, &plain(text)) {
-                    violations.push(format!("{id}: {why}: {text:?}"));
+    let mut unasked: Vec<(&Unasked, Range<usize>)> = Vec::new();
+    for row in rows.iter().filter(|row| row.requirement == *id) {
+        match place(row, &text, &sentences) {
+            Err(why) => violations.push(format!("{id}: {why}: {:?}", row.text)),
+            Ok(part) => {
+                let has = |of: &(&str, Range<usize>)| overlap(&of.1, &part);
+                if unasked.iter().any(|(_, held)| overlap(held, &part)) {
+                    violations.push(format!(
+                        "{id}: two rows have the same words: {:?}",
+                        row.text
+                    ));
                 }
+                let of = &text[part.clone()];
+                let known = |case: &str| row.beside.iter().any(|one| one == case);
+                for (case, _) in asked.iter().filter(|of| has(of) && !known(of.0)) {
+                    violations.push(format!(
+                        "{id}: {case} asks what a row says none does: {of:?}"
+                    ));
+                }
+                for case in &row.beside {
+                    if !asked.iter().any(|of| of.0 == case && has(of)) {
+                        violations.push(format!(
+                            "{id}: {case} does not ask what a row says it does: {of:?}"
+                        ));
+                    }
+                }
+                let written =
+                    |purpose: &String| waiting.iter().any(|of| of.0 == purpose && has(of));
+                if row.purpose.as_ref().is_some_and(|of| !written(of)) {
+                    violations.push(format!(
+                        "{id}: a row's purpose does not ask it: {:?}",
+                        row.text
+                    ));
+                }
+                unasked.push((row, part));
             }
         }
     }
-    if !cases.is_empty() && out.iter().all(|row| row.asked() == Asked::No) {
-        let cases = cases.join(", ");
-        violations.push(format!("{id}: none of it is asked, and {cases} names it"));
-    }
-    out
-}
-
-/// Puts `row`, whose words are `text`, at the one sentence of `out` that has them.
-fn place(out: &mut [Row], row: &Unasked, text: &str) -> Result<(), &'static str> {
-    if text.is_empty() {
-        return Err("a row's words are none");
-    }
-    let times: usize = out.iter().map(|of| of.sentence.matches(text).count()).sum();
-    if times != 1 {
-        return Err("no one sentence has these words once");
-    }
-    let Some((of, at)) = out
-        .iter_mut()
-        .find_map(|of| of.sentence.find(text).map(|at| (of, at)))
-    else {
-        return Err("no sentence has these words");
+    let said = |word: &Range<usize>| {
+        asked.iter().any(|(_, part)| overlap(part, word))
+            || unasked.iter().any(|(_, part)| overlap(part, word))
     };
-    let end = at + text.len();
-    for held in of.unasked.iter().filter_map(|held| held.text.as_deref()) {
-        let held = plain(held);
-        let from = of.sentence.find(&held).unwrap_or_default();
-        if from < end && at < from + held.len() {
-            return Err("two rows have the same words");
+    for run in words(&text).chunk_by(|a, b| said(a) == said(b)) {
+        if let ([first, ..], [.., last]) = (run, run) {
+            if !said(first) {
+                let of = &text[first.start..last.end];
+                violations.push(format!(
+                    "{id}: no test case asks, and no row says why: {of:?}"
+                ));
+            }
         }
     }
-    of.unasked.push(row.clone());
-    Ok(())
+    let of_sentence = |sentence: Range<usize>| {
+        let mut cases: Vec<String> = Vec::new();
+        for (case, _) in asked.iter().filter(|(_, part)| overlap(part, &sentence)) {
+            if cases.last().is_none_or(|last| last != case) {
+                cases.push((*case).to_owned());
+            }
+        }
+        let not = unasked.iter().filter(|(_, part)| overlap(part, &sentence));
+        Row {
+            requirement: id.clone(),
+            strength: requirement.strength,
+            cases,
+            unasked: not.map(|(row, _)| (*row).clone()).collect(),
+            sentence: text[sentence].to_owned(),
+        }
+    };
+    sentences.into_iter().map(of_sentence).collect()
+}
+
+/// The part of a requirement's `text` that `row` is of.
+fn place(
+    row: &Unasked,
+    text: &str,
+    sentences: &[Range<usize>],
+) -> Result<Range<usize>, &'static str> {
+    let Some(quote) = &row.text else {
+        return Ok(0..text.len());
+    };
+    let part = find(text, quote)?;
+    if sentences
+        .iter()
+        .any(|of| of.start <= part.start && part.end <= of.end)
+    {
+        Ok(part)
+    } else {
+        Err("a row's words are of more than one sentence")
+    }
 }
 
 impl fmt::Display for Because {
@@ -313,6 +348,9 @@ impl fmt::Display for Unasked {
             write!(f, "\"{}\": ", plain(text))?;
         }
         write!(f, "{}", self.because)?;
+        if !self.beside.is_empty() {
+            write!(f, " beside {}", self.beside.join(", "))?;
+        }
         if let Some(purpose) = &self.purpose {
             write!(f, " ({purpose})")?;
         }
@@ -404,12 +442,12 @@ sources = []
 
     const PURPOSES: &str = r#"
 format = "wz-conformance-purposes"
-format_version = 1
+format_version = 2
 part = "transport"
 
 [[purpose]]
 id = "TP-A-1"
-requirements = ["B-A-1"]
+asks = [{ of = "B-A-1", words = ["A node ... then two.", "It reads three"] }]
 configuration = "CF"
 primitives = []
 with = "a"
@@ -418,7 +456,7 @@ then = "c"
 
 [[purpose]]
 id = "TP-B-1"
-requirements = ["B-B-1"]
+asks = [{ of = "B-B-1", words = ["A node waits."] }]
 configuration = "CF"
 primitives = []
 with = "a"
@@ -446,9 +484,13 @@ why = "It waits."
 
     /// The rows of `file` joined, with a test case of the purposes `cases`.
     fn joined(file: &str, cases: &[&str]) -> Result<Vec<Row>, Vec<String>> {
+        joined_with(PURPOSES, file, cases)
+    }
+
+    fn joined_with(purposes: &str, file: &str, cases: &[&str]) -> Result<Vec<Row>, Vec<String>> {
         let requirements: RequirementFile = toml::from_str(REQUIREMENTS).unwrap();
         let requirements: Vec<&Requirement> = requirements.requirements.iter().collect();
-        let purposes: PurposeFile = toml::from_str(PURPOSES).unwrap();
+        let purposes: PurposeFile = toml::from_str(purposes).unwrap();
         let purposes: Vec<(&Purpose, bool)> = purposes
             .purposes
             .iter()
@@ -476,7 +518,7 @@ why = "It waits."
     }
 
     #[test]
-    fn a_sentence_has_the_cases_that_name_it_and_the_words_they_leave_out() {
+    fn a_sentence_has_the_cases_that_ask_it_and_the_words_they_leave_out() {
         let rows = joined(ROWS, &["TP-A-1"]).unwrap();
         let said: Vec<(&str, Asked, usize)> = rows
             .iter()
@@ -490,9 +532,50 @@ why = "It waits."
                 ("A node waits.", Asked::No, 0),
             ]
         );
-        let sentence = ROWS.replace("\"or four\"", "\"It reads\\n three or four.\"");
-        let rows = joined(&sentence, &["TP-A-1"]).unwrap();
+        let first = PURPOSES.replace(", \"It reads three\"", "");
+        let sentence = ROWS.replace("\"or four\"", "\"It reads ... four.\"");
+        let rows = joined_with(&first, &sentence, &["TP-A-1"]).unwrap();
+        assert_eq!(rows[0].cases, ["TP-A-1"]);
+        assert!(rows[1].cases.is_empty());
         assert_eq!(rows[1].asked(), Asked::No);
+    }
+
+    #[test]
+    fn words_no_case_asks_and_no_row_has_are_refused() {
+        let refused = |asked: &str, why: &str| {
+            let purposes = PURPOSES.replace("A node ... then two.", asked);
+            let found = joined_with(&purposes, ROWS, &["TP-A-1"]).unwrap_err();
+            let said = format!("B-A-1: no test case asks, and no row says why: {why:?}");
+            assert_eq!(found, [said]);
+        };
+        refused("A node sends one,", "then two.");
+        refused("one, then two.", "A node sends");
+    }
+
+    #[test]
+    fn a_case_that_asks_twice_of_a_sentence_is_one_of_it() {
+        let twice = PURPOSES.replace("\"A node ... then two.\"", "\"A node\", \"sends ... two.\"");
+        let rows = joined_with(&twice, ROWS, &["TP-A-1"]).unwrap();
+        assert_eq!(rows[0].cases, ["TP-A-1"]);
+    }
+
+    #[test]
+    fn a_row_beside_the_case_that_asks_its_words_leaves_them_asked_in_part() {
+        let beside = "text = \"two.\"\nbeside = [\"TP-A-1\"]\nbecause = \"unwritten\"";
+        let row = format!("[[unasked]]\nrequirement = \"B-A-1\"\n{beside}\nwhy = \"Of one.\"\n");
+        let rows = joined(&format!("{ROWS}\n{row}"), &["TP-A-1"]).unwrap();
+        assert_eq!(rows[0].asked(), Asked::InPart);
+        assert_eq!(rows[0].cases, ["TP-A-1"]);
+        let said = rows[0].unasked[0].to_string();
+        assert_eq!(said, "\"two.\": unwritten beside TP-A-1. Of one.");
+    }
+
+    #[test]
+    fn a_quote_of_words_the_requirement_does_not_have_is_refused() {
+        let other = PURPOSES.replace("It reads three", "It reads two");
+        let found = joined_with(&other, ROWS, &["TP-A-1"]).unwrap_err();
+        let why = "TP-A-1: of B-A-1, the requirement does not have the words: \"It reads two\"";
+        assert!(found.iter().any(|of| of == why), "{found:?}");
     }
 
     #[test]
@@ -517,11 +600,11 @@ why = "It waits."
         let more = |row: &str| format!("{ROWS}\n[[unasked]]\nbecause = \"waits\"\n{row}\n");
         let a = "requirement = \"B-A-1\"\nwhy = \"w\"";
         for (file, cases, why) in [
-            (ROWS.to_owned(), vec![], "B-A-1: no test case asks it"),
+            (ROWS.to_owned(), vec![], "B-A-1: no test case asks, and"),
             (
                 ROWS.to_owned(),
                 vec!["TP-A-1", "TP-B-1"],
-                "B-B-1: none of it is asked, and TP-B-1 names it",
+                "B-B-1: TP-B-1 asks what a row says none does",
             ),
             (
                 ROWS.to_owned(),
@@ -539,9 +622,12 @@ why = "It waits."
                 "B-B-1: TP-C-1 is no purpose",
             ),
             (
-                more(&format!("{a}\ntext = \"one\"\npurpose = \"TP-B-1\"")),
+                ROWS.replace(
+                    "because = \"unwritten\"",
+                    "because = \"waits\"\npurpose = \"TP-B-1\"",
+                ),
                 vec!["TP-A-1"],
-                "B-A-1: TP-B-1 does not name it",
+                "B-A-1: a row's purpose does not ask it",
             ),
             (
                 more("requirement = \"B-C-1\"\nwhy = \"w\""),
@@ -553,26 +639,27 @@ why = "It waits."
                 vec!["TP-A-1"],
                 "B-B-1: a row does not say why",
             ),
-            (more(a), vec!["TP-A-1"], "B-A-1: a row says that none of it"),
+            (more(a), vec!["TP-A-1"], "two rows have the same words"),
+            (more(a), vec!["TP-A-1"], "B-A-1: TP-A-1 asks what a row"),
             (
                 more(&format!("{a}\ntext = \"five\"")),
                 vec!["TP-A-1"],
-                "no one sentence has these words once",
+                "B-A-1: the requirement does not have the words",
             ),
             (
                 more(&format!("{a}\ntext = \"two. It\"")),
                 vec!["TP-A-1"],
-                "no one sentence has these words once",
+                "a row's words are of more than one sentence",
             ),
             (
-                more(&format!("{a}\ntext = \"t\"")),
+                more(&format!("{a}\ntext = \"then two.\"\nbeside = [\"TP-B-1\"]")),
                 vec!["TP-A-1"],
-                "no one sentence has these words once",
+                "B-A-1: TP-B-1 does not ask what a row says it does",
             ),
             (
-                more(&format!("{a}\ntext = \" \"")),
+                more(&format!("{a}\ntext = \"then two.\"\nbeside = [\"TP-B-1\"]")),
                 vec!["TP-A-1"],
-                "a row's words are none",
+                "B-A-1: TP-A-1 asks what a row says none does",
             ),
             (
                 more(&format!("{a}\ntext = \"three or\"")),

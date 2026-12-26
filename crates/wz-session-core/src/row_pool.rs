@@ -306,7 +306,7 @@ impl RawRows {
         if self.len() >= bound {
             return None;
         }
-        let at = pool.take(shape.slot_bytes)?;
+        let at = pool.take()?;
         if let (Some(last), Some(first)) = (last, self.first_row()) {
             pool.set_next(last, Some(at));
             let held = self.len;
@@ -340,7 +340,9 @@ impl RawRows {
     /// `space` is the table's owner's, `shape` a keyed kind's (every row starts with its id, a
     /// `u64`), and the caller writes an item of the kind into a row handed back `false` before
     /// anything else reaches the table.
-    #[inline(never)]
+    // Written into its callers: a session's build binds in the lent space alone, whose entry
+    // ([`Self::bind_lent_place`]) is the one call a bind takes.
+    #[inline(always)]
     unsafe fn bind_place(
         &mut self,
         space: RawSpace,
@@ -384,26 +386,6 @@ impl RawRows {
         Ok(first.wrapping_add(past as u16))
     }
 
-    /// Keep the run of the rows from `first` on true without the row at `at`, which is to leave the
-    /// table with `next` after it: the run ends before that row, and one that starts with it starts
-    /// with the next.
-    ///
-    /// # Safety
-    /// `first` is the table's first row, in `pool`.
-    unsafe fn cut_run(pool: Pool, first: u16, at: u16, next: Option<u16>) {
-        // SAFETY: the caller's.
-        let run = unsafe { pool.run(first) };
-        let past = at.wrapping_sub(first);
-        if past > run {
-            return;
-        }
-        if past != 0 {
-            pool.set_run(first, past.wrapping_sub(1));
-        } else if let Some(next) = next {
-            pool.set_run(next, run.saturating_sub(1));
-        }
-    }
-
     /// The first row `which` accepts and where it lies, each row handed to it once, holding its
     /// item.
     #[inline(never)]
@@ -422,14 +404,28 @@ impl RawRows {
         None
     }
 
-    /// The place of `id` among the rows after the one at `end`, or else the table's last row. One
-    /// loop with the compare in it, no step out of line and no call through a predicate for each
-    /// row; one body for every lookup of an id outside the run, whose answer fits a register.
+    /// The place of `id` among the rows after the one at `end`, or else the table's last row:
+    /// `end` itself where the run is the whole table, which no walk is called for.
     ///
     /// # Safety
     /// `shape` is a keyed kind's, and `end` a row of the table, in `pool`.
-    #[inline(never)]
+    #[inline(always)]
     unsafe fn walk_past(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, u16> {
+        if pool.next(end).is_none() {
+            return Err(end);
+        }
+        // SAFETY: the caller's.
+        unsafe { Self::walk_on(pool, shape, end, id) }
+    }
+
+    /// [`Self::walk_past`]'s walk. One loop with the compare in it, no step out of line and no
+    /// call through a predicate for each row; one body for every lookup of an id outside the run,
+    /// whose answer fits a register.
+    ///
+    /// # Safety
+    /// As [`Self::walk_past`]'s.
+    #[inline(never)]
+    unsafe fn walk_on(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, u16> {
         let mut prev = end;
         while let Some(at) = pool.next(prev) {
             // SAFETY: the caller's; the row after one of the table's is the table's.
@@ -469,7 +465,7 @@ impl RawRows {
     #[inline(never)]
     unsafe fn row_past(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Option<NonNull<u8>> {
         // SAFETY: the caller's.
-        let place = unsafe { Self::walk_past(pool, shape, end, id) }.ok()?;
+        let place = unsafe { Self::walk_on(pool, shape, end, id) }.ok()?;
         Some(pool.row(place.at, shape.slot_bytes))
     }
 
@@ -593,15 +589,30 @@ impl RawRows {
         let (Some(pool), Some(first)) = (space.0, self.first_row()) else {
             return;
         };
-        let next = pool.next(place.at);
-        // SAFETY: the table's first row, in its owner's pool.
-        unsafe { Self::cut_run(pool, first, place.at, next) };
-        if place.at == first {
-            self.set_first_row(next);
+        if self.len <= 1 {
+            // The row alone, as a peer's one declaration is: neither what follows it nor its run is
+            // read.
+            *self = Self::new();
         } else {
-            pool.set_next(place.prev, next);
+            let next = pool.next(place.at);
+            // SAFETY: the table's first row, in its owner's pool.
+            let run = unsafe { pool.run(first) };
+            // The run stays true without the row: it ends before it, and one that starts with it
+            // starts with the next.
+            let past = place.at.wrapping_sub(first);
+            if past == 0 {
+                self.set_first_row(next);
+                if let Some(next) = next {
+                    pool.set_run(next, run.saturating_sub(1));
+                }
+            } else {
+                pool.set_next(place.prev, next);
+                if past <= run {
+                    pool.set_run(first, past.wrapping_sub(1));
+                }
+            }
+            self.len = self.len.wrapping_sub(1);
         }
-        self.len = self.len.saturating_sub(1);
         if let Some(drop) = drop {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the
@@ -2213,14 +2224,14 @@ mod tests {
     fn a_pool_reuses_the_last_slot_given_back_before_an_untouched_one() {
         let pool = pool_of::<Seq<u32>>(3).pool;
         // A row of `Seq<u32>` is four bytes.
-        assert_eq!(pool.take(4), Some(0));
-        assert_eq!(pool.take(4), Some(1));
+        assert_eq!(pool.take(), Some(0));
+        assert_eq!(pool.take(), Some(1));
         // SAFETY: slot 0 is held, its row holds no item (none was written), and no chain links it.
         unsafe { pool.release(0) };
         assert_eq!(pool.counts().untouched, 1);
-        assert_eq!(pool.take(4), Some(0), "the slot given back, again");
-        assert_eq!(pool.take(4), Some(2), "then the untouched one");
-        assert_eq!(pool.take(4), None);
+        assert_eq!(pool.take(), Some(0), "the slot given back, again");
+        assert_eq!(pool.take(), Some(2), "then the untouched one");
+        assert_eq!(pool.take(), None);
         let counts = pool.counts();
         assert_eq!(
             (counts.used, counts.peak, counts.untouched, counts.refused),
@@ -2583,6 +2594,31 @@ mod tests {
             assert_eq!(table.remove_id(id), Some(7), "round {id}");
         }
         assert_eq!((pool.counts().used, pool.counts().refused), (0, 0));
+    }
+
+    /// Past a table whose rows are one run, an id is found nowhere, and a row bound under one is
+    /// linked after the last, from where a lookup past the run and the next bind reach it. Turned
+    /// red by a bind that takes the run's first row for its last, or by a table of one run that
+    /// answers an id past it as held (`RawRows::walk_past`).
+    #[test]
+    fn an_id_past_a_table_of_one_run_is_linked_after_its_last_row() {
+        let shape = <Keyed<u32> as RowKind>::SHAPE;
+        let space = pool_of::<Keyed<u32>>(4).space();
+        let mut head = PooledRows::<Keyed<u32>, 4>::new();
+        let mut table = lent(&mut head, &space);
+        for id in [1u64, 2] {
+            assert_eq!(table.bind_within(id, id as u32, 4).ok(), Some(None));
+        }
+        // SAFETY: the shape is a keyed kind's.
+        assert!(unsafe { table.raw.place_of_id(table.space, shape, 9) }.is_none());
+        assert_eq!(table.get_id(9), None);
+        assert_eq!(table.bind_within(9, 90, 4).ok(), Some(None));
+        assert_eq!(table.bind_within(30, 30, 4).ok(), Some(None));
+        assert_eq!(table.bind_within(9, 91, 4).ok(), Some(Some(90)), "held");
+        assert_eq!(
+            table.iter().map(|(id, v)| (id, *v)).collect::<Vec<_>>(),
+            [(1, 1), (2, 2), (9, 91), (30, 30)]
+        );
     }
 
     /// The lookup by id finds the row and the place the walk over the table finds, for the first, a

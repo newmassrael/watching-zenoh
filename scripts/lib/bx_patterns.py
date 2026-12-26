@@ -4,13 +4,18 @@
 """R<landing> (no register item) -- the patterns bx.toml names an action's inputs and outputs by, read as bx
 reads them (bx_agent::glob): a component is a literal, has `*` (any run of characters but `/`) or `?` (one
 character), or is `**` (any number of whole components, none included); a pattern covers a path it matches
-or a path under one it matches. derive_outputs_gate.py --selftest holds them.
+or a path under one it matches. derive_outputs_gate.py --selftest holds them, and derived_merge.py --selftest
+the files one covers (`files_covered`).
 
 It imports nothing of the tree, so a gate that judges one action's patterns reads no other action's code."""
 
 from __future__ import annotations
 
+import functools
+import os
+import pathlib
 import re
+from collections.abc import Iterable, Iterator
 
 
 def problem(pattern: str) -> str | None:
@@ -29,19 +34,48 @@ def component(pattern: str) -> re.Pattern[str]:
     return re.compile("".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in pattern))
 
 
-def matches(pattern: list[str], path: list[str]) -> bool:
-    if not pattern:
-        return not path
-    head, rest = pattern[0], pattern[1:]
-    if head == "**":
-        return any(matches(rest, path[n:]) for n in range(len(path) + 1))
-    return bool(path) and bool(component(head).fullmatch(path[0])) and matches(rest, path[1:])
+@functools.lru_cache(maxsize=4096)
+def _reads(pattern: str) -> re.Pattern[str]:
+    """What matches, from its start, a path written with a `/` after each component when 'pattern' covers it."""
+    return re.compile("".join("(?:[^/]+/)*" if c == "**" else component(c).pattern + "/" for c in pattern.split("/")))
 
 
 def covers(pattern: str, path: str) -> bool:
     """Whether 'pattern' covers the concrete 'path': matches it or a directory above it."""
-    parts, comps = pattern.split("/"), path.split("/")
-    return any(matches(parts, comps[:n]) for n in range(1, len(comps) + 1))
+    return _reads(pattern).match(path + "/") is not None
+
+
+def covered(patterns: Iterable[str], path: str) -> bool:
+    """Whether one of 'patterns' covers 'path'."""
+    return any(covers(p, path) for p in patterns)
+
+
+def files_covered(root: pathlib.Path, pattern: str) -> Iterator[str]:
+    """Each file under `root` a pattern of an action's inputs covers, by its path there: walked from
+    the part of the pattern before its first wildcard, into no directory the pattern's next part does not
+    match, git's own directories left out."""
+    parts = pattern.split("/")
+    static: list[str] = []
+    for part in parts:
+        if any(c in part for c in "*?["):
+            break
+        static.append(part)
+    base = root.joinpath(*static)
+    if base.is_file():
+        if covers(pattern, "/".join(static)):
+            yield "/".join(static)
+        return
+    for here, dirs, names in os.walk(base):
+        # The part a directory below here stands for: none once the pattern ended, whose match covers what
+        # is under it, or from its first `**` on, which any directory may be.
+        ahead = parts[:parts.index("**")] if "**" in parts else parts
+        depth = len(static) + len(pathlib.Path(here).relative_to(base).parts)
+        fits = component(ahead[depth]) if depth < len(ahead) else None
+        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__" and (fits is None or fits.fullmatch(d))]
+        for name in names:
+            rel = pathlib.Path(here, name).relative_to(root).as_posix()
+            if name != ".git" and covers(pattern, rel):
+                yield rel
 
 
 def is_wild(pattern: str) -> bool:

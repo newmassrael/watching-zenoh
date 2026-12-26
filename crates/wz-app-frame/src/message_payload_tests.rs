@@ -12,8 +12,9 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
-use crate::message_payload::{Entry, Given, Got, Payload, Refusal, Storage, Wanted};
+use crate::message_payload::{Entry, Given, Got, HeapStorage, Payload, Refusal, Storage, Wanted};
 use crate::proto_decode::SchemaSet;
 use crate::proto_schema::ProtoFile;
 use crate::proto_write::Narrowing;
@@ -874,6 +875,70 @@ fn bytes_written_into_a_buffer_are_the_bytes_encoded() {
     let mut short = [0u8; 2];
     assert_eq!(p.encode_into(&mut short), Ok(encoded.len()));
     assert_eq!(short[..], encoded[..2]);
+}
+
+/// A store that counts how often its table is asked for, which is what a walk of a payload does.
+struct Asked<'t> {
+    store: HeapStorage,
+    times: &'t Cell<usize>,
+}
+
+impl Storage for Asked<'_> {
+    fn entries(&self) -> &[Entry] {
+        self.times.set(self.times.get() + 1);
+        self.store.entries()
+    }
+
+    fn entries_mut(&mut self) -> &mut [Entry] {
+        self.store.entries_mut()
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.store.bytes()
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.store.bytes_mut()
+    }
+
+    fn reserve(&mut self, entries: usize, bytes: usize) -> bool {
+        self.store.reserve(entries, bytes)
+    }
+}
+
+/// A nested message states its length first, so each level is counted before it is written. The
+/// count itself goes over a message once, however deep it lies: were it to count a message and
+/// then count it again as what follows its own length, the work would double with every level.
+#[test]
+fn counting_a_nested_payload_goes_over_each_message_once() {
+    let schema = "syntax = \"proto3\"; message M { M m = 1; uint32 v = 2; }";
+    let set = SchemaSet::read(&[ProtoFile {
+        name: "m.proto",
+        text: schema.as_bytes(),
+    }])
+    .expect("the schema reads");
+    let message = set.message("M").expect("the message is in it");
+    let asked = |depth: usize| {
+        let times = Cell::new(0);
+        let store = Asked {
+            store: HeapStorage::default(),
+            times: &times,
+        };
+        let mut payload = Payload::over(&set, message, Narrowing::Type, store);
+        let path = "m.".repeat(depth) + "v";
+        payload.set(&path, Given::Unsigned(7)).expect("it is set");
+        times.set(0);
+        let length = payload.encoded_len().expect("it encodes");
+        // Two bytes a level: the tag and a length below 128.
+        assert_eq!(length, 2 * depth + 2);
+        times.get()
+    };
+    let level = asked(2) - asked(1);
+    assert_eq!(
+        asked(6) - asked(5),
+        level,
+        "the sixth level costs what the second does"
+    );
 }
 
 /// Every rule a call on a payload refuses by has a sentence of its own. Turned red by two rules

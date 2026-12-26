@@ -473,6 +473,7 @@ impl Catalog {
 fn end_of(end: End) -> ComponentEnd {
     match end {
         End::Accepts => ComponentEnd::Accepts,
+        End::AcceptsNarrow => ComponentEnd::AcceptsNarrow,
         End::Dials => ComponentEnd::Dials,
         End::Group => ComponentEnd::Group,
     }
@@ -481,7 +482,7 @@ fn end_of(end: End) -> ComponentEnd {
 /// The PIXIT items that place a link whose lower tester end is `end`, its locator's first.
 fn places(end: ComponentEnd) -> &'static [&'static str] {
     match end {
-        ComponentEnd::Accepts => &[LT_LOCATORS],
+        ComponentEnd::Accepts | ComponentEnd::AcceptsNarrow => &[LT_LOCATORS],
         ComponentEnd::Dials => &[IUT_LOCATORS],
         ComponentEnd::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
     }
@@ -578,19 +579,25 @@ pub(crate) mod tests {
             assert_eq!(case.configuration, purpose.configuration);
             let (links, end) = match purpose.configuration.as_str() {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
+                "CF-UC-IUT-DIALS-NARROW" => (one, End::AcceptsNarrow),
                 "CF-UC-LT-DIALS" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
                 "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
+                "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
                 other => panic!("{}: {other} is no configuration of a case yet", case.id),
             };
-            // A pico-family build routes for no one.
+            // A pico-family build routes for no one, answers no Interest and has no channels of
+            // priorities.
             let unmet: Vec<&str> = match &case.selected {
                 Selected::Yes => Vec::new(),
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
             };
             let expected: &[&str] = match purpose.configuration.as_str() {
-                "CF-ROUTER-TWO" => &["T-ROLE-ROUTER"],
+                "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
+                _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
+                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
                 _ => &[],
             };
             assert_eq!(unmet, expected, "{case:?}");
@@ -605,7 +612,7 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(case.links, links);
             let placing: &[&str] = match end {
-                End::Accepts => &[LT_LOCATORS],
+                End::Accepts | End::AcceptsNarrow => &[LT_LOCATORS],
                 End::Dials => &[IUT_LOCATORS],
                 End::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
             };

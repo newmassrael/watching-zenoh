@@ -19,7 +19,7 @@
 // upstream has no file of them, and none of them is upstream's.
 
 //! `tracing-instrument` carries the span an open and a close are called in onto the threads they run
-//! on, on either engine. The threads are the host's, and the recorder is the one of its process.
+//! on. The threads are the host's, and the recorder is the one of its process.
 
 use zenoh::{Config, Wait};
 
@@ -38,7 +38,7 @@ use span_witness::{
 /// in neither span, whichever session's start made the engine's threads. Without the feature, which is
 /// the same test in a build without it, none is in a span, because none was entered on those threads.
 /// The first dialler is then closed inside `closer`, and upstream's `close session` event is inside
-/// `closer` exactly when the feature is on. Turned red by a thread of either engine that runs a
+/// `closer` exactly when the feature is on. Turned red by a thread of the engine that runs a
 /// session's callbacks outside its caller's span or in another's, or a close the facade moves to a
 /// thread without it.
 #[test]

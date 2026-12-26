@@ -3439,7 +3439,7 @@ fn the_arena_of_a_session_by_row_measured() {
 }
 
 /// A plan with every row of the build, the links' cells, their gates', their actions', the faces'
-/// rooms, the lookup's sockets where the build looks its node up and as many tables of the ABI's
+/// rooms, the lookup's sockets where the build looks its node up and as many places of the ABI's
 /// own as an ABI states at most among them, holds exactly
 /// `ARENA_ROWS` rows, the records of the tables two: the groups' counts are the rows the
 /// plan puts, in whichever build. A group
@@ -3508,11 +3508,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         core::alloc::Layout::from_size_align(plan.slot_bytes() + 1, 8).expect("a layout"),
     )
     .expect("the build's limits lay the lookup's sockets out");
-    plan.holding_places(
-        &[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS],
-        &wz_capi_port::KindRows::NONE,
-    )
-    .expect("the build's limits lay the ABI's tables out");
+    // One of them a table an entity's kind counts, whose record is a row of its own.
+    let publishers = wz_session_core::session_tables::EntityKind::Publisher;
+    let mut places = [wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS];
+    places[0] = wz_capi_port::PlaceRow::row_of(publishers, place);
+    plan.holding_places(&places, &wz_capi_port::KindRows::NONE.with(publishers, 1))
+        .expect("the build's limits lay the ABI's tables out");
     plan.holding_runtime(64)
         .expect("the build's limits lay the runtime's span out");
     #[cfg(feature = "link-admission")]

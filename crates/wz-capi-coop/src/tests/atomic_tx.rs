@@ -21,10 +21,16 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    beside_the_next_withheld_room, each_seed, HandedSession, IpEngine, Sim, SESSION_HOST,
+    beside_the_next_withheld_room, each_seed, HandedSession, SetClock, Sim, SESSION_HOST,
 };
 use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
-use crate::CoopConfig;
+use crate::{CoopConfig, CoopLinks, Session};
+
+#[cfg(all(
+    feature = "group",
+    any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+))]
+mod on_a_group;
 
 /// The policies of a build's defaults, with `multi-route-atomic-tx` on.
 fn atomic_policy() -> wz_session_core::policy::SessionPolicy {
@@ -96,13 +102,23 @@ const WAIT_US: u64 = 200_000;
 /// one frame a put, and kept past a send that finds no room: handed to the world, with the
 /// address its port is bound to.
 fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
+    let (session, endpoints) = writing_each_put_on(sim, vec![format!("tcp/{SESSION_HOST}:0")]);
+    let at = endpoints[0]
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    (session, at)
+}
+
+/// [`writing_each_put`] on `endpoints`, with the endpoints its ports are bound to.
+fn writing_each_put_on(sim: &Sim, endpoints: Vec<String>) -> (HandedSession, Vec<String>) {
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             ..config
         })
-        .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+        .listen(endpoints);
     config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
     config.tx_queue.wait_before_close_us = WAIT_US;
     config.tx_queue.batching = false;
@@ -116,18 +132,12 @@ fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
             crate::OpenKeyIds::none(),
         )
         .expect("the session opens");
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    let at = endpoint
-        .trim_start_matches("tcp/")
-        .parse()
-        .expect("a tcp endpoint names an address");
-    (sim.hand(engine), at)
+    let bound = crate::tests::listened(&engine);
+    (sim.hand(engine), bound)
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
+fn counting<L: CoopLinks + 'static>(session: &Session<L, SetClock>, key: &str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -147,7 +157,11 @@ fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
 }
 
 /// A subscriber on `key` of `session`, and how many samples of the bytes `payload` it has heard.
-fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
+fn hearing<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &str,
+    payload: &[u8],
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let (count, payload) = (heard.clone(), payload.to_vec());
     session
@@ -168,26 +182,44 @@ fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
     heard
 }
 
+/// A client on the host `10.0.0.host` that dialled `endpoint` of `listener`'s, whose `faces`th
+/// face it is, up.
+fn client_on<L: CoopLinks + 'static>(
+    sim: &Sim,
+    listener: &Session<L, SetClock>,
+    endpoint: &str,
+    host: u8,
+    faces: usize,
+) -> HandedSession {
+    let client = sim.hand(
+        sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc0 + host),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        ),
+    );
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == faces
+    });
+    client
+}
+
 /// The two clients that dialled `listener` at `at`, on the hosts `10.0.0.3` and `10.0.0.4`, its
 /// faces to them up.
 fn two_clients(sim: &Sim, listener: &HandedSession, at: SocketAddr) -> Vec<HandedSession> {
     (0..2u8)
         .map(|n| {
-            let client = sim.hand(
-                sim.open_ip_on(
-                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
-                    client_config()
-                        .with(|config| CoopConfig {
-                            zid: config_zid(0xc1 + n),
-                            ..config
-                        })
-                        .dial(vec![format!("tcp/{at}")]),
-                ),
-            );
-            sim.turns_until("the listener to hold the client's face", || {
-                listener.faces_up() == usize::from(n) + 1
-            });
-            client
+            client_on(
+                sim,
+                listener,
+                &format!("tcp/{at}"),
+                3 + n,
+                usize::from(n) + 1,
+            )
         })
         .collect()
 }
@@ -209,22 +241,22 @@ fn beside_a_wait_past(clock: impl ClockSource + 'static, at_us: u64, act: impl F
     });
 }
 
+/// The options of an all-or-none put, blocking where it is sent.
+fn all_or_none() -> PublishOptions<'static> {
+    PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block)
+        .with_atomic_tx()
+}
+
 /// An all-or-none put of `listener`'s of `payload` on `key`, blocking where it is sent, and its
 /// answer.
-fn put_all_or_none(
-    listener: &HandedSession,
+fn put_all_or_none<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
     key: &str,
     payload: &[u8],
 ) -> Result<usize, FanoutError> {
-    listener.publish_on_wire_all(
-        key,
-        &WireKey::literal(),
-        payload,
-        &PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block)
-            .with_atomic_tx(),
-    )
+    listener.publish_on_wire_all(key, &WireKey::literal(), payload, &all_or_none())
 }
 
 /// An all-or-none put to two faces, one of whose links holds as many frames as its ring takes and
@@ -310,6 +342,58 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
             (Ok(0), vec![0, 0]),
             "the put to the full face reached no face, and was answered as dropped"
         );
+    });
+}
+
+/// An all-or-none put to a face on `tcp/` and one on `udp/` whose socket is full is sent to
+/// neither, and answered as a put dropped: the promise of a datagram link, which keeps no frame, is
+/// the room its socket says it has. Once the socket has room the next one reaches both, in one
+/// frame and in a chain of several. Turned red by a datagram link that promises room it did not ask
+/// its socket for (`StreamFlow::try_reserve_rooms_for`), under which the face on `tcp/` alone hears
+/// the put.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_all_or_none_put_to_a_face_whose_datagram_socket_is_full_reaches_no_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoints) = writing_each_put_on(
+            &sim,
+            vec![
+                format!("tcp/{SESSION_HOST}:0"),
+                format!("udp/{SESSION_HOST}:0"),
+            ],
+        );
+        assert!(endpoints[1].starts_with("udp/"), "CONTROL: {endpoints:?}");
+        let clients = [
+            client_on(&sim, &listener, &endpoints[0], 3, 1),
+            client_on(&sim, &listener, &endpoints[1], 4, 2),
+        ];
+        let long = [b'x'; SHORT_BATCH + SHORT_BATCH / 2];
+        let heard: Vec<_> = clients
+            .iter()
+            .map(|client| counting(client, "lab/all/x"))
+            .collect();
+        sim.turns_to_rest();
+        for payload in [&b"short"[..], &long] {
+            sim.fill_datagrams_of(SESSION_HOST);
+            let answer = put_all_or_none(&listener, "lab/all/x", payload);
+            sim.drain_datagrams_of(SESSION_HOST);
+            sim.turns_to_rest();
+            assert_eq!(
+                (answer, heard_by(&heard)),
+                (Ok(0), vec![0, 0]),
+                "{} bytes reached no face",
+                payload.len()
+            );
+        }
+        for payload in [&b"short"[..], &long] {
+            assert_eq!(put_all_or_none(&listener, "lab/all/x", payload), Ok(0));
+        }
+        sim.turns_until("both clients to hear both puts", || {
+            heard_by(&heard) == [2, 2]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_by(&heard), [2, 2], "each client each put once");
     });
 }
 

@@ -5,10 +5,11 @@
 //! tests that read back what an endpoint's `iface`, `bind` and `dscp` gave a link's socket.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use libc::c_int;
 
-use crate::socket_buffers::{descriptors, listens_on, option_of, port_of};
+use crate::socket_buffers::{address_of, descriptors, listens_on, option_of, port_of};
 use crate::stall::until;
 
 /// What the kernel reports of an IPv4 socket's place.
@@ -51,6 +52,26 @@ pub fn of_datagram_port(port: u16) -> Place {
                     && port_of(fd, libc::getsockname) == Some(port)
             })
             .map(of)
+    })
+}
+
+/// An address of the loopback network that no other call of this process was answered with, so the
+/// one socket of this process bound to it is the asker's.
+pub fn own_address() -> Ipv4Addr {
+    static TAKEN: AtomicU16 = AtomicU16::new(0);
+    let [high, low] = TAKEN.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    Ipv4Addr::new(127, 77, high, low)
+}
+
+/// The port of this process's UDP socket bound to `address`, an [`own_address`], once one is: the
+/// port the kernel chose where a session was told to listen on port 0.
+#[track_caller]
+pub fn datagram_port_at(address: Ipv4Addr) -> u16 {
+    until(format_args!("a datagram socket at {address}"), || {
+        descriptors()
+            .filter(|&fd| option_of(fd, libc::SO_TYPE) == Some(libc::SOCK_DGRAM))
+            .find_map(|fd| address_of(fd, libc::getsockname).filter(|at| *at.ip() == address))
+            .map(|at| at.port())
     })
 }
 
@@ -107,14 +128,5 @@ fn class_of(fd: c_int) -> c_int {
 /// The IPv4 address `fd` is bound to.
 #[track_caller]
 fn local_of(fd: c_int) -> SocketAddrV4 {
-    // SAFETY: an all-zero `sockaddr_in` is a valid value of the plain C struct.
-    let mut at: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-    let mut len = core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    // SAFETY: `at` and `len` are live and writable, and `len` is `at`'s size.
-    let rc = unsafe { libc::getsockname(fd, (&mut at as *mut libc::sockaddr_in).cast(), &mut len) };
-    assert_eq!(rc, 0, "a socket's address is read");
-    SocketAddrV4::new(
-        Ipv4Addr::from(u32::from_be(at.sin_addr.s_addr)),
-        u16::from_be(at.sin_port),
-    )
+    address_of(fd, libc::getsockname).expect("a socket's address is read")
 }

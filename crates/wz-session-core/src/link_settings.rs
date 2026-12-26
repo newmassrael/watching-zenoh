@@ -1284,6 +1284,19 @@ impl LinkStatements {
         self.of_node(locator, &[])
     }
 
+    /// The stack the link to `locator` rides, as [`Self::of`] says it: its endpoint's, or the path's
+    /// where the endpoint leaves it to the path. Read alone, as an open asks it of every link before
+    /// it reads anything else a statement holds.
+    pub fn carrier_of(&self, locator: &str) -> LinkCarrier {
+        let endpoint = self.links.iter().find(|(stated, _)| stated == locator);
+        match endpoint.map(|(_, settings)| settings.carrier()) {
+            None | Some(LinkCarrier::Config) => self
+                .path_of(locator)
+                .map_or(LinkCarrier::Config, |path| path.settings.carrier()),
+            Some(own) => own,
+        }
+    }
+
     /// The statement a link to `locator` reads once it names its node `node` (its zid on the
     /// wire, or no byte before it names one): the node's, read inside the endpoint's
     /// ([`Self::of`]), its width and its batch no wider than the endpoint's; one that states
@@ -2244,6 +2257,48 @@ mod tests {
 
     fn lease_of(ms: u64) -> LinkSettings {
         LinkSettings::default().with_lease_ms(Some(ms))
+    }
+
+    /// The carrier read alone is the carrier of the whole statement: an endpoint's own, the path's
+    /// where the endpoint states none or states other members alone, and the config's where neither
+    /// layer states one. Turned red by a reading of either layer alone.
+    #[test]
+    fn a_carrier_read_alone_is_the_whole_statements() {
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.carrier_of(DIAL), LinkCarrier::Config);
+        let rides = |carrier| LinkSettings::default().with_carrier(carrier);
+        assert_eq!(
+            statements.state_path(
+                PATH,
+                &[DIAL, LISTEN],
+                rides(LinkCarrier::System),
+                PathTasks::default()
+            ),
+            Ok(())
+        );
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert_eq!(
+            statements.state(LISTEN, rides(LinkCarrier::Program)),
+            Ok(())
+        );
+        assert_eq!(
+            statements.carrier_of(DIAL),
+            LinkCarrier::System,
+            "the path's"
+        );
+        assert_eq!(
+            statements.carrier_of(LISTEN),
+            LinkCarrier::Program,
+            "its own"
+        );
+        assert_eq!(statements.carrier_of(OTHER), LinkCarrier::Config);
+        for locator in [DIAL, LISTEN, OTHER] {
+            assert_eq!(
+                statements.carrier_of(locator),
+                statements.of(Some(locator)).carrier(),
+                "{locator}"
+            );
+        }
     }
 
     /// A path is the layer between the session's and its endpoints': a member with no statement of

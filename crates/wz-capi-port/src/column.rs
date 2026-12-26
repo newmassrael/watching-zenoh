@@ -46,6 +46,10 @@ pub enum Entry<'a> {
     /// A liveliness token of the publishers it detects, told as it comes or goes.
     #[cfg(feature = "liveliness")]
     Token(&'a LivelinessSample<'a>),
+    /// A token of a publisher it detects that the engine has no row for: it is told of here alone,
+    /// and never told gone.
+    #[cfg(feature = "liveliness")]
+    TokenMissed(&'a LivelinessSample<'a>),
     /// A reply of one of its gets, the get named by the tag it was asked with.
     Reply {
         /// The get's tag ([`Ask::tag`]).

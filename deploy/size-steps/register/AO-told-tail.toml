@@ -1,0 +1,20 @@
+title = "what the faces were told of a row lies in the row's slot"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.16"
+status = "branch"
+branch = "ao-told-1225"
+change = "I8aa1689a79b2eeec45ed27233a36478cc9bd1ffd"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place: six columns of the tables' state, some 29 KB at the library's bounds, lay
+# between its heads and the engine's fields. A slot keeps its row's told set past the row, so the state
+# ends where its heads do. A key's retraction names the id its slot's head keeps, so its slot holds no
+# second one: at 1,000 faces a session's block reserves 800 B less in all. The images that tell their one
+# face as they declare keep no such set; measured, nostd +32 B, pdef -32, api +0, RAM +0 in each.
+# What it owes: in the library's form a key's slot grew by 16 B, an entity's by 88 and a filter's by 24
+# whether a face was told the row or not, so 100 subscribers and 100 keys with no face hold 10,400 B
+# more. Paid by AO-told-row.
+estimate = [0, 0]
+deletes = ["the three columns of told sets of ToldRows", "the three columns of what the retractions owed say", "the drop of the unwritten debts of an entities' column", "the copy of a key's id beside its told set", "the two ways a told column was chosen by its table"]
+after = ["AO-late-marks"]

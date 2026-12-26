@@ -24,7 +24,7 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-use crate::link::SessionRuntime;
+use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
@@ -1424,17 +1424,6 @@ pub fn dispatch_datagram<
         on_event,
     )
 }
-
-/// The frame a datagram lies in, where its link hands it up as shareable storage
-/// (`rx-shared-bytes`): the walk carries it to every record it lends
-/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
-/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
-/// bytes and for a batch inflated into a buffer of its own.
-#[cfg(feature = "rx-shared-bytes")]
-pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
-/// The frame a datagram lies in: nothing, in a build that shares no frame.
-#[cfg(not(feature = "rx-shared-bytes"))]
-pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
 /// whether the link keeps it where it lies.
@@ -4174,21 +4163,17 @@ mod mandatory_extension_seam_tests {
         );
     }
 
-    /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
-    /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
-    /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
-    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
-    /// chain hook that asks the Reply's rule only beside C33's rules.
+    /// A batch whose Response carries a Reply with an extension that is not mandatory is admitted at
+    /// the seam as the same Reply without one is, and refused where the extension is mandatory, by
+    /// zenoh-pico's rules and by the build's. Turned red by a seam that refuses a Reply for an
+    /// entry of its own chain, or that does not judge that chain.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
-    fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
+    fn a_reply_carrying_an_extension_is_refused_for_a_mandatory_one_alone() {
         use crate::ext_admit::ChainRules;
-        use crate::policy::ReplyExtChain;
-        use crate::policy_binding::PolicyValue as _;
-        // A Response to request 1 on `k`, then its Reply: with the unit extension 0x0E, the last
+        // A Response to request 1 on `k`, then its Reply: with the unit extension `entry`, the last
         // of its chain, and without, each followed by a Put of one byte.
-        let with_ext = [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, 0x0E, 0x01, 0x01, 0xAA];
+        let with_ext = |entry: u8| [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, entry, 0x01, 0x01, 0xAA];
         let without = [0x3B, 0x01, 0x00, 0x01, b'k', 0x04, 0x01, 0x01, 0xAA];
         let admitted = |rules: ChainRules, bytes: &[u8]| {
             crate::network_message::admit_frame_payload_in(
@@ -4197,24 +4182,15 @@ mod mandatory_extension_seam_tests {
             )
             .map(|messages| messages.len())
         };
-        let mut judged = 0;
-        for base in [ChainRules::PICO, ChainRules::BUILD] {
-            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-                if !ReplyExtChain::DOMAIN.contains(rule) {
-                    continue;
-                }
-                judged += 1;
-                let rules = base.reading_replies_by(rule);
-                let want = if rule == ReplyExtChain::Refuse {
-                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-                } else {
-                    Ok(1)
-                };
-                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
-                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
-            }
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
+            assert_eq!(admitted(rules, &with_ext(0x0E)), Ok(1), "{rules:?}");
+            assert_eq!(admitted(rules, &without), Ok(1), "{rules:?}");
+            assert_eq!(
+                admitted(rules, &with_ext(0x1F)),
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x1F }),
+                "{rules:?}"
+            );
         }
-        assert!(judged >= 1, "the build's domain holds a value");
     }
 
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
@@ -4270,7 +4246,7 @@ mod mandatory_extension_seam_tests {
                     has_ext: false,
                     may_stop: false,
                 },
-                super::UnitFrame::default(),
+                crate::link::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
                 &mut |_record: &crate::network_message::RecordClass<'_>| {},
                 #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4420,7 +4396,7 @@ mod walk_admission_tests {
             crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
-            super::UnitFrame::default(),
+            crate::link::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4563,7 +4539,7 @@ mod walk_frame_tests {
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.
-    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+    fn walk(payload: &[u8], frame: crate::link::UnitFrame<'_>, host: &mut Frames<'_>) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -4606,7 +4582,11 @@ mod walk_frame_tests {
             frame: &frame,
             carried: alloc::vec::Vec::new(),
         };
-        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        walk(
+            frame.as_slice(),
+            crate::link::UnitFrame::default(),
+            &mut control,
+        );
         assert_eq!(
             control.carried,
             [false, false],

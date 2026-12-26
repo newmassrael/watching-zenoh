@@ -1,0 +1,11 @@
+title = "a document with no dictionary is known by its config's place"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 1,900 instructions of a second session's prepare in the plain cell, estimated.
+estimate = [0, 250]
+deletes = ["the second reading of a document the config before it was handed"]
+after = ["OD-7"]

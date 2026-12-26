@@ -37,11 +37,10 @@ use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_in_place))]
 use wz_session_core::link::{LinkCause, LinkCauseKind};
-use wz_session_core::link_restriction::RowLinks;
-use wz_session_core::session_tables::told::Telling;
+use wz_session_core::session_tables::told::{Telling, ToldOn};
 use wz_session_core::session_tables::DeclaredRow;
 
-use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
+use super::super::{tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
 use super::super::{LinkSessionOf, SinkOf, Timing};
 #[cfg(not(wz_in_place))]
@@ -53,6 +52,8 @@ enum Sent {
     /// It took it, or the face has no link to take it, or the link was ended for it, for the
     /// replay of the next link to tell ([`resynced`]).
     Took,
+    /// It is told nothing of it, and holds it as told ([`super::tells_nothing`]).
+    Untold,
     /// It refused it, or made no room for it within its wait.
     Refused,
     /// Its stream's sends had ended, which its receive ends the link by ([`super::ended_stream`]).
@@ -149,6 +150,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
+        untold: Cell::new(false),
     };
     let took = super::super::send_through(&wire, legs.tx, &asked);
     if asked.no_room.get() {
@@ -159,7 +161,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         return Sent::Refused;
     }
     // A link lent to no send here has ended, and the next one is told what stands.
-    if took != Some(false) {
+    if asked.told_nothing() {
+        Sent::Untold
+    } else if took != Some(false) {
         Sent::Took
     } else if asked.ended.get() {
         Sent::SendsEnded
@@ -188,11 +192,16 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
+        untold: Cell::new(false),
     };
     let mut due_us = None;
     loop {
         if SendTo::<C, SinkOf<L>>::send_to(&asked, &wire.actions) {
-            return Sent::Took;
+            return if asked.told_nothing() {
+                Sent::Untold
+            } else {
+                Sent::Took
+            };
         }
         if !asked.no_room.get() {
             return if asked.ended.get() {
@@ -237,7 +246,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
     let Some(place) = core.faces.face(at) else {
         return (usize::MAX, Walked::Whole, 0);
     };
-    let link = link_sets::face_link(&place.row);
+    let told_face = super::super::FaceRec::told_face(place);
     let mut left = most;
     loop {
         let mut past = from;
@@ -245,7 +254,8 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         let mut change: Option<Delta<'_>> = None;
         let Some(row) = tables(&core.app).next_declared(
             &mut past,
-            |links| links.admits(link),
+            wz_session_core::session_tables::told::ToldPasses::EVERY,
+            |on| told_face.hears(on),
             Telling::Again,
             |_, _| true,
             &mut change,
@@ -261,6 +271,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             }
             match send(core, at, legs, Some(change), push_id) {
                 Sent::Took => left = left.saturating_sub(1),
+                Sent::Untold => {}
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
             }
@@ -270,7 +281,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 }
 
 /// Tell the faces' peers `change`, the declaration of `row` as it is made or the retraction of the
-/// one that went, where `links`, the declaration's, admit the face, its link is up and in the view
+/// one that went, where the declaration, told on `on`, is told to the face, its link is up and in the view
 /// ([`super::Replay::admits_changes`]) and the link's replay is past the row's place: whether a
 /// link refused it.
 // Out of line: each declaration and each retraction is told by this one body.
@@ -282,7 +293,7 @@ pub(super) fn tell<
 >(
     core: &EngineState<L, C, Abi>,
     row: DeclaredRow,
-    links: RowLinks,
+    on: ToldOn,
     change: &Delta<'_>,
     legs: &Legs<'_, C, L, Abi>,
 ) -> bool {
@@ -302,7 +313,7 @@ pub(super) fn tell<
             super::super::FaceRec::up(place).is_some()
                 && place.replay.reaches(told_at)
                 && place.replay.admits_changes()
-                && links.admits(link_sets::face_link(&place.row))
+                && super::super::FaceRec::told_face(place).hears(on)
                 && place.replay.asks().asked(row, change)
         });
         if told {
@@ -318,7 +329,7 @@ pub(super) fn tell<
                     }
                 }
             }
-            refused |= !matches!(sent, Sent::Took);
+            refused |= !matches!(sent, Sent::Took | Sent::Untold);
         }
     }
     refused
@@ -348,19 +359,18 @@ pub(super) fn ahead<
             .declared_as::<Delta<'_>>(row, Telling::Again)
             .filter(|change| !matches!(change, Delta::Unnamed))?;
         let told_at = CoopTables::<Abi>::told_place(row)?;
-        Some((row, told_at, tables.links_of(row), change))
+        Some((row, told_at, tables.told_on(row)?, change))
     });
     for at in 0..core.faces.places() {
-        for (row, told_at, links, change) in changes.iter().flatten() {
+        for (row, told_at, on, change) in changes.iter().flatten() {
             let push_id = core
                 .faces
                 .face(at)
                 .filter(|place| {
                     super::super::FaceRec::up(place).is_some()
                         && !place.replay.reaches(*told_at)
-                        && !place.replay.waits_for_gateways()
                         && place.replay.admits_changes()
-                        && links.admits(link_sets::face_link(&place.row))
+                        && super::super::FaceRec::told_face(place).hears(*on)
                         && place.replay.asks().asked(*row, change)
                 })
                 .map(|place| place.replay.push_id());
@@ -368,7 +378,10 @@ pub(super) fn ahead<
                 continue;
             };
             // The entity is named by a key expression its peer was not told.
-            if !matches!(send(core, at, legs, Some(change), push_id), Sent::Took) {
+            if !matches!(
+                send(core, at, legs, Some(change), push_id),
+                Sent::Took | Sent::Untold
+            ) {
                 break;
             }
         }

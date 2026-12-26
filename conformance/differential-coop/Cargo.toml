@@ -3,14 +3,11 @@
 
 # Differential tests of the top crate on the cooperative engine: the same scenario run by sessions of
 # upstream's `zenoh` and of wz's built on the cooperative engine (`engine-coop`), and what each is
-# handed held equal to what two upstream sessions hand each other, as `../differential` does for the
-# build every user gets by default.
+# handed held equal to what two upstream sessions hand each other.
 #
-# A third package, because the engine is a feature of the one wz crate and one build of a package
-# takes one setting of it for every test binary in it: `../differential` builds wz's crate with its
-# default features, which select the tokio engine, and a build that selects both engines runs the
-# tokio one (`crates/wz-zenoh/build.rs`). Here wz's crate is built without its defaults, on the
-# cooperative engine, with the two transports upstream's is given.
+# A package of its own, because one build of a package takes one setting of wz's crate for every
+# test binary in it: `../differential` builds it with `internal` and `plugins`, and here it has
+# neither, as in a user's build.
 #
 # The two crates have one package name, so each is taken under a local name (`up`: upstream's, from
 # the registry at the pinned version; `wz`: this tree's, by path), with no `[patch]`, as in

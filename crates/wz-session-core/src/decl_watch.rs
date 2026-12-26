@@ -171,12 +171,21 @@ impl DeclWatchKey<'_> {
     /// Whether a declaration or a retraction on `keyexpr` is told under this key: every one
     /// with no key; else one whose key intersects it, never one whose key is unknown (empty).
     pub fn admits(&self, keyexpr: &str) -> bool {
-        match self.keyexpr {
-            None => true,
-            Some(watched) => {
-                !keyexpr.is_empty() && crate::keyexpr_match::keyexpr_intersects(watched, keyexpr)
-            }
-        }
+        self.admits_by(keyexpr, crate::keyexpr_match::keyexpr_intersects)
+    }
+
+    /// [`Self::admits`] for a watch that keeps what its key's text is, `facts`: a declaration on the
+    /// very key is told with neither text walked.
+    pub fn admits_known(&self, facts: crate::keyexpr_match::KeyFacts, keyexpr: &str) -> bool {
+        self.admits_by(keyexpr, |watched, keyexpr| {
+            crate::keyexpr_match::keyexpr_intersects_known(watched, facts, keyexpr)
+        })
+    }
+
+    /// Whether `keyexpr` is told under this key, `meets` telling whether two keys intersect.
+    fn admits_by(&self, keyexpr: &str, meets: impl FnOnce(&str, &str) -> bool) -> bool {
+        self.keyexpr
+            .is_none_or(|watched| !keyexpr.is_empty() && meets(watched, keyexpr))
     }
 
     /// Whether `event` is told under this key: a declaration or a retraction as its key is
@@ -195,6 +204,32 @@ mod tests {
     use super::*;
 
     const PEER: [u8; 3] = [0xa1, 0x00, 0x7f];
+
+    /// A watch that keeps its key's facts admits what the key alone admits, a declaration on the
+    /// very key without a walk of either text, and no declaration of an unknown key. Turned red by
+    /// the two entries of a watch's judge told apart, or a walk of a key equal to the watch's.
+    #[test]
+    fn a_watch_that_keeps_its_keys_facts_admits_what_its_key_admits() {
+        use crate::keyexpr_match::{intersect_walks, KeyFacts};
+        for watched in [None, Some("demo/a"), Some("demo/*"), Some("")] {
+            let key = DeclWatchKey { keyexpr: watched };
+            let facts = KeyFacts::of(watched.unwrap_or_default());
+            for told in ["demo/a", "demo/b", "demo/*", "other/a", ""] {
+                assert_eq!(
+                    key.admits_known(facts, told),
+                    key.admits(told),
+                    "{watched:?} of {told:?}"
+                );
+            }
+        }
+        for own in ["demo/a", "demo/*"] {
+            let key = DeclWatchKey { keyexpr: Some(own) };
+            let facts = KeyFacts::of(own);
+            let start = intersect_walks();
+            assert!(key.admits_known(facts, own));
+            assert_eq!(intersect_walks(), start, "{own} told of itself");
+        }
+    }
 
     #[test]
     fn each_event_answers_its_own_parts_and_none_of_the_others() {

@@ -6,13 +6,15 @@
 //! Two kinds of message are dropped with the link kept and every other message delivered: one of
 //! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
-//! no query of the session waits for. Nothing else tells a program of either, so the library's log
+//! no query of the session waits for. A third is read and not kept: a declaration the rows of the
+//! face have no place for. Nothing else tells a program of any, so the library's log
 //! says each, an id that names no kind as an error and the rest as warnings
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
 //! of their count, and the first message of each kind the build does not read. In a build without
 //! the `log` feature it is empty and counts nothing.
 
+use crate::declare::remote::DeclKind;
 use crate::wire_id::RequestId;
 
 /// A network message of a kind this build reads nothing of, as the walk of a frame's records left
@@ -42,12 +44,15 @@ pub enum Dropped {
     Reply(RequestId),
     /// The end of the replies to a request no query of the session waits for.
     RepliesEnd(RequestId),
+    /// A declaration the face's rows of its kind refused: they are full, or its key is longer than
+    /// a row's text.
+    Declaration(DeclKind),
 }
 
 impl Dropped {
     /// Whether the log is told of it as an error rather than a warning: a message whose id names
-    /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, and
-    /// an answer nobody waits for, are a peer's right and a warning.
+    /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, an
+    /// answer nobody waits for and a declaration past the rows are a peer's right and a warning.
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
     }
@@ -86,6 +91,22 @@ impl core::fmt::Display for Dropped {
                     "dropped {what} to request {request}, which no query waits for"
                 )
             }
+            Self::Declaration(kind) => {
+                let (what, so) = match kind {
+                    DeclKind::Subscriber => ("subscriber", "every put is sent to the peer"),
+                    DeclKind::Queryable => ("queryable", "every get is asked of the peer"),
+                    DeclKind::Token => (
+                        "liveliness token",
+                        "no liveliness subscriber is told of it, and an advanced subscriber asks \
+                         every publisher's history for it unless its key is too long",
+                    ),
+                };
+                write!(
+                    f,
+                    "kept no row of a {what} the peer declared, past the declarations a session \
+                     holds of a peer (MAX_REMOTE_DECLS) or the longest key: {so}"
+                )
+            }
         }
     }
 }
@@ -97,9 +118,10 @@ pub struct DroppedLog {
     /// The kinds no reader was found for so far, a bit each: a kind has five bits on the wire.
     #[cfg(feature = "log")]
     kinds: u32,
-    /// The messages of a kind not read, the replies and the ends of replies dropped so far.
+    /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
+    /// the subscribers, the queryables and the tokens refused a row.
     #[cfg(feature = "log")]
-    dropped: [u32; 3],
+    dropped: [u32; 6],
 }
 
 impl DroppedLog {
@@ -122,6 +144,9 @@ impl DroppedLog {
                 }
                 Dropped::Reply(_) => (1, false),
                 Dropped::RepliesEnd(_) => (2, false),
+                Dropped::Declaration(DeclKind::Subscriber) => (3, false),
+                Dropped::Declaration(DeclKind::Queryable) => (4, false),
+                Dropped::Declaration(DeclKind::Token) => (5, false),
             };
             let so_far = self.dropped.get_mut(at)?;
             *so_far = so_far.saturating_add(1);
@@ -137,7 +162,14 @@ impl DroppedLog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dropped, DroppedLog, Undecoded};
+    use super::{DeclKind, Dropped, DroppedLog, Undecoded};
+
+    /// A declaration of each kind, refused a row.
+    const REFUSED: [Dropped; 3] = [
+        Dropped::Declaration(DeclKind::Subscriber),
+        Dropped::Declaration(DeclKind::Queryable),
+        Dropped::Declaration(DeclKind::Token),
+    ];
 
     fn kind(kind: u8) -> Dropped {
         Dropped::Undecoded(Undecoded { kind, bytes: 2 })
@@ -149,7 +181,8 @@ mod tests {
     #[test]
     fn a_repeat_is_told_at_each_doubling() {
         let mut log = DroppedLog::default();
-        for what in [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)] {
+        let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
+        for what in answers.into_iter().chain(REFUSED) {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
         }
@@ -189,6 +222,7 @@ mod tests {
         }
         assert!(!Dropped::Reply(999).is_error());
         assert!(!Dropped::RepliesEnd(999).is_error());
+        assert!(REFUSED.iter().all(|refused| !refused.is_error()));
     }
 
     /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
@@ -213,5 +247,25 @@ mod tests {
             alloc::format!("{}", Dropped::RepliesEnd(999)),
             "dropped the end of the replies to request 999, which no query waits for"
         );
+    }
+
+    /// A declaration refused a row names its kind and what the session then does without it; a
+    /// token's says that every publisher's history is asked for it. Turned red by two kinds of one text.
+    #[test]
+    fn a_refused_declaration_names_its_kind_and_what_goes_without_it() {
+        let what = [
+            ("a subscriber the", "every put is sent to the peer"),
+            ("a queryable the", "every get is asked of the peer"),
+            (
+                "a liveliness token the",
+                "no liveliness subscriber is told of it, and an advanced subscriber asks every \
+                 publisher's history for it unless its key is too long",
+            ),
+        ];
+        for (refused, (named, so)) in REFUSED.iter().zip(what) {
+            let text = alloc::format!("{refused}");
+            assert!(text.starts_with("kept no row of "), "{text}");
+            assert!(text.contains(named) && text.ends_with(so), "{text}");
+        }
     }
 }

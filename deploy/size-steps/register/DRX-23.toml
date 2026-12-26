@@ -1,0 +1,12 @@
+title = "a session that keeps no write filter judges none"
+design = "docs/size/steps/decl-untold.md"
+section = "3"
+status = "branch"
+branch = "drx-verdicts-1226"
+change = "I7bd02daa560b5e385d570951b689f25f6b7c436e"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-22", "SD-14"]
+estimate = [-64, 32]
+deletes = ["the judging of a table of no write filter"]

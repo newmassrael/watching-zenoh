@@ -2564,6 +2564,54 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
     SessionDrive::close(&*member);
 }
 
+/// A group's beacon states the terms its config's profile states, the lease, the width of its
+/// sequence numbers, that of its request ids and its batch, and one leaves each interval the
+/// profile states: a member that compares them with its own admits the session by what it was
+/// told. Each term differs from the one the tests' profile states. Turned red by a term of the
+/// JOIN read from anywhere but the group's profile (`GroupProfile::params`, `group_params`), or by
+/// a beacon that keeps another interval.
+#[test]
+fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
+    use wz_session_core::join_decode::decode_join;
+    use wz_session_core::policy::SnResolution;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    // A build that holds one width alone states that one.
+    let width = SnResolution::WIDTHS
+        .into_iter()
+        .find(|width| {
+            *width != profile().seq_num_res
+                && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+        })
+        .unwrap_or(profile().seq_num_res);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let stated = &mut config.groups[0].profile;
+        stated.lease_ms = 7_500;
+        stated.join_interval_ms = 500;
+        stated.seq_num_res = width;
+        stated.req_id_res = 0x01;
+        stated.batch_size = 1_024;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(450);
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        turns.for_ms(100);
+        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+            let Some(join) = decode_join(datagram) else {
+                continue;
+            };
+            assert_eq!(
+                (join.lease, join.s.map(|s| (s.sn_res, s.batch_size))),
+                (7_500, Some((width.wire_code() | 0x01 << 2, 1_024)))
+            );
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
 /// place, its join up once the open's turn joined it, and a put on the group moves no row: the
@@ -3425,6 +3473,78 @@ mod asked {
             assert!(seen.lock().unwrap().ended, "and the get is over");
             SessionDrive::close(&*second);
             SessionDrive::close(&*first);
+        });
+    }
+
+    /// A get asks no group the session joined as zenoh joins one (`GroupDeclarations::Subscribers`),
+    /// whose members hear no query, and still asks the session's own queryable. The CONTROL is the
+    /// same group joined as zenoh-pico joins one, whose member is asked beside it. Turned red by a
+    /// get's walk of the groups that reads no dialect (`GroupFace::finals_of`), or a get that is
+    /// over for the group it does not ask.
+    #[cfg(feature = "local-queryable")]
+    #[test]
+    fn a_get_asks_no_group_joined_as_zenoh_joins_one() {
+        use wz_capi_port::group::GroupDeclarations;
+
+        each_seed(|seed| {
+            for (told, expected) in [
+                (GroupDeclarations::Subscribers, &["demo/group/own"][..]),
+                (
+                    GroupDeclarations::Entities,
+                    &["demo/group/other", "demo/group/own"],
+                ),
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let mut config = member_config(1, GROUP);
+                config.groups[0].declarations = told;
+                let policy = crate::tests::delivering_locally(&config);
+                let first = turns
+                    .open_under(&network, 1, config, policy)
+                    .expect("the first joins");
+                let second = turns
+                    .open(&network, 2, member_config(2, GROUP))
+                    .expect("the second joins");
+                for (engine, key) in [(&first, "demo/group/own"), (&second, "demo/group/other")] {
+                    engine
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::queryable(
+                                Locality::Any,
+                                false,
+                                false,
+                                crate::tests::answering(engine, move |_query, out| {
+                                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                        key,
+                                        key.as_bytes(),
+                                    ))
+                                    .expect("a reply on a key under the query's");
+                                }),
+                            ),
+                        )
+                        .expect("the engine has queryables in this build");
+                }
+                members_know_each_other(&turns, &first, &second);
+                let mut opts = QueryOptions::get();
+                opts.allowed_destination = Locality::Any;
+                opts.timeout_ms = 3_000;
+                let (issued, seen) = ask_with(&first, "demo/group/*", &opts, None);
+                assert!(issued.is_ok(), "{told:?}: {issued:?}");
+                turns.until("the get to end", || seen.lock().unwrap().ended);
+                let mut answered: Vec<String> = seen
+                    .lock()
+                    .unwrap()
+                    .replies
+                    .iter()
+                    .map(|(_, key, _)| key.clone())
+                    .collect();
+                answered.sort();
+                assert_eq!(answered, expected, "{told:?}");
+                SessionDrive::close(&*second);
+                SessionDrive::close(&*first);
+            }
         });
     }
 
@@ -4778,10 +4898,14 @@ mod alive {
 
     use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core_test_support as fx;
 
     use super::{
         each_seed, member_config, members_know_each_other, open_member, Network, Turns, GROUP,
     };
+    use crate::tests::group_said::{beacon, hand_in};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -4851,6 +4975,83 @@ mod alive {
         });
     }
 
+    /// A member's token the session has no row for has its publisher's cache asked for over the
+    /// group, as a link's peer's has, and a liveliness subscriber of the program is told of the
+    /// token held alone. The CONTROLs are the quiet between the two tokens and the row the first
+    /// takes. Turned red by a group's refused token told to nobody (`registry::lend_token` past the
+    /// member's rows), or by one told to the program's subscriber.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_members_token_with_no_row_has_its_publishers_cache_asked_for() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let limits = crate::tests::entity_tables::lowered(|limits| {
+                limits.select_max_remote_decls(wz_session_core::limit_binding::Quota::at_most(1))
+            });
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP).under(limits))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            first
+                .declare_entity_on_wire(
+                    "demo/data/@adv/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, _out| {
+                            count.fetch_add(1, SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            let (_told_by, told) = subscribe(&second, "demo/data/@adv/pub/**", false);
+            let options = AdvancedSubscriberOptions::default()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
+                .expect("the subscriber declares on the cooperative engine");
+            let asks = || asked.load(SeqCst);
+            turns.until("the startup get", || asks() == 1);
+            let announce = |key: &str| {
+                first
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            };
+            announce("demo/data/@adv/pub/3/7/_");
+            turns.until("the held publisher's get", || asks() == 2);
+            turns.for_ms(200);
+            assert_eq!(asks(), 2, "CONTROL: nothing else asks");
+            announce("demo/data/@adv/pub/4/7/_");
+            turns.until("the get for the token with no row", || asks() == 3);
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(
+                    LivelinessSampleKind::Put,
+                    "demo/data/@adv/pub/3/7/_".to_owned()
+                )]
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once
@@ -4881,6 +5082,51 @@ mod alive {
         member.undeclare_entity(subscriber);
         assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
         SessionDrive::close(&*member);
+    }
+
+    /// Two members each declare a token under the one id 4, and leave one after the other: the
+    /// leaving member's token is told dropped once, and the other's stays until its own member
+    /// leaves. The CONTROL is both told alive. Turned red by a departure that hands the session
+    /// nothing of what the member declared (`DirectSink::retract_member`), or that retracts the
+    /// other member's token of one id. Run under each seed of `SEEDS`, every member stepped by the
+    /// test's turns.
+    #[test]
+    fn a_member_that_leaves_takes_its_tokens_and_the_other_keeps_its_own() {
+        const TOKENS: [(u8, &str); 2] = [(9, "demo/alive/one"), (8, "demo/alive/two")];
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            for (member, key) in TOKENS {
+                let token = fx::stamped(fx::declare(fx::decl_token(4, 0, Some(key))));
+                let mut datagram = beacon(member);
+                datagram.extend_from_slice(&encode_frame_with_declare(0, token, true));
+                hand_in(&network, 1, member, &datagram);
+            }
+            turns.until("CONTROL: each member's token to be told alive", || {
+                heard.lock().unwrap().len() == 2
+            });
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            let mut told = Vec::new();
+            for (leaving, key) in TOKENS {
+                heard.lock().unwrap().clear();
+                hand_in(&network, 1, leaving, &close[..len]);
+                turns.until("the leaving member's token to go with it", || {
+                    !heard.lock().unwrap().is_empty()
+                });
+                told.append(&mut heard.lock().unwrap());
+                assert_eq!(
+                    told.pop(),
+                    Some((LivelinessSampleKind::Delete, key.to_owned()))
+                );
+                assert!(told.is_empty(), "and no other token, nor the one twice");
+            }
+            SessionDrive::close(&*session);
+        });
     }
 
     /// A group joined again after its link was lost is asked again for the tokens the session's
@@ -6277,7 +6523,8 @@ mod cut {
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
     /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
-    /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
+    /// no marker. The number of the fragment that did not leave is taken and leaves on nothing, since
+    /// a member may read no marker and finds the cut by it. Every JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
     #[test]
@@ -6355,14 +6602,20 @@ mod cut {
                 marker.2 && marker.1,
                 "the chain ends with the drop marker: {fragments:?}"
             );
+            assert_eq!(
+                Some(marker.0),
+                run.last().map(|last| last.0 + 2),
+                "the marker leaves the fragment that did not its number: {fragments:?}"
+            );
             run
         } else {
             let mut numbers = wire.iter().filter_map(|sent| reliable_sn(sent));
             let of_chain = numbers.by_ref().nth(fragments.len().saturating_sub(1));
             assert_eq!(
                 numbers.next(),
-                of_chain.map(|last| last + 1),
-                "the frame after the cut chain follows its last fragment: {fragments:?}"
+                of_chain.map(|last| last + 2),
+                "the frame after the cut chain leaves the fragment that did not its number: \
+                 {fragments:?}"
             );
             &fragments[..]
         };
@@ -6375,8 +6628,8 @@ mod cut {
             "the chain was cut, not sent whole: {fragments:?}"
         );
         assert!(
-            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
-            "one sequence number after another, the marker's too: {fragments:?}"
+            run.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+            "one sequence number after another: {fragments:?}"
         );
 
         let mut joins = 0;
@@ -9188,19 +9441,33 @@ mod member_interest {
 
     /// A member that asks for keyexprs is answered with the session's held keys only where the
     /// group is told them (`GroupDeclarations::Mapped`), ahead of the entities; with `Entities`
-    /// the keys are not answered and the entities are. Turned red by keys answered in a dialect
-    /// that tells the group none (`GroupDeclarations::declares_keyexprs` not read), or after
-    /// the entities.
+    /// the keys are not answered and the entities are, and one that asks for either alone is
+    /// answered with those alone. Turned red by keys answered in a dialect that tells the group
+    /// none (`GroupDeclarations::declares_keyexprs` not read), or after the entities, or by a kind
+    /// the answer's walk reads though it was not asked for (`replay::answer_member`).
     #[test]
     fn keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them() {
         const INTEREST: u64 = 8;
-        for (told, answered) in [
+        let both = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        for (told, kinds, answered) in [
             (
                 GroupDeclarations::Mapped,
+                both,
                 &[Said::Keyexpr, Said::Subscriber, Said::Final][..],
             ),
             (
+                GroupDeclarations::Mapped,
+                InterestKinds::KEYEXPRS,
+                &[Said::Keyexpr, Said::Final][..],
+            ),
+            (
+                GroupDeclarations::Mapped,
+                InterestKinds::SUBSCRIBERS,
+                &[Said::Subscriber, Said::Final][..],
+            ),
+            (
                 GroupDeclarations::Entities,
+                both,
                 &[Said::Subscriber, Said::Final][..],
             ),
         ] {
@@ -9213,7 +9480,7 @@ mod member_interest {
             let since = network.datagrams.lock().unwrap().len();
             let interest = build_interest_exact(
                 INTEREST,
-                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                kinds,
                 true,
                 false,
                 Some((0, Some("demo/keys/**"))),
@@ -9226,7 +9493,7 @@ mod member_interest {
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
                 answered,
-                "{told:?}"
+                "{told:?} asked {kinds:?}"
             );
             held.release(&*session);
             SessionDrive::close(&*session);

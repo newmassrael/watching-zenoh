@@ -1527,6 +1527,9 @@ pub enum StatementNotHonoured {
     /// A get that asks to see no timestamp (policy `entity-timestamp-opt-in`), in a build that
     /// shows every one.
     HiddenTimestamp,
+    /// A time of its own stated by a write of a publisher that was not declared to stamp, on a
+    /// session whose `entity-timestamp-opt-in` is on.
+    StampedPut,
     /// A publisher gated on each link by its history (`link-history-gate`): an engine that
     /// gates none would send a new link its live puts before the history that link owes.
     #[cfg(feature = "link-history-gate")]
@@ -1651,6 +1654,10 @@ impl core::fmt::Display for StatementNotHonoured {
             Self::HiddenTimestamp => {
                 "this engine hides no timestamp from a get \
                  (policy entity-timestamp-opt-in)"
+            }
+            Self::StampedPut => {
+                "the publisher was not declared to stamp, and its session takes a time from no \
+                 other (policy entity-timestamp-opt-in)"
             }
             #[cfg(feature = "link-history-gate")]
             Self::LinkHistory => {

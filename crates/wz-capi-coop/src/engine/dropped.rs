@@ -8,6 +8,8 @@
 //! not compiled in asks none of it (`DroppedLog::WRITES`).
 
 use super::*;
+use wz_session_core::declare::remote::DeclKind;
+use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
@@ -93,6 +95,32 @@ pub(super) fn tell<
 #[inline(never)]
 fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
     wz_session_core::diag_error_or_warn!(error, "{via}: {what}; {so_far} so far");
+}
+
+/// [`tell`] of `declare`, which the rows of face `face` refused.
+// Cold and out of line: no declaration the rows hold comes here.
+#[cold]
+#[inline(never)]
+pub(super) fn tell_refused<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    face: HeldFace,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
+    declare: LentDeclare<'_, '_, '_>,
+) {
+    let Some(kind) = DeclKind::named_by(&declare.view().body) else {
+        return;
+    };
+    tell(
+        core,
+        face,
+        #[cfg(wz_group_senders)]
+        sender,
+        Dropped::Declaration(kind),
+    );
 }
 
 /// [`tell`] of `record`, a Response or a ResponseFinal of face `face`, where no query of the

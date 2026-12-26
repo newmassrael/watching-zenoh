@@ -55,7 +55,7 @@ from typing import Callable, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import row_table  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 READ = "deploy/hosted-read/read.toml"

@@ -354,11 +354,7 @@ fn flush_one(
                         .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
             #[cfg(all(
@@ -367,11 +363,14 @@ fn flush_one(
             ))]
             let meta = meta.with_shared(shared.as_ref());
             admitted_at_the_abi(
-                out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
-                    &keyexpr,
-                    payload.bytes(),
-                    meta,
-                )),
+                out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_meta(
+                        &keyexpr,
+                        payload.bytes(),
+                        meta,
+                    )
+                    .of_program(),
+                ),
             )
         }
         // The SAME `ReplyMeta` seam, minus the payload and the encoding — so a
@@ -384,18 +383,17 @@ fn flush_one(
             source_info,
             express,
         } => admitted_at_the_abi(
-            out.send(wz_session_core::query_sink::AnswerParts::keyed_del_meta(
-                &keyexpr,
-                ReplyMeta::new()
-                    .with_timestamp(timestamp.as_ref())
-                    .with_source_info(
-                        source_info
-                            .as_ref()
-                            .map(wz_session_core::sample::SourceInfo::view),
-                    )
-                    .with_attachment(attachment.as_deref())
-                    .with_qos(express_over(express)),
-            )),
+            out.send(
+                wz_session_core::query_sink::AnswerParts::keyed_del_meta(
+                    &keyexpr,
+                    ReplyMeta::new()
+                        .with_timestamp(timestamp.as_ref())
+                        .with_source_info(source_info.as_ref())
+                        .with_attachment(attachment.as_deref())
+                        .with_qos(express_over(express)),
+                )
+                .of_program(),
+            ),
         ),
         // R311y568 — the ERROR arm. A separate seam method rather than a
         // `ReplyMeta` variant because the wire body differs in KIND, not in
@@ -2093,6 +2091,10 @@ mod tests {
             &mut self,
             parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            assert!(
+                parts.wants_stamp(),
+                "a program's bare answer is the node's to stamp"
+            );
             // The ABI's answers are keyed; a QoS is what each was sent at.
             if parts.key.is_some() {
                 self.seen.push(parts.qos);

@@ -118,6 +118,21 @@ pub struct QueryRef<'a> {
     pub link_peer: Option<crate::session_zid::SessionZid>,
 }
 
+/// A query a queryable's callback is handed before its record is made: the callback makes the
+/// record where it reads it, so a callback that builds a value of its own for its program holds no
+/// record of the query under the program's call.
+pub trait ShownQuery {
+    /// The query as one record.
+    fn shown(&self) -> QueryRef<'_>;
+}
+
+impl ShownQuery for QueryRef<'_> {
+    #[inline(always)]
+    fn shown(&self) -> QueryRef<'_> {
+        *self
+    }
+}
+
 #[cfg(feature = "storage-profile")]
 impl<'a> QueryRef<'a> {
     /// The query `rid` under `keyexpr`, arrived at `qos`, carrying nothing else: no value,
@@ -187,7 +202,7 @@ pub struct ReplyMeta<'a> {
     /// The sample's `(zid, eid, sn)` — the inner-body source_info ext id 0x01.
     /// Carried on BOTH arms: `has_source_info` is computed off the shared
     /// push-body `_commons`, before the `_is_put` split (`message.c:259-261`).
-    pub source_info: Option<crate::sample::SourceRef<'a>>,
+    pub source_info: Option<&'a crate::sample::SourceInfo>,
     /// An opaque side-band — the inner body attachment ext id 0x03.
     /// **Put-only on the wire**: `has_attachment` is gated on `_is_put`
     /// (`message.c:263`), so a Del reply never emits one even though
@@ -251,7 +266,7 @@ impl<'a> ReplyMeta<'a> {
         self
     }
     /// Set the sample's source identity (the body ext id 0x01, both arms).
-    pub fn with_source_info(mut self, source_info: Option<crate::sample::SourceRef<'a>>) -> Self {
+    pub fn with_source_info(mut self, source_info: Option<&'a crate::sample::SourceInfo>) -> Self {
         self.source_info = source_info;
         self
     }
@@ -410,9 +425,9 @@ pub struct AnswerParts<'a> {
     /// The value's timestamp, the inner T-flag, on either arm.
     #[cfg(feature = "storage-profile")]
     pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-    /// The sample's `(zid, eid, sn)`, the inner body's source info ext, on either arm.
+    /// The sample's source, the inner body's source info ext, on either arm.
     #[cfg(feature = "storage-profile")]
-    pub source_info: Option<crate::sample::SourceRef<'a>>,
+    pub source_info: Option<&'a crate::sample::SourceInfo>,
     /// A QoS of this answer's own, which overrides the query's; `None` inherits it.
     #[cfg(feature = "storage-profile")]
     pub qos: Option<crate::sample::QosLevel>,
@@ -435,6 +450,21 @@ impl<'a> AnswerParts<'a> {
             #[cfg(feature = "storage-profile")]
             qos: None,
         }
+    }
+
+    /// These parts, stamped by the node's clock where they state no timestamp and the
+    /// `reply-auto-timestamp` policy asks it: an answer a program made, whose metadata is the
+    /// program's to state. An answer the engine makes of its own is sent as named.
+    pub const fn of_program(mut self) -> Self {
+        self.auto_stamp = true;
+        self
+    }
+
+    /// Whether the node's clock is asked for this answer's timestamp: it asks to be stamped and
+    /// states none.
+    #[cfg(feature = "storage-profile")]
+    pub const fn wants_stamp(&self) -> bool {
+        self.auto_stamp && self.timestamp.is_none()
     }
 
     /// A Put of `payload` under the query's own key.
@@ -565,7 +595,7 @@ impl<'a> AnswerParts<'a> {
         payload: &'a [u8],
         encoding: Option<crate::reply_stage::EncodingParts<'a>>,
         timestamp: crate::reply_stage::TimestampParts<'a>,
-        source_info: Option<crate::sample::SourceRef<'a>>,
+        source_info: Option<&'a crate::sample::SourceInfo>,
     ) -> Self {
         Self {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
@@ -581,7 +611,7 @@ impl<'a> AnswerParts<'a> {
 
     /// A Del under the query's own key carrying the sample's `source_info` and no timestamp.
     #[cfg(feature = "storage-profile")]
-    pub const fn del_sourced(source_info: Option<crate::sample::SourceRef<'a>>) -> Self {
+    pub const fn del_sourced(source_info: Option<&'a crate::sample::SourceInfo>) -> Self {
         Self {
             source_info,
             ..Self::bare(None, PartsBody::Del, false)
@@ -594,7 +624,7 @@ impl<'a> AnswerParts<'a> {
     pub const fn keyed_del_sourced(
         key: &'a str,
         timestamp: crate::reply_stage::TimestampParts<'a>,
-        source_info: Option<crate::sample::SourceRef<'a>>,
+        source_info: Option<&'a crate::sample::SourceInfo>,
     ) -> Self {
         Self {
             timestamp: Some(timestamp),
@@ -1239,21 +1269,15 @@ mod tests {
             (None, None, None, Some(ReplyRun::from(&b"a"[..])))
         );
         assert_eq!(
-            meta(&AnswerParts::keyed_sourced(
-                "k",
-                b"v",
-                None,
-                ts,
-                Some(si.view())
-            )),
+            meta(&AnswerParts::keyed_sourced("k", b"v", None, ts, Some(&si))),
             (None, Some(ts), Some((4, 6)), None)
         );
         assert_eq!(
-            meta(&AnswerParts::del_sourced(Some(si.view()))),
+            meta(&AnswerParts::del_sourced(Some(&si))),
             (None, None, Some((4, 6)), None)
         );
         assert_eq!(
-            meta(&AnswerParts::keyed_del_sourced("k", ts, Some(si.view()))),
+            meta(&AnswerParts::keyed_del_sourced("k", ts, Some(&si))),
             (None, Some(ts), Some((4, 6)), None)
         );
         assert!(matches!(
@@ -1312,6 +1336,10 @@ mod tests {
             (Some("k"), None, Some(stamp), Some(attached), Some(qos))
         );
         assert!(!put.auto_stamp && !del.auto_stamp);
+        // A program's answer asks the node for the time it does not state, and only for that.
+        let bare = AnswerParts::keyed_meta("k", b"v", ReplyMeta::new());
+        assert!(!bare.wants_stamp() && bare.of_program().wants_stamp());
+        assert!(!put.of_program().wants_stamp(), "it states a time");
         // An owned hint reads as the same parts an answer carries.
         let hint = crate::sample::EncodingRef {
             packed_id: 9,

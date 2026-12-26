@@ -761,15 +761,12 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
 # session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
 # Nor is `program-driver`, the open that hands its session to a driver of the program's, which
-# the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
-# nor `app-transport`, the transport a program supplies in place of the system's sockets, which
-# that engine alone carries too and the tokio engine's build refuses by name,
-# nor `time-base`, the time a program supplies in place of the system's clock, carried and
-# refused the same way,
+# names the cooperative engine it is a door of,
+# nor `app-transport`, the transport a program supplies in place of the system's sockets,
+# nor `time-base`, the time a program supplies in place of the system's clock, each naming that
+# engine the same way,
 # nor `test-support`, the simulated world the crate's own tests open sessions in, handed to the
-# tests of a crate above it,
-# nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
-# which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
+# tests of a crate above it.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -781,10 +778,10 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "app-transport",
             "atomic-publish",
             "declaration-watch",
-            "engine-coop",
             "link-restriction",
             "open-policies",
             "program-driver",
+            "session-lifecycle",
             "storage-placement",
             "targeted-query",
             "test-support",

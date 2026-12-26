@@ -110,6 +110,7 @@ fn base_config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -122,6 +123,7 @@ fn base_config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     }
 }

@@ -438,6 +438,6 @@ impl PublicationCache {
 }
 
 // The cooperative engine's sessions alone run in the simulated world these stand in.
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 #[allow(deprecated)]
 mod tests;

@@ -93,6 +93,7 @@ mod tests {
     }
 
     fn stray(_: &Path, out: &LegOut<'_>) {
+        let _refused = wz_test_panics::expected();
         out.dir("machines");
     }
 

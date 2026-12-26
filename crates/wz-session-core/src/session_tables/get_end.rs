@@ -205,19 +205,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let (handle, row) = self.next_kept_pending_get(cursor)?;
             let ends = match picked {
                 GetsPicked::Claim(EndedGets(word)) => {
-                    let claimed = row.fate() != GetFate::Standing
-                        && row.until == EndedGets::number(word.get());
-                    if claimed && word.get() & EndedGets::COUNT == 1 {
-                        *cursor = usize::MAX;
-                    }
-                    claimed
+                    row.fate() != GetFate::Standing && row.until == EndedGets::number(word.get())
                 }
                 GetsPicked::Owner(owner) => row.owner == Some(owner),
                 GetsPicked::One(_) | GetsPicked::Each => true,
             };
             if ends {
+                // Asked of the get found and not in the walk, which would be laid out once for a
+                // claim of one get and once for the rest.
+                if matches!(picked, GetsPicked::Claim(EndedGets(word))
+                    if word.get() & EndedGets::COUNT == 1)
+                {
+                    *cursor = usize::MAX;
+                }
                 return Some((handle, row.fate()));
             }
         }
+    }
+
+    /// How many gets asked for `owner` still stand: what a bound of one owner's gets
+    /// (`QUERIER_MAX_PENDING_QUERIES`) is held against. A get that ended is none of them, though
+    /// its row stays until its callback was told.
+    pub fn standing_gets_of(&self, owner: GetsOwner) -> usize {
+        let mut cursor = 0;
+        core::iter::from_fn(|| self.next_to_end(GetsPicked::Owner(owner), &mut cursor))
+            .filter(|(_, fate)| *fate == GetFate::Standing)
+            .count()
     }
 }

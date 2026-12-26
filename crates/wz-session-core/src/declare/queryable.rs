@@ -284,16 +284,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.iter_declared(keys)
     }
 
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        self,
-    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
-        let (table, keys) = self.parts();
-        table.iter_declared_held(keys)
-    }
-
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared_info(self) -> impl Iterator<Item = (u64, &'v str, bool)> + 'v {
@@ -427,16 +417,6 @@ impl<P: Storage> RemoteQueryables<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
         self.0.iter_declared(keys, KIND)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        self.0.iter_declared_held(keys, KIND)
     }
 
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
@@ -1201,7 +1181,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
-    /// `watches`.
+    /// `watches`, and whether they refused it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1210,7 +1190,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> bool {
+    ) -> super::remote::DeclareCame {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(

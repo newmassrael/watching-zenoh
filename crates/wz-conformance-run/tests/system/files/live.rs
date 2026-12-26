@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sce_rust_runtime::test::Trace;
-use wz_conformance_lt::pixit::{IUT_LOCATORS, LT_LOCATORS};
+use wz_conformance_lt::pixit::{GROUP_INTERFACE, GROUP_LOCATOR, IUT_LOCATORS, LT_LOCATORS};
 use wz_conformance_run::{
     cases, prepare, At, Cancel, ComponentEnd, Direction, Outcome, Over, Pixit, Record, Selected,
     Tap, TappedLink, Verdict,
@@ -313,9 +313,16 @@ fn listing_and_preparing_every_case_opens_nothing() {
     )
     .unwrap();
     let (listener, address) = listening();
-    let pixit: Pixit = [LT_LOCATORS, IUT_LOCATORS]
-        .map(|item| (item.to_string(), format!("tcp/{address}")))
-        .into();
+    let link = format!("tcp/{address}");
+    let group = format!("udp/224.0.0.224:{}#iface=lo", address.port());
+    let pixit: Pixit = [
+        (LT_LOCATORS, link.as_str()),
+        (IUT_LOCATORS, link.as_str()),
+        (GROUP_LOCATOR, group.as_str()),
+        (GROUP_INTERFACE, "127.0.0.1"),
+    ]
+    .map(|(item, answer)| (item.to_string(), answer.to_string()))
+    .into();
     let listed = cases(&pics).unwrap();
     assert!(!listed.is_empty());
     for case in listed.iter().filter(|case| case.selected == Selected::Yes) {

@@ -37,11 +37,13 @@
 //!    port's command line (type `Cli`) and its docstring (type `Docstring`) are no tables, as
 //!    the script's parser, built inside a function, and its docstring were not. A port the
 //!    grammar cannot read is skipped, as a script the parser cannot read is.
+//!    The rule of a gate whose rule has a crate of its own ([`ROUND`]) is read there as a port is.
 //! 7. A port's table is a REGEX when its value makes a pattern call (`Re::new`, `Regex::new`,
 //!    `RegexBuilder::new`, `RegexSet::new`), or a pattern argument names it, composes it
 //!    (`format!`, a captured `{NAME}`, `+`, `join`, `concat`) or iterates over it (a `for`, or
 //!    a closure handed to a method of it); a function of the port that hands one of its
-//!    parameters on to a pattern position is a pattern position too. The script knows `re`'s own
+//!    parameters on to a pattern position is a pattern position too, in the port that imports it
+//!    from another file of these crates as in its own. The script knows `re`'s own
 //!    functions only: a Python gate calls them directly, where a port wraps `Re::new` in helpers.
 //! 8. A port's table is a FIXTURE when it exists only in a test build, or when every reader of it
 //!    is test code or reached from a unit named `selftest`, and none is reached from the port's
@@ -70,7 +72,8 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{BinOpKind, Ctx, Id, Tree, C, K};
 use wz_corpus::item_tables::{self as rust, Tables};
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, pyparse, Corpus, Literals};
+use wz_corpus::shapes::UseDecl;
+use wz_corpus::{py, pyparse, Corpus, Literals, SourceFile};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::resolved_spans;
@@ -87,6 +90,10 @@ pub const READS: Reads = Reads {
 const GATES: &str = "scripts/lib";
 /// Where the Rust ports of the gates live: a gate is a script under [`GATES`] or a port here.
 const PORTS: &str = "tools/wz-verify/wz-verify/src/gates";
+/// Where the rules of the gates a round's prose is held to live, whose ports ask them.
+const ROUND: &str = "tools/wz-verify/wz-round-prose/src";
+/// The crates the gates are made of, each in a directory of its own.
+const CRATES: &str = "tools/wz-verify";
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
 /// An inventory id is lowercase words joined by hyphens; a citation of a family of them adds
@@ -955,11 +962,15 @@ const PATTERN_CALLS: [&str; 4] = [
     "RegexSet::new",
 ];
 
-/// Every call position that takes a pattern: the constructors' first argument, and each
-/// parameter of a unit of the file that hands that parameter on to a pattern position.
-fn pattern_positions(file: &Tables) -> BTreeSet<(String, usize)> {
-    let mut positions: BTreeSet<(String, usize)> =
-        PATTERN_CALLS.iter().map(|c| (c.to_string(), 0)).collect();
+/// Call positions, each a callee as a read names it and the index of one of its arguments.
+type Positions = BTreeSet<(String, usize)>;
+
+/// Every call position of `file` that takes a pattern: the constructors' first argument, those
+/// its imports bring (`imported`), and each parameter of a unit of the file that hands that
+/// parameter on to a pattern position.
+fn pattern_positions(file: &Tables, imported: Positions) -> Positions {
+    let mut positions = imported;
+    positions.extend(PATTERN_CALLS.iter().map(|c| (c.to_string(), 0)));
     loop {
         let mut grew = false;
         for unit in &file.units {
@@ -983,6 +994,86 @@ fn pattern_positions(file: &Tables) -> BTreeSet<(String, usize)> {
     }
 }
 
+/// The file of [`CRATES`] that `path`, a `use` of the file at `from`, names or takes a name of, with
+/// the segments that are past it.
+fn opened<'u>(corpus: &Corpus, from: &str, path: &'u [String]) -> Option<(String, &'u [String])> {
+    let (first, rest) = path.split_first()?;
+    let dir = if first == "crate" {
+        let inside = from.strip_prefix(CRATES)?.strip_prefix('/')?;
+        inside.split_once("/src/")?.0.to_string()
+    } else {
+        first.replace('_', "-")
+    };
+    (0..=rest.len()).rev().find_map(|n| {
+        let module = if n == 0 {
+            "lib".to_string()
+        } else {
+            rest[..n].join("/")
+        };
+        let file = format!("{CRATES}/{dir}/src/{module}.rs");
+        corpus.file(&file).is_some().then(|| (file, &rest[n..]))
+    })
+}
+
+/// The pattern positions of the file at `from` that its imports bring, each named as that file
+/// calls it; `known` holds those of each file.
+fn imported_positions(
+    corpus: &Corpus,
+    from: &str,
+    uses: &[UseDecl],
+    known: &HashMap<&str, Positions>,
+) -> Positions {
+    let mut out = Positions::new();
+    for used in uses.iter().filter(|u| u.inline.is_empty() && !u.in_fn) {
+        let Some((file, rest)) = opened(corpus, from, &used.path) else {
+            continue;
+        };
+        let Some(there) = known.get(file.as_str()) else {
+            continue;
+        };
+        out.extend(there.iter().filter_map(|(callee, index)| {
+            let name = match (rest, &used.bind) {
+                ([], None) => callee.clone(),
+                ([], Some(_)) if callee.contains("::") => callee.clone(),
+                ([], Some(module)) => format!("{module}::{callee}"),
+                ([item], Some(bind)) if callee == item => bind.clone(),
+                ([item], Some(bind)) => {
+                    let method = callee.strip_prefix(item.as_str())?.strip_prefix("::")?;
+                    format!("{bind}::{method}")
+                }
+                _ => return None,
+            };
+            Some((name, *index))
+        }));
+    }
+    out
+}
+
+/// The pattern positions of each Rust file of [`CRATES`], through the imports between them, to a
+/// fixed point.
+fn crate_positions(corpus: &Corpus) -> HashMap<&str, Positions> {
+    let files: Vec<&SourceFile> = corpus.files_in(&[format!("{CRATES}/**/*.rs")]).collect();
+    let read = corpus.par_map(&files, |f| Some((f.tables().ok()?, f.shapes().ok()?)));
+    let mut known: HashMap<&str, Positions> = HashMap::new();
+    loop {
+        let mut grew = false;
+        for (file, read) in files.iter().zip(&read) {
+            let Some((tables, shapes)) = read else {
+                continue;
+            };
+            let imported = imported_positions(corpus, file.path(), &shapes.uses, &known);
+            let positions = pattern_positions(tables, imported);
+            if known.get(file.path()) != Some(&positions) {
+                known.insert(file.path(), positions);
+                grew = true;
+            }
+        }
+        if !grew {
+            return known;
+        }
+    }
+}
+
 /// The code of every table and unit of a file.
 fn codes(file: &Tables) -> impl Iterator<Item = &rust::Code> {
     file.tables
@@ -994,8 +1085,11 @@ fn codes(file: &Tables) -> impl Iterator<Item = &rust::Code> {
 /// Every table of a port that is a regular expression, by dataflow: one whose value makes a
 /// pattern call, one a pattern argument names, composes or iterates over, and every fragment
 /// composed into one of those.
-fn rust_regex_tables(file: &Tables, pool: &HashSet<String>) -> BTreeSet<String> {
-    let positions = pattern_positions(file);
+fn rust_regex_tables(
+    file: &Tables,
+    pool: &HashSet<String>,
+    positions: &Positions,
+) -> BTreeSet<String> {
     let is_pattern =
         |call: &rust::Call, index: usize| positions.contains(&(call.callee.clone(), index));
     let mut binds: HashMap<&str, BTreeSet<String>> = HashMap::new();
@@ -1182,15 +1276,16 @@ pub fn rust_sibling_keys(file: &Tables) -> BTreeSet<String> {
         .collect()
 }
 
-/// The tables of a port that carry backticked tokens, in the order of the file.
-pub fn classify_rust(file: &Tables) -> Vec<Table> {
+/// The tables of a port that carry backticked tokens, in the order of the file; `positions` are
+/// its pattern positions.
+fn classify_rust(file: &Tables, positions: &Positions) -> Vec<Table> {
     let pool: HashSet<String> = file
         .tables
         .iter()
         .filter(|t| is_table(t))
         .map(|t| t.name.clone())
         .collect();
-    let regexy = rust_regex_tables(file, &pool);
+    let regexy = rust_regex_tables(file, &pool, positions);
     let sides = Sides::new(file);
     let mut out = Vec::new();
     for table in file.tables.iter().filter(|t| pool.contains(&t.name)) {
@@ -1226,12 +1321,14 @@ pub struct Survey {
 }
 
 /// The tables of the gate at `path` and the sibling keys its claims may name, read by the reader
-/// of its language: a script under [`GATES`] as Python, a port under [`PORTS`] by the grammar.
-/// None for any other file, and for one its reader cannot read.
+/// of its language: a script under [`GATES`] as Python, a port under [`PORTS`] and a rule under
+/// [`ROUND`] by the grammar, whose pattern positions `positions` holds. None for any other file,
+/// and for one its reader cannot read.
 fn gate_tables(
     corpus: &Corpus,
     path: &str,
     sibling: Sibling<'_>,
+    positions: &HashMap<&str, Positions>,
 ) -> Option<(BTreeSet<String>, Vec<Table>)> {
     let under = |dir: &str, ext: &str| {
         path.strip_prefix(dir)
@@ -1240,9 +1337,10 @@ fn gate_tables(
     if under(GATES, ".py") {
         let tree = pyparse::parse(corpus.text(path).ok()??).ok()?;
         Some((sibling_keys(&tree), classify(&tree, sibling)))
-    } else if under(PORTS, ".rs") {
+    } else if under(PORTS, ".rs") || under(ROUND, ".rs") {
         let file = corpus.file(path)?.tables().ok()?;
-        Some((rust_sibling_keys(file), classify_rust(file)))
+        let classified = classify_rust(file, positions.get(path)?);
+        Some((rust_sibling_keys(file), classified))
     } else {
         None
     }
@@ -1260,8 +1358,9 @@ pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
         let tree = pyparse::parse(text).ok()?;
         module_strings(&tree).remove(name)
     };
+    let positions = crate_positions(corpus);
     for path in corpus.entries().keys() {
-        let Some((siblings, classified)) = gate_tables(corpus, path, &sibling) else {
+        let Some((siblings, classified)) = gate_tables(corpus, path, &sibling, &positions) else {
             continue;
         };
         for (_name, kind, tokens) in classified {
@@ -1530,10 +1629,15 @@ fn classifier_cases() -> Result<(), String> {
     )
 }
 
-/// `classify_rust` over `source`, by name; a fixture the grammar cannot read classes nothing.
+/// `classify_rust` over a file that imports nothing.
+fn classify_alone(file: &Tables) -> Vec<Table> {
+    classify_rust(file, &pattern_positions(file, Positions::new()))
+}
+
+/// `classify_alone` over `source`, by name; a fixture the grammar cannot read classes nothing.
 fn rust_classes(source: &str) -> HashMap<String, &'static str> {
     match Tables::parse(source) {
-        Ok(file) => classify_rust(&file)
+        Ok(file) => classify_alone(&file)
             .into_iter()
             .map(|(name, kind, _)| (name, kind))
             .collect(),
@@ -1657,7 +1761,7 @@ fn rust_classifier_cases() -> Result<(), String> {
     );
     let read = Tables::parse(anchored)
         .ok()
-        .map(|file| classify_rust(&file));
+        .map(|file| classify_alone(&file));
     if read
         != Some(vec![(
             "TABLE".to_string(),
@@ -1955,9 +2059,9 @@ impl Gate for GateReasonClaims {
 #[cfg(test)]
 mod tests {
     use super::{
-        classes, classifier_cases, classify_rust, corpus_cases, pin_file_sources, run,
-        rust_classifier_cases, rust_sibling_keys, selftest_over, sibling_keys, survey,
-        upstream_names, Claims, GateReasonClaims, Token, PORTS, STORE,
+        classes, classifier_cases, classify_alone, corpus_cases, crate_positions, gate_tables,
+        no_sibling, pin_file_sources, run, rust_classifier_cases, rust_sibling_keys, selftest_over,
+        sibling_keys, survey, upstream_names, Claims, GateReasonClaims, Token, PORTS, ROUND, STORE,
     };
     use crate::gate::{Context, Gate};
     use std::collections::BTreeSet;
@@ -2082,7 +2186,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            classify_rust(&file),
+            classify_alone(&file),
             [
                 (
                     "EXEMPT".to_string(),
@@ -2101,6 +2205,99 @@ mod tests {
                 "a `case` only a test reads".to_string(),
             ])
         );
+    }
+
+    /// Red when the pattern a port hands to another file's function is read as prose: by a glob, by
+    /// a name, by an `as` name, by the module's own, through a file that passes the import on, or
+    /// from a gate beside it. A function of the same file that takes no pattern makes none.
+    #[test]
+    fn gate_reason_claims_follows_a_pattern_into_the_file_a_port_imports_it_from() {
+        let forms = concat!(
+            "pub struct Form(Re);\nimpl Form {\n    pub fn new(needs: &str, pattern: &str) -> Form {\n",
+            "        note(needs);\n        Form(Re::new(pattern, NONE))\n    }\n}\n",
+            "pub fn re(pattern: &str) -> Re {\n    Re::new(pattern, NONE)\n}\n",
+            "pub fn note(text: &str) {}\n",
+            "pub static OWN: LazyLock<Form> = LazyLock::new(|| Form::new(\"\", r\"`(own)`\"));\n",
+            "pub const WHY: &str = \"cites `something`\";\n",
+        );
+        let port = |uses: &str, value: &str| {
+            format!(
+                "{uses}\npub static PAT: LazyLock<Form> = LazyLock::new(|| {value});\n\
+                 pub fn check() -> bool {{\n    PAT.found()\n}}\n"
+            )
+        };
+        let pattern = "r\"`([^`]+)`\"";
+        let ports = [
+            (
+                "glob",
+                "pub use wz_round_prose::forms::*;",
+                format!("Form::new(\"\", {pattern})"),
+            ),
+            (
+                "named",
+                "use wz_round_prose::forms::{note, Form};",
+                format!("Form::new(\"\", {pattern})"),
+            ),
+            (
+                "renamed",
+                "use wz_round_prose::forms::Form as F;",
+                format!("F::new(\"\", {pattern})"),
+            ),
+            (
+                "function",
+                "use wz_round_prose::forms::re as made;",
+                format!("made({pattern})"),
+            ),
+            (
+                "module",
+                "use wz_round_prose::forms;",
+                format!("forms::re({pattern})"),
+            ),
+            (
+                "passed",
+                "use crate::gates::glob::Form;",
+                format!("Form::new(\"\", {pattern})"),
+            ),
+            (
+                "noted",
+                "use wz_round_prose::forms::note;",
+                format!("note({pattern})"),
+            ),
+            (
+                "unnamed",
+                "use wz_round_prose::forms::note;",
+                format!("Form::new(\"\", {pattern})"),
+            ),
+        ];
+        let mut files: Vec<(String, String)> = ports
+            .iter()
+            .map(|(name, uses, value)| (format!("{PORTS}/{name}.rs"), port(uses, value)))
+            .collect();
+        files.push((format!("{ROUND}/forms.rs"), forms.to_string()));
+        let corpus = Corpus::in_memory(files);
+        let positions = crate_positions(&corpus);
+        let class = |path: &str, table: &str| {
+            let (_, classified) = gate_tables(&corpus, path, &no_sibling, &positions).unwrap();
+            classified
+                .into_iter()
+                .find(|(name, ..)| name == table)
+                .map(|(_, kind, _)| kind)
+        };
+        for (name, ..) in &ports {
+            let want = if ["noted", "unnamed"].contains(name) {
+                "REASON"
+            } else {
+                "REGEX"
+            };
+            assert_eq!(
+                class(&format!("{PORTS}/{name}.rs"), "PAT"),
+                Some(want),
+                "{name}"
+            );
+        }
+        let rule = format!("{ROUND}/forms.rs");
+        assert_eq!(class(&rule, "OWN"), Some("REGEX"));
+        assert_eq!(class(&rule, "WHY"), Some("REASON"));
     }
 
     #[test]

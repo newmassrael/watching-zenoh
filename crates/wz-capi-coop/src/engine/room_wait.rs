@@ -1103,6 +1103,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
             _ => left_us,
         };
+        // Nor does it end at the room of a group's link, whose kept frames the session writes at its
+        // next step, as no wait names a group's link.
+        #[cfg(all(wz_atomic_tx, feature = "multicast-send-hold", not(wz_behind_waiters)))]
+        let left_us = if self.joins_groups {
+            left_us.min(1_000)
+        } else {
+            left_us
+        };
         #[cfg(all(test, feature = "listen", feature = "push"))]
         self.takes.slot_wait(
             (0..crate::arena::MAX_FACE_SETS)

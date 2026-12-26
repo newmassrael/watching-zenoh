@@ -1,0 +1,19 @@
+title = "an open's persistence no key states is answered at once"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-statements-beside-1226"
+change = "I890796ecf7741567d8e4b781f0d1bffcebe22486"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# About 80 instructions of a second session's prepare: the calls under the reading of a stated id, and
+# four texts judged where none is stated.
+# The images measured are in OC-3b, with the two steps it landed with. All of their growth is
+# stated_zid: 582 for the 387 of the two bodies laid in it, its four groups of digits unrolled.
+estimate = [-250, 60]
+deletes = [
+    "the calls of session::hex_bytes and session::pico_uuid_wire, which are laid in stated_zid",
+    "session::open_flag and session::open_timeout in a build that reads no key of an open's persistence",
+]
+adds = []

@@ -778,6 +778,12 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        self.planes
+            .as_ref()
+            .map_or_else(Vec::new, |planes| planes.payloads.fixed_key_ids())
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             judged: _,
@@ -845,12 +851,9 @@ impl OrderedFold for SelectionFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
     ) {
         let Some(SelectionPlanes {
             filter,
@@ -864,28 +867,17 @@ impl OrderedFold for SelectionFold {
         };
         // The census planes are handed the bytes exactly where their own walk
         // hands them, so each reads what it reads in one walk.
-        let census_bytes = message.filter(|_| payloads.wants_message(frame));
+        let message = ctx.message();
+        let census = ctx.holding(message.filter(|_| payloads.wants_message(frame)));
         // Its verdicts are what is asked of the payload plane, so the payloads the
         // selector picks are held against no encoding.
-        payloads.feed_selecting(
-            flow,
-            list,
-            packet,
-            frame,
-            census_bytes,
-            grouping,
-            Some(&mut |_| {}),
-        );
-        exchanges.feed(flow, list, packet, frame, census_bytes, grouping);
-        let ctx = grouping
-            .context(list)
-            .placed(*flow, Some(packet), frame.produced())
-            .holding(message);
+        payloads.feed_selecting(frame, census, keys, Some(&mut |_| {}));
+        exchanges.feed(frame, census, keys);
         rows.take(
             filter,
             ctx,
             *origin,
-            list,
+            ctx.list(),
             frame,
             message,
             exchanges.table_so_far(),
@@ -1491,7 +1483,7 @@ pub fn selection_since_json_coordinated(
         || memory.reads_judged != judged.is_some()
         || memory.keep_to_what_is_held(d)
     {
-        memory.fold = crate::ordered_fold::Resumable::default();
+        memory.fold.begin_again();
         memory.asked = Some(numbered.clone());
         memory.declared = text.map(String::from);
         memory.reads_judged = judged.is_some();

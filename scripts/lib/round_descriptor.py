@@ -98,7 +98,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inventory_edits  # noqa: E402
 from inventory_edits import LEAVES  # noqa: E402
 from toml_lines import line_of  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 #: The one door a round is appended through, and what judges its ids and prose first.
 APPEND = Path(__file__).resolve().parents[1] / "append-round.sh"

@@ -200,11 +200,15 @@ fn shadow(name: &str, pos: usize, bindings: &[Binding], text: &str) -> Option<us
     ends.into_iter().min()
 }
 
-/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text).
+/// Whether `name` is lengthened between `pos` and `end` (none = the end of the text), or given another value there,
+/// which is no literal a reader can count.
 fn grown_before(name: &str, pos: usize, end: Option<usize>, text: &str) -> bool {
     let grown = Re::new(
-        &format!(r"{NOT_A_FIELD}{}\s*{GROWS}", pyre::escape(name)),
-        pyre::NONE,
+        &format!(
+            r"{NOT_A_FIELD}{name}\s*{GROWS}|^[ \t]*{name}\s*=(?![=>])",
+            name = pyre::escape(name)
+        ),
+        pyre::M,
     );
     grown
         .search_in(text, pos, end.unwrap_or(text.len()))
@@ -383,6 +387,19 @@ fn a_literal_that_is_then_grown_is_a_product() {
     }
     assert_eq!(wire.len(), 11, "the loop's count, not the literal's");
 }
+fn a_literal_that_is_given_another_value_is_a_product() {
+    let mut orders = vec![Vec::new()];
+    for entry in entries {
+        orders = orders.into_iter().flat_map(every_place_of(entry)).collect();
+    }
+    assert_eq!(orders.len(), 120, "the last value's count, not the literal's");
+}
+fn a_let_mut_compared_is_still_a_list() {
+    let mut pair = vec!["a", "b"];
+    let same =
+        pair == other;
+    assert_eq!(pair.len(), 2, "a comparison gives it no value");  // EXPECT-FINDING
+}
 fn a_let_mut_that_is_never_grown_is_still_a_list() {
     let mut table = vec!["a", "b"];
     assert_eq!(table.len(), 2, "mut and untouched is still written down");  // EXPECT-FINDING
@@ -542,7 +559,7 @@ mod tests {
             .iter()
             .map(|f| f.split(':').nth(1).unwrap_or_default())
             .collect();
-        assert_eq!(lines, ["8", "13", "29", "43", "56"]);
+        assert_eq!(lines, ["8", "13", "29", "52", "56", "69"]);
         assert!(examined >= 5, "{examined}");
     }
 

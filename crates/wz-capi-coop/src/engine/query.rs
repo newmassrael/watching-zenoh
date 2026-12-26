@@ -54,8 +54,12 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::query::{stage_answer, AnswerOf};
-use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
+#[cfg(feature = "node-clock")]
+use wz_session_core::query_sink::AnswerParts;
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom, ShownQuery};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
+#[cfg(feature = "node-clock")]
+use wz_session_core::reply_stage::TimestampParts;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 
 use crate::calls::CoopCalls;
@@ -103,7 +107,7 @@ pub(super) fn queryable_id<Abi: EngineCallbacks>(
 /// since the call was begun: the one place a query is handed to a queryable's callback.
 pub(super) fn ask<Abi: EngineCallbacks>(
     row: &super::EntityLatched<Abi>,
-    query: &QueryRef<'_>,
+    query: &impl ShownQuery,
     at: QueryRow,
 ) {
     if row.retired() {
@@ -332,6 +336,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_in_program_call() {
             return Err(ReplyError::NoRoom);
         }
+        // Here, before the ways part: a reply to the session's own query, to a peer's and to one the
+        // router handed are stamped by this one place.
+        #[cfg(feature = "node-clock")]
+        if let QueryAnswer::Sample(parts) = answer {
+            let stamp = parts.wants_stamp().then(|| self.reply_stamp()).flatten();
+            if let Some(stamp) = &stamp {
+                let mut stamped: AnswerParts<'_> = **parts;
+                stamped.timestamp = Some(TimestampParts::of(stamp));
+                return self.reply_stated(row, key, &QueryAnswer::Sample(&stamped), from);
+            }
+        }
+        self.reply_stated(row, key, answer, from)
+    }
+
+    /// [`Self::reply_query`] of an answer that carries the timestamp it goes out with, or none.
+    fn reply_stated(
+        &self,
+        row: QueryRow,
+        key: &str,
+        answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
+    ) -> Result<(), ReplyError> {
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
             return self.reply_routed(row.rid, answer, from);
@@ -379,6 +405,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answer(row.generation, row.rid, Release::Turn, raised);
         }
         staged
+    }
+
+    /// The time the session's clock gives a reply that states none, where the session's
+    /// `reply-auto-timestamp` policy stamps such a reply and its clock stamps for its role.
+    #[cfg(feature = "node-clock")]
+    fn reply_stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        if !self.stamps_replies.contains(&true) {
+            return None;
+        }
+        self.node_clock.view().stamp()
     }
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API

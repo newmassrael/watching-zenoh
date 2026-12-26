@@ -79,7 +79,7 @@ gossip = [
     "dep:wz-codecs",
     "wz-session-core/alloc",
     "wz-session-core/codec-linkstate",
-    # The Final a gateway answers a question behind its list with (`handled_lists`).
+    # The Final a gateway answers a question behind the declarations with (`gateway_handover`).
     "wz-session-core/codec-declare",
     # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
     "dep:sce-forge-runtime",

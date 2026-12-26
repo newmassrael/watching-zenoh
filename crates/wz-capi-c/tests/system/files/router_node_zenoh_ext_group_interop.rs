@@ -40,8 +40,9 @@ const ORACLE: &str = "oracle";
 /// `.lease(Duration::from_secs(3))`), in milliseconds.
 const ORACLE_LEASE_MS: u64 = 3_000;
 
-/// The head of the view the oracle prints, a member a line behind it, before it ends.
-// barrier-origin: zenoh-ext "Established view size of" -- `zenoh-ext/examples/examples/z_view_size.rs` @ `Established view size of`
+/// The head of the view the oracle prints, a member a line behind it, before it ends
+/// (`zenoh-ext/examples/examples/z_view_size.rs` @ `Established view size of`). It is read once the
+/// oracle is over, so no wait names it.
 const ESTABLISHED: &str = "Established view size of";
 
 /// A node that keeps a south for its clients.

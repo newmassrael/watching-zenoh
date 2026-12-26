@@ -668,12 +668,13 @@ impl Elements {
         Ok(())
     }
 
-    /// Null the handle and drop the closure of each element from `from` on, none of which was
-    /// handed to its door: what an open that fails leaves of them.
+    /// Null the handle of each element from `from` on, none of which was handed to its door, and
+    /// let go of what is moved in it, its closure or the encoding of a publisher's options: what an
+    /// open that fails leaves of them.
     ///
     /// # Safety
-    /// The array is the program's and was judged ([`Self::judged`]); no element from `from` on
-    /// was handed to its door.
+    /// The array is the program's, as [`elements`] read it; no element from `from` on was handed
+    /// to its door.
     unsafe fn forgo(&self, from: usize) {
         for at in from..self.count {
             let Ok(parts) = Parts::of(&*self.at(at)) else {
@@ -682,6 +683,11 @@ impl Elements {
             null_entity(parts.kind, parts.entity);
             if !parts.callback.is_null() {
                 drop_closure(parts.kind, parts.callback);
+            }
+            if matches!(parts.kind, Kind::Publisher) {
+                if let Some(options) = parts.options.cast::<z_publisher_options_t>().as_ref() {
+                    drop(crate::encoding::take_moved_encoding(options.encoding));
+                }
             }
         }
     }
@@ -861,14 +867,8 @@ pub unsafe extern "C" fn zext_open(
             }
         }
     };
-    let Some(later) = ext.starts_later() else {
-        if !session.is_null() {
-            z_internal_session_null(session);
-        }
-        consume_config(config);
-        return Z_EINVAL;
-    };
-    if ext.count == 0 && !later {
+    let later = ext.starts_later();
+    if ext.count == 0 && later == Some(false) {
         return z_open(session, config, options);
     }
     crate::ffi::guarded(|| {
@@ -883,11 +883,17 @@ pub unsafe extern "C" fn zext_open(
                 return code;
             }
         };
-        if let Err(code) = elements.judged() {
-            elements.forgo(0);
-            consume_config(config);
-            return code;
-        }
+        let judged = later
+            .ok_or(Z_EINVAL)
+            .and_then(|later| elements.judged().map(|()| later));
+        let later = match judged {
+            Ok(later) => later,
+            Err(code) => {
+                elements.forgo(0);
+                consume_config(config);
+                return code;
+            }
+        };
         if session.is_null() {
             elements.forgo(0);
             consume_config(config);
@@ -1235,6 +1241,67 @@ mod tests {
             assert!(!crate::config::z_internal_config_check(&config), "consumed");
             assert!(!crate::session::z_internal_session_check(&session));
             assert_eq!(zext_session_start(core::ptr::null()), Z_ERR_NULL);
+        }
+    }
+
+    /// What an open that is refused leaves of its declarations is let go of: a subscriber's closure
+    /// and the encoding moved in a publisher's options, for a start no `ZEXT_OPEN_START_*` names
+    /// and for a null session. Turned red by a start refused before the array is read, or by a
+    /// forgone publisher's options left as they are.
+    #[test]
+    fn a_refused_open_lets_go_of_the_closures_and_encodings_of_its_declarations() {
+        let key = z_loaned_keyexpr_t::borrowed("demo/od".as_ptr(), "demo/od".len());
+        for (start, expected) in [(2, Z_EINVAL), (ZEXT_OPEN_START_NOW, Z_ERR_NULL)] {
+            let drops = AtomicUsize::new(0);
+            let mut closure = counted_closure(&drops);
+            let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
+            // SAFETY: every pointer is to a live value of this frame, of the kind its element
+            // names.
+            unsafe {
+                assert_eq!(
+                    crate::encoding::z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()),
+                    Z_OK
+                );
+                assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+                let mut options: z_publisher_options_t = core::mem::zeroed();
+                crate::pubsub::z_publisher_options_default(&mut options);
+                options.encoding = core::ptr::from_mut(&mut encoding).cast();
+                let mut heard: z_owned_subscriber_t = core::mem::zeroed();
+                let mut told: z_owned_publisher_t = core::mem::zeroed();
+                let mut declarations = [
+                    subscriber(
+                        ZEXT_DECLARE_SUBSCRIBER,
+                        &key,
+                        z_closure_sample_move(&mut closure),
+                        &mut heard,
+                    ),
+                    publisher(&key, &mut told),
+                ];
+                declarations[1].data.publisher.options = &options;
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(crate::config::z_config_default(&mut config), Z_OK);
+                let ext = zext_open_options_t {
+                    declarations: declarations.as_mut_ptr(),
+                    count: declarations.len(),
+                    start,
+                    ..zext_open_options_t::DEFAULT
+                };
+                assert_eq!(
+                    zext_open(
+                        core::ptr::null_mut(),
+                        crate::config::z_config_move(&mut config),
+                        core::ptr::null(),
+                        &ext,
+                    ),
+                    expected
+                );
+                assert!(
+                    !crate::config::z_internal_config_check(&config),
+                    "the config"
+                );
+            }
+            assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
+            assert!(encoding.handle.is_null(), "the encoding");
         }
     }
 

@@ -64,6 +64,20 @@ static void on_reply(z_loaned_reply_t *reply, void *ctx) {
 }
 static void on_get_drop(void *ctx) { (void)ctx; get_dropped++; }
 static void on_token_reply(z_loaned_reply_t *reply, void *ctx) { (void)reply; (void)ctx; }
+static void on_token_sample(z_loaned_sample_t *sample, void *ctx) { (void)sample; (void)ctx; }
+
+/* A liveliness token and a liveliness subscriber on `ke`, each let go of again. */
+static void declare_live(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke,
+                         z_result_t *token_rc, z_result_t *subscriber_rc) {
+    z_owned_liveliness_token_t token;
+    *token_rc = z_liveliness_declare_token(s, &token, ke, NULL);
+    z_owned_closure_sample_t closure;
+    z_closure(&closure, on_token_sample, NULL, NULL);
+    z_owned_subscriber_t subscriber;
+    *subscriber_rc = z_liveliness_declare_subscriber(s, &subscriber, ke, z_move(closure), NULL);
+    z_drop(z_move(subscriber));
+    z_drop(z_move(token));
+}
 
 static z_result_t put_on(const z_loaned_session_t *s, const z_loaned_keyexpr_t *ke) {
     z_owned_bytes_t payload;
@@ -123,7 +137,7 @@ int main(int argc, char **argv) {
     printf("replies=%d get_dropped=%d\n", replies, get_dropped);
     z_drop(z_move(queryable));
 
-    /* Writes, an undeclaration and a liveliness get on the closed session. */
+    /* Writes, an undeclaration and the three liveliness calls on the closed session. */
     z_view_keyexpr_t pub_ke;
     z_view_keyexpr_from_str(&pub_ke, "wzrc/pub");
     z_owned_publisher_t publisher;
@@ -132,6 +146,12 @@ int main(int argc, char **argv) {
     z_view_keyexpr_from_str(&kept_view, "wzrc/kept");
     z_owned_keyexpr_t kept;
     row("declare.kept", z_declare_keyexpr(z_loan(session), &kept, z_loan(kept_view)));
+    z_view_keyexpr_t live_ke;
+    z_view_keyexpr_from_str(&live_ke, "wzrc/live");
+    z_result_t token_rc = 99, subscriber_rc = 99;
+    declare_live(z_loan(session), z_loan(live_ke), &token_rc, &subscriber_rc);
+    row("liveliness_token.open", token_rc);
+    row("liveliness_subscriber.open", subscriber_rc);
     row("close", z_close(z_loan_mut(session), NULL));
     row("undeclare.closed", z_undeclare_keyexpr(z_loan(session), z_move(kept)));
     row("put.closed", put_on(z_loan(session), z_loan(pub_ke)));
@@ -144,6 +164,9 @@ int main(int argc, char **argv) {
     z_closure(&token_closure, on_token_reply, NULL, NULL);
     row("liveliness_get.closed",
         z_liveliness_get(z_loan(session), z_loan(pub_ke), z_move(token_closure), NULL));
+    declare_live(z_loan(session), z_loan(live_ke), &token_rc, &subscriber_rc);
+    row("liveliness_token.closed", token_rc);
+    row("liveliness_subscriber.closed", subscriber_rc);
 
     z_drop(z_move(publisher));
     z_drop(z_move(session));
@@ -220,8 +243,10 @@ fn run_both_arms(include: &Path) -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// An undeclaration, a reply outside its query's key, and the writes and liveliness get of a
-/// closed session answer the codes the real zenoh-c answers.
+/// An undeclaration, a reply outside its query's key, and the writes, liveliness get, token and
+/// liveliness subscriber of a closed session answer the codes the real zenoh-c answers. zenoh-c
+/// names the closed session to a put and a query; a delete and the liveliness calls are told a
+/// general failure.
 // wz-proves: api-compat-c wz->zenoh-c partial
 #[test]
 #[ignore = "opens a session and reads a zenoh-c oracle; run by run-ci Layer C1cc \
@@ -238,6 +263,8 @@ fn refusals_answer_the_codes_libzenohc_answers() {
         "answered=1",
         "reply.inside.rc=0",
         "declare.kept.rc=0",
+        "liveliness_token.open.rc=0",
+        "liveliness_subscriber.open.rc=0",
         "close.rc=0",
         "done",
     ] {

@@ -33,8 +33,8 @@ use wz_host_test_support::stall::until;
 
 use crate::zenohd::{zenohd, Written};
 
-/// zenohd prints its resolved config on this line before doing anything else.
-// barrier-origin: zenohd "Initial conf:" -- `zenohd/src/main.rs` @ `Initial conf:`
+/// zenohd prints its resolved config on this line before doing anything else (`zenohd/src/main.rs` @
+/// `Initial conf:`). It is read off what zenohd wrote once it is over, so no wait names it.
 const RESOLVED: &str = "Initial conf:";
 
 /// Where the node of a document listens: at a port of the host's choice, which is no default's.

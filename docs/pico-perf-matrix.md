@@ -532,7 +532,8 @@ thirds of the tolerance: one arm's 200-get run had waited 300 times and the othe
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
 the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
-figure is made of, by their own instructions, are left beside it (`functions.tsv`), and what is judged after a landing
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), an open is cut in its call, its close and what the read
+task did beside them (`parts.tsv`), and what is judged after a landing
 prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 
@@ -997,14 +998,13 @@ what its run leaves, and the files that are its instrument. `pico-ir`, the count
 landing by itself (below); `pico-linux` measures each landing beside main before it in one run (arm B, the build
 before, from the check set `perf-pair`), the step read as W over B, in a measured lane's run (section 3) whose
 undecided cells have no rows.
-`mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
-matrix by its gate's, and `rust-engines` the cells of the engine swaps
-(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's
-(the zenoh-c client and peer swap's were read by the engine pair `parity c-engines`, and the router swap's by
-the engine form of the AP matrix's router pair, until each swap moved them);
-`rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run; `c` the parity run of the
+`mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, and `ap` the whole AP
+superiority matrix by its gate's; `rust-stock` reads the fan-in of large samples as wz's cost over upstream's
+zenoh in one run; `c` the parity run of the
 zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that stands in zenoh-c's place
-as its cost over upstream zenoh-c, the fan-in cells of the engine pair among them.
+as its cost over upstream zenoh-c, its fan-in cells of 8 B among them. No board reads the engine swaps
+(deploy/engine_swap_perf.json): the builds of each have moved, and its cells not won still name an owner,
+which `--check` holds (`OWNED_TABLES`).
 `pico-windows-x64` and `pico-windows-x86` read the run of section 6's command of their width, W over P of a
 measured lane's cells, from the perf.json it brought back. A run that measured arm X (only where the environment
 names one; the Windows runner does not run it) also has W over X as rows of their own, each named by the digest

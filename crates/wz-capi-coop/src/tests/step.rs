@@ -743,6 +743,38 @@ fn a_step_is_refused_while_the_read_task_runs() {
     );
 }
 
+/// The read task runs from the first of its starts to the first of its stops, each made again
+/// changing nothing, a stop with no task left to wait for among them; a session closed as its task
+/// runs has none, whatever is started after. The CONTROL is the session opened, which runs none.
+/// Turned red by a stop that waits for a task that went, a stop that ends no run
+/// (`Session::end_run`), or a flag that does not read the close
+/// (`Session::read_task_is_running`).
+#[cfg(feature = "threads")]
+#[test]
+fn the_read_task_runs_from_its_first_start_to_its_first_stop_and_never_past_the_close() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let runs = || SessionDrive::read_task_is_running(&*engine);
+    assert!(!runs(), "CONTROL: no task was started");
+    SessionDrive::stop_read_task(&*engine).expect("a stop with no task to wait for");
+    for _ in 0..2 {
+        for _ in 0..2 {
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            assert!(runs(), "started");
+        }
+        for _ in 0..2 {
+            SessionDrive::stop_read_task(&*engine).expect("the task stops");
+            assert!(!runs(), "stopped");
+        }
+    }
+    SessionDrive::start_read_task(&*engine).expect("a read task");
+    SessionDrive::close(&*engine);
+    assert!(!runs(), "the close takes the task with it");
+    let _ = SessionDrive::start_read_task(&*engine);
+    assert!(!runs(), "a closed session runs none");
+}
+
 /// A step of a closed session is refused as closed, in a build of one thread too.
 #[test]
 fn a_step_of_a_closed_session_is_refused_as_closed() {

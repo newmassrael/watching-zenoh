@@ -66,19 +66,25 @@ impl<T> EntityHandle<T> {
         self.engine.hold()
     }
 
+    /// What `read` reads of the session's engine while one of the session's holders is left
+    /// ([`EngineWeak::read`]): what a door that reads the entity's state and calls nothing of the
+    /// program's asks in place of [`Self::engine`].
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the session, and runs nothing that may.
+    #[cfg(feature = "token-state")]
+    #[inline(always)]
+    pub(crate) unsafe fn read_engine<R>(
+        &self,
+        read: impl FnOnce(&crate::session::Engine) -> R,
+    ) -> Option<R> {
+        // SAFETY: the caller's.
+        unsafe { self.engine.read(read) }
+    }
+
     /// The entity.
     pub(crate) fn entity(&self) -> &T {
         &self.entity
-    }
-
-    /// The entity, its block's hold of the engine let go of: a composite keeps the entity beside
-    /// what it adds, and its own block holds the engine.
-    #[cfg(any(
-        feature = "advanced",
-        all(test, feature = "peer", feature = "link-tcp")
-    ))]
-    pub(crate) fn into_entity(self) -> T {
-        self.entity
     }
 }
 

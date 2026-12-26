@@ -38,7 +38,7 @@ pub(in crate::engine) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestrictio
 /// session does not carry one out (a build or an arm that cannot, or a session whose
 /// `publisher-admission-retry` is off), the all-or-none form where `refuses_atomic` says the
 /// session does not carry it out (a build or an arm that cannot, a session whose
-/// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
+/// `multi-route-atomic-tx` is off), each asked only of a publish that
 /// states it, a target node in a build without `publish-target`, and a set of nodes in a build
 /// without `publish-targets`, whose options can hold one where another crate of the graph builds
 /// the session core's `publish-targets`; then a target's fallback to its groups in a build without

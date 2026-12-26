@@ -482,7 +482,7 @@ struct PeerNaming<P: Storage = Profile> {
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -781,6 +781,28 @@ mod repeated_push;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use repeated_push::{FrameRepeat, RepeatedPush};
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod kept_names;
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use kept_names::KeptNames;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod placed_names;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -913,6 +935,12 @@ impl<P: Storage> InboundSubInterest<P> {
         {
             true
         }
+    }
+
+    /// Whether the row's FUTURE half asks for a subscriber on `key`, by itself or aggregated.
+    #[cfg(feature = "declare-undeclare")]
+    fn asks_for(&self, key: &str) -> bool {
+        self.keeps_future() && subscription_matches_interest(key, Some(&*self.keyexpr))
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
@@ -3472,6 +3500,31 @@ impl<P: Storage> crate::table_view::KeyedTable for SubscriberPeer<P> {
 /// What its set lends of the peer's aliases and interests, to read: each operation lent the
 /// set's key handle.
 impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
+    /// Whether the peer, told a subscriber only as its Interests ask, is told one on `key` itself:
+    /// a plain FUTURE Interest of its asks for it. What it holds of the others is
+    /// [`Self::each_aggregate_told`]'s.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn tells_itself(self, key: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.tells_itself(keys, key)
+    }
+
+    /// Hand `each` the id and the key of every declaration the peer holds in answer to an
+    /// AGGREGATE Interest of its.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn each_aggregate_told(self, each: &mut dyn FnMut(u32, &str)) {
+        let (table, keys) = self.parts();
+        table.each_aggregate_told(keys, each);
+    }
+
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
     /// observer fans the table into.
     ///
@@ -3902,7 +3955,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.parts().0.set_shared_key_ids(ids)
     }
 
@@ -4230,7 +4283,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.naming.shared_key_ids.set(Some(ids));
     }
 
@@ -5590,6 +5643,25 @@ impl<P: Storage> SubscriberPeer<P> {
         answer.answer(interests, keys, &*subs, &LinkInterest { kept, ..asked })
     }
 
+    /// Whether a plain FUTURE Interest this side keeps asks for a subscriber on `key`, so its peer
+    /// is told the subscriber itself and its end ([`Self::ask_declared`], [`Self::ask_retracted`]).
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn tells_itself(&self, keys: &P::Keys, key: &str) -> bool {
+        let mut rows = self.interests.rows_ref(keys).into_rows();
+        rows.any(|row| !row.aggregate && row.asks_for(key))
+    }
+
+    /// Hand `each` the id and the key of every AGGREGATE declaration the peer holds: told it and
+    /// not told its end.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn each_aggregate_told(&self, keys: &P::Keys, each: &mut dyn FnMut(u32, &str)) {
+        for row in self.interests.rows_ref(keys).into_rows() {
+            if row.aggregate && row.announced {
+                each(row.aggregate_decl_id, &row.keyexpr);
+            }
+        }
+    }
+
     /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
     /// whether a plain one asks for it, so its peer is told the declaration itself; and each
     /// AGGREGATE one it meets whose declaration the peer was not told yet, handed to `aggregate`
@@ -5605,7 +5677,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -5634,7 +5706,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -6080,7 +6152,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.set_shared_key_ids(ids);
     }
 
@@ -6564,7 +6636,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
-            type Told<K> = crate::session_tables::told::Untold<K>;
+            type Told = crate::session_tables::told::Untold;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }

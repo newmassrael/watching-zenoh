@@ -890,7 +890,7 @@ session-state = ["unstable-api"]
 # answers unread.
 link-loss-detail = ["link-facts"]
 # The link accessors answering each link's facts (`z_link_interfaces`, `z_link_auth_identifier`,
-# `z_link_priorities`, `z_link_group`, `z_link_reliability`): the name alone, as each engine keeps
+# `z_link_priorities`, `z_link_reliability`): the name alone, as each engine keeps
 # what its links said in a place of its own (the cooperative engine's `link-accessors`, which
 # turns on `wz-session-core`'s `row-said-at`), and the tokio engine names them whatever is named.
 link-accessors = []

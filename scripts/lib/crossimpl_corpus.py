@@ -403,6 +403,9 @@ def line_starts_of(text: str) -> list[int]:
     return starts
 
 
+_BRACKET_RE = re.compile(r"[\[\]]")
+
+
 def attribute_spans(code: str) -> dict[int, int]:
     """`#[...]` attributes as {first line index: last line index}, read from CODE.
 
@@ -414,15 +417,11 @@ def attribute_spans(code: str) -> dict[int, int]:
     """
     starts = line_starts_of(code)
     spans: dict[int, int] = {}
-    n = len(code)
     for m in re.finditer(r"#\[", code):
         i, depth = m.end(), 1
-        while i < n and depth:
-            if code[i] == "[":
-                depth += 1
-            elif code[i] == "]":
-                depth -= 1
-            i += 1
+        while depth and (bracket := _BRACKET_RE.search(code, i)):
+            depth += 1 if bracket[0] == "[" else -1
+            i = bracket.end()
         if depth:
             continue
         first = bisect.bisect_right(starts, m.start()) - 1
@@ -437,9 +436,18 @@ def ignore_reason_at(raw: str, starts: list[int], idx: int) -> str | None:
     return unescape_rust_string(m.group("reason")) if m else None
 
 
-# A raw string's opening, matched in place: a match of the text's rest, sliced off at every
-# character, copies that rest each time and makes the scan quadratic in the file.
-RAW_STRING_START_RE = re.compile(r'(?:b?r)(#*)"')
+#: Where a Rust source stops being code: a line comment, whole; the opening of a block comment or of a
+#: raw string, whose end is looked up; a string, whole; a char literal, whole. A lone quote is a
+#: lifetime's, and code.
+_NOT_CODE_RE = re.compile(r"""
+    //[^\n]*
+  | /\*
+  | (?<!\w)b?r(?P<hashes>\#*)"
+  | "[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?\Z)
+  | '(?:\\[\s\S]|[^\\])'
+""", re.X)
+_BLOCK_EDGE_RE = re.compile(r"/\*|\*/")
+_LINE_TEXT_RE = re.compile(r"[^\n]+")
 
 
 def strip_code(src: str) -> str:
@@ -459,74 +467,27 @@ def strip_code(src: str) -> str:
         have let the integrity invariant (A4-3) be defeated by the very artifact it
         exists to constrain.
     """
+    def blanked(text: str) -> str:
+        return _LINE_TEXT_RE.sub(lambda m: " " * len(m[0]), text) if "\n" in text else " " * len(text)
+
     out: list[str] = []
-    i, n = 0, len(src)
-
-    def keep(ch: str) -> None:
-        out.append("\n" if ch == "\n" else " ")
-
-    while i < n:
-        c = src[i]
-        # line comment
-        if c == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                keep(src[i])
-                i += 1
-            continue
-        # block comment -- Rust allows nesting
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 0
-            while i < n:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
-                    depth += 1
-                    keep(src[i]); keep(src[i + 1]); i += 2
-                    continue
-                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    depth -= 1
-                    keep(src[i]); keep(src[i + 1]); i += 2
-                    if depth == 0:
-                        break
-                    continue
-                keep(src[i]); i += 1
-            continue
-        # raw string: r"..." / r#"..."# / br##"..."##
-        m = RAW_STRING_START_RE.match(src, i)
-        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            hashes = m.group(1)
-            close = '"' + hashes
-            end = src.find(close, m.end())
-            end = n if end == -1 else end + len(close)
-            while i < end:
-                keep(src[i]); i += 1
-            continue
-        # normal string
-        if c == '"':
-            keep(c); i += 1
-            while i < n:
-                if src[i] == "\\":
-                    keep(src[i]); i += 1
-                    if i < n:
-                        keep(src[i]); i += 1
-                    continue
-                if src[i] == '"':
-                    keep(src[i]); i += 1
-                    break
-                keep(src[i]); i += 1
-            continue
-        # char literal -- but NOT a lifetime (`&'a str`, `<'a>`)
-        if c == "'" and not re.match(r"'[A-Za-z_][A-Za-z0-9_]*[^']", src[i:i + 3] or "'"):
-            j = i + 1
-            if j < n and src[j] == "\\":
-                j += 2
-            else:
-                j += 1
-            if j < n and src[j] == "'":
-                while i <= j:
-                    keep(src[i]); i += 1
-                continue
-        out.append(c)
-        i += 1
-    return "".join(out)
+    at = 0
+    while m := _NOT_CODE_RE.search(src, at):
+        end = m.end()
+        if m[0] == "/*":
+            depth = 1
+            while depth and (edge := _BLOCK_EDGE_RE.search(src, end)):
+                depth += 1 if edge[0] == "/*" else -1
+                end = edge.end()
+            if depth:
+                end = len(src)
+        elif m["hashes"] is not None:
+            close = '"' + m["hashes"]
+            found = src.find(close, end)
+            end = len(src) if found < 0 else found + len(close)
+        out += [src[at:m.start()], blanked(src[m.start():end])]
+        at = end
+    return "".join(out) + src[at:]
 
 
 # A constant of the harness module, its name and what it is made of. A helper reaches a root through
@@ -1466,6 +1427,21 @@ def selftest() -> bool:
 
     by_helper, pkgs_by_helper = helper_classes()
     ok = True
+    # Red when a literal or a comment ends where Rust does not end it, or a code character is lost.
+    for source, want in (
+            ("a // b\nc", "a     \nc"),
+            ("a/* x /* y */\nz */b", "a            \n    b"),
+            ("a /* open", "a        "),
+            ('f(r#"a "b" // c"#, 1)', "f(" + " " * 15 + ", 1)"),
+            ('br"a\\"b"', " " * 6 + "b "),
+            ('for"x"', "for   "),
+            ('g("a\\"/*b")h', "g(        )h"),
+            ('g("a\nb', "g(  \n "),
+            ("m('\"', '\\'', 'a')", "m(   ,     ,    )"),
+            ("fn f<'a>(x: &'a str)", "fn f<'a>(x: &'a str)")):
+        if strip_code(source) != want:
+            ok = False
+            print("SELFTEST strip_code(%r) is %r, expected %r" % (source, strip_code(source), want), file=sys.stderr)
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "reason_reader_fixture.rs"
         path.write_text(_SELFTEST_FIXTURE)

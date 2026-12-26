@@ -28,11 +28,10 @@ extern "C" {
  * the library held, on the thread that delivers: one that reads the session,
  * or one whose put reached the callback.
  * @arm(multi-threaded)
- * In the multi-threaded arm the read task is one that reads the session.
+ * The read task is one that reads the session.
  * @arm-end
  * @arm(single-threaded)
- * In the single-threaded arm a thread that calls zp_read is one that reads the
- * session.
+ * A thread that calls zp_read is one that reads the session.
  * @arm-end
  * So a callback may run on two threads at once and may be called again from
  * inside itself:
@@ -60,13 +59,12 @@ extern "C" {
  * A library built without std has no thread-local storage to mark a thread
  * inside a callback with.
  * @arm(multi-threaded)
- * In the multi-threaded arm it marks each by a link in that thread's own
- * frame, which has no room to fill, so every callback runs.
+ * It marks each by a link in that thread's own frame, which has no room to
+ * fill, so every callback runs.
  * @arm-end
  * @arm(single-threaded)
- * In the single-threaded arm, where the program calls from one thread at a
- * time, it marks them by one count, which has no room to fill, so every
- * callback runs.
+ * The program calls from one thread at a time, so it marks them by one count,
+ * which has no room to fill, and every callback runs.
  * @arm-end
  */
 

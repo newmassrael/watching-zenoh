@@ -458,6 +458,19 @@ mod tests {
         assert_eq!(QueryAsk::PLAIN.owner, None, "a plain query has no owner");
     }
 
+    /// A querier is a place named so or a filter, and a place alone is none; a place and the
+    /// querier it stands for are two owners. Turned red by a name that counts a place's gets a
+    /// querier's, or one that folds the two.
+    #[test]
+    fn a_querier_is_a_place_named_so_or_a_filter() {
+        let place = 7u32;
+        assert!(GetsOwner::of_querier(&place).is_querier());
+        assert!(GetsOwner::of_filter(7).is_querier());
+        assert!(!GetsOwner::of_place(&place).is_querier());
+        assert_ne!(GetsOwner::of_querier(&place), GetsOwner::of_place(&place));
+        assert_eq!(GetsOwner::of_querier(&place), GetsOwner::of_querier(&place));
+    }
+
     /// Metadata read into parts and back is the metadata it was, slot for slot, apart from an
     /// unstated QoS, which the parts state as the default the wire leaves out.
     #[test]

@@ -186,8 +186,6 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresol
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	2	error: unresolved link to `crate::declare::RemoteQueryableRegistry::has_matching`: no item named `RemoteQueryableRegistry` in module `declare`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresolved link to `crate::declare::RemoteQueryableRegistry`: no item named `RemoteQueryableRegistry` in module `declare`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/querier.rs	1	error: unresolved link to `wz_session_core::declare::matching::MatchingWatchList::register`: no item named `matching` in module `declare`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `NodeStamp`: no item named `NodeStamp` in scope
-wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `Session::queryable_stamp`: the struct `Session` has no field or associated item named `queryable_stamp`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `crate::query::QueryableRegistry::local_query`: no item named `QueryableRegistry` in module `query`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/queryable.rs	1	error: unresolved link to `crate::query::QueryableRegistry::register_with_locality`: no item named `QueryableRegistry` in module `query`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/session/transport.rs	1	error: unresolved link to `MulticastTxItem`: no item named `MulticastTxItem` in scope

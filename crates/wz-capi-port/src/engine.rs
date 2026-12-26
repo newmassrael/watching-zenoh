@@ -1435,13 +1435,12 @@ pub struct TokenState {
 }
 
 impl TokenState {
-    /// Count the link of `slot`, `None` for one no slot names, as one whose peer was told the
-    /// token.
-    pub fn note_told(&mut self, slot: Option<LinkSlot>) {
-        match slot {
-            Some(slot) => self.told |= 1u64 << slot.get(),
-            None => self.told_unnamed = true,
-        }
+    /// Count the link whose slot's bit is `bit`, `0` for one no slot names, as one whose peer was
+    /// told the token.
+    #[inline]
+    pub fn note_told(&mut self, bit: u64) {
+        self.told |= bit;
+        self.told_unnamed |= bit == 0;
     }
 }
 
@@ -1576,15 +1575,15 @@ mod filter_links_tests {
     }
 
     /// A link told a token is its slot's bit, and one no slot names the flag alone. Turned red by
-    /// a bit at the wrong place, or an unnamed link counted in a slot.
+    /// a slot's bit that sets the flag, or an unnamed link counted in a slot.
     #[test]
     fn a_told_link_is_its_slots_bit_and_an_unnamed_one_the_flag() {
         let mut state = TokenState::default();
-        state.note_told(LinkSlot::new(1));
-        state.note_told(LinkSlot::new(32));
+        state.note_told(1 << 1);
+        state.note_told(1 << 32);
         assert_eq!(state.told, (1 << 1) | (1 << 32));
         assert!(!state.told_unnamed);
-        state.note_told(None);
+        state.note_told(0);
         assert!(state.told_unnamed);
         assert_eq!(
             state.told,

@@ -178,7 +178,7 @@ pub fn openings(configuration: &Configuration) -> Vec<String> {
     let mut out = Vec::new();
     for lower in &configuration.lower {
         let locator = match lower.end {
-            End::Accepts => "connect-to",
+            End::Accepts | End::AcceptsNarrow => "connect-to",
             End::Dials | End::Group => "listen-on",
         };
         let link = match lower.link {
@@ -1079,11 +1079,14 @@ mod tests {
             forms,
             [
                 ("CF-UC-IUT-DIALS", one("client connect-to")),
+                ("CF-UC-IUT-DIALS-NARROW", one("client connect-to")),
                 ("CF-UC-LT-DIALS", one("peer listen-on")),
+                ("CF-UC-TWO-DIAL", one("peer listen-on")),
                 ("CF-UC-FOUR-DIAL", one("peer listen-on")),
                 ("CF-UC-DGRAM", one("client connect-to datagram")),
                 ("CF-MC-GROUP", one("peer listen-on group")),
                 ("CF-ROUTER-TWO", one("router listen-on")),
+                ("CF-ROUTER-THREE", one("router listen-on")),
             ]
         );
     }

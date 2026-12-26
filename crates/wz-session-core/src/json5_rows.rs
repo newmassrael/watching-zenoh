@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::json5::number_as_u64;
-use crate::json5_lex::{Json5Error, Lexer};
+use crate::json5_lex::{Json5Error, Json5Str, Lexer};
 
 /// A value of the document the reader does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,16 +92,24 @@ fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
 
 /// The string next, its escapes resolved, or [`Refused`] for a value that is none.
 pub fn read_text(lex: &mut Lexer<'_>) -> Result<String, Refused> {
+    let mut text = String::new();
+    string_next(lex)?.decode_into(&mut text)?;
+    Ok(text)
+}
+
+/// The string next as the document writes it, or [`Refused`] for a value that is none.
+fn string_next<'t>(lex: &mut Lexer<'t>) -> Result<Json5Str<'t>, Refused> {
     if !lex.at_string() {
         return Err(Refused);
     }
-    let mut text = String::new();
-    lex.string()?.decode_into(&mut text)?;
-    Ok(text)
+    Ok(lex.string()?)
 }
 
 /// The whole number next, or [`Refused`] for a value that is none.
 pub fn read_whole(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
+    if let Some(whole) = lex.digits() {
+        return Ok(whole);
+    }
     if !lex.at_number() {
         return Err(Refused);
     }
@@ -137,8 +145,8 @@ pub const ROW_MEMBERS: usize = 5;
 
 /// A member's value as it was read.
 #[derive(Debug)]
-enum Read {
-    Text(String),
+enum Read<'t> {
+    Text(Json5Str<'t>),
     Whole(u64),
     #[cfg(feature = "row-name-lists")]
     Names(Vec<String>),
@@ -147,17 +155,30 @@ enum Read {
 /// A row as it was read: the value of each member its list's table names, by the member's place
 /// in the table. Each read takes the value, so it answers once.
 #[derive(Debug, Default)]
-pub struct Row {
-    values: [Option<Read>; ROW_MEMBERS],
+pub struct Row<'t> {
+    values: [Option<Read<'t>>; ROW_MEMBERS],
+    end: usize,
 }
 
-impl Row {
+impl<'t> Row<'t> {
     /// The string the member at `place` stated.
     pub fn text(&mut self, place: usize) -> Option<String> {
+        let mut text = String::new();
+        self.written(place)?.decode_into(&mut text).ok()?;
+        Some(text)
+    }
+
+    /// The string the member at `place` stated, as the document writes it.
+    pub fn written(&mut self, place: usize) -> Option<Json5Str<'t>> {
         match self.values.get_mut(place)?.take()? {
             Read::Text(text) => Some(text),
             _ => None,
         }
+    }
+
+    /// Where the row ends, past its `}`, in bytes of the document.
+    pub fn end(&self) -> usize {
+        self.end
     }
 
     /// The whole number, or the set's bits, the member at `place` stated.
@@ -182,41 +203,135 @@ impl Row {
 /// handed to `take` in the list's order. A member the table does not name, one stated twice, a
 /// value that is not what the table says, a row `take` refuses and a list nested deeper than
 /// `depth` are refused; a member left out is `take`'s to judge.
-#[inline(never)]
-pub fn read_rows(
-    lex: &mut Lexer<'_>,
+pub fn read_rows<'t>(
+    lex: &mut Lexer<'t>,
     depth: usize,
     members: &[RowMember],
-    take: &mut dyn FnMut(Row) -> Result<(), Refused>,
+    take: &mut dyn FnMut(Row<'t>) -> Result<(), Refused>,
 ) -> Result<(), Refused> {
     open_list(lex, depth)?;
+    read_more_rows(lex, depth, members, take)
+}
+
+/// [`read_rows`] of the rows left in an open list, `lex` between two of them.
+#[inline(never)]
+pub fn read_more_rows<'t>(
+    lex: &mut Lexer<'t>,
+    depth: usize,
+    members: &[RowMember],
+    take: &mut dyn FnMut(Row<'t>) -> Result<(), Refused>,
+) -> Result<(), Refused> {
+    let mut last = Written::NONE;
     while next_element(lex)? {
         // The list, each row and a row's set: three levels.
         if depth < 2 {
             return Err(Refused);
         }
-        open_object(lex)?;
-        let mut row = Row::default();
-        while let Some(name) = lex.next_member()? {
-            let (member, stated) = members
-                .iter()
-                .zip(&mut row.values)
-                .find(|(member, _)| name.eq_str(member.name))
-                .filter(|(_, stated)| stated.is_none())
-                .ok_or(Refused)?;
-            *stated = Some(match member.value {
-                RowValue::Text => Read::Text(read_text(lex)?),
-                RowValue::Whole => Read::Whole(read_whole(lex)?),
-                RowValue::Set(below) => Read::Whole(read_set(lex, depth.saturating_sub(2), below)?),
-                #[cfg(feature = "row-name-lists")]
-                RowValue::Names => Read::Names(read_names(lex, depth.saturating_sub(2))?),
-            });
-            after_member(lex)?;
-        }
+        let from = lex.clone();
+        let row = match last.again(lex, depth, members) {
+            Some(row) => row,
+            None => {
+                *lex = from;
+                last.read(lex, depth, members)?
+            }
+        };
         take(row)?;
         after_element(lex)?;
     }
     Ok(())
+}
+
+/// The value next, as `value` says it is.
+fn read_value<'t>(lex: &mut Lexer<'t>, depth: usize, value: RowValue) -> Result<Read<'t>, Refused> {
+    Ok(match value {
+        RowValue::Text => Read::Text(string_next(lex)?),
+        RowValue::Whole => Read::Whole(read_whole(lex)?),
+        RowValue::Set(below) => Read::Whole(read_set(lex, depth.saturating_sub(2), below)?),
+        #[cfg(feature = "row-name-lists")]
+        RowValue::Names => Read::Names(read_names(lex, depth.saturating_sub(2))?),
+    })
+}
+
+/// What a row is written with around its values: the rows of a list are most often written alike,
+/// and one that is has its names, its punctuation and its spaces known by their bytes.
+struct Written<'t> {
+    /// The text before each value, from the row's `{` or the value before it to where the value
+    /// begins.
+    before: [&'t str; ROW_MEMBERS],
+    /// The place in the table of the member each value is of.
+    places: [u8; ROW_MEMBERS],
+    values: usize,
+    /// The text from the last value past the row's `}`; `None` where no row was read whole.
+    end: Option<&'t str>,
+}
+
+impl<'t> Written<'t> {
+    /// Of no row.
+    const NONE: Self = Self {
+        before: [""; ROW_MEMBERS],
+        places: [0; ROW_MEMBERS],
+        values: 0,
+        end: None,
+    };
+
+    /// The row next, where it is written as the last one was read; `None`, the reader left
+    /// anywhere, where it is not, or where a value of it is refused.
+    ///
+    /// The answer is [`Self::read`]'s of the same row. A text before a value ends where the value
+    /// begins, past every space and comment, so no name or comment of it goes on in what follows; a
+    /// value ends at its own last byte; and between the two the reader knows nothing but which
+    /// members were stated, the same ones as in the last row.
+    fn again(&self, lex: &mut Lexer<'t>, depth: usize, members: &[RowMember]) -> Option<Row<'t>> {
+        let end = self.end?;
+        let mut row = Row::default();
+        for (before, place) in self.before.iter().zip(self.places).take(self.values) {
+            if !lex.passes(before) {
+                return None;
+            }
+            let place = usize::from(place);
+            let value = members.get(place)?.value;
+            *row.values.get_mut(place)? = Some(read_value(lex, depth, value).ok()?);
+        }
+        if !lex.passes(end) {
+            return None;
+        }
+        row.end = lex.pos();
+        Some(row)
+    }
+
+    /// The row next, token by token, and how it is written kept for the one after it.
+    fn read(
+        &mut self,
+        lex: &mut Lexer<'t>,
+        depth: usize,
+        members: &[RowMember],
+    ) -> Result<Row<'t>, Refused> {
+        *self = Self::NONE;
+        let mut from = lex.clone();
+        open_object(lex)?;
+        let mut row = Row::default();
+        while let Some(name) = lex.next_member()? {
+            let (place, (member, stated)) = (0u8..)
+                .zip(members.iter().zip(&mut row.values))
+                .find(|(_, (member, _))| name.eq_str(member.name))
+                .filter(|(_, (_, stated))| stated.is_none())
+                .ok_or(Refused)?;
+            // A member is stated once, so there are no more values than places.
+            if let (Some(before), Some(of)) = (
+                self.before.get_mut(self.values),
+                self.places.get_mut(self.values),
+            ) {
+                (*before, *of) = (lex.since(&from), place);
+            }
+            self.values = self.values.saturating_add(1);
+            *stated = Some(read_value(lex, depth, member.value)?);
+            from = lex.clone();
+            after_member(lex)?;
+        }
+        row.end = lex.pos();
+        self.end = Some(lex.since(&from));
+        Ok(row)
+    }
 }
 
 /// The list of strings next, each once, in the list's order.
@@ -396,6 +511,118 @@ mod tests {
         assert!(rows("[{name: 'a'}]", 2).is_ok());
         assert_eq!(rows("[{slots: []}]", 2), Err(Refused));
         assert!(rows("[{slots: []}]", 3).is_ok());
+    }
+
+    /// Rows of every shape a list may hold: alike, their spaces apart, their members in another
+    /// order or fewer, a name or a value written with an escape, a comment, and faults of a value.
+    const SHAPES: [&str; 18] = [
+        r#"{name: 'a', count: 1}"#,
+        r#"{name: 'bc', count: 23}"#,
+        r#"{name:  'a', count: 1}"#,
+        r#"{name: 'a',  count: 1}"#,
+        r#"{name: 'a', count:  1}"#,
+        r#"{name: 'a', count: 1 }"#,
+        r#"{name: 'a', count: 1,}"#,
+        r#"{count: 1, name: 'a'}"#,
+        r#"{name: 'a'}"#,
+        r#"{}"#,
+        r#"{"n\u0061me": 'a', count: 1}"#,
+        r#"{name: 'a\u0062', count: 1}"#,
+        r#"{name: /*x*/'a', count: 1}"#,
+        r#"{name: /*x*/ 'a', count: 0x1}"#,
+        r#"{name: 'a', count: 1, slots: [1, 2]}"#,
+        r#"{name: 'a', count: 1, slots: [1, 2], count: 1}"#,
+        r#"{name: 'a', count: '1'}"#,
+        r#"{name: 'a', count: 1.5}"#,
+    ];
+
+    /// The rows of a list read one after another are the rows read each alone, whichever way each
+    /// is written, and a list with a row refused alone is refused: every three of [`SHAPES`] in
+    /// every order. Turned red by a row read as the one before it is written where it is written
+    /// another way, by a member kept from the row before, and by a fault stepped over.
+    #[test]
+    fn a_row_reads_alike_whatever_the_row_before_it() {
+        let alone = |row: &str| rows(&["[", row, "]"].concat(), 3).map(|(taken, _)| taken);
+        for first in SHAPES {
+            for second in SHAPES {
+                for third in SHAPES {
+                    let text = ["[", first, ", ", second, ",\n", third, "]!"].concat();
+                    let each = [first, second, third]
+                        .into_iter()
+                        .map(alone)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(|taken| (taken.concat(), "!"));
+                    assert_eq!(rows(&text, 3), each, "{text}");
+                }
+            }
+        }
+    }
+
+    /// A list cut short anywhere is refused, the row it is cut in written as the one before it or
+    /// not. The CONTROL is the whole list. Turned red by a row that ends in the text of the last.
+    #[test]
+    fn a_list_cut_short_is_refused_wherever_it_ends() {
+        let text = "[{name: 'a', count: 1}, {name: 'b', count: 2}, {name: 'c', count: 3}]";
+        assert_eq!(rows(text, 3).map(|(taken, _)| taken.len()), Ok(3));
+        for (end, _) in text.char_indices() {
+            let cut = text.get(..end).expect("a character's");
+            assert_eq!(rows(cut, 3), Err(Refused), "{cut}");
+        }
+    }
+
+    /// The reader steps over what a row has around its values where it is what the last row had,
+    /// and only there: the state it is in after a value is the same in both. A row alike is read
+    /// so to its end, the last of a list too; one whose spaces, order of names or name's writing
+    /// differ is not. Turned red by a way that is never taken, or taken for a row written another
+    /// way.
+    #[test]
+    fn only_a_row_written_as_the_last_is_read_by_its_bytes() {
+        let last = |row: &'static str| {
+            let mut written = Written::NONE;
+            written
+                .read(&mut Lexer::new(row), 3, &MEMBERS)
+                .expect("the last row");
+            written
+        };
+        let plain = last("{name: 'a', count: 1}");
+        for (text, end) in [
+            ("{name: 'bcd', count: 45}, {", 24),
+            ("{name: \"it's\", count: 6}]", 24),
+        ] {
+            let mut lex = Lexer::new(text);
+            let mut row = plain.again(&mut lex, 3, &MEMBERS).expect(text);
+            assert_eq!((row.end(), lex.pos()), (end, end), "{text}");
+            assert!(row.text(NAME).is_some() && row.whole(COUNT).is_some());
+            assert_eq!(row.whole(SLOTS), None);
+        }
+        for text in [
+            "{name:  'a', count: 1}",
+            "{name: 'a' , count: 1}",
+            "{count: 1, name: 'a'}",
+            r#"{"n\u0061me": 'a', count: 1}"#,
+            "{name: 'a', count: 1",
+            "{name: 'a', count: 1.5}",
+            "{name: 'a', count: /**/1}",
+        ] {
+            assert!(
+                plain.again(&mut Lexer::new(text), 3, &MEMBERS).is_none(),
+                "{text}"
+            );
+        }
+        let escaped = last(r#"{"n\u0061me": 'a', count: 1}"#);
+        assert!(escaped
+            .again(
+                &mut Lexer::new(r#"{"n\u0061me": 'b', count: 2}"#),
+                3,
+                &MEMBERS
+            )
+            .is_some());
+        assert!(
+            Written::NONE
+                .again(&mut Lexer::new("{}"), 3, &MEMBERS)
+                .is_none(),
+            "no row was read"
+        );
     }
 
     /// What the taker refuses ends the read, and the rows after it are not handed. Turned red by a

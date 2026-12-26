@@ -92,7 +92,9 @@ in each record, nor on a path whose samples a task of its own hands on.
 
 The key is told apart from the Push: a record that says all else the same names its key by its bytes, and that
 key is read as any is. It is read with the session held, for an id names what the peer's tables say it does, but in a read team's
-build for a key said whole, whose rows the lists tell. A key told is read no more while its Pushes repeat. What the
+build for a key said whole, whose rows the lists tell, and for an id told before: such a read keeps the keys of the last
+ids told (`KeptNames`), so keys that take turns are each told once. A key told by its id is read off the peer's row of it, and where
+the plan there names one row the call is begun on that row in the same hold, with no walk (`SessionTables::begin_alone`). A key told is read no more while its Pushes repeat. What the
 kept bytes and the key told stand on, and what forgets them:
 
 | stands on | moves as | forgotten by |

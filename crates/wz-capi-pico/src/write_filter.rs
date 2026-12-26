@@ -107,6 +107,15 @@ impl<'a> PicoSession<'a> {
         crate::session::engine_held(self.handle)
     }
 
+    /// What the parts of a composite of the session are declared on.
+    pub(crate) fn parts(self) -> crate::door::PartsOf<'a> {
+        crate::door::PartsOf {
+            engine: self.engine(),
+            keys: self.handle.ext.entity_keys(),
+            role: Some(self.mode()),
+        }
+    }
+
     /// The session's role.
     pub(crate) fn mode(self) -> WhatAmI {
         session_mode(self.handle)
@@ -258,7 +267,7 @@ impl FilterHandle {
 
 impl WriteFilter {
     /// The write filter the session of `engine` declared as `row`, whose key is lent in `loan`
-    /// ([`crate::door::declare_by`]).
+    /// (`crate::door::declare_by`).
     pub(crate) fn declared((row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>)) -> Self {
         Self {
             row: BlockWord::new(row.bits()),

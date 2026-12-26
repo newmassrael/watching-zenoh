@@ -391,60 +391,39 @@ fn an_interest_asked_before_the_router_is_made_is_answered_by_the_router() {
         policy
             .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
             .expect("a build carrying interest-answer admits it on");
-        let hub = handed_hub(
+        let (hub, hub_at) = handed_hub(
             &sim,
             sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
                 .expect("the hub opens"),
         );
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// [`an_interest_asked_before_the_router_is_made_is_answered_by_the_router`] of a hub under the
-/// policies its configuration resolves to, which answer no peer's Interest (`interest-answer`
-/// off): the session that routes kept the FUTURE half of C's Interest all the same, unanswered,
-/// and the router answers it. Turned red by a build that routes and drops a client's Interest
-/// unread under the policy off (`keeps-client-interests`, `Dispatch::keep_client_interest`).
-#[test]
-fn a_clients_interest_unanswered_before_the_router_is_made_is_kept_for_it() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let hub = hub(&sim);
-        an_interest_asked_before_the_router_is_made(&sim, hub);
-    });
-}
-
-/// C, a client of `hub`, declares a write filter on [`KEY`] that asks the hub's subscribers
-/// before the hub's router is made; once the router holds C's face, the subscriber the hub
-/// declares opens the filter. CONTROL: before the router is made the filter stays shut.
-fn an_interest_asked_before_the_router_is_made(sim: &Sim, (hub, hub_at): (HandedSession, String)) {
-    let c = client(sim, 4, 0xc3, &hub_at);
-    sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
-    let filter = c
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            KEY,
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some(KEY),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("C declares the filter")
-        .id;
-    sim.turns_to_rest();
-    assert!(
-        c.write_filter_active(filter),
-        "CONTROL: no subscriber is on the key, so C's filter stays shut"
-    );
-    assert_eq!(hub.route_faces(), 1, "the router holds the face");
-    sim.turns_to_rest();
-    hearing(&hub, KEY);
-    sim.turns_until("the hub's subscriber to open C's filter", || {
-        !c.write_filter_active(filter)
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        let filter = c
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("C declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            c.write_filter_active(filter),
+            "CONTROL: no subscriber is on the key, so C's filter stays shut"
+        );
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        sim.turns_to_rest();
+        hearing(&hub, KEY);
+        sim.turns_until("the hub's subscriber to open C's filter", || {
+            !c.write_filter_active(filter)
+        });
     });
 }
 
@@ -2075,7 +2054,11 @@ mod routed_queries {
 
     /// A queryable of `session` on [`ASKED`] taking what `origin` admits, answering each query
     /// with its `name` under `demo/asked/{name}`: the row it is declared in.
-    fn answering_as(session: &HandedSession, name: &'static str, origin: Locality) -> EntityRow {
+    pub(super) fn answering_as(
+        session: &HandedSession,
+        name: &'static str,
+        origin: Locality,
+    ) -> EntityRow {
         let key = format!("demo/asked/{name}");
         session
             .declare_entity_on_wire(
@@ -2094,6 +2077,85 @@ mod routed_queries {
             )
             .expect("the engine has queryables in this build")
             .id
+    }
+
+    /// The matching status and the matching listener of a routing session count a client's
+    /// queryable as the session's `querier-matching-includes` says, though its router answers
+    /// them: on, one that covers a part of the key asked about does not match it, off, it does. A
+    /// querier's own filter opens on it under either value, as the querier's get is sent to it, and
+    /// on the queryable's own key both match (the CONTROLs). Turned red by a router that counts
+    /// one way whatever the policy (`QueryableRule::of`), or that is asked one question for a
+    /// status and for a filter (`Session::filter_keys`, `Peers::matching_declares`).
+    #[cfg(feature = "key-matching-listener")]
+    #[test]
+    fn a_routing_sessions_matching_counts_a_queryable_as_its_policy_says() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wz_capi_port::MatchingSink;
+        use wz_session_core::policy::QuerierMatchingIncludes;
+        const WIDE: &str = "demo/**";
+        let plane = FilterPlane::Queryables {
+            complete_required: false,
+        };
+        for includes in [false, true] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let config = hub_config().with(|config| CoopConfig {
+                    node_at_south: Some(node_ask()),
+                    ..config
+                });
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .expect("the build holds both values");
+                let (hub, hub_at) = handed_hub(
+                    &sim,
+                    sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                        .expect("the hub opens"),
+                );
+                let c = client(&sim, 4, 0xc3, &hub_at);
+                sim.turns_until("the hub to become a node", || {
+                    hub.router_gated_faces().is_some()
+                });
+                // How often the listener was told that nothing matches, and that something does.
+                let told = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+                let into = told.clone();
+                hub.declare_matching_listener_in(
+                    plane,
+                    WIDE,
+                    MatchingSink::shared(move |matching: bool| {
+                        into[usize::from(matching)].fetch_add(1, Ordering::SeqCst);
+                    }),
+                    Locality::Remote,
+                )
+                .expect("the session declares the listener");
+                let querier = hub
+                    .declare_write_filter(
+                        plane,
+                        WIDE,
+                        &WireKey::literal(),
+                        Some(InterestAsk {
+                            mapping_id: 0,
+                            suffix: Some(WIDE),
+                            aggregate: false,
+                        }),
+                        Locality::Remote,
+                        None,
+                    )
+                    .expect("the querier's filter is declared")
+                    .id;
+                assert!(hub.write_filter_active(querier), "nothing answers yet");
+                answering_as(&c, "c", Locality::Any);
+                sim.turns_until("CONTROL: the querier's filter to open", || {
+                    !hub.write_filter_active(querier)
+                });
+                sim.turns_to_rest();
+                let status = |key: &str| hub.matching_status(plane, key, Locality::Remote);
+                assert_eq!(status(ASKED), Some(true), "CONTROL: on its own key");
+                assert_eq!(status(WIDE), Some(!includes), "includes {includes}");
+                let told = [0, 1].map(|matching: usize| told[matching].load(Ordering::SeqCst));
+                assert_eq!(told, [0, usize::from(!includes)], "includes {includes}");
+            });
+        }
     }
 
     /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
@@ -2225,30 +2287,12 @@ mod routed_queries {
             let c = client(&sim, 4, 0xc3, &hub_at);
             sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
             assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-            let slot = kept.clone();
-            let session = EngineHold::downgrade(hub.holder());
-            hub.declare_entity_on_wire(
-                ASKED,
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    QueryableSink::shared(move |_query, row, _queryable| {
-                        let engine = session.upgrade().expect("the session answering its query");
-                        *slot.lock().unwrap() =
-                            engine.keep_query(row).expect("room to keep the query");
-                    }),
-                ),
-            )
-            .expect("the engine has queryables in this build");
+            let kept = keeping(&hub);
             answering_as(&c, "c", Locality::Any);
             sim.turns_to_rest();
             let (replies, ended) = asking(&b, ASKED);
             sim.turns_until("C's reply and the hub's keep", || {
-                !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
+                !replies.lock().unwrap().is_empty() && !kept.lock().unwrap().is_empty()
             });
             sim.turns_to_rest();
             assert_eq!(
@@ -2257,7 +2301,7 @@ mod routed_queries {
                 "CONTROL: C's reply is routed"
             );
             assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
-            let row = kept.lock().unwrap().take().expect("the kept query");
+            let row = kept.lock().unwrap().pop().expect("the kept query");
             let answered = hub.reply_query(
                 row,
                 "demo/asked/kept",
@@ -2273,6 +2317,154 @@ mod routed_queries {
             hub.release_query(row);
             sim.turns_until("the get to end", || *ended.lock().unwrap());
             assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+        });
+    }
+
+    /// A reply a program left bare, a Put's and a Del's alike, goes out stamped by its session's
+    /// clock with the session's id where `reply-auto-timestamp` is on, and so whether the query came
+    /// on the session's own link or from its router. The CONTROLs go out as they were made: a reply
+    /// that states its time, one the engine names the metadata of, an Err, and every reply where
+    /// the policy is off, where taking part in timestamps is opt-in, or where the clock does not
+    /// stamp for the session's role. Turned red by a reply handed on unstamped
+    /// (`Session::reply_query`), a stamp taken only on the way to a link, or a policy unread
+    /// (`timestamp_visibility::stamps_replies`).
+    #[test]
+    fn a_bare_reply_is_stamped_by_its_sessions_clock_where_the_policy_says() {
+        use wz_node_time::node_clock::{NodeClockLimits, TimestampingEnabled};
+        use wz_session_core::policy::{EntityTimestampOptIn, ReplyAutoTimestamp};
+        use wz_session_core::query_sink::{ErrParts, ReplyMeta};
+        use wz_session_core::sample::TimestampHint;
+        type Stamps = Arc<wz_host_sync::Mutex<Vec<(String, Option<Vec<u8>>)>>>;
+        let all = TimestampingEnabled::all(true);
+        let (on, off) = (ReplyAutoTimestamp::On, ReplyAutoTimestamp::Off);
+        let (opts_in, takes_part) = (EntityTimestampOptIn::On, EntityTimestampOptIn::Off);
+        for (auto, opt_in, enabled, stamps) in [
+            (on, takes_part, all, true),
+            (on, opts_in, all, false),
+            (off, takes_part, all, false),
+            (on, takes_part, TimestampingEnabled::default(), false),
+        ] {
+            for routed in [false, true] {
+                each_seed(|seed| {
+                    let config = hub_config().with(|config| CoopConfig {
+                        node_clock: Some(crate::NodeClockAsk {
+                            enabled,
+                            limits: NodeClockLimits::BUILD,
+                            max_delta_ms: None,
+                            drop_future_timestamp: false,
+                        }),
+                        ..config
+                    });
+                    let mut policy = crate::engine::resolve_policy(&config);
+                    if policy.select_reply_auto_timestamp(auto).is_err()
+                        || policy.select_entity_timestamp_opt_in(opt_in).is_err()
+                    {
+                        return;
+                    }
+                    let sim = Sim::new(seed);
+                    let opened = sim
+                        .open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                        .expect("the session opens");
+                    let (hub, hub_at) = handed_hub(&sim, opened);
+                    let b = client(&sim, 3, 0xb2, &hub_at);
+                    sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+                    if routed {
+                        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+                    }
+                    hub.declare_entity_on_wire(
+                        ASKED,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            crate::tests::answering(hub.holder(), move |_query, out| {
+                                let stated = TimestampHint::new(7, &[0x77]).expect("a short id");
+                                let bare = ReplyMeta::new();
+                                let timed = bare.with_timestamp(Some(&stated));
+                                for parts in [
+                                    AnswerParts::keyed_meta("demo/asked/put", b"v", bare)
+                                        .of_program(),
+                                    AnswerParts::keyed_del_meta("demo/asked/del", bare)
+                                        .of_program(),
+                                    AnswerParts::keyed_meta("demo/asked/stated", b"v", timed)
+                                        .of_program(),
+                                    AnswerParts::keyed_meta("demo/asked/engine", b"v", bare),
+                                ] {
+                                    out.send(parts).expect("a reply under the query's key");
+                                }
+                                out.send_err(ErrParts::new(None, None, b"err"))
+                                    .expect("an error");
+                            }),
+                        ),
+                    )
+                    .expect("the engine has queryables in this build");
+                    sim.turns_to_rest();
+                    let seen = Stamps::default();
+                    let into = seen.clone();
+                    let opts = QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None)
+                        .with_expose_timestamp(true);
+                    b.issue_get(
+                        &wz_capi_port::GetOrder::plain(
+                            ASKED,
+                            &WireKey::literal(),
+                            wz_capi_port::GetOf::Query(opts.ask()),
+                        ),
+                        None,
+                        ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                            let name = match reply.kind {
+                                ReplyKind::Err => "err",
+                                _ => reply.keyexpr.rsplit('/').next().unwrap_or_default(),
+                            };
+                            let stamp = reply.timestamp.map(|stamp| stamp.zid.to_vec());
+                            into.lock().push((name.to_owned(), stamp));
+                        }),
+                    )
+                    .expect("the engine asks a get");
+                    sim.turns_until("the five answers", || seen.lock().len() == 5);
+                    let own = stamps.then(|| wz_capi_port::SessionApi::zid(&*hub).to_vec());
+                    assert_eq!(
+                        *seen.lock(),
+                        [
+                            ("put".to_owned(), own.clone()),
+                            ("del".to_owned(), own),
+                            ("stated".to_owned(), Some(vec![0x77])),
+                            ("engine".to_owned(), None),
+                            ("err".to_owned(), None),
+                        ],
+                        "{auto:?} {opt_in:?} routed {routed}"
+                    );
+                });
+            }
+        }
+    }
+
+    /// A session that goes with a query the router handed still kept by the program lets go of it
+    /// and of its router: the query's Final is sent as the router goes, and the send takes the
+    /// asking face's place, which waits under nothing of the session. Turned red by a router let
+    /// go of under the mark of the session's lock (`Session::dropping` in the `Drop` of
+    /// `Session`), which a debug build refuses.
+    #[test]
+    fn a_routing_session_goes_with_a_routed_query_the_program_keeps() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let session = EngineHold::downgrade(hub.holder());
+            let kept = keeping(&hub);
+            sim.turns_to_rest();
+            let (_replies, _ended) = asking(&b, ASKED);
+            sim.turns_until("the hub's keep", || !kept.lock().unwrap().is_empty());
+            drop(hub);
+            assert!(
+                session.upgrade().is_none(),
+                "the kept query holds no session"
+            );
         });
     }
 
@@ -4378,6 +4570,66 @@ mod routed_shared_memory {
         (at_hub, alone)
     }
 
+    /// A buffer of shared memory the router reads off a face is acknowledged to that face's peer,
+    /// one slice of it for each message that named it, whichever message that is: B, whose link is
+    /// owed the slice as it sends, is owed nothing once the world rests, and so lets go of what it
+    /// kept for the hub. A routing node's records reach the router alone, so what acknowledges them
+    /// is the link's own handoff (`SessionLinkActions::acknowledge_shm_slice`). The CONTROL is the
+    /// count before the hub reads. Turned red by a face's tables that take the handoff out of the
+    /// link (`registry::ShmStamp`), where a slice the router reads is acknowledged by nobody.
+    #[test]
+    fn a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        fn owed_after(seed: u64, sends: Sends) {
+            let sim = Sim::new(seed);
+            let [hub, b, c] = hub_with_b_and_c(&sim, true);
+            let kept: [Kept; 2] = Default::default();
+            sends.receive(&hub, &kept[0]);
+            sends.receive(&c, &kept[1]);
+            let issued = in_buffer();
+            // B holds what the hub declared before the buffer is sent.
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "nothing sent yet");
+            sends.send(&b, issued.send_handle());
+            assert_eq!(b.links_owed_shm(), [1], "CONTROL: counted as it is sent");
+            sim.turns_until("the hub to be handed the buffer", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        }
+        each_seed(|seed| {
+            owed_after(seed, Sends::Put);
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            owed_after(seed, Sends::Get);
+        });
+    }
+
+    /// The same for a reply: B's queryable answers the routing session's get with a buffer, and
+    /// once the reply was handed out B is owed nothing for it. Turned red by the same taking of the
+    /// link's handoff.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_reply_with_a_buffer_the_router_reads_is_acknowledged_to_the_face_it_came_from() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            sim.turns_to_rest();
+            let kept: Kept = Arc::default();
+            asking_into(&hub, &kept);
+            sim.turns_until("the hub to be handed the reply", || {
+                !kept.lock().unwrap().is_empty()
+            });
+            sim.turns_to_rest();
+            assert!(
+                !issued.is_unique(),
+                "CONTROL: the hub was handed the buffer"
+            );
+            assert_eq!(b.links_owed_shm(), [0], "acknowledged by the hub's router");
+        });
+    }
+
     /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,
     /// which the router hosts, as the buffer: read through the session's reader where the face
     /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold
@@ -4743,7 +4995,7 @@ fn a_node_opens_under_every_key_wire_form() {
     use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
+    let dictionary = || KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary");
     let opens = |form: KeyWireForm, key_ids: OpenKeyIds| {
         let mut policy = SessionPolicy::defaults();
         policy
@@ -4802,11 +5054,11 @@ mod node_shared_key_ids {
     use super::*;
     use crate::OpenKeyIds;
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
-    use wz_session_core::shared_key_ids::{KeyIds, SharedKeyIds};
+    use wz_session_core::shared_key_ids::KeyIds;
 
     /// The dictionary every session of these worlds that holds one holds.
-    fn dictionary() -> SharedKeyIds {
-        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+    fn dictionary() -> KeyIds {
+        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary")
     }
 
     fn policy_of(form: KeyWireForm) -> SessionPolicy {
@@ -5988,6 +6240,7 @@ fn a_client_node_refuses_a_second_north_bound_remote() {
 mod two_gateways {
     use super::*;
     use wz_router_core::gossip::GossipPolicy;
+    use wz_session_core::sample::{SourceInfo, TimestampHint};
 
     /// The port each gateway listens on.
     const PORT: u16 = 7447;
@@ -6061,7 +6314,8 @@ mod two_gateways {
     }
 
     /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
-    /// it told the first since it dialled the second read there yet.
+    /// it told the first since it dialled the second read there yet, which has read what the peer
+    /// declared.
     struct Late {
         sim: Sim,
         north: HandedSession,
@@ -6074,6 +6328,15 @@ mod two_gateways {
     impl Late {
         /// The CONTROL is that the peer heard a put before the second gateway was there once.
         fn new(seed: u64, kind: Peer) -> Self {
+            Self::with(seed, kind, false)
+        }
+
+        /// The same, the second gateway having read nothing the peer declared to it either.
+        fn unread(seed: u64, kind: Peer) -> Self {
+            Self::with(seed, kind, true)
+        }
+
+        fn with(seed: u64, kind: Peer, unread: bool) -> Self {
             let sim = Sim::new(seed);
             let [first, second, last] = HOSTS;
             let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
@@ -6093,6 +6356,9 @@ mod two_gateways {
             sim.turns_with_time(10, "the second gateway to hold the peer", || {
                 two.faces_up() == 2
             });
+            if unread {
+                sim.hold_input_at(at(second));
+            }
             sim.turns_to_rest();
             Self {
                 sim,
@@ -6133,10 +6399,11 @@ mod two_gateways {
 
     /// A put from the north reaches a peer of two gateways once, though the first has not read yet
     /// that the peer holds the second: for that time the first reads itself the peer's one gateway,
-    /// and the second, which read the peer's list as their link came up, reads both. Which of them
+    /// and the second, which read the peer's list as their link came up, reads both, so each may carry
+    /// it and the peer knows the one that comes second. Which of them
     /// carries a message down is what each knows of the peer's links
     /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `// NOTE(regions): in this case, we cannot have a link with`).
-    /// Turned red by a peer that declares to a new gateway while an older one has not read of it.
+    /// Turned red by a peer that hears the copy of each gateway.
     #[test]
     fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
@@ -6153,8 +6420,8 @@ mod two_gateways {
     }
 
     /// The same of a peer that becomes a node, at its first client, while the first gateway reads
-    /// late: the router goes on waiting where its session waited. Turned red by a router told
-    /// nothing of the wait (`HeldByPeer::waits`).
+    /// late: the router goes on where its session stood in handing over. Turned red by a router told
+    /// nothing of that (`HeldByPeer::handover`).
     #[test]
     fn a_put_reaches_a_peer_once_that_becomes_a_node_while_its_older_gateway_reads_late() {
         each_seed(|seed| {
@@ -6175,26 +6442,9 @@ mod two_gateways {
         });
     }
 
-    /// A gateway that never says it has handled the list is waited for a second and no longer, by a
-    /// session and by a node's router: from then on it carries what the first does, which reads itself
-    /// the peer's one gateway. Turned red by a wait with no end, or by one that ends at once.
-    #[test]
-    fn a_new_gateway_is_told_after_a_second_where_the_older_answers_nothing() {
-        for kind in [Peer::Plain, Peer::Node] {
-            each_seed(|seed| {
-                let late = Late::new(seed, kind);
-                late.sim.advance_ms(900);
-                late.sim.turns_to_rest();
-                assert_eq!(late.times(), 1, "a second is not over");
-                late.sim.advance_ms(100);
-                settle(&late.sim);
-                assert_eq!(late.times(), 2, "a second is over");
-            });
-        }
-    }
-
-    /// A gateway that goes while it is waited for is waited for no more, by a session and by a
-    /// node's router. Turned red by a wait that only an answer or the second ends.
+    /// The older gateway goes before it has read of the new one: a put reaches the peer by the new one
+    /// at once, for a session and for a node's router. Turned red by a new gateway that is told what
+    /// the peer declares only once the older has read of it.
     #[test]
     fn a_new_gateway_is_told_at_once_where_the_older_goes() {
         for kind in [Peer::Plain, Peer::Node] {
@@ -6202,6 +6452,177 @@ mod two_gateways {
                 let mut late = Late::new(seed, kind);
                 late.lose_the_first();
                 assert_eq!(late.times(), 1);
+            });
+        }
+    }
+
+    /// The older gateway reads the list that names the new one, and leaves the peer to it, before the
+    /// new one reads anything after the declarations: a put in that time reaches the peer once, by the
+    /// new gateway, which holds them. Turned red by a list that goes to the older gateway before the
+    /// new one said it holds what the peer declared.
+    #[test]
+    fn a_put_between_the_older_gateways_reading_and_the_newer_ones_is_not_lost() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::new(seed, kind);
+                late.sim.hold_input_at(at(HOSTS[1]));
+                late.sim.carry_input_at(at(HOSTS[0]));
+                late.sim.turns_to_rest();
+                let between = late.times();
+                late.sim.carry_input_at(at(HOSTS[1]));
+                settle(&late.sim);
+                assert_eq!([between, late.times()], [1, 1], "seed {seed}");
+            });
+        }
+    }
+
+    /// The new gateway is up and reads nothing yet of what the peer declared: the older one is not
+    /// told of it and carries on, however long that is, and each put reaches the peer once in that
+    /// time and after it. Turned red by an older gateway told of a new one as its link comes up, or
+    /// after a time.
+    #[test]
+    fn a_put_is_not_lost_while_the_newer_gateway_reads_late() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::unread(seed, kind);
+                late.sim.carry_input_at(at(HOSTS[0]));
+                settle(&late.sim);
+                let unread = late.times();
+                late.sim.advance_ms(5_000);
+                settle(&late.sim);
+                let still = late.times();
+                late.sim.carry_input_at(at(HOSTS[1]));
+                settle(&late.sim);
+                assert_eq!([unread, still, late.times()], [1; 3], "seed {seed}");
+            });
+        }
+    }
+
+    /// What the peer itself sends crosses to the north once at each step: while the new gateway has
+    /// read nothing, once it holds the declarations and the older one has not read of it, and once
+    /// both have read. Turned red by a put that goes to both gateways while the older reads itself the
+    /// peer's one, and by one left out of the new gateway once the older leaves the peer to it.
+    #[test]
+    fn what_a_peer_sends_crosses_once_while_it_hands_over() {
+        const UP: &str = "demo/up";
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::unread(seed, kind);
+                let [first, second, _] = HOSTS;
+                let hears = hearing(&late.north, UP);
+                late.sim.carry_input_at(at(first));
+                settle(&late.sim);
+                let times = || {
+                    let before = heard(&hears).len();
+                    put(&late.peer, UP, b"up");
+                    settle(&late.sim);
+                    heard(&hears).len() - before
+                };
+                let unread = times();
+                late.sim.hold_input_at(at(first));
+                late.sim.carry_input_at(at(second));
+                settle(&late.sim);
+                let before = heard(&hears).len();
+                let _ = times();
+                late.sim.carry_input_at(at(first));
+                settle(&late.sim);
+                let between = heard(&hears).len() - before;
+                assert_eq!([unread, between, times()], [1; 3], "seed {seed}");
+            });
+        }
+    }
+
+    /// How a put says what tells it from every other of its key.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Named {
+        /// By a timestamp.
+        Stamp,
+        /// By its source and number.
+        Source,
+        /// By nothing, as a put of a peer whose clock does not stamp.
+        Nothing,
+    }
+
+    /// A peer of the region with two gateways puts, and its neighbour, linked to it and to the first
+    /// gateway, hears the put over their own link and the copy that crosses the north by the second
+    /// gateway, the greater, and comes back by the first. That lasts until both gateways hold the
+    /// neighbour. A put that says its time or its source is heard once all along. One that says
+    /// neither is heard twice for that time, as upstream's is: a router stamps the copy it carries,
+    /// the direct one has nothing to compare it by, and nothing on the wire says that the two are one.
+    /// Turned red by a copy known by its bytes, which would drop what a publisher sent twice, and by
+    /// one with a name that is not known.
+    #[test]
+    fn a_put_of_a_neighbour_is_known_by_what_it_says_of_itself() {
+        for (named, one_gateway) in [(Named::Stamp, 1), (Named::Source, 1), (Named::Nothing, 2)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let [first, second, last] = HOSTS;
+                let (_north, north_at) =
+                    handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+                let one = gateway(&sim, first, 0xb3, &north_at);
+                let two = gateway(&sim, second, 0xb4, &north_at);
+                sim.end_dials_unanswered(host(last), at(second));
+                let hearer = peer(&sim, Peer::Plain);
+                let hears = hearing(&hearer, KEY);
+                sim.turns_until("the first gateway to hold the hearer", || {
+                    one.faces_up() == 2
+                });
+                let neighbour = sim.open_handed(
+                    host(7),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xc7),
+                            gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(
+                                WhatAmI::Peer,
+                            ))),
+                            dial_set: crate::DialSet::Every,
+                            ..config
+                        })
+                        .dial(vec![
+                            format!("tcp/{}", at(first)),
+                            format!("tcp/{}", at(second)),
+                            format!("tcp/{}:{PEER_PORT}", host(last)),
+                        ])
+                        .listen(vec![format!("tcp/{}:{PEER_PORT}", host(7))]),
+                );
+                sim.turns_with_time(10, "the neighbour to hold all three", || {
+                    neighbour.faces_up() == 3
+                });
+                settle(&sim);
+                let mut number = 0;
+                let mut times = || {
+                    number += 1;
+                    let said = PublishOptions::put().with_locality(Locality::Remote);
+                    let said = match named {
+                        Named::Stamp => said.with_timestamp(
+                            TimestampHint::new(u64::from(number), &[0xc7]).expect("a short id"),
+                        ),
+                        Named::Source => said.with_source_info(SourceInfo::new(&[0xc7], 1, number)),
+                        Named::Nothing => said,
+                    };
+                    let before = heard(&hears).len();
+                    neighbour
+                        .publish_on_wire_all(KEY, &WireKey::literal(), b"near", &said)
+                        .expect("a put the links carry");
+                    sim.turns_to_rest();
+                    heard(&hears).len() - before
+                };
+                let alone = times();
+                sim.hold_input_at(at(first));
+                sim.answer_dials(host(last), at(second));
+                sim.turns_with_time(10, "the second gateway to hold the hearer", || {
+                    two.faces_up() == 3
+                });
+                sim.turns_to_rest();
+                let between = times();
+                sim.carry_input_at(at(first));
+                settle(&sim);
+                assert_eq!(
+                    [alone, between, times()],
+                    [one_gateway, one_gateway, 1],
+                    "{named:?}, seed {seed}"
+                );
             });
         }
     }
