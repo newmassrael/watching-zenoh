@@ -1,0 +1,8 @@
+token = "16bf1f8e0321"
+machine = "m4ebcafa55b94"
+pid = 1324513
+expires = 1798312647
+stage = """
+judging the queue's prefixes up to items [4830, 4832]
+work prefixes judging 1798312456 4828,4829,4830; judging 1798312526 4828,4829,4830,4831,4832
+release e92e4da26eb760821989506a982ef1ebe107d3d8"""
