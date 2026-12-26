@@ -14,6 +14,7 @@ use std::process::Command;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    RUST_STATICLIB_SYSTEM_LIBS,
 };
 use wz_integration_tests::two_libraries::lines_agree;
 
@@ -108,4 +109,58 @@ fn every_encoding_the_header_declares_links_and_reads_as_on_the_real_pico() {
     let pico: Vec<&str> = pico.lines().collect();
     assert_eq!(pico.len(), 2 * names.len(), "two lines a constant");
     lines_agree(&wz.lines().collect::<Vec<_>>(), &pico);
+}
+
+/// A program linked with wz's static library, its unreached sections dropped, keeps the constant it
+/// names and no other. Turned red by the constants laid in one section, or one that is a root of the
+/// link (`#[used]`, a table of all of them).
+#[test]
+#[ignore = "cc-links a program with the static library; run by run-ci Layer E"]
+fn a_static_program_keeps_the_constants_it_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("one.c");
+    std::fs::write(
+        &source,
+        "#include <zenoh-pico.h>\n\
+         int main(void) { return !z_internal_encoding_check(&ZP_ENCODING_TEXT_PLAIN); }\n",
+    )
+    .expect("write the program");
+    let exe = dir.path().join("one");
+    let built = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".to_owned()))
+        .arg(&source)
+        .arg("-DZENOH_LINUX")
+        .args(
+            zenoh_pico_include_dirs()
+                .iter()
+                .map(|dir| format!("-I{}", dir.display())),
+        )
+        .arg("-o")
+        .arg(&exe)
+        .arg(wz_capi_pico_cdylib().with_extension("a"))
+        .args(RUST_STATICLIB_SYSTEM_LIBS)
+        .arg("-Wl,--gc-sections")
+        .output_bounded()
+        .expect("spawn the C compiler");
+    assert!(
+        built.status.success(),
+        "the program does not link:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(&exe)
+        .output_bounded()
+        .expect("run the program");
+    assert!(ran.status.success(), "the constant reads as set");
+    let listed = Command::new("nm")
+        .arg("--defined-only")
+        .arg(&exe)
+        .output_bounded()
+        .expect("spawn nm");
+    assert!(listed.status.success(), "nm failed on {}", exe.display());
+    let kept: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().last())
+        .filter(|name| name.starts_with("ZP_ENCODING_"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(kept, ["ZP_ENCODING_TEXT_PLAIN"]);
 }
