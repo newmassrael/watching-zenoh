@@ -150,11 +150,12 @@ class RedReader:
             self._last = line.strip()
 
     def _shown(self, test: str) -> None:
-        """The harness shows what the failed test `test` printed."""
+        """The harness shows what the failed test `test` printed. A mark before it is what a test that passed let through, but
+        for the compiler's error, which is no test's."""
         if self._test is None:
             self._test = test
-            if not self._marked or any(mark.search(self._marked) for mark in (_LEG_FAILED, _TEST_FAILED, _PANIC)):
-                self._marked, self._of_error = f"test {test} ... FAILED", None
+            if self._of_error is None:
+                self._marked = f"test {test} ... FAILED"
         else:
             self._test = ""
 

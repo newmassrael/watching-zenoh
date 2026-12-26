@@ -623,10 +623,11 @@ with the take's frames gone, and the next take reads on in the unit the link sti
 ends first lets go of it (`FaceRx::end`). So the program's callback stands on the walk's frame and not
 on the take's.
 
-| the link's two calls | what they do |
+| the link's calls | what they do |
 |---|---|
 | `next_unit` | reads as far as the next whole unit, and holds it where it lies: in the buffer, in the stream's own place, or at the head of a lending socket's queue |
-| `unit_over` | passes the unit or keeps it, lets go of its place where nothing whole lies behind it, and answers whether the link holds more |
+| `unit_over` | passes the unit or keeps it, lets go of its place, and answers whether the link holds more |
+| `unit_after` | passes the unit for a session that reads on, and hands the next: a place that holds more stays the link's, and the front behind the unit is read once, as the next one's |
 
 | goes with 5d | why it stood |
 |---|---|
@@ -636,9 +637,12 @@ on the take's.
 | the second lend of a datagram a Query was left in | the walk reads on in the unit it holds |
 | `take_or_lose` beside `take_input`, `UdpPort::put_back` | a take of its own for the link's end, and a datagram put back behind its slot |
 
-It is estimated, not measured: nine to thirteen fewer lines of L1 a batch received, and the receive's
-frame no longer under a callback. It gives the images nothing back: nostd grew by 192 and pdef by 304
-before `unit_over` read the front at one site.
+As first landed it cost a gathered batch lines, where fewer had been estimated: read on
+`receive-gathered-keys-4`, one thread, the receive's bodies took 13 instructions fewer and about 5
+lines more, 4.4 of them `unit_over`, called for each batch. **5d2** adds `unit_after`, which lets go
+in line of a place its batch ends, and leaves `unit_over` to a buffer, a unit kept and a walk that
+ended; the front between two units of one place, read twice since 5d, is read once. The images grew by
+192 (nostd), 304 (pdef), 304 (api) and 288 (ship) at 5d; that is paid at the sum of the steps below.
 
 What is left of the pump, in the order it is taken:
 

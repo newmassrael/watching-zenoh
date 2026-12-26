@@ -20675,21 +20675,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// How many times the set of declarations this session holds has changed
-    /// (`DeclarationCache::generation`): a wait for the declarations to be stable reads it before
-    /// and after, and a change meanwhile restarts the wait. R311g1 — signature-stability: always `0`
-    /// without `session-reconnect`.
-    pub fn declaration_generation(&self) -> u64 {
-        #[cfg(feature = "session-reconnect")]
-        {
-            R::with_own_lock(&self.declaration_cache, |cache| cache.generation())
-        }
-        #[cfg(not(feature = "session-reconnect"))]
-        {
-            0
-        }
-    }
-
     /// Whether a paced replay ([`Self::begin_paced_replay`]) still owes the peer declarations: the
     /// host drives [`Self::replay_turn`] for as long as this is `true`. R311g1 —
     /// signature-stability: always `false` without `session-reconnect`.

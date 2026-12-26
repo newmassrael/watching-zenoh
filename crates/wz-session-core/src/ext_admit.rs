@@ -45,10 +45,9 @@
 //! declare (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_skip_non_mandatory(_z_msg_ext_t *extension, void *ctx) {`),
 //! and reads each declared extension whose reader can refuse a body from the bytes the
 //! extension's length covers, refusing a body whose fields run past them or whose values that
-//! reader refuses (`BodyRule`). Its reader of a Reply's own chain reads no entry at all and
-//! refuses the first, mandatory or not, where zenoh's reads past one that is not mandatory: the
-//! two presets differ there, and a session reads that chain as its `reply-ext-chain` policy
-//! says (`ChainRules::refuses_every_entry`).
+//! reader refuses (`BodyRule`). A Reply's own chain is read so too, as zenoh's reader does, unless
+//! a session's `reply-ext-chain` policy says otherwise (`ChainRules::refuses_every_entry`); what
+//! zenoh-pico does with one is judged by the cell `z_get 0 scene-reply-with-an-extension`.
 //!
 //! The rules of a chain zenoh-pico's reader does not have are contract switch C33: the module
 //! `ext_body_rules`, behind the session core's `ext-body-rules`, which the zenoh-pico preset
@@ -265,17 +264,18 @@ enum Added {
 }
 
 impl ChainRules {
-    /// zenoh-pico's reading: no rule added, and a Reply refused for any extension it carries.
+    /// zenoh-pico's reading, no rule added; a Reply's chain read past where no entry is mandatory,
+    /// as zenoh-pico reads every other body's.
     pub const PICO: Self = Self {
         added: Added::Pico,
-        reply: Bound::inside(ReplyExtChain::Refuse),
+        reply: Bound::inside(ReplyExtChain::ReadPast),
     };
 
     /// zenoh-pico's reading and the rules of C33, a Reply's chain read as [`Self::PICO`] reads it.
     #[cfg(feature = "ext-body-rules")]
     pub const BODY: Self = Self {
         added: Added::Body,
-        reply: Bound::inside(ReplyExtChain::Refuse),
+        reply: Bound::inside(ReplyExtChain::ReadPast),
     };
 
     /// The rules of a reader with no session: C33's with the session core's `ext-body-rules`,
@@ -2519,9 +2519,8 @@ mod tests {
         }
 
         /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: an entry of
-        /// the reserved encoding that is not mandatory on any chain but a Reply's, whose reader
-        /// refuses every entry (`a_replys_chain_is_refused_or_read_past_as_its_rule_says`), a timestamp whose id is zero or has no
-        /// byte, a malformed timestamp stack, a responder whose zid is zero, a suffix that is not
+        /// the reserved encoding that is not mandatory on any chain, a timestamp whose id is zero or
+        /// has no byte, a malformed timestamp stack, a responder whose zid is zero, a suffix that is not
         /// UTF-8, a schema of 256 bytes and a byte a timestamp's fields leave over. One of the
         /// reserved encoding that is mandatory is refused as an unknown mandatory extension, as
         /// zenoh-pico refuses it. Turned red by any rule of `ext_body_rules` compiled into a build
