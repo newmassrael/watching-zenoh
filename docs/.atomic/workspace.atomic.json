@@ -11216,6 +11216,133 @@
       "carry_forward_bullets": [
         "the core-minutes themselves are said once bx's account holds a turn's processor time"
       ]
+    },
+    "Round 7808": {
+      "decision_summary": "The check that holds a policy's name, values and unstated value now says what lets a change of one pass, and whose word that takes. Where a program states none, a policy leaves a value of zenoh-pico's own that a cell judges its defect by the owner's ruling of 2026-12-24 that no defect of zenoh-pico is followed, and the record cites it. The ruling covers nothing a program states: a value no longer taken, a name that goes and every other change are the owner's to approve by themselves, and a name that goes is said to be retired, so a record that only names it does not cover it. Four defaults had moved under that ruling before the check stood, and no revision told a reader: close-tells-peers, handshake-cookie, fragment-first-after-gap and reply-ext-chain. One pending record of a meaning tells of them. The filing that numbers it is repaired in the same landing. Since the action's inputs were narrowed to what a filing reads, a record of one family left the other family's generated Rust source out of the action's result, where bx takes an absent output for one the action removed; a landing would have taken it out of main and broken its library's build. A filing now writes every generated file of every family, and the action fails where one is not in its result. The gate that holds the action's inputs counts a file a filing only looks at, which bx refuses undeclared: the session profiles two arms name.",
+      "changes_bullets": [
+        "scripts/lib/abi_register.py: owes, left_defect and retired, the ruling named once as DEFECT_RULING",
+        "docs/abi/pending/pico-defect-defaults.toml: a meaning, approved by the owner, 2026-12-24",
+        "docs/design/abi-revision-at-landing.md: section 7 item 8 says whose word it takes",
+        "scripts/lib/abi_register.py: file writes each family's generated files whichever family a record names, and --generated names them",
+        "scripts/abi-file.sh: after a filing, each generated file stands or the action fails",
+        "scripts/lib/changed_gate_selftests.py, scripts/lib/capi_abi_baseline_gate.py: the audit of a filing's reads tells the files it asked the presence of",
+        "bx.toml: configs/session-profiles is an input of abi-file"
+      ],
+      "verification_bullets": [
+        "abi_register.py --selftest 353 of 353 arms, two of them a filing of one family's record where no generated Rust source is held; --check rc 0 with the pending record",
+        "capi_abi_baseline_gate.py --check on a build machine: rc 0; before the input was declared it named the session profiles' file and failed",
+        "land_preflight.py --tip rc 0 on the tip",
+        "no crate is touched, so no clippy form was run; the action itself was not run by the lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a build without zenoh-session-rules no longer takes drop and refuse by name, which no revision tells yet: that word is asked of the owner with the retirement of reply-ext-chain"
+      ]
+    },
+    "Round 7809": {
+      "decision_summary": "What a commit of the C ABIs grew from is read off its own history. The checks of the register and of the policies, and the baselines' check of their own history, took it from the merge base with the clone's origin/main, which is as old as that clone's last fetch. So one commit had as many verdicts as there are clones, and main was red for a policy value a commit of 2026-12-17 had taken away. The base is now the last landing the commit holds before itself, told by the message bx.toml gives the integrator: for an item it is the main the item stands on, for a landing's candidate and for a commit of main it is the landing before.",
+      "changes_bullets": [
+        "scripts/lib/abi_register.py: landed_before and landing_message in place of merge_base; section Check says why no ref is read",
+        "scripts/lib/capi_abi_baseline_gate.py: --check without --against judges since the same landing",
+        "docs/design/abi-revision-at-landing.md: section 7 item 3 names the base"
+      ],
+      "verification_bullets": [
+        "abi_register.py --selftest 357 of 357 arms, --check rc 0; new arms hold five kinds of commit to their base, and the same answers whatever origin/main is",
+        "capi_abi_baseline_gate.py --selftest rc 0; its --check was not run, as it is too heavy for this machine",
+        "land_preflight.py --tip rc 0, and the fourteen static gates rc 0",
+        "the check was not run at the commit that was red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "opcount_ratchet.py takes what it grew from out of origin/main too"
+      ]
+    },
+    "Round 7810": {
+      "decision_summary": "A unit of the static gates judged after a landing now says what it used: the core-seconds that went before its first leg and those of its dearest legs, and the file it leaves holds those of every leg. The gates cost more core-minutes a day than every compile of a feature form, and nothing told which of over five hundred legs it was: a unit said how long its longest legs took and the fleet's records hold a unit as a whole.",
+      "changes_bullets": [
+        "scripts/run-ci.sh: a leg ledger that runs its legs side by side writes each one's time to the file WZ_RUNCI_LEGS_SPENT names",
+        "scripts/lib/gate_turn.py: reads it, prints the dearest and keeps the whole table"
+      ],
+      "verification_bullets": [
+        "gate_turn.py --selftest: 68 cases; shellcheck of scripts/run-ci.sh is clean",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "the leg ledger's own selftest, two arms of it new, was not run by the lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "which of the legs are asked for only where what they read has moved is decided on the table"
+      ]
+    },
+    "Round 7811": {
+      "decision_summary": "Two settings a document could state were kept by the tokio engine alone; the cooperative engine took them and did nothing. A session whose policy turns reply-auto-timestamp on now stamps a program's reply that states no timestamp with the session's clock, in the one place every reply leaves by, before the ways to a peer, to the session's own query and to a routed one part; an answer the engine itself makes is not stamped. QUERIER_MAX_PENDING_QUERIES now bounds the gets of one querier that stand at once: the next is refused, with nothing sent, and another querier or an owner that is no querier is not counted against it.",
+      "changes_bullets": [
+        "wz-session-core: timestamp_visibility::stamps_replies and STAMPS_REPLIES, AnswerParts::of_program and wants_stamp, GetsOwner::of_querier and is_querier, SessionTables::standing_gets_of",
+        "wz-capi-coop: Session::reply_query stamps a bare reply of the program; the issue of a get judges its querier's bound under the hold that reserves its row",
+        "wz-capi-pico, wz-capi-c, wz-zenoh: a program's reply is told as one, and a querier's place as a querier's",
+        "deploy/wz-config.toml says which gets the bound counts; deploy/Kconfig.limits is generated from it",
+        "A group member's token its session has no row for has its publisher's cache asked for: a test, and the leg that runs it"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with all features: the named set of 82 passed before the last test-only commit, and its two changed tests after it",
+        "wz-capi-coop with advanced, app-transport, group, liveliness, query, queryable, the new leg's form: 1 passed",
+        "wz-session-core with all features 5 passed, wz-capi-pico 1, wz-capi-c 3",
+        "Under a mutation of the line each names, each red: the bare reply's stamp, the querier's bound, the member's refused token, the late publishers past the rows of tokens, the missed tokens' one get, the two queries too long to keep",
+        "clippy with -D warnings, all targets: wz-session-core, wz-capi-coop (default, all features, and advanced, ticker, query, queryable, liveliness, push, read-team, listen), wz-capi-pico, wz-capi-c, zenoh",
+        "The static gates and the landing preflight of the tip pass",
+        "Size, against the merge base: nostd 0, pdef +96 (a policy that may be on is compiled there), api -80, RAM 0",
+        "Not run: a_reply_states_the_source of wz-capi-pico, which needs unstable-api"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7812": {
+      "decision_summary": "The images that keep no told set grew by 1,320 and 1,140 bytes with the row a retraction is read off. Those builds send each change as it is made, so no row of theirs outlives its callback, yet the release of such a row was compiled by a feature their engine names, and it reached the end of every call. Whether a row outlives its callback is a type of the tables' told state now: where none does the kind has no value, so the state, its release and the walk that asks for it are not there to compile. The features that chose the state are deleted from it. The gate that holds a table to its creator's limits is told why a row's told set is sized by the build's faces. It repairs what AO-told-row, a step of AO-one-place, left.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_callback.rs: OutlivedKind; the closed state of a listener holds a kind of the tables' own, of no value where no row outlives its callback, and its feature conditions are deleted",
+        "crates/wz-session-core/src/session_tables/told.rs: ToldState names the kind a row is kept past its callback by",
+        "crates/wz-session-core/src/session_tables.rs: the release of an entity asks the type, and a going row is read only where it is held",
+        "tools/wz-verify/wz-verify/src/gates/limit_read_gate.rs: ROW_FACES sizes the row's told set by the build's faces, allowed with its reason",
+        "deploy/size-steps/register/AO-told-row.toml: what grew the images, what came back and what is still owed"
+      ],
+      "verification_bullets": [
+        "wz-session-core library tests of the closed row, the told sets and the undeclares, with every feature, at d91cc7c326e: 175 passed",
+        "wz-capi-coop library tests of a listener's width, the told sets and the undeclares, in the form listen, group, replay-cache, host-pages, ticker, read-team, runtime-plan, app-transport, lookup-walk, udp-listen, auth-usrpwd, at 434d67f09cb: 86 passed",
+        "clippy with warnings denied, exit 0: wz-session-core default at 434d67f09cb, wz-capi-coop default and with every feature and one leg of wz-session-core at d91cc7c326e",
+        "Images at 57e984c8a39 against 901e9d74aeb, before main was merged: nostd +0, pdef -1,320, api -1,156 bytes, RAM +0 in each; ship not measured",
+        "limit_read_gate was not run on the entry added for it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "nostd keeps the 60 bytes AO-told-row added; PlainWay::of, which a second caller keeps out of line, and SessionTables::admit owe them at the finished replacement"
+      ]
+    },
+    "Round 7813": {
+      "decision_summary": "The gate that holds the counted instructions of the pico C library to their table compared it with the table at the clone's origin/main, which is as old as the clone's last fetch, so one commit could pass on one machine and fail on another. It now takes the last landing before the commit from the commit's own history, by the function the ABI registers' gate has for it, and where the clone holds no landing before the commit it says that nothing was compared.",
+      "changes_bullets": [
+        "scripts/lib/opcount_ratchet.py: grew_from, by abi_register.landed_before; held_before takes the landing and its tables"
+      ],
+      "verification_bullets": [
+        "opcount_ratchet.py --selftest: 107 passed; --check: OK, against the landing before the commit",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two gates still read the clone's origin/main for their verdict: publish_selector_paths --check and size_ledger_gate --check"
+      ]
     }
   },
   "inventory_entries": {
