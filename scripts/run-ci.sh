@@ -28419,10 +28419,10 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message as its original does" \
+    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
     _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \

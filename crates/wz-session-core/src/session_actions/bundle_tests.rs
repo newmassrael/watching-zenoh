@@ -6572,66 +6572,39 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
-    /// no start marker (patch level 0), which staged the first chain's part and appends whatever
-    /// fragment carries the next number, as zenoh does
-    /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
-    /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
-    /// as one of a value neither carries. The number of the fragment that did not leave is taken, so
-    /// the peer finds the cut. Where the build sends the stop fragment, on the number after it, that
-    /// fragment empties what the peer staged and the next chain is read whole; without it the peer
-    /// loses the next chain with the cut one, as it does behind a chain zenoh-pico cuts. Turned red by
-    /// a cut that gives the number back.
+    /// The values of the puts `peer` reads of `units`, each unit read in turn by its receive.
     #[cfg(all(
         feature = "session-unicast",
         feature = "reassembly",
         feature = "rx-push"
     ))]
-    #[test]
-    fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
+    fn values_read<'u>(
+        peer: &Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        engine: &mut crate::drive::SessionEngine<PlainRuntime, StillClock>,
+        units: impl IntoIterator<Item = &'u Vec<u8>>,
+    ) -> Vec<Vec<u8>> {
         use wz_codecs::msg_put::MsgPutExtensionsHas0x12 as Inline;
         use wz_codecs::push::PushViewVariant;
 
         use crate::driver_loop::IterationEvent;
+        use crate::sn::PEER_CHANNELS;
 
         /// The longest message the peer's buffers take, past the two batches of a chain.
         const CAP: usize = 1 << 13;
 
-        let link = CuttingLink::new(1, usize::MAX);
-        let actions = session_at(&link, crate::extpatch::NO_PATCH);
-        let long = chain_len(&actions);
-        let send = |fill: u8| {
-            let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
-            let send = super::super::SendAs {
-                reliable: true,
-                express: false,
-                priority: Priority::DEFAULT,
-            };
-            actions.send_plain_put_qos(key, &alloc::vec![fill; long], None, send)
-        };
-        assert_eq!(send(0x5a), Some(Ok(())), "a droppable chain, cut");
-        let cut = link.held();
-        assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
-        link.free();
-        assert_eq!(send(0xa5), Some(Ok(())), "the next chain leaves whole");
-        assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
-
-        let (peer, mut engine) = open_peer(&actions);
-        peer.kernel_peer().read_chains_at(crate::extpatch::NO_PATCH);
-        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
-        let mut face = crate::face_rejoin::FaceRejoin::<
-            2,
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, PEER_CHANNELS)
+            .expect("the peer's buffers");
+        let mut face = crate::face_rejoin::FaceRejoin::new(crate::chain_staging::OwnStaging::<
+            PEER_CHANNELS,
             CAP,
-            crate::chain_staging::OwnStaging<2, CAP>,
-        >::new(crate::chain_staging::OwnStaging::over(&cells, 2));
+        >::over(&cells, PEER_CHANNELS));
         let mut reader = crate::drive::DatagramReader::new();
         let mut read = Vec::new();
-        for unit in link.sent.lock().expect("the sends").iter() {
+        for unit in units {
             crate::drive::dispatch_datagram_in(
                 crate::drive::LentDatagram::bytes(unit),
-                crate::drive::ReadFor::new(&*peer, peer.kernel_peer()),
-                &mut engine,
+                crate::drive::ReadFor::new(&**peer, peer.kernel_peer()),
+                engine,
                 &mut reader,
                 &mut face,
                 0,
@@ -6649,10 +6622,137 @@ mod chain_cut_without_a_stop_fragment {
                 },
             );
         }
-        let whole = usize::from(cfg!(feature = "tx-fragment-credit"));
+        assert_eq!(cells.in_use(), 0, "the buffers are given back");
+        read
+    }
+
+    /// A reliable, droppable put of `len` bytes of `fill` on `actions` at `priority`.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    fn put_filled(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+        fill: u8,
+        len: usize,
+        priority: Priority,
+    ) {
+        let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority,
+        };
+        assert_eq!(
+            actions.send_plain_put_qos(key, &alloc::vec![fill; len], None, send),
+            Some(Ok(()))
+        );
+    }
+
+    /// A chain cut once some of it left is never joined with the chain after it by a peer that reads
+    /// no start marker (patch level 0), which staged the first chain's part and appends whatever
+    /// fragment carries the next number, as zenoh does
+    /// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`) and
+    /// zenoh-pico (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`): two puts of one key and one length would read
+    /// as one of a value neither carries. A number is left out and a fragment that carries nothing
+    /// comes before the next chain, so the peer drops the part it staged on that one and reads the
+    /// next chain whole. Turned red by a cut that gives the number back.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_peer_that_reads_no_start_marker_joins_no_two_chains() {
+        let link = CuttingLink::new(1, usize::MAX);
+        let actions = session_at(&link, crate::extpatch::NO_PATCH);
+        let long = chain_len(&actions);
+        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+        let cut = link.held();
+        assert!(cut <= 2, "CONTROL: one fragment left, and a stop at most");
+        link.free();
+        put_filled(&actions, 0xa5, long, Priority::DEFAULT);
+        assert!(link.held() > cut + 1, "CONTROL: a chain is of fragments");
+
+        let (peer, mut engine) = open_peer(&actions);
+        peer.kernel_peer().read_chains_at(crate::extpatch::NO_PATCH);
+        let sent = link.sent.lock().expect("the sends").clone();
         assert!(
-            read == alloc::vec![alloc::vec![0xa5; long]; whole],
-            "a value of the next chain alone, behind a stop fragment"
+            values_read(&peer, &mut engine, &sent) == [alloc::vec![0xa5; long]],
+            "the next chain's value alone"
+        );
+    }
+
+    /// A `Frame` or a `Fragment` whose number is behind its channel's is dropped alone: the message
+    /// under way on the channel is as it was, and the fragment that follows in order goes on
+    /// rejoining it, as zenoh drops either and touches no buffer
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). CONTROL: the frame read once was taken
+    /// once. Turned red by a receive that gives the channel's buffer back where its gate drops a
+    /// head (`drive::fragment_in_face`, `drive::dispatch_unit`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_stale_head_leaves_the_message_under_way_on_its_channel() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        put_filled(&actions, 0x11, 1, Priority::DEFAULT);
+        assert_eq!(link.held(), 1, "CONTROL: a frame");
+        put_filled(&actions, 0x5a, long, Priority::DEFAULT);
+        let sent = link.sent.lock().expect("the sends").clone();
+        let [frame, first, rest @ ..] = sent.as_slice() else {
+            panic!("a frame and a chain");
+        };
+        assert!(!rest.is_empty(), "CONTROL: a chain is of two fragments");
+
+        let (peer, mut engine) = open_peer(&actions);
+        let units = [frame, first, first, frame].into_iter().chain(rest);
+        assert!(
+            values_read(&peer, &mut engine, units) == [alloc::vec![0x11], alloc::vec![0x5a; long]],
+            "the frame's value once, and the chain's whole"
+        );
+    }
+
+    /// Two messages of two priorities whose fragments reach the peer interleaved, as a sender that
+    /// holds a conduit for each sends them, are both read whole: each fragment's own priority says
+    /// whose message it is of. Turned red by a face that reads every priority's fragments of a
+    /// reliability into one buffer (`PeerRejoin::channel_mut`).
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push",
+        feature = "transport-qos"
+    ))]
+    #[test]
+    fn interleaved_chains_of_two_priorities_are_both_read_whole() {
+        let link = CuttingLink::new(usize::MAX, usize::MAX);
+        let actions = session(&link);
+        actions.fact_is_qos(|offered| *offered = true);
+        let long = chain_len(&actions);
+        let chains =
+            [(Priority::InteractiveHigh, 0x5a), (Priority::Data, 0xa5)].map(|(priority, fill)| {
+                let before = link.held();
+                put_filled(&actions, fill, long, priority);
+                before..link.held()
+            });
+        let sent = link.sent.lock().expect("the sends").clone();
+        let [first, second] = chains.map(|units| sent[units].to_vec());
+        assert!(first.len() > 1, "CONTROL: a chain is of two fragments");
+        assert_eq!(first.len(), second.len(), "CONTROL: fragment for fragment");
+
+        let (peer, mut engine) = open_peer(&actions);
+        peer.fact_is_qos(|offered| *offered = true);
+        let interleaved = first.iter().zip(&second).flat_map(|(a, b)| [a, b]);
+        assert!(
+            values_read(&peer, &mut engine, interleaved)
+                == [alloc::vec![0x5a; long], alloc::vec![0xa5; long]],
+            "each message's own value"
         );
     }
 
@@ -6747,13 +6847,12 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
-    /// A receive over a lent stage takes it out for a fragment and for a dropped `Frame`'s channel
-    /// alone: a `Frame`'s record is handed with the stage still lent, the record of a message
-    /// rejoined from fragments with it taken out, a `Frame` the SN gate dropped ends the message its
-    /// channel has under way in it, and outside the lend nothing of a unit is read. Turned red by a
-    /// receive that takes the stage out for every unit, by one that tells the stage of no dropped
-    /// `Frame` (the replayed one leaves the message to be rejoined), or by one that reads a unit
-    /// with no stage lent.
+    /// A receive over a lent stage takes it out for a fragment alone: a `Frame`'s record is handed
+    /// with the stage still lent, the record of a message rejoined from fragments with it taken
+    /// out, a `Frame` the SN gate dropped leaves the message its channel has under way in it, and
+    /// outside the lend nothing of a unit is read. Turned red by a receive that takes the stage out
+    /// for every unit, by one that ends the message at a dropped `Frame`, or by one that reads a
+    /// unit with no stage lent.
     #[cfg(all(feature = "session-unicast", feature = "rx-in-place"))]
     #[test]
     fn a_lent_stage_is_taken_out_for_a_fragment_and_not_for_a_frame() {
@@ -6826,7 +6925,11 @@ mod chain_cut_without_a_stop_fragment {
         // The frame again, between the chain's first fragment and the rest of it.
         let replayed: Vec<usize> = [0, 1, 0].into_iter().chain(2..sent.len()).collect();
         let (handed, _) = read(&replayed, true);
-        assert_eq!(handed, [true], "the dropped frame ended the message");
+        assert_eq!(
+            handed,
+            [true, false],
+            "the dropped frame is dropped alone, and the message is whole"
+        );
 
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");

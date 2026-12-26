@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link rejoined every priority's fragments of one reliability in one buffer. A peer that interleaves two
+fragmented messages of two priorities, as zenoh's sender does, had the second message's First take the
+buffer of the first, and one of the two was lost. A session that agreed to QoS now rejoins each
+(reliability, priority) in a buffer of its own; one that did not keeps the one buffer a reliability it had.
+
+A Frame or a Fragment whose number is behind its channel's last ended the message that channel was
+rejoining, by the policy stale-sn-chain, whose default followed zenoh-pico. One duplicate took a whole
+message. The stale one is now dropped alone, as zenoh drops it, and the policy is gone with every body that
+ended a chain by it.
+
+A chain that ended short is kept as broken until its last fragment leaves, and the next chain on it is led
+by an empty First where the peer reads no start marker, so a peer below patch level 1 loses the cut message
+and not the one after it.
+'''
+changes = '''
+- face_rejoin.rs: PeerRejoin keeps a buffer per reliability and priority where QoS was agreed
+- unicast_rx.rs, multicast_rx.rs, session_glue.rs: a stale head is dropped and its channel's chain stands
+- send_place.rs, frame_encode.rs: a chain behind one that ended short is led by an empty First
+- the policy stale-sn-chain, abort_rejected_channel, frame_dropped, clear_channel and FrameOutOfOrder are deleted
+- cells.toml: zenoh-pico ending a message at a stale head is a pico-defect cell
+'''
+verification = '''
+- wz-session-core's fragment, policy and receive tests: 853 passed in one form and 886 in another
+- wz-capi-coop 31, wz-runtime-tokio 12, wz-capi-pico 4, wz-ap-demo 5, wz-capi-c 1 named tests passed
+- size against the merge base: nostd -128, pdef -496, api -496, ship -244 bytes of flash, RAM +0 in all four
+- the scene test against the originals was compiled by clippy and not run here
+'''
+carry = '''
+- a face whose fragments the Router's pool stages has two chains, whatever the priorities (docs/design/reassembly-pool.md)
+- comments of wz-runtime-tokio's multicast_glue.rs still name FrameOutOfOrder
+'''
