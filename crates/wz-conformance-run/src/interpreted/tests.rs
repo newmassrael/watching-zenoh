@@ -252,6 +252,8 @@ faults! {
     PriorityPassesResolution,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// It tells its user that a put it gave up in the middle failed.
+    RefusesCutMessage,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It gives every entity the id of its first.
@@ -1141,7 +1143,11 @@ impl Implementation {
                 self.owed = Some(number);
                 return;
             }
-            self.confirms(now, number, 0);
+            // Told once it is seen how much of the put left.
+            let told_after = self.fault == Fault::RefusesCutMessage && self.room.is_some();
+            if !told_after {
+                self.confirms(now, number, 0);
+            }
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
             // Its quality of service, where the command gives a priority: that, and block.
@@ -1155,6 +1161,10 @@ impl Implementation {
             let encoding = encoding.map_or(Vec::new(), |of| self.encoded(&of));
             if let Some((keyexpr, payload)) = staged {
                 self.puts_on(now, &keyexpr, qos, (ENCODED, &encoding), &payload);
+            }
+            if told_after {
+                let failed = if self.room == Some(0) { 5 } else { 0 };
+                self.confirms(now, number, failed);
             }
         } else if holds("SESSION_CLOSE") {
             if self.fault != Fault::ClosesUnsaid {

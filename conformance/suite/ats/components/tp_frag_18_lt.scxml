@@ -289,6 +289,11 @@
                 target="filled">
       <sce:stop-timer timer="t_answer"/>
     </transition>
+    <!-- A put that is refused was given up: how much of it left is seen on the link. -->
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="letting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
     <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <send type="http://sce.dev/ext/test-port" target="ac" sce:test-template="SendHoldEnd"/>
