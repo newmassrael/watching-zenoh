@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""One lane run under strace for the night's audit, and its trace handed to the judge.
+"""R<landing> (no register item) -- one lane run under strace for the night's audit, and its trace handed to the judge.
 
 A night runs again a share of the units whose key holds a pass (docs/design/hosted-verdict-flow.md,
 2.7). Those runs are the ones traced, so the audit runs no lane that would not have run:
