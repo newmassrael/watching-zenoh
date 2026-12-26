@@ -3367,9 +3367,10 @@ pub struct Session<
     /// Whether a client's flush or stop whose link's stack failed the write answers the failed
     /// send (`Self::written_or_wait`, `Self::batch_written`), as its `send-without-link` policy
     /// answers every write its link failed (`wz_session_core::policy::SendWithoutLink::fails_unsent`):
-    /// under `accept` it is answered written, as a put is. Fixed at the open and read with no take
-    /// of the session's lock, as `waits_written` is.
-    #[cfg(wz_window_waits)]
+    /// under `accept` it is answered written, as a put is; and whether a put whose one write to a
+    /// face finds its link lost is answered so (`Self::write_lane`). Fixed at the open and read with
+    /// no take of the session's lock, as `waits_written` is.
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     fails_unwritten: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
@@ -17237,7 +17238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
-        #[cfg(wz_window_waits)]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let fails_unwritten = core
             .engine
             .policy
@@ -17278,7 +17279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
-            #[cfg(wz_window_waits)]
+            #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
             addr_of_mut!((*at).fails_unwritten).write(fails_unwritten);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
@@ -17487,7 +17488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(wz_window_waits)]
                     waits_written: _,
-                #[cfg(wz_window_waits)]
+                #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
                     fails_unwritten: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
@@ -20406,8 +20407,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|face| self.lend_after_take(face, at, reached, step))
         else {
             leg.on_no_link(at);
+            // The put left on no link of a face its take found up: it is answered as one decided
+            // after the loss is, since its caller cannot tell which came first. A get's answer is
+            // not read off its lane.
             #[cfg(wz_lane_finds_lost)]
-            if self.fails_unlinked() {
+            if wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED && self.fails_unwritten
+            {
                 *outcome = Err(FanoutError::LinkLost);
             }
             return;
@@ -20420,21 +20425,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(error) = sent.failed {
             *outcome = Err(error);
         }
-    }
-
-    /// Whether a leg that finds no link on a face its take found up fails its put, which left on no
-    /// link of that face: as one decided after the loss is refused, since its caller cannot tell
-    /// which came first (`SendWithoutLink::fails_unsent`). A get's answer is not read off it.
-    // Out of line and cold: it waits for the session's lock, which the read that lost the link holds
-    // as it lets the link go.
-    #[cfg(wz_lane_finds_lost)]
-    #[cold]
-    #[inline(never)]
-    fn fails_unlinked(&self) -> bool {
-        self.live().is_some_and(|held| {
-            let engine = &held.0.engine;
-            (engine.policy.send_without_link()).fails_unsent(engine.config.whatami)
-        })
     }
 
     /// Whether a droppable put one of its faces drops behind another sender is dropped on every
@@ -25463,7 +25453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
         )]);
-        #[cfg(wz_window_waits)]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let copies = copies.chain([(
             "fails_unwritten",
             self.fails_unwritten

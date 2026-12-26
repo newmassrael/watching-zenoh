@@ -58,8 +58,7 @@
 //! A put whose links may all be lost between the take that decides it and its last leg is made
 //! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form whose
 //! put may pass its faces more than once. Where it writes each face once, under the send lock, the
-//! write that finds no link asks the session what the put comes to, as the cfg
-//! `wz_lane_finds_lost` reads it.
+//! write that finds no link says what the put comes to, as the cfg `wz_lane_finds_lost` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
