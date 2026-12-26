@@ -266,7 +266,7 @@ use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
 use wz_session_core::session_tables::told::ToldFace;
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
-use wz_session_core::shared_key_ids::SharedKeyIds;
+use wz_session_core::shared_key_ids::KeyIds;
 #[cfg(feature = "key-wire-forms")]
 use wz_session_core::shared_key_ids::{KeyIdsAtOpen, KeyIdsRefused, LinkKeyForms};
 // The liveliness and queryable rows' deliveries read a row through it.
@@ -2847,7 +2847,7 @@ impl OpenKeyIds {
 
     /// The dictionary `ids`, and no endpoint stated apart.
     #[cfg(feature = "shared-key-ids")]
-    pub fn shared(ids: SharedKeyIds) -> Self {
+    pub fn shared(ids: KeyIds) -> Self {
         Self::new(KeyIdsAtOpen {
             ids: Some(ids),
             links: Vec::new(),
@@ -6987,7 +6987,7 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
     #[cfg(feature = "shared-key-ids")]
-    let ids = OwnIds::beside(core.key_ids.as_deref());
+    let ids = OwnIds::beside(core.key_ids.as_ref());
     #[cfg(not(feature = "shared-key-ids"))]
     let ids = OwnIds::any();
     let side = TakeSide {
@@ -8788,7 +8788,7 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
     /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
     type Gets = GetsStore;
     #[cfg(feature = "shared-key-ids")]
-    type KeyIds = Option<SharedKeyIds>;
+    type KeyIds = Option<KeyIds>;
     #[cfg(not(feature = "shared-key-ids"))]
     type KeyIds = ();
     /// The session's own gets carry their rows' request ids (`request_of`): no counter apart.
@@ -11904,7 +11904,7 @@ impl RuntimeTables {
 struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The key ids every node of the deployment shares, which the session was opened with.
     #[cfg(feature = "shared-key-ids")]
-    key_ids: &'a Option<SharedKeyIds>,
+    key_ids: &'a Option<KeyIds>,
     /// The borrow of the session's state and its callbacks, which a build may read no field of.
     lent: core::marker::PhantomData<&'a Abi>,
     /// The face whose link is made, by its place and id: what the link's records are dispatched

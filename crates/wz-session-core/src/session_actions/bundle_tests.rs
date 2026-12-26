@@ -9942,7 +9942,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
         let (actions, _link) = bundle();
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
         let mut wire = KeyWire::Literal;
         let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
@@ -9984,7 +9984,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
         use core::sync::atomic::Ordering;
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
         actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
@@ -10048,7 +10048,7 @@ mod facts_lock {
         use crate::policy::KeyWireForm;
         use crate::shared_key_ids::{KeyIds, LinkKeys};
         use core::sync::atomic::Ordering;
-        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let ids = KeyIds::new([(40, "lab/rig")]).expect("valid");
         let (actions, link) = bundle();
         actions.enter_established();
         actions.keep_no_keyexprs();

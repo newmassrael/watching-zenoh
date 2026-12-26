@@ -5384,7 +5384,7 @@ fn admit_key<P: Storage>(
             .key
     });
     let key = KeyMaker::key_beside(keys, text, own).map_err(unkept)?;
-    let id = match ids.as_deref() {
+    let id = match ids.as_ref() {
         Some(ids) => ids.next().ok_or(RegisterError::IdsExhausted)?,
         None => 0,
     };
