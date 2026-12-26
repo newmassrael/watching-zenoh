@@ -67,6 +67,14 @@
 //! before the high side's, so a walk is the one of every table and the row before any is found by its
 //! place in the tree.
 //!
+//! # Rows kept and rows shared
+//!
+//! A pool keeps [`OWN_ROWS`] rows for each keyed table its owner counts, and a table takes any past
+//! them of the rows all the tables share, first come first served
+//! ([`ChainSlots::take_shared`](crate::slot_map::ChainSlots)): what one peer declares past its own
+//! takes nothing another peer was kept. Tables of several kinds whose rows are laid out alike lie in
+//! one pool, whose rows none of them then holds back from the others.
+//!
 //! # Refusal
 //!
 //! A push past the table's own bound `N`, or that its pool has no row for, or of a table lent no
@@ -107,6 +115,10 @@ use crate::slot_map::{ChainCounts, ChainSlots, Side};
 /// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
 /// tree: a walk of this many costs what hanging a row does.
 const WALKED_ROWS: u16 = 16;
+
+/// The rows a pool keeps for each keyed table: one past them comes of the rows the tables share
+/// ([`ChainSlots::take_shared`]), so no peer that declares much takes what another was kept.
+pub const OWN_ROWS: usize = WALKED_ROWS as usize;
 
 /// Whether a peer may hold more rows in one table of this build than a walk is cheap over.
 /// The tests hang rows in every build.
@@ -335,6 +347,17 @@ impl RawRows {
         unsafe { self.add_row(pool, shape, bound, last, None) }
     }
 
+    /// A slot of `pool` for one more row: one of those the pool keeps for the table, or past
+    /// [`OWN_ROWS`] of a keyed one, one of those the pool's tables share.
+    #[inline(always)]
+    fn take_row(&self, pool: Pool, shape: &RowShape) -> Option<u16> {
+        if INDEXES && shape.keyed && self.len() >= OWN_ROWS {
+            pool.take_shared(shape.slot_bytes)
+        } else {
+            pool.take(shape.slot_bytes)
+        }
+    }
+
     /// A row taken from `pool` and linked after `last`, or `None` as [`Self::reserve`] answers it.
     /// `id`: what the row will start with, where the caller knows it.
     ///
@@ -353,7 +376,7 @@ impl RawRows {
         if self.len() >= bound {
             return None;
         }
-        let at = pool.take(shape.slot_bytes)?;
+        let at = self.take_row(pool, shape)?;
         if let (Some(last), Some(first)) = (last, self.first_row()) {
             pool.set_next(last, Some(at));
             let held = self.len;
@@ -681,6 +704,9 @@ impl RawRows {
             }
             self.len = self.len.wrapping_sub(1);
         }
+        if INDEXES && shape.keyed && self.len() >= OWN_ROWS {
+            pool.give_shared();
+        }
         if let Some(drop) = drop {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the
@@ -808,7 +834,7 @@ impl RawRows {
             Ok((at, _)) => (at, true),
             Err(_) if self.len() >= bound => return None,
             Err(hang) => {
-                let at = pool.take(shape.slot_bytes)?;
+                let at = self.take_row(pool, shape)?;
                 Self::hang(pool, hang, at);
                 // The rows held are no more than a pool's, at most `MAX_POOL_ROWS`.
                 self.len = self.len.saturating_add(1);
@@ -2290,6 +2316,15 @@ impl SlotSpace {
             self.raw
         } else {
             RawSpace::NONE
+        }
+    }
+
+    /// Let the tables take at most `shared` rows past those the pool keeps for each
+    /// ([`OWN_ROWS`]).
+    pub(crate) fn share(&self, shared: usize) {
+        // A build whose tables hold no more than their own rows takes none of the shared.
+        if let Some(pool) = self.raw.0.filter(|_| INDEXES) {
+            pool.share(shared);
         }
     }
 

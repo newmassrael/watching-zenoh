@@ -29,7 +29,9 @@
 //!   queryables and tokens and the repeats of them (`SESSION_MAX_REMOTE_DECLS`) and, with
 //!   `interest-answer`, its subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`), each the
 //!   fewer of the session's value of its limit and what the faces could hold at the bound of each
-//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), each row
+//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), the
+//!   declarations with [`OWN_ROWS`] kept of a kind for each face and the rest shared
+//!   (`decl_rows`), each row
 //!   the place of its key in the key arena below. A face holds the rows its peer wrote and not the
 //!   most it could, as zenoh-pico takes each from its heap as it comes; a session of one face is
 //!   the same pools with one face's tables in them. One span more names where each kind's rows
@@ -178,7 +180,7 @@ use wz_session_core::link::UDP_LINK_MTU;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::policy_binding::PolicyValue;
-use wz_session_core::row_pool::MAX_POOL_ROWS;
+use wz_session_core::row_pool::{MAX_POOL_ROWS, OWN_ROWS};
 use wz_session_core::session_tables::TableRows;
 
 #[cfg(wz_gossip_rows)]
@@ -1823,6 +1825,7 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
     PeerPoolRows {
         aliases: pools.aliases.get(),
         remote_decls: pools.remote_decls.get(),
+        shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
     }
 }
@@ -2314,6 +2317,7 @@ impl SessionRows {
         peer_pools: PeerPoolRows {
             aliases: Count::NONE,
             remote_decls: Count::NONE,
+            shared_decls: Count::NONE,
             interests: Count::NONE,
         },
         #[cfg(wz_owes_answers)]
@@ -3265,6 +3269,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
             remote_decls: self.held(pools.remote_decls),
+            shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
         };
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
@@ -3274,7 +3279,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let aliases = self.sized(pools.alias_bytes());
             let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
             // The bytes of the pools whose slots lie beside one another past their own rows' are
-            // the declarations', whose pools are three of the four.
+            // the declarations'.
             let whole = self.sized(pools.laid_bytes(ROWS_BESIDE));
             let apart = self.sized(pools.laid_bytes(false));
             let declarations = self
@@ -4629,6 +4634,17 @@ const fn pool_rows(
         ALIAS_LIMITS.face,
         limits.max_peer_keyexpr_aliases(),
     ));
+    let (remote_decls, shared_decls) = tried!(decl_rows(
+        faces,
+        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.face,
+            limits.max_remote_decls()
+        )),
+        tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.session,
+            limits.session_max_remote_decls(),
+        )),
+    ));
     Ok(PeerPoolRows {
         aliases: tried!(rows_within(
             faces_aliases(faces, groups, face_aliases.1),
@@ -4639,17 +4655,8 @@ const fn pool_rows(
                 limits.session_max_peer_keyexpr_aliases(),
             )),
         )),
-        remote_decls: tried!(kind_rows(
-            faces,
-            tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.face,
-                limits.max_remote_decls()
-            )),
-            tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.session,
-                limits.session_max_remote_decls(),
-            )),
-        )),
+        remote_decls,
+        shared_decls,
         interests: tried!(kind_rows(
             faces,
             tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
@@ -4734,6 +4741,46 @@ pub(crate) const fn kind_rows(
     session: (ArenaLimit, usize),
 ) -> Result<usize, ArenaRefused> {
     rows_within(face.1.saturating_mul(faces), faces, face, session)
+}
+
+/// The most rows the peers' declarations of every kind take together past those kept for each face,
+/// the kept ones among them, in a session that leaves `SESSION_MAX_REMOTE_DECLS` at the build's
+/// value: a session of many faces reserves no more past the kept rows than one of a few.
+const SHARED_DECL_ROWS: usize = 1024;
+
+/// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
+/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them. A
+/// face alone may then hold its bound of a kind, and faces together what they were kept and
+/// [`SHARED_DECL_ROWS`] at most, or the value of the session's limit the session states. Refused as
+/// [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+pub(crate) const fn decl_rows(
+    faces: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let every_kind = PeerPoolRows {
+        remote_decls: kept,
+        ..NO_POOL_ROWS
+    }
+    .decl_rows();
+    tried!(rows_within(
+        every_kind,
+        faces,
+        face,
+        (session.0, usize::MAX)
+    ));
+    let most = if session.1 == caps::SESSION_MAX_REMOTE_DECLS {
+        SHARED_DECL_ROWS
+    } else if session.1 < MAX_POOL_ROWS {
+        session.1
+    } else {
+        MAX_POOL_ROWS
+    };
+    let left = most.saturating_sub(every_kind);
+    let past = face.1.saturating_sub(own).saturating_mul(faces);
+    Ok((kept, if past < left { past } else { left }))
 }
 
 /// [`kind_rows`] of `faces` faces that hold `all` rows together at most.
@@ -5533,6 +5580,7 @@ const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     aliases: 0,
     remote_decls: 0,
+    shared_decls: 0,
     interests: 0,
 };
 

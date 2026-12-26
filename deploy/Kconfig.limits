@@ -574,6 +574,8 @@ config WZ_LIMIT_MAX_REMOTE_DECLS
 	  one peer may hold open to this session at a time. One more is refused and
 	  counted, and the application is not told of it. Until that peer's link is
 	  lost, writes and queries to it are then sent past its filter rather than lost.
+	  The cooperative engine keeps 16 rows of each kind for every peer, and the
+	  rows past them are shared by its peers (SESSION_MAX_REMOTE_DECLS).
 
 config WZ_LIMIT_MAX_PENDING_REPLIES
 	int "MAX_PENDING_REPLIES"
@@ -1081,11 +1083,13 @@ config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	  all the peers of a session may hold open to it at a time, each peer also
 	  held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 	  peer's own bound is, and the application is not told of it. The
-	  cooperative engine keeps them in one pool of each kind its faces share,
-	  the fewer of this and as many as its faces could hold. The default is 16
-	  for each face of the default MAX_FACES and the dial's: a session of 62
-	  faces or fewer refuses nothing a face's bound admits, and the faces of a
-	  larger one share the rows.
+	  cooperative engine keeps them in one pool its faces share: 16 rows of
+	  each kind for every face, and more that any face takes for what its peer
+	  declares past them. Left at the default, the pool holds 1,024 rows of the
+	  three kinds in all, or the kept rows where those are more, and one face
+	  alone what its bound admits of one kind; stated at the open, this many in
+	  their place. The default is 16 for each face of the default MAX_FACES and
+	  the dial's.
 
 config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	int "SESSION_MAX_INBOUND_SUB_INTERESTS"

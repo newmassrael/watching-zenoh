@@ -930,6 +930,9 @@ struct ChainHead {
     /// The most slots made at once, before the table last made its first slot again
     /// ([`Self::start_again`]).
     touched: u16,
+    /// How many more slots the chains may take past what the table keeps for each of them
+    /// ([`ChainSlots::take_shared`]).
+    shared: u16,
 }
 
 impl ChainHead {
@@ -1090,9 +1093,33 @@ impl ChainSlots {
                 peak: 0,
                 refused: 0,
                 touched: 0,
+                shared: rows.min(MAX_SLOTS) as u16,
             });
         }
         Self { base: head }
+    }
+
+    /// Let the chains take at most `shared` slots past what the table keeps for each of them; every
+    /// slot of the table until this is said.
+    pub(crate) fn share(self, shared: usize) {
+        self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
+    }
+
+    /// [`Self::take`] for a chain that holds what the table keeps for it: refused, counted, where
+    /// the slots the chains share are all taken, however many the others have left of their own.
+    pub(crate) fn take_shared(self, stride: usize) -> Option<u16> {
+        if self.with(|head| head.shared) == 0 {
+            self.with(|head| head.refused = head.refused.saturating_add(1));
+            return None;
+        }
+        let at = self.take(stride)?;
+        self.with(|head| head.shared = head.shared.saturating_sub(1));
+        Some(at)
+    }
+
+    /// Count back a slot a chain took by [`Self::take_shared`], as it gives a slot back.
+    pub(crate) fn give_shared(self) {
+        self.with(|head| head.shared = head.shared.saturating_add(1));
     }
 
     /// The head, for `work` alone.
