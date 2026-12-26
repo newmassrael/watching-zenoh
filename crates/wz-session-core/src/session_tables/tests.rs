@@ -6213,8 +6213,8 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// its retraction read off its row. The CONTROL is the subscriber on the same key, which a
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
-/// of a peer's tokens that does not pass a token's row by, or by `end_entity` handing a token
-/// back as another kind.
+/// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
+/// back as another kind, or by a token `count_token` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -6260,6 +6260,18 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     }
     let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
     assert_eq!(tokens, [token.handle]);
+    assert_eq!(tables.tokens().len(), 1, "the refused one is not counted");
+    let steps = |tables: &SessionTables<Calls, Region>| {
+        let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+        let before = walked();
+        let found = tables.tokens().next_from(&mut 0).is_some();
+        (found, walked() - before)
+    };
+    assert_eq!(
+        steps(&tables),
+        (true, 2),
+        "CONTROL: past the subscriber's row"
+    );
     assert!(
         tables.tokens().get(sub.tag()).is_none(),
         "a subscriber's row is no token"
@@ -6283,6 +6295,12 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
+    assert!(tables.tokens().is_empty() && tables.tokens().iter().next().is_none());
+    assert_eq!(
+        steps(&tables),
+        (false, 0),
+        "no row is read where no token stands"
+    );
 }
 
 /// An entity's row keeps the loan of its key (`KeyLoan`), written as the row is put: the key's

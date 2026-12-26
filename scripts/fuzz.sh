@@ -137,7 +137,10 @@ build() {
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$fuzz_dir/rust-toolchain.toml")"
     [[ -n "$channel" ]] || { echo "fuzz.sh: crates/wz-fuzz/rust-toolchain.toml names no channel" >&2; exit 2; }
     # Without rustup updating itself: a lane does not change the machine it runs on.
-    rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
+    # Only where it is missing: over an installed one rustup writes its own record of the channel again,
+    # which a run of the fleet may not.
+    RUSTUP_AUTO_INSTALL=0 rustup component list --toolchain "$channel" --installed >/dev/null 2>&1 ||
+        rustup toolchain install "$channel" --profile minimal --no-self-update >/dev/null
     local selected=("$@")
     ((${#selected[@]})) || mapfile -t selected < <(targets)
     # One cargo invocation for each package of the fuzz workspace: cargo unifies

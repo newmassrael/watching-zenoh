@@ -12,7 +12,9 @@
        xmlns:sce="http://sce.dev/ext"
        version="1.0" sce:kind="test-port-type" name="ac_port">
   <sce:import kind="event-schema" src="../../ac/ac_split_next_write.scxml" as="AcSplitNextWrite"/>
+  <sce:import kind="event-schema" src="../../ac/ac_hold_reads.scxml" as="AcHoldReads"/>
   <sce:import kind="event-schema" src="../../ac/ac_link_closed.scxml" as="AcLinkClosed"/>
   <sce:message type="AcSplitNextWrite" direction="out"/>
+  <sce:message type="AcHoldReads" direction="out"/>
   <sce:message type="AcLinkClosed" direction="in"/>
 </scxml>

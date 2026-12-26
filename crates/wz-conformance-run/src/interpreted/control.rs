@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use sce_rust_runtime::test::Message;
+use wz_conformance_lt::adapter::Asked;
 use wz_conformance_lt::stream_link::{Closed, Split};
 
 use crate::AdapterControl;
@@ -17,13 +18,15 @@ use super::value::{message, Datum};
 pub(super) const LINK_CLOSED: &str = "ac_link_closed";
 /// The record of what it takes: the next message of the link leaves as two writes.
 pub(super) const SPLIT_NEXT_WRITE: &str = "ac_split_next_write";
+/// The record of what it takes: the reading of the link is held, or the hold ends.
+pub(super) const HOLD_READS: &str = "ac_hold_reads";
 
 /// The control port on the system port `port`.
 pub(super) fn control(port: String) -> AdapterControl {
     AdapterControl {
         port,
         link_closed,
-        split_of,
+        asked_of,
     }
 }
 
@@ -39,11 +42,19 @@ fn link_closed(how: Closed) -> Message {
     )
 }
 
-fn split_of(message: &Message) -> Option<Split> {
-    if message.type_name() != SPLIT_NEXT_WRITE {
-        return None;
-    }
+fn asked_of(message: &Message) -> Option<Asked> {
     let value = message.value_as::<Datum>()?;
+    match message.type_name() {
+        SPLIT_NEXT_WRITE => split_of(value).map(Asked::Split),
+        HOLD_READS => match value.field("step") {
+            Some(Datum::Variant(step)) => Some(Asked::Hold(step == "begin")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn split_of(value: &Datum) -> Option<Split> {
     let number = |id| match value.field(id) {
         Some(Datum::Integer(number)) => Some(*number),
         _ => None,
@@ -84,15 +95,28 @@ mod tests {
         let split = |record: &str, first: u64| {
             let fields = [("first_octets", first), ("gap_us", 50)];
             let fields = fields.map(|(id, held)| (id.to_string(), Some(Datum::Integer(held))));
-            split_of(&message(record, Datum::Record(fields.to_vec())))
+            asked_of(&message(record, Datum::Record(fields.to_vec())))
         };
         let expected = Split {
             first_octets: 7,
             gap: Duration::from_micros(50),
         };
-        assert_eq!(split(SPLIT_NEXT_WRITE, 7), Some(expected));
+        assert_eq!(split(SPLIT_NEXT_WRITE, 7), Some(Asked::Split(expected)));
         assert_eq!(split(SPLIT_NEXT_WRITE, 1 << 16), None);
         assert_eq!(split(LINK_CLOSED, 7), None);
-        assert_eq!(split_of(&link_closed(Closed::Eof)), None);
+        assert_eq!(split(HOLD_READS, 7), None);
+        assert_eq!(asked_of(&link_closed(Closed::Eof)), None);
+    }
+
+    #[test]
+    fn a_hold_is_read_of_its_record() {
+        let of = Type::Record(record_named(HOLD_READS).unwrap());
+        for (step, held) in [("begin", true), ("end", false)] {
+            let step = Datum::Variant(step.to_string());
+            let value = Datum::Record(vec![("step".to_string(), Some(step))]);
+            assert_eq!(of.held(&value.canonical()).as_ref(), Ok(&value));
+            let asked = asked_of(&message(HOLD_READS, value));
+            assert_eq!(asked, Some(Asked::Hold(held)));
+        }
     }
 }

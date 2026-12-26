@@ -67,7 +67,7 @@ required-features = [
 
 [dependencies]
 # The runtime the generated documents name: the proven arithmetic of their loops and the record
-# traits of the key's facts and shape.
+# traits of the key's facts and of a walk's step.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
 

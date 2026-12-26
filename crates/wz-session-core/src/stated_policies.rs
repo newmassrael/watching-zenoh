@@ -14,10 +14,14 @@
 //! No statement is held that the build refuses (`admitted_place`), so an open refuses none.
 
 use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT};
+use crate::policy_binding::PolicyEntry;
 use crate::policy_document::{admitted_place, PolicySet};
 
 /// How many bytes keep a bit for each policy.
 const BYTES: usize = POLICY_COUNT.div_ceil(u8::BITS as usize);
+
+// A policy's place is a byte, as the one of a value among a policy's is ([`StatedPolicies::placed_of_document`]).
+const _: () = assert!(POLICY_COUNT <= u8::MAX as usize);
 
 /// A bit for each policy of [`POLICIES`], by its place there: the policies one layer states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,11 +132,49 @@ impl StatedPolicies {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
+        self.place_of_document(base, place, entry, at)
+    }
+
+    /// The value at `at` of the policy at `place`, whose row is `entry`, stated of the document over
+    /// `base`, where it does not state the policy already.
+    fn place_of_document(
+        &mut self,
+        base: &SessionPolicy,
+        place: usize,
+        entry: &PolicyEntry,
+        at: usize,
+    ) -> bool {
         if self.document.states(place) {
             return false;
         }
         self.document.state(place);
         self.doors.states(place) || entry.select_place(self.composed.get_or_insert(*base), at)
+    }
+
+    /// Each policy the document states, as the place of the policy in the build's table and the
+    /// place of the value among the policy's: what [`Self::admit_placed`] states of another config
+    /// handed the same document. `None` where a door of the caller states one of them too, whose
+    /// value the snapshot holds in place of the document's.
+    pub fn placed_of_document(&self) -> Option<impl Iterator<Item = [u8; 2]> + '_> {
+        let mut both = self.document.0.iter().zip(&self.doors.0);
+        if both.any(|(document, doors)| document & doors != 0) {
+            return None;
+        }
+        let places = self.document.with(&Layered::NONE);
+        Some(places.filter_map(|place| {
+            let at = POLICIES.get(place)?.place_in(self.composed.as_ref()?);
+            // Each is a byte: a policy has fewer values than a word has bits.
+            Some([u8::try_from(place).ok()?, u8::try_from(at).ok()?])
+        }))
+    }
+
+    /// [`Self::admit_of_document`] of a policy and its value by their places, as
+    /// [`Self::placed_of_document`] answered them.
+    pub fn admit_placed(&mut self, base: &SessionPolicy, [place, at]: [u8; 2]) -> bool {
+        let place = usize::from(place);
+        POLICIES
+            .get(place)
+            .is_some_and(|entry| self.place_of_document(base, place, entry, usize::from(at)))
     }
 
     /// Whether the document states a policy.

@@ -11,8 +11,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sce_rust_runtime::test::{Crossing, SystemAdapter};
-use wz_conformance_lt::adapter::{LinkEnd, LiveAdapter};
+use sce_rust_runtime::json::Value;
+use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
+use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::clock::WallClock;
 use wz_conformance_lt::fault::{Fault, Opening, Unmade, Unsent};
@@ -172,6 +173,34 @@ fn a_split_of_a_datagram_sends_nothing() {
     assert_eq!(refused, Err(WriteRefused::Datagram));
     assert_eq!(implementation.member.write(&[3], None), Ok(0..=0));
     assert_eq!(next(&heard), (vec![3], 0));
+}
+
+/// The reading of a group is not held: the hold is a fault, and the link stands.
+#[test]
+fn a_hold_of_a_group_is_a_fault() {
+    struct Held;
+    let implementation = Implementation::new();
+    let mut adapter = LiveAdapter::new(environment(None));
+    let control = AdapterControl {
+        port: "ac".to_string(),
+        link_closed: |_| panic!("nobody ends a group"),
+        asked_of: |message| message.value_as::<Held>().map(|_| Asked::Hold(true)),
+    };
+    let end = LinkEnd::Group(implementation.group());
+    adapter
+        .link("link", end, "Batch", Some(control))
+        .expect("the group is joined");
+    let hold = Message::new("ac.hold", Held, "AcHold", |_| Value::Null);
+    adapter.send("ac", &Crossing::Value(hold), 0);
+    let refused = Fault::Unsent {
+        port: "ac".to_string(),
+        why: Unsent::GroupHeld,
+    };
+    assert_eq!(
+        refused.to_string(),
+        "system port ac: a hold of the reading of a multicast group"
+    );
+    assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
 }
 
 #[test]

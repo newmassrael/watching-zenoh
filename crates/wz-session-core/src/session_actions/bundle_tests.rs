@@ -10283,6 +10283,45 @@ mod facts_lock {
     }
 }
 
+/// A link of the shared form names a key by the session's own name of it where that is the
+/// dictionary's id, and by the longest entry that begins it where the session names it by a shorter
+/// one and a rest, by an id of its own, or whole. The CONTROL is the declared form, which keeps each
+/// name. Turned red by an id with a rest taken for the key's own
+/// (`SessionLinkActions::known_on_link`), or by an id of the session's own kept.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_link_of_the_shared_form_keeps_a_name_by_the_dictionarys_id() {
+    use crate::named_key::{NamedKey, Prefix};
+    use crate::policy::KeyWireForm;
+    use crate::shared_key_ids::{KeyIds, LinkKeys};
+    use crate::wire_key::MappedId;
+    let text = "lab/rig/alpha";
+    let under = |id, literal| {
+        let id = MappedId::new(id).expect("not zero");
+        NamedKey::under(text, Prefix::of(id, literal)).expect("a key under it")
+    };
+    let by_entry = under(41, text);
+    let names = [
+        by_entry,
+        under(40, "lab/rig"),
+        under(7, text),
+        NamedKey::literal(text).expect("a key"),
+    ];
+    let ids = KeyIds::new([(40, "lab/rig"), (41, text)]).expect("a valid dictionary");
+    for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+        let (actions, _link) = bundle();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 1));
+        for name in names {
+            let expected = if form == KeyWireForm::Shared {
+                by_entry
+            } else {
+                name
+            };
+            assert_eq!(actions.known_on_link(name), Some(expected), "{form:?}");
+        }
+    }
+}
+
 /// The send budget is the least of the session's own advertisement, the link's bound and the
 /// batch the peer advertised, and a peer not heard from bounds nothing.
 mod batch_budget {

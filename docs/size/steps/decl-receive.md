@@ -1649,3 +1649,23 @@ Memory: the frame of `pin_and_call` no longer lies under a callback; its room of
 A walk whose rows its caller pins says so and is handed out as before.
 
 Not measured.
+
+## 27. A key named by the dictionary's id keeps its name: DRX-30
+
+A link that names keys by the dictionary every node holds asked, for each entity it told, how the key goes on the wire.
+The key came with the dictionary's own id already, the key step having declared it under that id. `shared_wire_under`
+found the entry of the id, compared its text with the key's, weighed the id against the literal and answered an id, out of
+which the caller built the name again, comparing the text a second time.
+
+None of that can change the answer. A node declares no key but the dictionary's under an id of the dictionary
+(`OwnIds`), which the retraction already goes by, and an id takes at most three bytes, as many as the shortest literal.
+So `key_wire` asks whether the id is one of the dictionary's and the name the caller holds stands. An id with a rest after
+it names a prefix, and is still set against the longest entry by the text (`shared_wire`).
+
+| measured before the step (63f5c2993dd, one subscriber declared to a peer, two sessions, one thread) | instructions | L1 misses |
+|---|---:|---:|
+| `shared_wire_under` | 161 | 9.2 |
+
+Body deleted: `shared_wire_under`. No memory changes.
+
+The step itself is not measured.
