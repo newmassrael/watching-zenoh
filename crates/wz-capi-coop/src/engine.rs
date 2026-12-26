@@ -3387,10 +3387,10 @@ pub struct Session<
     /// Whether a client's flush or stop whose link's stack failed the write answers the failed
     /// send (`Self::written_or_wait`, `Self::batch_written`), as its `send-without-link` policy
     /// answers every write its link failed (`wz_session_core::policy::SendWithoutLink::fails_unsent`):
-    /// under `accept` it is answered written, as a put is; and what a put is answered that finds
-    /// its link gone after the take that decided it (`Self::without_link`). Fixed at the open and
-    /// read with no take of the session's lock, as `waits_written` is.
-    #[cfg(any(wz_window_waits, wz_prepared_puts))]
+    /// under `accept` it is answered written, as a put is; and whether a put whose one write to a
+    /// face finds its link lost is answered so (`Self::write_lane`). Fixed at the open and read with
+    /// no take of the session's lock, as `waits_written` is.
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     fails_unwritten: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
@@ -6523,9 +6523,8 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
         sender: u64,
     ) -> LegSent;
 
-    /// The face at place `at`, which the take found up, holds no link by now: what the leg tells of
-    /// it. Nothing by default: what a put so left unsent is answered is its session's to say
-    /// (`Session::past_no_link`).
+    /// The face at place `at`, which the take found up, holds no link by now. Nothing by default:
+    /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
 }
 
@@ -17370,7 +17369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
-        #[cfg(any(wz_window_waits, wz_prepared_puts))]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let fails_unwritten = core
             .engine
             .policy
@@ -17413,7 +17412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
-            #[cfg(any(wz_window_waits, wz_prepared_puts))]
+            #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
             addr_of_mut!((*at).fails_unwritten).write(fails_unwritten);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
@@ -17618,7 +17617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(wz_window_waits)]
                     waits_written: _,
-                #[cfg(any(wz_window_waits, wz_prepared_puts))]
+                #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
                     fails_unwritten: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
@@ -20408,7 +20407,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // Found by its place once, and what it owes its link read off it from here on.
             let Some(face) = self.direct.get(at) else {
-                self.past_no_link(leg, at, &mut outcome);
+                leg.on_no_link(at);
                 continue;
             };
             // What the link made of the leg, its failure kept in `outcome`: handed out by the hold
@@ -20457,7 +20456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 Some(LegFate::Took | LegFate::TookNothing) => {}
-                None => self.past_no_link(leg, at, &mut outcome),
+                None => leg.on_no_link(at),
             }
         }
         // A put so dropped is counted once and its caller told as its profile says.
@@ -20538,7 +20537,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .get(at)
             .and_then(|face| self.lend_after_take(face, at, reached, step))
         else {
-            self.past_no_link(leg, at, outcome);
+            leg.on_no_link(at);
+            // The put left on no link of a face its take found up: it is answered as one decided
+            // after the loss is, since its caller cannot tell which came first. A get's answer is
+            // not read off its lane.
+            #[cfg(wz_lane_finds_lost)]
+            if wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED && self.fails_unwritten
+            {
+                *outcome = Err(FanoutError::LinkLost);
+            }
             return;
         };
         #[cfg(all(test, feature = "push"))]
@@ -20556,39 +20563,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_drops_whole)]
     fn drops_whole(&self) -> bool {
         self.drops_whole.contains(&true)
-    }
-
-    /// `leg` passed over the face at place `at`, which holds no link by now, or not the one the
-    /// send's take found: the leg told so, and `outcome` what a put so left unsent is answered
-    /// (`Self::without_link`). A get's answer is not read off its legs' outcome.
-    #[cfg(all(wz_send_legs, wz_send_lock))]
-    #[inline(always)]
-    fn past_no_link<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
-        &self,
-        leg: &G,
-        at: usize,
-        outcome: &mut Result<usize, FanoutError>,
-    ) {
-        leg.on_no_link(at);
-        #[cfg(not(feature = "push"))]
-        let _ = outcome;
-        #[cfg(feature = "push")]
-        if let Some(lost) = self.without_link() {
-            *outcome = Err(lost);
-        }
-    }
-
-    /// What a leg of a put is answered whose face holds no link by now, though the take that
-    /// decided the put found one: what a put decided after the loss is (`Answer::Unlinked`), as
-    /// its caller cannot tell which came first and its message left on no link either way. A
-    /// client's under `refuse` is a failed send (`FanoutError::LinkLost`), and any other's
-    /// nothing. Read with no take of the session's lock, which a sender does not wait for beside
-    /// its link's place.
-    #[cfg(wz_prepared_puts)]
-    #[inline(always)]
-    fn without_link(&self) -> Option<FanoutError> {
-        (wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED && self.fails_unwritten)
-            .then_some(FanoutError::LinkLost)
     }
 
     /// `step` on the link of `face`, the face at place `at`, lent under the session's send lock the
@@ -25578,7 +25552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
         )]);
-        #[cfg(any(wz_window_waits, wz_prepared_puts))]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let copies = copies.chain([(
             "fails_unwritten",
             self.fails_unwritten

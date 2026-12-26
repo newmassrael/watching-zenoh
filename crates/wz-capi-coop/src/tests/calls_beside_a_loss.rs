@@ -123,6 +123,9 @@ fn session_of(sim: &Sim, unsent: SendWithoutLink) -> (StandIn, EngineHold<IpEngi
         .with(|config| CoopConfig {
             redial_ms: core::num::NonZeroU64::new(50),
             open_timeout_ms: 300,
+            // A put longer than a link's ring leaves in a chain of this session's batches.
+            #[cfg(wz_promises)]
+            batch_size: u16::try_from(super::SHORT_BATCH).expect("a batch a wire length holds"),
             ..config
         });
     let mut policy = crate::engine::resolve_policy(&config);
@@ -132,6 +135,10 @@ fn session_of(sim: &Sim, unsent: SendWithoutLink) -> (StandIn, EngineHold<IpEngi
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     policy
         .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
+        .expect("the test build's domain holds every value");
+    #[cfg(wz_atomic_tx)]
+    policy
+        .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
         .expect("the test build's domain holds every value");
     let engine = sim
         .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -295,6 +302,81 @@ fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
     }
 }
 
+/// A put its session's read may lose the link beside at any point is answered as one decided after
+/// the loss where no link was handed it, whether or not the session had decided it by then: no lock
+/// is held from the decision to the send, so the read can take the link apart between the two. The
+/// CONTROL is that the search hands it to its link in some schedules and to none in others. Turned
+/// red by a put that passes over the link it lost and is told sent.
+#[cfg(wz_send_lock)]
+#[test]
+fn a_put_handed_to_no_link_beside_the_loss_is_answered_as_one_after() {
+    let whole: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
+        |session, _| session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &blocking());
+    let publishers: fn(&IpEngine, Declared) -> Result<usize, FanoutError> =
+        |session, declared| match publishers_put(session, declared.publisher, b"lost") {
+            FilteredPut::Sent(sent) => sent,
+            other => panic!("the put's filter lets it through: {other:?}"),
+        };
+    for call in [whole, publishers] {
+        // The schedules whose put no link was handed, and those whose put one was.
+        let seen = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let counts = seen.clone();
+        every_schedule(move |sim| {
+            let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
+            let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
+            let before = handed();
+            router.send(Command::Close);
+            drop(router);
+            let answer = scope(|threads| {
+                let calling = threads.spawn(|| call(&engine, declared));
+                sim.reads_until(&engine, "the read to let the lost link go", || {
+                    engine.faces_up() == 0
+                });
+                calling.join()
+            });
+            let handed = handed() != before;
+            assert!(
+                handed || answer == Err(FanoutError::LinkLost),
+                "handed to no link, and answered {answer:?}"
+            );
+            counts[usize::from(handed)].fetch_add(1, Ordering::SeqCst);
+        });
+        for (count, how) in seen.iter().zip(["to none", "to its link"]) {
+            assert!(
+                count.load(Ordering::SeqCst) > 0,
+                "CONTROL: no put handed {how}"
+            );
+        }
+    }
+}
+
+/// The set of the node at the far end of the session's link alone, for a put addressed to it.
+#[cfg(all(feature = "publish-targets", wz_promises))]
+fn the_router() -> [[u8; wz_session_core::peer_target::MAX_PEER_ID_BYTES]; 1] {
+    let zid = super::config_zid(ROUTER_ZID).expect("the router's id");
+    let mut node = [0; wz_session_core::peer_target::MAX_PEER_ID_BYTES];
+    node[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+    [node]
+}
+
+/// A put sent to every link it reaches or to none, whose link is lost once it was decided, is
+/// answered as one decided after the loss: its link takes no part in it, and no other took it.
+/// Turned red by one answered as sent under `refuse`.
+#[cfg(wz_atomic_tx)]
+#[test]
+fn an_all_or_none_put_waits_for_the_read_that_drops_the_lost_link() {
+    for (unsent, answer) in ANSWERS {
+        waited(&beside_the_loss(
+            unsent,
+            |session, _| {
+                let options = blocking().with_atomic_tx();
+                session.publish_on_wire_all(KEY, &WireKey::literal(), b"lost", &options)
+            },
+            move |put| assert_eq!(put, answer, "{unsent:?}"),
+        ));
+    }
+}
+
 /// Have the read of `session` take the link it lost apart, whose far end `router` is, until the link
 /// is dropped: what a test runs inside a put's wait that holds nothing of the session.
 #[cfg(not(wz_in_place))]
@@ -315,61 +397,109 @@ fn mark_the_drop(sim: &Sim) -> Rc<Cell<bool>> {
     dropped
 }
 
+/// Where a test loses a put's link: within a wait of the put for the link's room, or in the pause of
+/// its admission retry.
+#[cfg(not(wz_in_place))]
+type Beside = fn(&Sim, Box<dyn FnOnce()>);
+
+/// Within the put's wait for room.
+#[cfg(not(wz_in_place))]
+fn in_its_wait(sim: &Sim, lose: Box<dyn FnOnce()>) {
+    sim.beside_withheld_room(lose);
+}
+
+/// The first put of `payload` by `options` whose link is lost `beside` it, nothing of the session
+/// held there, is answered as `answer` says, by a session that answers as `unsent` says. The CONTROL
+/// is that a put met the loss: a session sends puts, its link taking none of them, until one does.
+#[cfg(not(wz_in_place))]
+#[track_caller]
+fn answered_as_its_link_goes(
+    beside: Beside,
+    (payload, options): (&[u8], &PublishOptions<'_>),
+    (unsent, answer): (SendWithoutLink, Result<usize, FanoutError>),
+) {
+    /// More puts than a link's buffers hold before one waits.
+    const FILL: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, _) = session_of(&sim, unsent);
+        let dropped = mark_the_drop(&sim);
+        sim.withhold_room(STAND_IN_AT);
+        let session = engine.clone();
+        let lost = Rc::clone(&dropped);
+        beside(
+            &sim,
+            Box::new(move || lose_the_link(&session, router, &lost)),
+        );
+        let put = (0..FILL)
+            .map(|_| engine.publish_on_wire_all(KEY, &WireKey::literal(), payload, options))
+            .find(|_| dropped.get());
+        assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
+    });
+}
+
 /// A put that waits for its link's room as the link is lost is answered as one decided after the
 /// loss, as nothing of it left: its session's read takes the link apart inside the wait, which holds
-/// nothing of the session. The CONTROL is that a put waited. Turned red by a pass after the wait
-/// that passes over the lost link and answers the put as sent. A put whose wait is its link's own
-/// keeps the read from the link until the wait ends.
+/// nothing of the session. Turned red by a pass after the wait that passes over the lost link and
+/// answers the put as sent. A put whose wait is its link's own keeps the read from the link until
+/// the wait ends.
 #[cfg(not(wz_in_place))]
 #[test]
 fn a_put_that_waits_for_room_as_its_link_is_lost_is_answered_as_one_after() {
-    /// More puts than a link's buffers hold before one waits.
-    const FILL: usize = 64;
-    for (unsent, answer) in ANSWERS {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (router, engine, _) = session_of(&sim, unsent);
-            let dropped = mark_the_drop(&sim);
-            sim.withhold_room(STAND_IN_AT);
-            let session = engine.clone();
-            let lost = Rc::clone(&dropped);
-            sim.beside_withheld_room(move || lose_the_link(&session, router, &lost));
-            let put = (0..FILL)
-                .map(|_| {
-                    engine.publish_on_wire_all(KEY, &WireKey::literal(), b"waits", &blocking())
-                })
-                .find(|_| dropped.get());
-            assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
-        });
+    for expected in ANSWERS {
+        answered_as_its_link_goes(in_its_wait, (b"waits", &blocking()), expected);
     }
 }
 
 /// A put that states an admission retry, whose link is lost in the pause between two of its passes,
-/// is answered as one decided after the loss: the pass after the pause has no link to offer it to.
-/// The CONTROL is that a put paused. Turned red by a retry that ends at a lost link as one whose
-/// faces took the put.
+/// is answered as one decided after the loss, whether or not it states the all-or-none form: the
+/// pass after the pause has no link to offer it to. Turned red by a retry that ends at a lost link
+/// as one whose faces took the put, and by an all-or-none pass that commits a put no link has a
+/// part in.
 #[cfg(all(not(wz_in_place), feature = "admission-retry", feature = "listen"))]
 #[test]
 fn a_retried_put_whose_link_is_lost_in_a_pause_is_answered_as_one_after() {
-    use wz_session_core::admission_retry::AdmissionRetry;
+    let in_a_pause: Beside = |sim, lose| sim.beside_a_retry_pause(lose);
+    let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
+        .expect("a retry of three further passes");
+    let retried = blocking().with_admission_retry(retry);
+    #[cfg(wz_atomic_tx)]
+    let whole = retried.clone().with_atomic_tx();
+    for expected in ANSWERS {
+        answered_as_its_link_goes(in_a_pause, (b"tried", &retried), expected);
+        #[cfg(wz_atomic_tx)]
+        answered_as_its_link_goes(in_a_pause, (b"tried", &whole), expected);
+    }
+}
 
-    /// More puts than a link's buffers hold before one finds no room.
-    const FILL: usize = 64;
-    let retry = AdmissionRetry::new(3, 1_000).expect("a retry of three further passes");
-    for (unsent, answer) in ANSWERS {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let (router, engine, _) = session_of(&sim, unsent);
-            let dropped = mark_the_drop(&sim);
-            sim.withhold_room(STAND_IN_AT);
-            let session = engine.clone();
-            let lost = Rc::clone(&dropped);
-            sim.beside_a_retry_pause(move || lose_the_link(&session, router, &lost));
-            let options = blocking().with_admission_retry(retry);
-            let put = (0..FILL)
-                .map(|_| engine.publish_on_wire_all(KEY, &WireKey::literal(), b"tried", &options))
-                .find(|_| dropped.get());
-            assert_eq!(put, Some(answer), "{unsent:?} (seed {seed:#x})");
-        });
+/// A put longer than its link's ring, sent to every link it reaches or to none, whose link promised
+/// it room and is lost with the chain begun, is answered as one decided after the loss: no peer has
+/// the message whole. Turned red by one answered as sent since every link had promised it room.
+#[cfg(wz_atomic_tx)]
+#[test]
+fn a_begun_all_or_none_put_whose_link_is_lost_is_answered_as_one_after() {
+    let long = super::longer_than_a_ring();
+    let whole = blocking().with_atomic_tx();
+    for expected in ANSWERS {
+        answered_as_its_link_goes(in_its_wait, (&long, &whole), expected);
+    }
+}
+
+/// A put addressed to a set of nodes, whose one node's link is lost as the put waits for its room,
+/// before any promise or with its chain begun, is answered as one decided after the loss: the set
+/// is not reached, whatever the session answers a put no link sent. Turned red by a begun put
+/// answered as sent since every link of the set had promised it room.
+#[cfg(all(feature = "publish-targets", wz_promises))]
+#[test]
+fn a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after() {
+    let nodes = the_router();
+    let set = wz_session_core::peer_target::TargetNodes::new(&nodes).expect("a set of one node");
+    let options = blocking().with_target_nodes(set);
+    let unreached = Err(wz_capi_port::StatementNotHonoured::NodesUnreached.into());
+    let long = super::longer_than_a_ring();
+    for (unsent, _) in ANSWERS {
+        for payload in [&b"waits"[..], &long] {
+            answered_as_its_link_goes(in_its_wait, (payload, &options), (unsent, unreached));
+        }
     }
 }
