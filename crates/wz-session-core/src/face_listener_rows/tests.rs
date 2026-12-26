@@ -216,35 +216,31 @@ fn a_rows_gate_is_made_by_the_declare_that_first_takes_it() {
     );
 }
 
-/// Declares from two threads at once each hold a row of their own and are told: a row whose gate
-/// one of them makes is held for the other. Turned red by two declares that both make one gate.
+/// A row whose gate another declare makes now is that declare's: one beside it takes the next row,
+/// and neither a change told nor a close waits for the gate. The CONTROL is the first row taken once
+/// its gate is no longer being made. Turned red by a declare that makes the gate of a row another
+/// has begun, or by a reader of a gate not made.
 #[test]
-fn declares_beside_each_other_take_a_row_each() {
+fn a_row_whose_gate_another_declare_makes_is_passed_over() {
     if MAX_LINK_EVENTS_LISTENERS < 2 {
         return;
     }
-    for _ in 0..200 {
-        let log = Arc::new(Log::default());
-        let rows = listeners(&SessionLimits::BUILD);
-        let start = std::sync::Barrier::new(2);
-        let ids = std::thread::scope(|threads| {
-            ["one", "other"]
-                .map(|name| {
-                    let (rows, start, log) = (&rows, &start, &log);
-                    threads.spawn(move || {
-                        start.wait();
-                        declare(rows, ListenerPlane::Links, 0, name, log)
-                    })
-                })
-                .map(|declared| declared.join().expect("the declare returns"))
-        });
-        let [Some(one), Some(other)] = ids else {
-            panic!("a row each: {ids:?}");
-        };
-        assert_ne!(one.checked_rem(ROWS), other.checked_rem(ROWS));
-        rows.tell(FaceEventKind::Up, &told(0));
-        assert_eq!(log.taken().len(), 2, "each is told");
-    }
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    rows.ids[FIRST_LINK_ROW].store(MAKING, Ordering::Relaxed);
+    let beside = declare(&rows, ListenerPlane::Links, 0, "beside", &log).expect("the next row");
+    assert_ne!(row_of(beside), FIRST_LINK_ROW);
+    assert_eq!(
+        made(&rows),
+        [row_of(beside)],
+        "the other's is not made here"
+    );
+    rows.tell(FaceEventKind::Up, &told(0));
+    rows.close();
+    assert_eq!(log.taken(), [("beside", "heard"), ("beside", "ended")]);
+    rows.ids[FIRST_LINK_ROW].store(UNMADE, Ordering::Relaxed);
+    let first = declare(&rows, ListenerPlane::Links, 0, "first", &log).expect("a row");
+    assert_eq!(row_of(first), FIRST_LINK_ROW, "CONTROL: free to be made");
 }
 
 /// The listeners of one plane are told a change in the order they were declared in, a departure as

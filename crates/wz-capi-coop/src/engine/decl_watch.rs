@@ -509,17 +509,17 @@ const WATCH_NUMBER_BITS: u32 = 30;
 const _: () = assert!(u32::BITS + WATCH_NUMBER_BITS <= 62);
 
 /// The rows of a table: a place for each watch the build holds at most.
-type WatchRows<W> = [RowPlace<W>; caps::MAX_DECL_WATCHES];
+type WatchRows<W> = [WatchPlace<W>; caps::MAX_DECL_WATCHES];
 
 /// The place of a row, which holds one once a watch took it ([`Held::made`]).
-struct RowPlace<W>(UnsafeCell<MaybeUninit<Row<W>>>);
+struct WatchPlace<W>(UnsafeCell<MaybeUninit<Row<W>>>);
 
 // SAFETY: a row is written in its place once, with the table's lock held and before the count of
 // the rows made reaches it, and only a row below the count is read, so no reader is beside the
 // write; the row itself is shared as a `Row` is.
-unsafe impl<W> Sync for RowPlace<W> where Row<W>: Sync {}
+unsafe impl<W> Sync for WatchPlace<W> where Row<W>: Sync {}
 
-impl<W> RowPlace<W> {
+impl<W> WatchPlace<W> {
     /// The row of the place.
     ///
     /// # Safety
