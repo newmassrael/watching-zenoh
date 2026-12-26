@@ -141,8 +141,9 @@ impl Members {
 /// table told no namespace (`GroupPlace::open`).
 #[test]
 fn a_put_on_the_group_is_under_the_namespace_and_read_bare_within_it() {
-    // One payload fits a datagram of the group's batch, and one is cut into fragments.
-    for len in [3usize, 5_000] {
+    // One payload fits a datagram of the group's batch, and one is a chain of two fragments, which
+    // the storage of every form rejoins.
+    for len in [3usize, 3_000] {
         each_seed(|seed| {
             let members = Members::open(seed, |config| config);
             let inside = hear(&members.second, "demo/**");
