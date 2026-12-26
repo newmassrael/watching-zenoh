@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What the key k holds behind the last `**` of the segment that s stands in:
+  the chunks from s to the first VERBATIM chunk or the end of the key. s is
+  where a chunk begins, or the length of k where none is left.
+
+  Two segments that both hold a `**` meet where their chunks before the first
+  `**` of either and their chunks behind the last `**` of each meet, one by
+  one and as many as the shorter has: whatever lies between is spelled inside
+  the other's `**`. So the walk counts the two tails and goes on in them.
+
+  A chunk the reading passes that is empty is told, as no caller reads it again.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="keyexpr_tail"
+       version="1.0">
+  <sce:import kind="event-schema" src="keyexpr_tail_schema.scxml" as="Tail"/>
+  <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
+  <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
+  <sce:signature>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
+    <sce:param name="s" type="uint32"/>
+    <sce:return type="record:Tail"/>
+    <sce:exempt obligation="cost" reason="a key is as long as its peer makes it"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="n" type="uint32" init="len(k)"/>
+    <sce:var name="at" type="uint32" init="s"/>
+    <sce:var name="more" type="bool" init="s &lt; n"/>
+    <sce:var name="whole" type="bool" init="true"/>
+    <sce:var name="star" type="bool" init="false"/>
+    <sce:var name="start" type="uint32" init="s"/>
+    <sce:var name="chunks" type="uint32" init="0"/>
+    <sce:while cond="more" max-iter="key_text=4294967295">
+      <sce:var name="e" type="uint32" init="keyexpr_chunk_end(k, at)"/>
+      <sce:var name="kind" type="uint8" init="keyexpr_chunk_kind(k, at, e)"/>
+      <sce:if cond="e === at">
+        <sce:assign target="whole" expr="false"/>
+      </sce:if>
+      <sce:if cond="e === at || kind === 3">
+        <sce:assign target="more" expr="false"/>
+        <sce:else>
+          <sce:assign target="at" expr="n"/>
+          <sce:if cond="e &lt; n">
+            <sce:assign target="at" expr="e + 1"/>
+            <!-- A `/` the key ends with has an empty chunk behind it. -->
+            <sce:if cond="at === n">
+              <sce:assign target="whole" expr="false"/>
+            </sce:if>
+          </sce:if>
+          <sce:assign target="more" expr="at &lt; n"/>
+          <sce:if cond="kind === 2">
+            <sce:assign target="star" expr="true"/>
+            <sce:assign target="start" expr="at"/>
+            <sce:assign target="chunks" expr="0"/>
+            <sce:else>
+              <!-- At most one chunk per byte. -->
+              <sce:if cond="chunks &lt; n">
+                <sce:assign target="chunks" expr="chunks + 1"/>
+              </sce:if>
+            </sce:else>
+          </sce:if>
+        </sce:else>
+      </sce:if>
+    </sce:while>
+    <sce:var name="tail" type="record:Tail">
+      <sce:set name="whole" expr="whole"/>
+      <sce:set name="star" expr="star"/>
+      <sce:set name="start" expr="start"/>
+      <sce:set name="chunks" expr="chunks"/>
+    </sce:var>
+    <sce:return expr="tail"/>
+  </sce:body>
+</scxml>

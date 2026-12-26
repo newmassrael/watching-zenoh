@@ -15,7 +15,7 @@
     symmetric.
   The three read the texts the same way and differ only in which side's `**`
   stretches and in the last step of relating two chunks, so they are one
-  document over one programme (keyexpr_relation_dp) and one chunk step
+  document over one walk (keyexpr_walk) and one chunk step
   (keyexpr_chunk_relate), built once for all three.
 
   * A text with an empty chunk (the empty text, a leading or trailing `/`,
@@ -29,17 +29,10 @@
     the byte they part at or at the next. This is read first, as most pairs a
     session asks about part here, one text at its end among them, and no pair
     is read past the byte after it for it.
-  * Two texts without a `*` are literal keys: they relate when they are the
-    same text, for every relation.
-  * Any other pair is the programme's, its bits over b when b has at most 63
-    chunks and over a otherwise. On the fixed buffer that is every pair, as
-    `chunk_bound` is below 63 there, so nothing else is built.
-  * Where the buffer grows, the walk from a (keyexpr_walk) answers first, in
-    one pass, every pair but one whose b holds a `**` it reads as a wildcard;
-    of those, a pair whose a holds no `**` is the walk's from b for the
-    intersection, and is no inclusion, since a chunk that is not `**` does
-    not cover any number of chunks. Two keys of more than 63 chunks each that
-    both hold `**` are refused, the bound of a uint64 row.
+  * Any other pair is the walk's, from the chunk the reading before stopped in:
+    each chunk before it is one chunk of both. A walk of the intersection that
+    meets a `**` only its second key has goes on with the two in each other's
+    place, from where it stood.
 
   `wild_single`, `wild_double` and `wild_dsl` are the build's wildcard switches
   (`keyexpr-wildcard-single`, `keyexpr-wildcard-double`, `keyexpr-dollar-star`):
@@ -57,10 +50,10 @@
        sce:kind="algorithm"
        name="keyexpr_relation"
        version="1.0">
-  <sce:import kind="algorithm" src="keyexpr_shape.scxml" as="keyexpr_shape"/>
-  <sce:import kind="event-schema" src="keyexpr_shape_schema.scxml" as="Shape"/>
+  <sce:import kind="event-schema" src="keyexpr_step_schema.scxml" as="Step"/>
+  <sce:import kind="event-schema" src="key_facts_schema.scxml" as="KeyFacts"/>
   <sce:import kind="algorithm" src="keyexpr_walk.scxml" as="keyexpr_walk"/>
-  <sce:import kind="algorithm" src="keyexpr_relation_dp.scxml" as="keyexpr_relation_dp"/>
+  <sce:import kind="algorithm" src="key_facts.scxml" as="key_facts"/>
   <sce:signature>
     <sce:param name="a" type="bytes[key_text=4294967295]"/>
     <sce:param name="b" type="bytes[key_text=4294967295]"/>
@@ -74,9 +67,17 @@
     <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
-    <!-- at: the first byte the texts part at, or the first `*` of both. -->
+    <!-- at: the first byte the texts part at, or the first `*` of both. from:
+         where the chunk that byte is in begins, in both. -->
     <sce:var name="at" type="uint32" init="0"/>
+    <sce:var name="from" type="uint32" init="0"/>
     <sce:while cond="at &lt; len(a) &amp;&amp; at &lt; len(b) &amp;&amp; a[at] === b[at] &amp;&amp; a[at] !== 42" max-iter="key_text=4294967295">
+      <sce:if cond="a[at] === 47">
+        <sce:if cond="from === at">
+          <sce:return expr="false"/>
+        </sce:if>
+        <sce:assign target="from" expr="at + 1"/>
+      </sce:if>
       <sce:assign target="at" expr="at + 1"/>
     </sce:while>
     <sce:var name="parts" type="bool" init="at &lt; len(a) || at &lt; len(b)"/>
@@ -96,47 +97,37 @@
         <sce:assign target="parts" expr="false"/>
       </sce:if>
     </sce:if>
-    <sce:if cond="parts">
+    <!-- A text that ends where a chunk would begin is empty or ends in a `/`. -->
+    <sce:if cond="parts || from === len(a) || from === len(b)">
       <sce:return expr="false"/>
     </sce:if>
-    <!-- Where no chunk bound applies, the walk from a judges both texts as it
-         goes and answers unless b holds a `**` it reads as a wildcard; only
-         then are the two shapes read. -->
-    <sce:if cond="!bounded">
-      <sce:var name="quick" type="uint8" init="keyexpr_walk(a, b, relation, wild_single, wild_double, wild_dsl)"/>
-      <sce:if cond="quick !== 2">
-        <sce:return expr="quick === 1"/>
+    <sce:if cond="bounded">
+      <sce:var name="fa" type="record:KeyFacts" init="key_facts(a, true, chunk_bound)"/>
+      <sce:var name="fb" type="record:KeyFacts" init="key_facts(b, true, chunk_bound)"/>
+      <sce:if cond="!(fa.key &amp;&amp; fb.key)">
+        <sce:return expr="false"/>
       </sce:if>
     </sce:if>
-    <sce:var name="sa" type="record:Shape" init="keyexpr_shape(a)"/>
-    <sce:var name="sb" type="record:Shape" init="keyexpr_shape(b)"/>
-    <!-- A `$*` chunk is spelled with a `$`: without one in either text the
-         chunk step need not look for it. -->
-    <sce:var name="dsl" type="bool" init="wild_dsl &amp;&amp; (sa.dollar || sb.dollar)"/>
-    <sce:if cond="sa.chunks === 0 || sb.chunks === 0">
-      <sce:return expr="false"/>
-    </sce:if>
-    <sce:if cond="bounded &amp;&amp; (sa.chunks &gt; chunk_bound || sb.chunks &gt; chunk_bound)">
-      <sce:return expr="false"/>
-    </sce:if>
-    <sce:if cond="!sa.star &amp;&amp; !sb.star">
-      <!-- Neither holds a `*`, so the texts are read to the end of the one
-           that ends first or to the byte they part at. -->
-      <sce:return expr="at === len(a) &amp;&amp; at === len(b)"/>
-    </sce:if>
-    <sce:if cond="!bounded">
-      <!-- The walk from a stopped at a `**` of b. With none in a, the walk
-           from b answers the intersection, and a does not cover b. -->
-      <sce:if cond="!(wild_double &amp;&amp; sa.double_star)">
-        <sce:return expr="relation === 1 &amp;&amp; keyexpr_walk(b, a, 1, wild_single, wild_double, dsl) === 1"/>
+    <sce:var name="a_from" type="uint32" init="from"/>
+    <sce:var name="b_from" type="uint32" init="from"/>
+    <sce:var name="swapped" type="bool" init="false"/>
+    <sce:var name="answer" type="uint8" init="2"/>
+    <!-- Each turn passes a `**` of the key whose place it takes. -->
+    <sce:while cond="answer === 2" max-iter="key_text=4294967295">
+      <sce:if cond="swapped">
+        <sce:var name="back" type="record:Step" init="keyexpr_walk(b, b_from, a, a_from, relation, wild_single, wild_double, wild_dsl)"/>
+        <sce:assign target="answer" expr="back.answer"/>
+        <sce:assign target="b_from" expr="back.p_at"/>
+        <sce:assign target="a_from" expr="back.t_at"/>
+        <sce:else>
+          <sce:var name="step" type="record:Step" init="keyexpr_walk(a, a_from, b, b_from, relation, wild_single, wild_double, wild_dsl)"/>
+          <sce:assign target="answer" expr="step.answer"/>
+          <sce:assign target="a_from" expr="step.p_at"/>
+          <sce:assign target="b_from" expr="step.t_at"/>
+        </sce:else>
       </sce:if>
-    </sce:if>
-    <sce:if cond="sb.chunks &lt;= 63">
-      <sce:return expr="keyexpr_relation_dp(a, b, true, relation, wild_single, wild_double, dsl)"/>
-    </sce:if>
-    <sce:if cond="sa.chunks &lt;= 63">
-      <sce:return expr="keyexpr_relation_dp(b, a, false, relation, wild_single, wild_double, dsl)"/>
-    </sce:if>
-    <sce:return expr="false"/>
+      <sce:assign target="swapped" expr="!swapped"/>
+    </sce:while>
+    <sce:return expr="answer === 1"/>
   </sce:body>
 </scxml>
