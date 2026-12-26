@@ -56,8 +56,8 @@ use crate::arena::PlanAgain;
 use crate::arena::PlanFrom;
 use crate::arena::SessionArena;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen,
-    LentCounts, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
+    AnyMemory, ArenaPlan, ArenaRefused, CountedRows, HeldPlaces, LaidLimits, LaidOpen, LentCounts,
+    OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
@@ -264,7 +264,7 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
-use wz_session_core::session_tables::told::ToldFace;
+use wz_session_core::session_tables::told::{MadeSays, ToldFace};
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::KeyIds;
@@ -11562,7 +11562,7 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 /// names by a constant is then read there as one.
 trait OpenGround {
     /// The memory the block is reserved in.
-    fn memory(&self) -> &'static dyn ArenaMemory;
+    fn memory(&self) -> AnyMemory;
 
     /// The rows, or what they were refused under.
     fn rows<'r>(
@@ -11576,14 +11576,14 @@ trait OpenGround {
 /// The ground of an open whose rows its caller holds.
 #[cfg(any(feature = "runtime-plan", test))]
 struct LaidGround<'p> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     rows: Result<LaidOpen<'p>, ArenaRefused>,
 }
 
 #[cfg(any(feature = "runtime-plan", test))]
 impl OpenGround for LaidGround<'_> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11615,7 +11615,7 @@ struct RegionAsks<'r, 'a> {
 /// The ground of an open by the region at `at` of `regions`.
 #[cfg(not(feature = "runtime-plan"))]
 struct RegionGround<S: ?Sized + 'static> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     regions: &'static S,
     at: usize,
 }
@@ -11623,7 +11623,7 @@ struct RegionGround<S: ?Sized + 'static> {
 #[cfg(not(feature = "runtime-plan"))]
 impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
     #[inline(always)]
-    fn memory(&self) -> &'static dyn ArenaMemory {
+    fn memory(&self) -> AnyMemory {
         self.memory
     }
 
@@ -11664,7 +11664,7 @@ impl<S: RegionSet + ?Sized> OpenGround for RegionGround<S> {
 /// (`Session::walked_then`).
 #[cfg(any(feature = "runtime-plan", test))]
 struct OpenWalk<'a> {
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     asked: &'a LaidFrom,
 }
 
@@ -13544,7 +13544,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// Ask each link, through `legs`, and each group the session joined for the tokens of the
     /// liveliness subscriber `handle`, from its row as it stands now, told the declarations of its
-    /// key held back until now (`held_back`) first, those no entity named meanwhile told already. A
+    /// key held back until now (`held_back`) first, those no entity named meanwhile told already,
+    /// each told as its declaration answered it (`says`), its row holding what names it. A
     /// subscriber its own history's callback undeclared asks nothing: its row is gone, and so is its
     /// place in the replay's order. Whether a client's one link refused it (`Replays::announce`).
     #[cfg(feature = "liveliness")]
@@ -13552,6 +13553,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         &mut self,
         handle: LivelinessSubscriberHandle,
         held_back: HeldBack,
+        says: &MadeSays,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool
     where
@@ -13950,6 +13952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         &mut self,
         handle: LivelinessSubscriberHandle,
         held_back: HeldBack,
+        says: &MadeSays,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool
     where
@@ -13968,12 +13971,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             .filter(|_| CoopTables::<Abi>::TOLD_KEPT);
         for key in held_back.flatten() {
             if let Some(key) = tables_mut(&mut self.app).tell_keyexpr(key) {
-                self.announce(DeclaredRow::of(key), false, legs);
+                self.announce_made(DeclaredRow::of(key), says, false, legs);
             }
         }
         // Where the tables keep what each face was told, it is told to none from here on.
         tables_mut(&mut self.app).untell(DeclaredRow::of(handle));
-        self.announce(DeclaredRow::of(handle), true, legs)
+        self.announce_made(DeclaredRow::of(handle), says, true, legs)
     }
 
     #[inline(always)]
@@ -19529,6 +19532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
         self.planned_told(
+            "",
             own.map(|own| own as &dyn SendTo<C, SinkOf<L>>),
             #[cfg(not(wz_told_at_once))]
             None,
@@ -19543,20 +19547,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// changes every face is owed; then each face written what it is owed again. Each change is
     /// asked for room once, so no take waits for a link's room for a change, and a face left owing
     /// is written by the session's reader once its link has room (`Self::note_owing`). Whether a
-    /// link refused the change whose refusal is the operation's answer. The rows the operation declares are
-    /// kept in `made`, the caller's, and told straight to the faces owed nothing
+    /// link refused the change whose refusal is the operation's answer. The rows the operation declares
+    /// on `key` are kept in `made`, the caller's, and told straight to the faces owed nothing
     /// (`Replays::tell_made_faces`). `None` once the session is closed.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_told<U>(
         &self,
+        key: &str,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         #[cfg(not(wz_told_at_once))] made: Option<&mut replay::Made>,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         let told = |core: &mut EngineState<L, C, Abi>, legs: Legs<'_, C, L, Abi>| {
-            // Bound again, so it lives no longer than the rows it is lent.
-            let mut legs = legs;
+            // Bound again, so it lives no longer than the key and the rows it is lent.
+            let mut legs = legs.about(key);
             #[cfg(not(wz_told_at_once))]
             let _ = self.tell_faces_owed(core, &mut legs);
             #[cfg(not(wz_told_at_once))]
@@ -19697,13 +19702,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// [`Self::planned_with`] of an operation whose declaration fails whole where a link refuses it
-    /// (`Replays::announce`), and whether a write after the lock refused it: never, where no
+    /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
+    /// refuses it (`Replays::announce`), and whether a write after the lock refused it: never, where no
     /// plan is written, as each refusal is found under the hold as the face is sent to.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_whole<U>(
         &self,
+        key: &str,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
@@ -19711,6 +19717,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         let mut made = replay::Made::NONE;
         self.planned_told(
+            key,
             None,
             #[cfg(not(wz_told_at_once))]
             Some(&mut made),
@@ -19731,7 +19738,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_told_at_once))]
         {
-            self.planned_whole(decide).map(|(decided, _)| decided)
+            self.planned_whole("", decide).map(|(decided, _)| decided)
         }
     }
 
@@ -21507,7 +21514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
                 let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
-                owes_history = owes.then_some(handle);
+                owes_history = owes.then_some((handle, made.says));
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -21519,14 +21526,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     held_back = core::mem::take(&mut made.told);
                 }
             }
-            let rows = &made.told;
+            let (rows, says) = (&made.told, &made.says);
             let told = if refused_again {
                 0
             } else {
                 rows.iter()
                     .filter(|_| heard)
                     .position(|key| {
-                        key.is_some_and(|key| core.announce(DeclaredRow::of(key), true, legs))
+                        key.is_some_and(|key| {
+                            core.announce_made(DeclaredRow::of(key), says, true, legs)
+                        })
                     })
                     .unwrap_or(rows.len())
             };
@@ -21536,29 +21545,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asks_later = owes_history.is_some();
             #[cfg(not(feature = "liveliness"))]
             let asks_later = false;
-            let failed =
-                if told < rows.len() || (heard && !asks_later && core.announce(row, true, legs)) {
-                    // A client's one link refused one: the declaration fails whole, as zenoh-pico's
-                    // client takes back a subscription its one transport refused and answers the
-                    // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
-                    // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
-                    // The declarations no peer was told are held back first, so the row's going
-                    // takes them with nothing to retract; the row goes as an undeclaration's does,
-                    // nothing of the entity told, and the program's callback is let go of after
-                    // the lock. Refused at the key where the declaration it refused was made now, or
-                    // told again.
-                    let why = Declined::ExceedsCapacity;
-                    Some((
-                        told,
-                        if told == 0 && key_first {
-                            DeclareRefusal::Key(why)
-                        } else {
-                            DeclareRefusal::Entity(why)
-                        },
-                    ))
-                } else {
-                    None
-                };
+            let failed = if told < rows.len()
+                || (heard && !asks_later && core.announce_made(row, says, true, legs))
+            {
+                // A client's one link refused one: the declaration fails whole, as zenoh-pico's
+                // client takes back a subscription its one transport refused and answers the
+                // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
+                // The declarations no peer was told are held back first, so the row's going
+                // takes them with nothing to retract; the row goes as an undeclaration's does,
+                // nothing of the entity told, and the program's callback is let go of after
+                // the lock. Refused at the key where the declaration it refused was made now, or
+                // told again.
+                let why = Declined::ExceedsCapacity;
+                Some((
+                    told,
+                    if told == 0 && key_first {
+                        DeclareRefusal::Key(why)
+                    } else {
+                        DeclareRefusal::Entity(why)
+                    },
+                ))
+            } else {
+                None
+            };
             // The aggregate's declaration is made with the first entity under it; one that cannot
             // be made takes the entity back whole, as a declaration a link refused is.
             #[cfg(feature = "open-plan")]
@@ -21581,6 +21591,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Taken back as the declaration failed whole, the rows from the `told`th on held
             // untold first, as no peer was told them.
             if let Some((told, why)) = failed {
+                #[cfg(not(wz_told_at_once))]
+                legs.unsaid();
                 let _ = core.undo(
                     row,
                     None,
@@ -21628,7 +21640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = if closing {
             None
         } else {
-            self.planned_whole(|core, legs| decided_apart(take, core, legs))
+            self.planned_whole(key, |core, legs| decided_apart(take, core, legs))
         };
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, key_first, word), refused_at_write) = match declared {
@@ -21690,10 +21702,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if let Some(handle) = owes_history {
+        if let Some((handle, says)) = &owes_history {
             self.liveliness_subscriber_declared(
-                handle,
+                *handle,
+                key,
                 held_back,
+                says,
                 #[cfg(feature = "liveliness-by-key")]
                 known,
             )?;
@@ -21820,7 +21834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
-            let undone = self.planned_whole(|core, legs| {
+            let undone = self.planned_whole("", |core, legs| {
                 #[cfg(feature = "liveliness-to-self")]
                 if row.table == DeclaredTable::Tokens && self.hears_own() {
                     let Some(told) = told.as_deref_mut() else {
@@ -23968,7 +23982,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keys_once: own,
             #[cfg(wz_own_snapshot)]
             given: if own { interest_id } else { EntityId::MAX },
-            ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
+            ..registry::KnownTokens::of_faces(
+                wz_session_core::keyexpr_match::AskedKey::new(keyexpr),
+                RowLinks::ANY,
+            )
         };
         let interest_id = u64::from(interest_id);
         #[cfg(wz_own_snapshot)]
@@ -24899,13 +24916,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the liveliness subscriber `handle` names ([`Self::declare_row`]) the tokens the
-    /// session knew as it was declared, and then ask the peers for the rest, told the declarations
-    /// of its key `held_back` names with that ask.
+    /// session knew as it was declared on `key`, and then ask the peers for the rest, told the
+    /// declarations of its key `held_back` names with that ask, each as `says` says.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
         handle: LivelinessSubscriberHandle,
+        key: &str,
         held_back: HeldBack,
+        says: &MadeSays,
         #[cfg(feature = "liveliness-by-key")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
         // The subscriber is handed the tokens the session already knows before
@@ -24919,9 +24938,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             known,
         );
         // A subscriber its own history's callback undeclared has no row left: it asks nothing.
-        match self
-            .planned_whole(|core, legs| core.ask_liveliness_subscriber(handle, held_back, legs))
-        {
+        match self.planned_whole(key, |core, legs| {
+            core.ask_liveliness_subscriber(handle, held_back, says, legs)
+        }) {
             Some((false, false)) => Ok(()),
             // A client's one link refused the ask: the declaration fails whole, as one that hands
             // no history does.
@@ -26573,7 +26592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Whether a client's link refused a key that stood (`Replays::declared_again`).
         let mut refused_again = false;
-        let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
+        let held = self.planned_whole(keyexpr, |core, legs| -> Result<KeyHold, Declined> {
             let set = core.engine.entity_links(links);
             let mut evicted = None;
             let declared = key_step(core, |tables, usable, _| {
@@ -26586,7 +26605,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let row = DeclaredRow::of(declared.handle);
             if declared.new {
                 let told = declared.told || core.tells_matched(&declared, keyexpr);
-                if told && core.announce(row, true, legs) {
+                let says = MadeSays::of_keyexpr(&declared, keyexpr.len(), set);
+                if told && core.announce_made(row, &says, true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                     #[cfg(not(wz_told_at_once))]
                     core.hand_gone(row, legs);

@@ -110,9 +110,9 @@ use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::session_actions::{DeclaredKind, InterestAsk, KeyBeside, RoomAsk};
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::session_tables::told::ToldPasses;
+use wz_session_core::session_tables::told::{MadeSays, Telling, ToldOn};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
-use wz_session_core::session_tables::told::{Telling, ToldOn};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 #[cfg(any(
     feature = "interest-answer",
@@ -926,6 +926,30 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool;
 
+    /// [`Self::announce`] of `declared`, a row the operation's own declaration made or moved to the
+    /// wire, told as `says` says (`own_key::Made::says`), its key the operation's (`Legs::about`),
+    /// with no look at the row; one `says` says nothing of is read as any other.
+    fn announce_made(
+        &mut self,
+        declared: DeclaredRow,
+        says: &MadeSays,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
+    /// Tell `change`, the declaration `declared` names, on `on`, `None` where it is told to no
+    /// face, and to each group `links` reach: whether it failed, as [`Self::announce`] answers.
+    #[cfg(wz_told_at_once)]
+    fn tell_declared(
+        &self,
+        declared: DeclaredRow,
+        on: Option<ToldOn>,
+        #[cfg(feature = "group")] links: RowLinks,
+        change: &Delta<'_>,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
     /// Tell the declaration `declared` names, which stands, again: each face as
     /// [`Self::reannounce`] does and each group its links reach, the declaration standing where it
     /// was told before. A destination's refusal is that destination's, and fails a client's
@@ -990,9 +1014,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// both, and so an entity's retraction and that of the key expression that went with it. A
     /// retraction is told a face that was told its row. The rows its link did not take are marked owed. Whether the link refused the
     /// change whose refusal is the operation's answer (`Made::whole`): one of a declaration's, or
-    /// the retraction an undeclaration answers for.
+    /// the retraction an undeclaration answers for. `about` is the key of the operation's
+    /// declaration (`Legs::about`), which a row told as it was made is named by
+    /// (`MadeRows::said`); any other is read.
     #[cfg(not(wz_told_at_once))]
-    fn tell_made(&mut self, at: usize, made: &Made, reach: &Reach<'_, C, L>) -> bool;
+    fn tell_made(&mut self, at: usize, made: &Made, about: &str, reach: &Reach<'_, C, L>) -> bool;
 
     /// Mark the face at `at` as owed the rows of `made` from the `from`th on.
     #[cfg(not(wz_told_at_once))]
@@ -1238,6 +1264,25 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn paced_turn_ms(&self) -> Option<u64>;
 }
 
+/// Hold `change`, what the declaration `row` names was told as with no look at its row
+/// (`MadeSays::said`), and `on`, the links it was told on, to what its row says.
+#[cfg(test)]
+#[track_caller]
+fn assert_said<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    row: DeclaredRow,
+    on: ToldOn,
+    change: &Delta<'_>,
+) {
+    let read = tables.declared_as::<Delta<'_>>(row, Telling::AsMade);
+    assert_eq!(read.as_ref(), Some(change), "what {row:?} is told as");
+    assert_eq!(
+        tables.told_on(row),
+        Some(on),
+        "the links {row:?} is told on"
+    );
+}
+
 /// Whether the session whose table `faces` is joined a group.
 #[cfg(all(feature = "group", not(wz_told_at_once)))]
 #[inline(always)]
@@ -1291,15 +1336,74 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(change) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) else {
             return false;
         };
-        let refused = tables
-            .told_on(declared)
-            .is_some_and(|on| at_once::tell(self, declared, on, &change, legs));
+        self.tell_declared(
+            declared,
+            tables.told_on(declared),
+            #[cfg(feature = "group")]
+            tables.links_of(declared),
+            &change,
+            whole,
+            legs,
+        )
+    }
+
+    // Out of line: a key step's rows, the entity's and a row read again are told by this one body.
+    #[cfg(wz_told_at_once)]
+    #[inline(never)]
+    fn tell_declared(
+        &self,
+        declared: DeclaredRow,
+        on: Option<ToldOn>,
+        #[cfg(feature = "group")] links: RowLinks,
+        change: &Delta<'_>,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        let refused = on.is_some_and(|on| at_once::tell(self, declared, on, change, legs));
         let failed = whole && fails_whole(refused, self.engine.config.whatami);
         #[cfg(feature = "group")]
         if !failed {
-            self.tell_groups(&change, tables.links_of(declared), legs);
+            self.tell_groups(change, links, legs);
         }
         failed
+    }
+
+    #[cfg(wz_told_at_once)]
+    #[inline(always)]
+    fn announce_made(
+        &mut self,
+        declared: DeclaredRow,
+        says: &MadeSays,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        let Some((on, change)) = says.said::<Delta<'_>>(declared, legs.key) else {
+            return self.announce(declared, whole, legs);
+        };
+        #[cfg(test)]
+        assert_said(super::tables(&self.app), declared, on, &change);
+        self.tell_declared(
+            declared,
+            Some(on),
+            #[cfg(feature = "group")]
+            on.links(),
+            &change,
+            whole,
+            legs,
+        )
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn announce_made(
+        &mut self,
+        declared: DeclaredRow,
+        says: &MadeSays,
+        whole: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        legs.say(says);
+        self.announce(declared, whole, legs)
     }
 
     // Out of line where groups are told: a key step's rows and the entity's are told by this one
@@ -1492,7 +1596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
-    fn tell_made(&mut self, at: usize, made: &Made, reach: &Reach<'_, C, L>) -> bool {
+    fn tell_made(&mut self, at: usize, made: &Made, about: &str, reach: &Reach<'_, C, L>) -> bool {
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
@@ -1540,7 +1644,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             let read: &super::CoopTables<Abi> = tables;
             // Read where it is made: a change moved out of the answer is written twice.
-            let said = read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade);
+            let said = match made.said::<Delta<'_>>(told, about) {
+                Some((on, change)) => {
+                    #[cfg(test)]
+                    assert_said(read, named, on, &change);
+                    told_face.hears(on).then_some(change)
+                }
+                None => read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade),
+            };
             let Some(change) = &said else {
                 // A row that tells this face nothing is no row it is held as told.
                 match key.take() {
@@ -1648,8 +1759,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
-            // The row is read for a group's words alone: a session that joined none reads it not.
+            // The row is read for a group's words alone: a session that joined none reads it not,
+            // and nor does one whose declaration answered what it is told as.
             if !joins_a_group(&self.faces) {
+                return;
+            }
+            let made = legs.made.as_deref();
+            let said = made.and_then(|made| made.said(Owed::Declared(declared), legs.key));
+            if let Some((on, delta)) = said {
+                #[cfg(test)]
+                assert_said(super::tables(&self.app), declared, on, &delta);
+                self.tell_groups(&delta, on.links(), legs);
                 return;
             }
             #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
@@ -2239,9 +2359,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_rows(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         let lends = !legs.lends_no_link();
         let reach = legs.reach();
+        let key = legs.key;
         legs.made.as_deref_mut().is_some_and(|made| {
             self.tell_made_faces(made, |core, at, made| {
-                lends.then(|| core.tell_made(at, made, &reach))
+                lends.then(|| core.tell_made(at, made, key, &reach))
             })
         })
     }
@@ -3861,6 +3982,9 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     behind: super::ToldFaces,
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     held_own: super::ToldFaces,
+    /// The key of the operation's declaration, which what its rows are told as names
+    /// (`MadeSays::said`): empty where the operation declares on none.
+    key: &'a str,
     /// The rows the operation declares, which its caller keeps (`Self::making`).
     #[cfg(not(wz_told_at_once))]
     made: Option<&'a mut Made>,
@@ -3888,6 +4012,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         Self {
             tx,
             abi: core::marker::PhantomData,
+            key: "",
             #[cfg(wz_plans)]
             draft: None,
             own,
@@ -3932,6 +4057,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         Self {
             tx,
             abi: core::marker::PhantomData,
+            key: "",
             #[cfg(wz_plans)]
             draft: None,
             own: None,
@@ -3959,6 +4085,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         Self {
             tx,
             abi: core::marker::PhantomData,
+            key: "",
             draft: Some(draft),
             own: None,
             #[cfg(not(wz_dial_alone))]
@@ -4069,6 +4196,30 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     fn fails_whole_at_write(&mut self, row: DeclaredRow) {
         if let Some(made) = self.made.as_deref_mut() {
             made.whole = Some(Owed::Declared(row));
+        }
+    }
+
+    /// These legs of an operation that declares on `key`.
+    pub(super) fn about(mut self, key: &'a str) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// The rows the operation declares are told as `says` says from here on, for as long as they
+    /// stand ([`Self::unsaid`]). An operation makes one declaration that is spoken for so.
+    #[cfg(not(wz_told_at_once))]
+    fn say(&mut self, says: &MadeSays) {
+        if let Some(made) = self.made.as_deref_mut() {
+            made.says.get_or_insert(*says);
+        }
+    }
+
+    /// The operation takes back what it declared: each of its rows is read where it is told, which
+    /// says nothing of one that went.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn unsaid(&mut self) {
+        if let Some(made) = self.made.as_deref_mut() {
+            made.says = None;
         }
     }
 

@@ -48,6 +48,8 @@ macro_rules! faults {
 }
 
 faults! {
+    /// It answers an Interest with what it matches of the kinds it does not ask for, too.
+    AnswersEveryKind,
     /// It answers no Interest.
     AnswersNoInterest,
     /// It answers under another id than the Request's.
@@ -155,6 +157,8 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It answers an Interest that asks for aggregated replies with each declaration it matches.
+    IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
     /// Fragment asks.
     IgnoresMarkers,
@@ -1761,6 +1765,8 @@ impl Implementation {
         const FUTURE: u8 = 0x40;
         const FINAL: u8 = 0x19;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        const AGGREGATE: u8 = 0x80;
+        const QUERYABLES_ALONE_ON_A_KEY: u8 = 0x34;
         // With the key expressions, whose declarations `names` makes as it needs them.
         const QUERYABLES_ON_A_KEY: u8 = 0x35;
         const TOKENS_ON_A_KEY: u8 = 0x38;
@@ -1781,9 +1787,10 @@ impl Implementation {
         assert_eq!(message[3..5], [0, 4], "a key expression written whole");
         let before = std::str::from_utf8(&message[5..]).unwrap();
         let before = before.strip_suffix("**").expect("what ends in **");
-        let asked = match message[2] {
+        let aggregate = message[2] & AGGREGATE != 0 && self.fault != Fault::IgnoresAggregate;
+        let asked = match message[2] & !AGGREGATE {
             SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
-            QUERYABLES_ON_A_KEY => QUERYABLE,
+            QUERYABLES_ON_A_KEY | QUERYABLES_ALONE_ON_A_KEY => QUERYABLE,
             TOKENS_ON_A_KEY => TOKEN,
             other => panic!("{other} is no kind a case asks for"),
         };
@@ -1807,11 +1814,24 @@ impl Implementation {
             self.frames(now, &ends);
         }
         let every = self.fault == Fault::DeclaresUnmatched;
-        let entities = self.entities.iter_mut().filter(|of| of.kind == asked);
+        let kinds = self.fault == Fault::AnswersEveryKind;
+        let entities = self.entities.iter_mut();
+        let entities = entities.filter(|of| kinds || of.kind == asked);
         let mut held = Vec::new();
         for entity in entities.filter(|of| every || of.key.starts_with(before)) {
             entity.told |= future;
-            held.push(((asked, entity.complete), entity.id, entity.key.clone()));
+            held.push((
+                (entity.kind, entity.complete),
+                entity.id,
+                entity.key.clone(),
+            ));
+        }
+        if aggregate {
+            // One declaration of the kind asked for, on the key expression of the Interest.
+            held.truncate(1);
+            for (_, _, key) in &mut held {
+                *key = format!("{before}**");
+            }
         }
         for (declared, id, key) in held {
             self.tells_under(now, interest, declared, id, &key);

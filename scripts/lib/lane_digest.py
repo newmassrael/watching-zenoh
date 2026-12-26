@@ -7176,7 +7176,9 @@ def report() -> str:
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
                f"narrowing {COUNTS['narrowed']} part(s) {SPENT['narrowing']:.1f}, "
                f"analysing {SPENT['analysing']:.1f} "
-               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else ""))
+               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else "")
+            # For the plan of a turn, which adds them to its own (`postsubmit_forms.py`).
+            + f"\nlane_digest: spent {','.join(f'{name}={seconds:.1f}' for name, seconds in SPENT.items())}")
 
 
 def _memory() -> str:

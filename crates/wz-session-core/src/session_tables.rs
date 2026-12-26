@@ -1121,6 +1121,11 @@ impl<Key: KeyBacking> EntityKey<Key> {
         self.key.as_str()
     }
 
+    /// The key to ask of others, with what its row read of it as it was declared.
+    pub fn asked(&self) -> AskedKey<'_> {
+        AskedKey::known(self.key.as_str(), self.facts)
+    }
+
     /// The declaration the key is named by on the wire, if any.
     pub fn prefix(&self) -> Option<KeyexprHandle> {
         self.prefix
@@ -4370,6 +4375,9 @@ pub struct KeyexprDeclared {
     /// named on it moves it to the wire no more: read where the hold was taken, with no second look
     /// at the row.
     pub told: bool,
+    /// Whether every node holds it already, by the dictionary ([`ToldOn::held_by_all`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub in_dictionary: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
     /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
     /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
@@ -5604,6 +5612,14 @@ impl RowFacts {
         Self::new(origin, false, false)
     }
 
+    /// Whether its entity is told to no peer: a subscriber's under an aggregate.
+    fn is_untold(&self) -> bool {
+        #[cfg(feature = "declaration-aggregation")]
+        return self.untold.get();
+        #[cfg(not(feature = "declaration-aggregation"))]
+        false
+    }
+
     /// The facts of a row hearing or answering `origin`, `complete` and with `history`.
     fn new(origin: Locality, complete: bool, history: bool) -> Self {
         Self {
@@ -6104,6 +6120,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: row.id(),
                     new: false,
                     told: true,
+                    #[cfg(feature = "shared-key-ids")]
+                    in_dictionary: row.in_dictionary,
                     at: row.held_at(),
                 });
             }
@@ -6114,6 +6132,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         id: row.id(),
                         new: false,
                         told: !holds_local || row.told(),
+                        #[cfg(feature = "shared-key-ids")]
+                        in_dictionary: row.in_dictionary,
                         at: row.held_at(),
                     })
                 }
@@ -6174,6 +6194,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             new: true,
             told: !holds_local || row.told(),
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary,
             at: row.held_at(),
         })
     }
