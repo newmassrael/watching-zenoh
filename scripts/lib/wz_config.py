@@ -2699,9 +2699,7 @@ def validate_limit_no_os(data: dict) -> list[str]:
     `value` and `reason`, the value a positive integer under the default and inside the limit's
     `range` or `most`. Only the session core's own module and Kconfig read it, so a limit that
     states it has no zenoh value, pico preset, derivation, reader or crate of its own: each of those
-    is a default generated elsewhere, which would not take it. A zenoh preset that raises only the
-    most a session may state (`preset_raises_the_most`) is no default: its sessions open at the
-    declared one, this one on such a target."""
+    is a default generated elsewhere, which would not take it."""
     out: list[str] = []
     for lim in data["limit"]:
         if "no_os" not in lim:
@@ -2729,8 +2727,7 @@ def validate_limit_no_os(data: dict) -> list[str]:
             out.append(f"{where}: its default for no operating system states no reason")
         up = lim.get("upstream")
         others = [key for key in ("zenoh_preset", "pico_preset", "derived", "read_by",
-                                  "read_by_feature", "crate")
-                  if key in lim and not (key == "zenoh_preset" and preset_raises_the_most(lim))]
+                                  "read_by_feature", "crate") if key in lim]
         if isinstance(up, dict) and "zenoh_build" in up:
             others.append("upstream.zenoh_build")
         if others:
@@ -6531,22 +6528,20 @@ def emit_rust_limits(decl: dict) -> str:
     if presets:
         out += gate_items(rust_pico_or(), users_cfg(users("pico")))
     if bare:
-        out += gate_items(rust_no_os_or(), users_cfg([lim for lim in decl["limits"] if lim["id"] in bare]))
+        out += gate_items(rust_no_os_or(), users_cfg(users("no_os")))
     derived = [lim for lim in decl["limits"] if "derived" in lim]
     if derived:
         out += gate_items(rust_raised_fn(), users_cfg(derived))
     for lim in decl["limits"]:
         default: object = lim["default"]
-        # What a build of no preset compiles, on a target with no operating system and on any other.
-        unraised = f"no_os_or({bare[lim['id']]}, {default})" if lim["id"] in bare else default
         lines: list[str] = []
         if lim["id"] in zenoh:
             lines += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
                 else rust_zenoh_build_note(lim)
             helper = "zenoh_most_or" if preset_raises_the_most(lim) else "zenoh_or"
-            default = f"{helper}({zenoh[lim['id']]}, {unraised})"
+            default = f"{helper}({zenoh[lim['id']]}, {lim['default']})"
         elif lim["id"] in bare:
-            default = unraised
+            default = f"no_os_or({bare[lim['id']]}, {lim['default']})"
         elif lim["id"] in presets:
             default = f"pico_or({presets[lim['id']]}, {lim['default']})"
         elif "default_from" in lim:
@@ -6558,7 +6553,7 @@ def emit_rust_limits(decl: dict) -> str:
         if preset_raises_the_most(lim):
             lines += [f"// The value a session opens at: `{lim['id']}` with no zenoh preset, which raises the most",
                       "// a session may state."]
-            lines += rust_limit_const(limit_unraised_const(lim), lim["kconfig"], unraised)
+            lines += rust_limit_const(limit_unraised_const(lim), lim["kconfig"], lim["default"])
         reader = limit_reader_feature(lim)
         if reader:
             lines += rust_unread_assert(lim, reader)
@@ -15133,14 +15128,6 @@ Close early.
            in "\n".join(limit_spec_rust(counted))
            and 'MAX_A_UNRAISED: usize = limit(option_env!("WZ_LIMIT_MAX_A"), 4);'
            in emit_rust_limits({"limits": [counted]}))
-    bare_counted = counted | {"no_os": {"value": 2, "reason": "Two hold what an image holds."}}
-    expect("a count an open reserves takes a default for no operating system under its zenoh preset",
-           validate_limit_no_os({"limit": [bare_counted]}) == []
-           and 'MAX_A_UNRAISED: usize = limit(option_env!("WZ_LIMIT_MAX_A"), no_os_or(2, 4));'
-           in emit_rust_limits({"limits": [bare_counted]})
-           and "zenoh_most_or(9, no_os_or(2, 4))" in emit_rust_limits({"limits": [bare_counted]})
-           and any("beside `zenoh_preset`" in p for p in
-                   validate_limit_no_os({"limit": [bare_counted | {"open_count": False}]})))
     expect("a zenoh preset of a bound no open reserves by raises the bound itself",
            not preset_raises_the_most(counted | {"open_count": False})
            and "UNRAISED" not in emit_rust_limits({"limits": [counted | {"open_count": False}]}))

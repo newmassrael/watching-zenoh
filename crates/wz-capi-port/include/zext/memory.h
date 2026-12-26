@@ -79,9 +79,9 @@ extern "C" {
  * are bounded by the one limit it opens under (MAX_PENDING_QUERIES), so gets
  * and liveliness_gets are added up: a sum above the limit's bound is held to
  * it, either count left 0 takes the bound for the two, and a count left 0
- * whose limit holds no bound is refused. The other counts are as stated, 0 being none, so a program that reserves its
- * own pools states the configs it opens from and the bytes of the payload
- * arena its payloads take. A count of an object the build has none of is not read.
+ * whose limit holds no bound is refused. The other counts are as stated, 0
+ * being none, so a program that reserves its own pools states the configs it
+ * opens from and the bytes of the payload arena its payloads take. A count of an object the build has none of is not read.
  *
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
