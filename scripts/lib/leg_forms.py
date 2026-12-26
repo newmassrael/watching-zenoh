@@ -206,6 +206,8 @@ LAYERS = "deploy/crate_layers.toml"
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: That of a `plain` form's.
+COMPILE_UNIT = "compile"
 #: The most bytes the units take as arguments before they are packed, and in one argument. Linux refuses a command whose
 #: arguments and environment pass 2 MB (ARG_MAX), half of which is left to the environment and the programs bx hands them
 #: on to, and one argument of 128 KB (MAX_ARG_STRLEN). On 2026-12-25 a landing asked for 210 forms, 3.0 MB of units, and
@@ -262,6 +264,8 @@ class Form:
     words: tuple[str, ...] = ()
     #: the words of the program that makes the build, where cargo's words are its to say (`shipped_forms`)
     run: tuple[str, ...] = ()
+    #: the package's library and programs alone, by its default features (`land_compiles.py`)
+    plain: bool = False
 
     @property
     def default(self) -> bool:
@@ -278,6 +282,8 @@ class Form:
     def cargo(self) -> list[str]:
         """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
+        if self.plain:
+            return [self.verb, "--manifest-path", manifest, "-p", self.package]
         if self.words:
             return ([self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
                     + (["--", "-D", "warnings"] if self.lint else []))
@@ -289,10 +295,12 @@ class Form:
     @property
     def tests(self) -> bool:
         """Whether it builds the package's tests and the targets beside its library."""
-        return not self.words or "--all-targets" in self.words
+        return not self.plain and (not self.words or "--all-targets" in self.words)
 
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
+        if self.plain:
+            return lane_graph.Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -308,7 +316,10 @@ class Form:
 
     def unit_id(self) -> str:
         """The form's name as a unit of `LAND_SET` and as a row of deploy/red-lanes.json: its
-        package and the CRC of its command, so two forms of one package never share it."""
+        package and the CRC of its command, so two forms of one package never share it. A `plain` one is of another set
+        and is its package's only one there."""
+        if self.plain:
+            return f"{COMPILE_UNIT}:{self.package}"
         return f"{FORM_UNIT}:{self.package}.{zlib.crc32(self.command().encode()):08x}"
 
 
@@ -1725,6 +1736,9 @@ def reads(form: Form, tree: GitTree) -> Reads:
 
     call = lane_digest.Call(form.verb, (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
                             form.features, form.default)
+    if form.plain:
+        asked = form.ask()
+        call = call._replace(targets=asked.targets, dev=asked.dev)
     try:
         # The toolchain of the machine is bx's to key, by the unit's platform.
         record = lane_digest.build_record(tree.root, tree.commit, call, argv=[], runner=preflight_shapes.RUNNER,
@@ -2308,8 +2322,8 @@ def unit_words(units: list[dict]) -> list[str]:
     return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
 
 
-def plan_units(words: list[str]) -> list[dict]:
-    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), as
+def plan_units(words: list[str], prefix: str = FORM_UNIT) -> list[dict]:
+    """The units, each `<prefix>:<name>`, given to a set's plan as its arguments (`nondefault_legs.py form-units`), as
     `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
     if words and words[0].startswith(PACKED):
@@ -2321,7 +2335,7 @@ def plan_units(words: list[str]) -> list[dict]:
         told = [json.loads(word) for word in words]
     for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
-                and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
+                and str(got["name"]).startswith(f"{prefix}:") and isinstance(got.get("argv"), list)):
             raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
     return told
 

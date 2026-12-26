@@ -858,7 +858,9 @@ _runci_unreached_report() {
 #     call still holds. It is for a lane whose legs are programs that read the
 #     tree and write nothing another leg reads: a leg that is a function sees
 #     the lane's variables as the close finds them, and what it assigns stays in
-#     its subshell.
+#     its subshell. Where `WZ_RUNCI_LEGS_SPENT` names a file, each such leg adds
+#     a line to it: its lane, its name, and the user and system time of the
+#     processes it waited for, as `times` prints them.
 #
 # `run_layer` reads the ledger after the lane returns: a lane that returned with
 # its ledger open, closed it with failures and still returned 0, or ran a leg
@@ -1400,7 +1402,7 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_said _rl_leg _rl_ready _rl_moved _rl_absent _rl_note="" _rl_ho _rl_he _rl_spent
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
@@ -1477,6 +1479,9 @@ _runci_legs_run_held() {
                     [[ -z "$_rl_p" ]] || exec {_rl_p}>&-
                 done
                 _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
+                # A ledger the leg itself opens adds nothing to this one's file.
+                _rl_spent="${WZ_RUNCI_LEGS_SPENT:-}"
+                unset WZ_RUNCI_LEGS_SPENT
                 # What a stream its own call did not send elsewhere carries is read as at a
                 # width of one, into the file the close shows.
                 _rl_ho=1
@@ -1487,6 +1492,13 @@ _runci_legs_run_held() {
                     "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 _rl_word=$?
                 [[ -z "$_RUNCI_LEG_READ" ]] || _rl_word="${_RUNCI_LEG_READ}:${_rl_word}"
+                if [[ -n "$_rl_spent" ]]; then
+                    # The children's line is the second. No pipe reads it: one would run `times` in a
+                    # shell that waited for nothing.
+                    times >"$_rl_dir/$_rl_i.spent"
+                    { read -r _; read -r _rl_said; } <"$_rl_dir/$_rl_i.spent"
+                    echo "$_rl_lane ${_RUNCI_LEGS_HELD[_rl_i]} $_rl_said" >>"$_rl_spent"
+                fi
                 echo "$_rl_word" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
@@ -1925,6 +1937,23 @@ _runci_legs_selftest() {
     _rl_expect "a held leg's words reach its command as given" '<a b><*><>' "$_rl_out"
     # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
     _rl_expect "a dollar and two blanks among them" $'<$HOME>\n<two  blanks>' "$_rl_out"
+
+    # What each leg used is left where the caller asks, and a leg is not told of the place.
+    _rl_left="$(mktemp)" || return 1
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        export WZ_RUNCI_LEGS_SPENT="$_rl_left"
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        # shellcheck disable=SC2016  # the leg's own shell is the one to expand it
+        _runci_leg first -- bash -c 'echo "told:${WZ_RUNCI_LEGS_SPENT:-nothing}"'
+        _runci_leg second -- false
+        _runci_legs_close
+    } 2>&1 )"
+    _rl_expect "a leg is not told where its time is written" "told:nothing" "$_rl_out"
+    _rl_out="$(sed -E 's/ [0-9]+m[0-9]+[.,][0-9]+s/ time/g' "$_rl_left" | sort)"
+    rm -f "$_rl_left"
+    _rl_expect "each leg's time is a line, a red one's too" $'FX first time time\nFX second time time' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
@@ -4531,6 +4560,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # What the landing derives of an item made apart from its submission, which then ends with it, on a
+    # fixture repository with a bx that says how each preview ends.
+    _runci_leg land_making.selftest -- python3 scripts/lib/land_making.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
@@ -4862,6 +4894,9 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # What a landing puts together for the first time (scripts/lib/land_compiles.py): which one build of a merged tree is
+    # asked for, and how the queue's set is started, over a fixture repository; nothing is compiled.
+    _runci_leg land_compiles.selftest -- python3 scripts/lib/land_compiles.py --selftest
     # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
     # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
     # fixture repository with a fleet that stands in for the machines.
