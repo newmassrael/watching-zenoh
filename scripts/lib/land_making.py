@@ -7,6 +7,7 @@
                                      start the making apart from the caller; with --submit, wait <n> seconds for its end
     land_making.py --make ...        the making, asked by --start
     land_making.py --wait <commit>   wait for the end of the making of a commit submitted so
+    land_making.py --cancel <commit> what is being made of the commit is not submitted when it ends
     land_making.py --show            the makings that run, and those of the last day whose commit was not submitted
     land_making.py --selftest
 
@@ -20,8 +21,8 @@ of its own and ends, and that process submits the item once the result is kept. 
 
 ## What is asked
 
-`bx --land-preview` (`land_preflight.previewed`): the commit put on main and derived by the integrator's own functions,
-each result kept for it by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
+`land_preflight.previewed`: the landing's own actions run on the commit put on main, each result kept for the
+integrator by what the action read. 0 submits the item; 1 is what the queue would return it for, and 2
 no answer, and neither submits. The item's gates were asked before this and are not asked again: a main that moved
 since is the integrator's to judge, as it is for an item that waits in the queue.
 
@@ -33,9 +34,15 @@ submitted. Two of one key (`land_preflight.generator_key`) run one after the oth
 One file for each making in the clone's git directory: its state, the words it ended with, the item it became. The process
 holds the lock beside it for as long as it lives, so one that was killed is told from one that runs.
 
+A cancel is a file beside it, read under a second lock that the maker holds from that read until the queue's answer is
+kept. So a cancel that says so is before the submission, and one that comes later hears the item. The derive is not stopped:
+a round written again leaves what the generators read as it was, and the next submission takes what this one keeps. Submitting the
+commit again takes the cancel back.
+
 Exit codes of --start and --wait: 0 submitted, the queue's words for the item on stdout (none: main holds the commit already);
 1 the queue would return it; 3 not submitted for another reason, which is said; 4 (--start) not ended in the seconds given; 5 (--wait)
-no making of that commit is known. --start without --submit: 0 started, 3 not.
+no making of that commit is known. --start without --submit: 0 started, 3 not. --cancel: 0 it is not submitted, 1 it was
+already, 3 its maker was killed at the submission, so only the queue knows, 5 no making of that commit is known.
 """
 
 from __future__ import annotations
@@ -62,12 +69,15 @@ from git_tree import Fixture, GitError, clean_env, git  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 EXIT_OK, EXIT_RETURNED, EXIT_NOT, EXIT_RUNS, EXIT_UNKNOWN = 0, 1, 3, 4, 5
 MAKING, MADE, SUBMITTED, HELD, RETURNED, NOT = "making", "made", "submitted", "held", "returned", "not submitted"
+#: Being given to the queue, and cancelled before that.
+HANDED, CANCELLED = "handed", "cancelled"
 #: What the queue says of an item it took: its number (`-` before it has one) and its id.
 ITEM = re.compile(r"^item \S+ (\S+)", re.MULTILINE)
 #: How often a wait with an end looks.
 LOOK_SECS = 0.2
 KEEP_SECS, SHOWN_SECS = 3 * 86400, 86400
 LINES_SHOWN = 20
+UNSURE = "its maker was killed as it submitted the item; the queue (bx --land-queue) shows whether it has it:"
 
 
 def home(root: Path) -> Path:
@@ -122,6 +132,14 @@ def ended(at: Path, name: str, secs: float | None) -> bool:
         return True
 
 
+@contextlib.contextmanager
+def deciding(at: Path, commit: str) -> Iterator[Path]:
+    """Alone with whether the commit is submitted; yields the file that says it was cancelled."""
+    with open(at / f"{commit}.hand", "a", encoding="utf-8") as held:
+        locked(held, alone=True, waits=True)
+        yield at / f"{commit}.cancel"
+
+
 def handed(root: Path, commit: str, bx: str, after: list[str], kept: Path | None) -> dict:
     """The commit given to the queue, and what that came to."""
     more = [word for item in after for word in ("--land-after", item)]
@@ -160,8 +178,16 @@ def make(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[s
             row |= {"state": RETURNED, "said": returned.splitlines()}
         elif unasked:
             row |= {"state": NOT, "said": [unasked]}
+        elif not submit:
+            row |= {"state": MADE}
         else:
-            row |= handed(root, commit, bx, after, kept) if submit else {"state": MADE}
+            with deciding(at, commit) as cancel:
+                if cancel.exists():
+                    row |= {"state": CANCELLED}
+                else:
+                    keep(at, name, {**row, "state": HANDED})
+                    row |= handed(root, commit, bx, after, kept)
+                keep(at, name, {**row, "ended": time.time()})
         keep(at, name, {**row, "ended": time.time()})
     print(f"land-making: {commit[:12]}: {row['state']}")
     if row["state"] == SUBMITTED:
@@ -181,10 +207,34 @@ def told(at: Path, commit: str) -> int:
             print(line)
         return EXIT_OK
     said = {RETURNED: "the queue would return the item, so it was not submitted:",
-            NOT: "the item was not submitted:"}.get(row["state"], "its making ended with no word, so the item was not submitted:")
+            NOT: "the item was not submitted:", CANCELLED: "it was cancelled, so the item was not submitted:",
+            HANDED: UNSURE}.get(row["state"], "its making ended with no word, so the item was not submitted:")
     print("\n".join([f"land-making: {commit[:12]}: {said}", *(f"  {line}" for line in row["said"] or [f"its log is {at / commit}.log"])]),
           file=sys.stderr)
     return EXIT_RETURNED if row["state"] == RETURNED else EXIT_NOT
+
+
+def cancelled(at: Path, commit: str) -> int:
+    """Keep the commit from being submitted, or say that it was."""
+    if read(at, commit) is None:
+        print(f"land-making: {commit[:12]}: no making of that commit is known", file=sys.stderr)
+        return EXIT_UNKNOWN
+    with deciding(at, commit) as cancel:
+        row = read(at, commit) or {"state": MAKING, "said": []}
+        if row["state"] == SUBMITTED:
+            its_id = (ITEM.search("\n".join(row["said"])) or ["", "?"])[1]
+            print(f"land-making: {commit[:12]} is an item of the queue already: `bx --land-cancel {its_id}` takes it back", file=sys.stderr)
+            return EXIT_RETURNED
+        if row["state"] == HELD:
+            print(f"land-making: {commit[:12]}: main holds the commit already", file=sys.stderr)
+            return EXIT_RETURNED
+        if row["state"] == HANDED:
+            print(f"land-making: {commit[:12]}: {UNSURE}", file=sys.stderr)
+            return EXIT_NOT
+        if row["state"] == MAKING:
+            cancel.touch()
+    print(f"land-making: {commit[:12]} is not submitted" + ("" if row["state"] != MAKING else "; what is being made of it is kept"))
+    return EXIT_OK
 
 
 def start(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[str], kept: Path | None, secs: float) -> int:
@@ -194,6 +244,10 @@ def start(root: Path, commit: str, key: str, bx: str, submit: bool, after: list[
         with contextlib.suppress(OSError):
             if time.time() - old.stat().st_mtime > KEEP_SECS and not runs(at, old.stem):
                 old.unlink()
+    if submit:
+        # Asked for again, by whoever submits it now.
+        with deciding(at, commit) as cancel:
+            cancel.unlink(missing_ok=True)
     argv = [str(Path(__file__).resolve()), "--make", commit, "--key", key, "--bx", bx, *(["--submit"] if submit else []),
             *(["--kept", str(kept)] if kept is not None else []), *(word for item in after for word in ("--land-after", item))]
     why = started(argv, root, at / f"{name}.log", ends=True)
@@ -210,15 +264,19 @@ def show(at: Path, now: float) -> list[str]:
     out = []
     for path in sorted(at.glob("*.json")) if at.is_dir() else []:
         row = read(at, path.stem)
-        if row is None or row["state"] in (MADE, SUBMITTED, HELD) or now - row["at"] > SHOWN_SECS:
+        if row is None or row["state"] in (MADE, SUBMITTED, HELD, CANCELLED) or now - row["at"] > SHOWN_SECS:
             continue
         commit, lane = row["commit"][:12], path.stem.startswith("tip-")
         when = time.strftime("%m-%d %H:%M", time.localtime(row["at"]))
         if row["state"] == MAKING and runs(at, path.stem):
-            then = "kept for its submission" if lane else "submitted once it is made"
+            then = ("kept for its submission" if lane else
+                    "cancelled, and not submitted" if (at / f"{path.stem}.cancel").exists() else "submitted once it is made")
             out.append(f"land-making: {commit}: what the landing derives of it is being made since {when}; it is {then}")
             continue
-        what = "its making ended with no word" if row["state"] == MAKING else row["state"]
+        if row["state"] == HANDED and runs(at, path.stem):
+            out.append(f"land-making: {commit}: it is being submitted")
+            continue
+        what = {MAKING: "its making ended with no word", HANDED: UNSURE}.get(row["state"], row["state"])
         out.append(f"land-making: {commit}, asked at {when}{' by its lane' if lane else ''}: {what}")
         out += [f"  {line}" for line in row["said"]]
     return out
@@ -245,12 +303,14 @@ def selftest() -> int:
         root, tools = fx.root, Path(scratch)
         git(root, "config", "gc.auto", "0")
         fx.commit({"scripts/lib/queue_forms.py": "import pathlib, sys\nassert sys.argv[1:] == ['--start']\npathlib.Path('compiled').touch()\n"})
-        commits = [fx.commit({"a": f"{n}\n"}) for n in range(7)]
+        commits = [fx.commit({"a": f"{n}\n"}) for n in range(9)]
         at, kept, bx = home(root), tools / "submitted", tools / "bx"
+        at.mkdir()
+        (at / "k.on").write_text(f"{commits[0]} gen\n", encoding="utf-8")
         # bx: a preview waits while the file `hold` is there and ends as `preview` says; a submission as `land` says.
         bx.write_text(f'#!/bin/sh\ncd {tools}\necho "$*" >>ran\ncase "$1" in\n'
-                      '--land-preview) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
-                      '--land) cat item; exit "$(cat land)" ;;\n*) exit 2 ;;\nesac\n', encoding="utf-8")
+                      '--actions) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
+                      '--land) [ ! -f slow ] || sleep 1; cat item; exit "$(cat land)" ;;\n*) exit 2 ;;\nesac\n', encoding="utf-8")
         bx.chmod(0o755)
 
         def says(preview: int = 0, land: int = 0, item: str = "item 9 id9\n") -> None:
@@ -276,8 +336,12 @@ def selftest() -> int:
                 ended(home(root), commit, None)
                 return told(home(root), commit), words.getvalue()
 
+        def cancel(commit: str) -> tuple[int, str]:
+            with _heard() as words:
+                return cancelled(at, commit), words.getvalue()
+
         says()
-        asks = [f"--land-preview {commits[0]} --onto {preflight.TARGET}", f"--land {commits[0]} --submit --land-after id3"]
+        asks = ["--actions -- gen", f"--land {commits[0]} --submit --land-after id3"]
         rc, words = asked(commits[0], after=("id3",))
         # Red when the item is submitted before its preview ended, or not at all.
         expect("an item whose result is kept is submitted in the same call", rc == EXIT_OK and words == "item 9 id9\n"
@@ -296,7 +360,7 @@ def selftest() -> int:
         rc, words = waited(commits[1])
         # Red when somebody has to come back for the item to be submitted, or a second call submits it twice.
         expect("it submits the item itself once made, and once", again[0] == EXIT_RUNS and rc == EXIT_OK and words == "item 9 id9\n"
-               and [ln.split()[0] for ln in ran()] == ["--land-preview", "--land"], (again, rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions", "--land"], (again, rc, words, ran()))
 
         # Red when the forms of an item submitted so are compiled by nobody.
         expect("and has the queue's tip compiled, by the tree it came from", until(lambda: (root / "compiled").exists()))
@@ -321,13 +385,49 @@ def selftest() -> int:
         ended(at, named(commits[6], False), None)
         # Red when a lane that asks before anybody lands its commit lands it.
         expect("a lane's making submits nothing", rc == EXIT_OK and "is being made apart" in words
-               and [ln.split()[0] for ln in ran()] == ["--land-preview"], (rc, words, ran()))
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
         expect("and is no answer to a wait for its submission", told(at, commits[6]) == EXIT_UNKNOWN)
         keep(at, commits[6], {"v": 1, "commit": commits[6], "state": MAKING, "at": time.time(), "said": []})
         rc, words = waited(commits[6])
         # Red when the making of a machine that was restarted is waited for, or taken for one that runs.
         expect("one that was killed is told from one that runs", rc == EXIT_NOT and "ended with no word" in words
                and any("ended with no word" in ln for ln in show(at, time.time())), (rc, words))
+        keep(at, commits[6], {"v": 1, "commit": commits[6], "state": HANDED, "at": time.time(), "said": []})
+        rc, words = waited(commits[6])
+        # Red when an item the queue may hold is said not to be submitted.
+        expect("one killed as it submitted is not said to be no item", rc == EXIT_NOT and "the queue" in words
+               and "was not submitted" not in words and cancel(commits[6])[0] == EXIT_NOT, (rc, words))
+
+        says()
+        (tools / "hold").touch()
+        asked(commits[7], secs=0.0)
+        rc, words = cancel(commits[7])
+        expect("one that is made is cancelled, and shown so", rc == EXIT_OK and "is not submitted" in words
+               and any("cancelled, and not submitted" in ln for ln in show(at, time.time())), (rc, words, show(at, time.time())))
+        (tools / "hold").unlink()
+        rc, words = waited(commits[7])
+        # Red when what a person was told is not submitted is submitted once made.
+        expect("and is not submitted when it ends", rc == EXIT_NOT and "cancelled" in words
+               and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
+        rc, words = asked(commits[7])
+        # Red when a cancel outlives the wish for it.
+        expect("submitted again it is an item", rc == EXIT_OK and words == "item 9 id9\n", (rc, words))
+        rc, words = cancel(commits[7])
+        expect("one that is an item is not cancelled here, and its item named", rc == EXIT_RETURNED
+               and "bx --land-cancel id9" in words, (rc, words))
+        expect("a commit nobody makes is none to cancel", cancel(commits[8])[0] == EXIT_UNKNOWN)
+        # The maker is past its look at the cancel, and the queue has not answered: the cancel waits for the answer.
+        says()
+        (tools / "slow").touch()
+        asked(commits[8], secs=0.0)
+        until(lambda: any("--submit" in ln for ln in ran()))
+        # Red when a maker at its submission is shown as one that was killed there.
+        expect("one at its submission is shown so", any("is being submitted" in ln for ln in show(at, time.time())), show(at, time.time()))
+        rc, words = cancel(commits[8])
+        # Red when a cancel says it was in time while the item is on its way to the queue.
+        expect("a cancel beside the submission hears the item", rc == EXIT_RETURNED and "bx --land-cancel id9" in words, (rc, words))
+        ended(at, commits[8], None)
+
         rc = start(root, commits[6], "k", str(tools / "nowhere"), True, [], None, 60.0)
         expect("a bx that does not start submits nothing", rc == EXIT_NOT, rc)
 
@@ -338,7 +438,7 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     what = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--start", "--make", "--wait"):
+    for flag in ("--start", "--make", "--wait", "--cancel"):
         what.add_argument(flag, metavar="COMMIT")
     for flag in ("--show", "--selftest"):
         what.add_argument(flag, action="store_true")
@@ -355,6 +455,8 @@ def main(argv: list[str]) -> int:
     if args.show:
         print("\n".join(show(home(root), time.time())))
         return EXIT_OK
+    if args.cancel:
+        return cancelled(home(root), args.cancel)
     if args.wait:
         if read(home(root), args.wait) is None:
             return EXIT_UNKNOWN

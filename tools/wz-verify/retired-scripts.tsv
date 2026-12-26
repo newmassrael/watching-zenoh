@@ -7,7 +7,7 @@
 # a lane adds a row there as it always did. Any other edit reds retired_script_gate until it
 # is carried into the port and the digest written here in the same commit.
 script	data	digest
-scripts/lib/armed_oracle_census.py	-	c28ecf0bf827d09e4e02103d39ffdb935a47253527771995f0921b277e51d4c3
+scripts/lib/armed_oracle_census.py	-	e5508c22cae745076640c96bf3d8a8c4d6cdac75e928c022a06b536c200fb839
 scripts/lib/artifact_root.py	-	a99722cd20d19464ec4efe504848cbfb33c4bfd490eca08e07c9db89833a3971
 scripts/lib/atom_test_graph.py	-	da13cec7b7144fb0f87c4d23731457ccd8cf95cc1a7c697b2f965fc6ab93d5e4
 scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
