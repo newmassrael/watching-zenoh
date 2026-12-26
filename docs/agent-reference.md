@@ -117,7 +117,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   whether the C interface compiles with every feature a host holds at once, and what a landing put
   together of files its item and main never had in one tree (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
-  line names each red gate. `[checks.postsubmit-legs]`
+  line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
   round the other lanes that the hosted night does not run, the longest unjudged first
