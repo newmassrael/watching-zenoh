@@ -138,8 +138,9 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
 
 /// A get told to hide the timestamp still keeps the latest reply of a key by it: of three replies
 /// of one key, the newest between the others, the callback is handed the newest alone, with no
-/// timestamp. The CONTROL is the same get that consolidates nothing, handed all three. Turned red
-/// by a reply whose timestamp is hidden before the get consolidates it: the first or the last to
+/// timestamp. The CONTROL is the same get that consolidates nothing, handed all three. A build that
+/// shows every timestamp (`HIDES` false) refuses such a get by name and asks nobody. Turned red by
+/// a build that takes a choice it cannot keep, or by a reply whose timestamp is hidden before the get consolidates it: the first or the last to
 /// arrive is then the one kept, by the session's `consolidation-tie`.
 #[cfg(feature = "query")]
 #[test]
@@ -148,14 +149,13 @@ fn a_latest_get_orders_by_the_timestamp_it_does_not_show() {
         use wz_capi_port::ReplyCallback;
         use wz_session_core::query_mode::ConsolidationMode;
         use wz_session_core::reply_sink::ReplyRef;
+        use wz_session_core::timestamp_visibility::HIDES;
 
         use super::get::{remote_get, settle};
 
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let Some(engine) = opened_under(&sim, EntityTimestampOptIn::On) else {
-            return;
-        };
+        let engine = sim.open_ip(sim.config());
         settle(
             &sim,
             &router,
@@ -188,6 +188,20 @@ fn a_latest_get_orders_by_the_timestamp_it_does_not_show() {
                 None,
                 callback,
             );
+            if !HIDES {
+                assert_eq!(
+                    issued,
+                    Err(wz_capi_port::Refusal::NotHonoured(
+                        wz_capi_port::StatementNotHonoured::HiddenTimestamp
+                    )),
+                    "under {mode:?}, a build that hides none refuses the get by name"
+                );
+                assert!(
+                    seen.lock().unwrap().is_empty(),
+                    "the refused get is handed no reply"
+                );
+                continue;
+            }
             assert_eq!(issued, Ok(1), "one leg, to the router");
             sim.reads_until(&engine, "the get to end", || Arc::strong_count(&seen) == 1);
             let want: Vec<_> = want.iter().map(|value| (value.to_vec(), false)).collect();
