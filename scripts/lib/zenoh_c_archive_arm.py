@@ -858,7 +858,7 @@ def check_lattice(manifest: pathlib.Path,
 
     # The arm lattice is over the arm axes alone: a capability the default turns on is neither
     # an axis nor a way out of additive reach, so it is left out of the closure the arms are
-    # compared against.
+    # compared against. (Its forwards to `wz-capi-core/...` are left out for the same reason.)
     closure = default_closure(table) & set(MANIFEST_FEATURES)
     default_arm = arm_of(closure)
     lost = sorted(arm for arm in ARMS if not arm_features(arm) >= closure)
