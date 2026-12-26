@@ -32,8 +32,8 @@ const NONE: u16 = u16::MAX;
 const DECLARED: u8 = 0x80;
 
 /// The lists of key ids a session and its peers hold, read as one: the session's, then the build's. The
-/// two agree on an id both name.
-#[derive(Clone, Copy)]
+/// two agree on an id both name. The default is the build's alone.
+#[derive(Clone, Copy, Default)]
 pub struct KeyLists<'a> {
     #[cfg(feature = "shared-key-ids")]
     given: Option<&'a KeyIds>,
@@ -42,10 +42,10 @@ pub struct KeyLists<'a> {
 
 impl<'a> KeyLists<'a> {
     /// The list the session was handed at its open, where it was handed one, and the build's.
+    #[cfg(feature = "shared-key-ids")]
     #[inline(always)]
-    pub fn new(#[cfg(feature = "shared-key-ids")] given: Option<&'a KeyIds>) -> Self {
+    pub fn new(given: Option<&'a KeyIds>) -> Self {
         Self {
-            #[cfg(feature = "shared-key-ids")]
             given,
             of: PhantomData,
         }
@@ -212,10 +212,7 @@ mod tests {
 
     /// No list, or one of the build's alone.
     fn none<'a>() -> KeyLists<'a> {
-        KeyLists::new(
-            #[cfg(feature = "shared-key-ids")]
-            None,
-        )
+        KeyLists::default()
     }
 
     /// A name of an id its peer declared is read by that id alone, on the key its row has by then, and put
