@@ -2669,15 +2669,16 @@ local = "never"
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
 # a band below a landing's, so that no landing waits for a machine a turn holds. The forms and the legs ask for `after`,
-# which is before a run that names no band on a quarter of each machine's memory and in the lowest band past it; the others ask for
-# the lowest, `measurement`, in which whatever else runs goes first.
+# which is before a run that names no band on a quarter of each machine's memory and in the lowest band past it, and so do the
+# static gates; the others ask for the lowest, `measurement`, in which whatever else runs goes first.
 #
 # `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
-# answer within five minutes of it. So it asks for no lower band than any run's, which is still below a landing's: in the
-# lowest, one unit waited 30 to 276 s for each place it was given (2026-12-25).
+# answer within five minutes of it. In the lowest band one unit waited 30 to 276 s for each place it was given (2026-12-25), and
+# while it named no band the forms and the legs went before it on that quarter.
 [checks.postsubmit-gates]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-gates"]
 local = "never"
+priority = "after"
 
 [checks.postsubmit-lanes]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
