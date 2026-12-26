@@ -83,9 +83,6 @@ keyexpr_has_dsl	54	0	0	0
 keyexpr_matches	138	0	0	0
 keyexpr_range_equal	66	0	0	0
 keyexpr_relation	348	0	0	0
-keyexpr_relation_dp	664	0	0	0
-keyexpr_shape	154	0	0	0
-keyexpr_shape_schema	0	0	0	0
 keyexpr_walk	696	0	0	0
 linkstate	1490	20	0	0
 linkstate_link	174	4	0	0
