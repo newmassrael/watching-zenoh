@@ -5131,6 +5131,30 @@
         "no run of main says what the six libraries do of the two cases: the expected verdicts come of live runs made by hand on the host's clock, of which the four records are kept, until a run gives the libraries a clock of its own",
         "whether an implementation ends the link by the lease its peer stated or by the shorter of the two is not asked: the purpose of it is a case of its own"
       ]
+    },
+    "Round 8026": {
+      "decision_summary": "The demo waits the session's own timeout for a get that states none",
+      "changes_bullets": [
+        "wz-ap-demo on the cooperative engine: a get asked without --query-timeout-ms leaves the session's own timeout; the absent flag's 0 had reached the zenoh API as a get already out of time",
+        "the get is emitted by one body, emit_query, whose reply lines a test can read",
+        "the two burst tests of the tokio engine's buffered session run on a paused clock and wait for the drain they need",
+        "crates/wz/Cargo.toml, tokio-engine-exit.md and a new entry of the open-debt register say that the facade's runtime-tokio-uring turns nothing on"
+      ],
+      "verification_bullets": [
+        "a_get_without_a_stated_timeout_waits_for_its_answer: ok (wz-ap-demo with engine-coop and zenoh-config)",
+        "wz_query_reply_round_trip with the listener stalled 2 s: 2 passed with the fix; the cooperative one was red with the 0 ms timeout, its reply line a Timeout",
+        "a_host_that_wires_no_stage and the_drive_loop_waits: ok with the drive stalled 6 s in its first event; a copy of the first on the old clock was red there",
+        "clippy of wz-ap-demo with engine-coop and zenoh-config, and of wz-runtime-tokio, all targets: rc 0",
+        "the fourteen static gates and four of wz-verify: rc 0",
+        "the runs of the tests were before the last merge of main; the unit test was not seen red by its own defect"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the facade's io_uring name is open as debt-facade-io-uring-feature-turns-nothing-on until the ring's place is settled",
+        "the demo says where it listens before its entities stand; under a 2 s stall that order was not seen to fail"
+      ]
     }
   },
   "inventory_entries": {
@@ -6070,6 +6094,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED (fixed): decision recorded in ext_admit.rs: the extension's length bounds its fields, and a timestamp, timestamp stack, responder or source info body its fields do not fill exactly is refused as MalformedExt, shorter and longer alike (fields_fill_the_body); WireExpr and QueryValue keep the rest of the body as upstream reads it. Differential test conformance/differential/tests/zenoh_ext_body_extent.rs (4) records both answers: upstream reads across the body boundary, wz refuses. Unit tests in ext_admit (5)."
+    },
+    "debt-facade-io-uring-feature-turns-nothing-on": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-27; a setting that is ignored without a word). The facade's feature `runtime-tokio-uring` (`crates/wz/Cargo.toml`) enables `runtime-tokio` and does not forward to `wz-runtime-tokio/runtime-tokio-uring`, which is the feature that builds the ring (`uring.rs`, `uring_reactor.rs`) and lets a link choose it. `preset-ap-full` and `domain-runtime` name the facade's feature, so a build of either reads every link through tokio's reactor and says nothing of it. Of wz's own lanes, those that name the runtime crate's feature are the only ones that run the ring. The inventory entry `runtime-tokio-uring` is COMPLETE for the runtime crate's feature and not for the facade's. Whether the ring goes with the tokio engine or is built again on the cooperative one is not settled, and the answer closes this entry. DONE WHEN the facade's feature is gone with the ring, or a build that asks for it reads a stream link through the ring and a test of the facade says so."
     },
     "debt-face-loop-debug-frames": {
       "status": "active",

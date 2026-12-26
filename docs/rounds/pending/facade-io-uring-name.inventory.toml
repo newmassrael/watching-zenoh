@@ -1,5 +1,0 @@
-[[inventory_add]]
-id      = "debt-facade-io-uring-feature-turns-nothing-on"
-status  = "active"
-reason  = '''OPEN (filed 2026-12-27; a setting that is ignored without a word). The facade's feature `runtime-tokio-uring` (`crates/wz/Cargo.toml`) enables `runtime-tokio` and does not forward to `wz-runtime-tokio/runtime-tokio-uring`, which is the feature that builds the ring (`uring.rs`, `uring_reactor.rs`) and lets a link choose it. `preset-ap-full` and `domain-runtime` name the facade's feature, so a build of either reads every link through tokio's reactor and says nothing of it. Of wz's own lanes, those that name the runtime crate's feature are the only ones that run the ring. The inventory entry `runtime-tokio-uring` is COMPLETE for the runtime crate's feature and not for the facade's. Whether the ring goes with the tokio engine or is built again on the cooperative one is not settled, and the answer closes this entry. DONE WHEN the facade's feature is gone with the ring, or a build that asks for it reads a stream link through the ring and a test of the facade says so.'''
-source  = "open-debt register"
