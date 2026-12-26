@@ -3143,6 +3143,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// lock of their own, let go as the write returns, says `false`.
     const SENDS_UNDER_ONE_HOLD: bool = false;
 
+    /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
+    /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the
+    /// session's own calls alone says `false`, and its sends read no window to tell no one.
+    const LINKS_HEAR_STAGED: bool = true;
+
     /// Whether a sender of this profile's hands a key expression's message to go in the frame of
     /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
     /// linked): a profile whose owner tells each change by itself says `false`, and its senders
