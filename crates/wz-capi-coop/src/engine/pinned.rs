@@ -26,7 +26,6 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness")]
 use super::registry::KnownTokens;
-#[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
