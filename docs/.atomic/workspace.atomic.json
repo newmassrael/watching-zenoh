@@ -12803,6 +12803,23 @@
         "step 6 of ODT: a composite's parts declared by the door's one body, which pays the 296 and 408 bytes the api and ship images still owe",
         "the reading of the declaration cells on the landed change"
       ]
+    },
+    "Round 7884": {
+      "decision_summary": "Build two tests in the forms that lack what they name",
+      "changes_bullets": [
+        "The one-thread tests of a shared list import no counted pointer",
+        "A held-back key's test is compiled with the storage profile it asks"
+      ],
+      "verification_bullets": [
+        "clippy of all targets passed in the two forms that did not build",
+        "the shared-list tests of one thread ran in their form and passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
