@@ -4130,6 +4130,31 @@ impl GetsHeld {
             }
         }
     }
+
+    /// The get of `kind` whose row at `place` said `before` was retired: it is counted no more, and
+    /// the latest snapshot is the one before it.
+    #[inline]
+    fn end(&mut self, kind: GetKind, place: usize, before: u16) -> SnapshotGap {
+        let held = self.of_kind(kind);
+        *held = held.wrapping_sub(1);
+        let gone = (place as u16).wrapping_add(1);
+        let between = match kind {
+            GetKind::Query => None,
+            GetKind::Snapshot if self.latest == gone => {
+                self.latest = before;
+                None
+            }
+            GetKind::Snapshot => Some((gone, before)),
+        };
+        SnapshotGap { between }
+    }
+}
+
+/// What a retired get leaves among the snapshots, each of which names the one asked before it: the
+/// place it had, past by one, and the one it named, where a snapshot asked after it names it still.
+struct SnapshotGap {
+    #[cfg(feature = "liveliness-get")]
+    between: Option<(u16, u16)>,
 }
 
 /// The most rows of each kind the one table of entities holds: a subscriber's are held to
@@ -8612,12 +8637,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
-        Self::retire_entry(
+        let (removed, gap) = Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held),
+            #[cfg(feature = "liveliness-get")]
+            (&mut self.gets_held, handle.place()),
             mark,
-        )
+        )?;
+        self.close_gap(gap);
+        Some(removed)
     }
 
     /// The live get `handle` names, found once in `gets`, the pending gets' table alone, so what
@@ -8632,15 +8661,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_entry(handle)
     }
 
-    /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
-    /// still holds back in `held` ([`Self::cancel_get`]).
+    /// Retire the get of `entry`, `mark` run on its callback first, let go of what its row still
+    /// holds back in `held` ([`Self::cancel_get`]), and count it in `gets` no more, its row at the
+    /// place beside them. The gap it leaves among the snapshots is its caller's to close
+    /// ([`Self::close_gap`]), once the table is let go of.
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
+        #[cfg(feature = "liveliness-get")] (gets, place): (&mut GetsHeld, usize),
         mark: impl FnOnce(&ReplyCallback<F>),
-    ) -> Option<Removal<PendingGet<F, P>>> {
+    ) -> Option<(Removal<PendingGet<F, P>>, SnapshotGap)> {
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
@@ -8659,27 +8691,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let removed = entry.remove();
-        #[cfg(feature = "liveliness-get")]
-        self.let_go_of_get(kind, handle.place(), before);
         #[cfg(feature = "storage-profile")]
         held.let_go(&mut chain);
-        removed
+        let removed = removed?;
+        #[cfg(feature = "liveliness-get")]
+        let gap = gets.end(kind, place, before);
+        #[cfg(not(feature = "liveliness-get"))]
+        let gap = SnapshotGap {};
+        Some((removed, gap))
     }
 
-    /// A get of `kind` whose row at `place` said `before` was retired: it is counted no more, and a
-    /// snapshot leaves the chain of them.
+    /// Join the snapshots either side of the one that left `gap`.
+    #[inline(always)]
+    fn close_gap(&mut self, gap: SnapshotGap) {
+        #[cfg(feature = "liveliness-get")]
+        if let Some((gone, before)) = gap.between {
+            self.join_snapshots(gone, before);
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        let SnapshotGap {} = gap;
+    }
+
+    /// The snapshot asked after the one of `gone`, a place past by one, names `before` in its place.
+    // Cold: a snapshot is seldom retired before one asked after it.
     #[cfg(feature = "liveliness-get")]
-    fn let_go_of_get(&mut self, kind: GetKind, place: usize, before: u16) {
-        let held = self.gets_held.of_kind(kind);
-        *held = held.wrapping_sub(1);
-        if kind == GetKind::Query {
-            return;
-        }
-        let gone = (place as u16).wrapping_add(1);
-        if self.gets_held.latest == gone {
-            self.gets_held.latest = before;
-            return;
-        }
+    #[cold]
+    #[inline(never)]
+    fn join_snapshots(&mut self, gone: u16, before: u16) {
         let after = self
             .snapshots()
             .find(|(_, row)| row.before == gone)
@@ -8752,18 +8790,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
         Some(LegEnded::Over)
-    }
-
-    /// The get `handle` names ended, its row told the number of the claim the gets that end now are
-    /// of: the claim counts it, and starts at its row where that is the first of them.
-    #[inline]
-    fn note_ended(&mut self, handle: PendingGetHandle) {
-        // Below `slot_map::MAX_SLOTS`, a `u16`.
-        let place = handle.place() as u16;
-        if self.ending & EndedGets::COUNT == 0 || place < self.ended_from {
-            self.ended_from = place;
-        }
-        self.ending = EndedGets::with_one(self.ending);
     }
 
     /// A leg of the standing get `handle` names is asked of the face at place `at` of the
@@ -8954,7 +8980,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if self.renumber_ended(ENDED_LEFT, EndedGets::number(self.ending)) {
             // A claim of more than one: its walk reads the whole table.
             self.ending |= EndedGets::COUNT;
-            self.ended_from = 0;
         }
         self.take_ended_gets()
     }
