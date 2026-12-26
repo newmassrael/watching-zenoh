@@ -4422,7 +4422,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
         const {
             assert!(
                 core::mem::offset_of!(Self, params) - core::mem::offset_of!(Self, clock)
-                    <= core::mem::size_of::<T>() + 32
+                    <= core::mem::size_of::<T>().saturating_add(32)
             );
         }
         let from = const { core::mem::offset_of!(Self, params) };

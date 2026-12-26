@@ -1051,7 +1051,8 @@ impl<R: SessionRuntime> LinkTx<R> {
         // Past the link's place, what every send reads and writes is less than a line.
         const {
             assert!(
-                core::mem::offset_of!(Self, facts) <= core::mem::size_of::<R::LinkPlace>() + 40
+                core::mem::offset_of!(Self, facts)
+                    <= core::mem::size_of::<R::LinkPlace>().saturating_add(40)
             );
         }
         let facts = crate::link_facts::PlacedFacts::placed_in(&place);
