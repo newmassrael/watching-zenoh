@@ -21298,7 +21298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let heard = core.hears_declarations();
             // The answer that judges the filter tells its key: its row keeps it for the verdict this
             // hold writes as it lets go.
-            if made.waits {
+            if tables(&core.app).made_waits(made) {
                 let meets = heard && tables(&core.app).peers_meet(row, &core.peers());
                 tables_mut(&mut core.app).tell_waiting(made, meets);
                 #[cfg(not(wz_told_at_once))]

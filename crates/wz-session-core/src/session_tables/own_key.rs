@@ -490,13 +490,9 @@ pub struct Made {
     /// `redeclared-key-announce` says `again`.
     pub again: Option<KeyexprHandle>,
     /// The declarations of the key that go to the wire with the entity, in the order they are
-    /// told: the entity's own, then the one the caller named it by.
+    /// told: the entity's own, then the one the caller named it by. A write filter's that waits for
+    /// a peer is not moved yet ([`SessionTables::made_waits`]).
     pub told: [Option<KeyexprHandle>; 2],
-    /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
-    /// what meets it ([`SessionTables::holds_for_match`]): the caller asks the peers for the filter
-    /// and its key alike ([`SessionTables::peers_meet`]) and moves them
-    /// ([`SessionTables::tell_waiting`]).
-    pub waits: bool,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -748,7 +744,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             made,
             again,
             told: [own_told, given_told],
-            waits,
         })
     }
 }

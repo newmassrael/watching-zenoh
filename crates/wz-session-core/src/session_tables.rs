@@ -6149,8 +6149,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(handle)
     }
 
+    /// Whether the keys `made` names to tell were not moved, as a write filter's key waits for a peer
+    /// to declare what meets it ([`Self::holds_for_match`]): the caller asks the peers for the filter
+    /// and its key alike ([`Self::peers_meet`]) and moves them ([`Self::tell_waiting`]). Read off
+    /// the rows, so a build that holds no key for a match neither keeps nor asks it.
+    #[inline(always)]
+    pub fn made_waits(&self, made: &own_key::Made) -> bool {
+        self.holds_for_match()
+            && made
+                .told
+                .iter()
+                .flatten()
+                .any(|&key| self.keyexpr(key).is_some_and(|row| !row.told()))
+    }
+
     /// Move the keys of `made`, a write filter's declaration, that wait for a peer
-    /// ([`own_key::Made::waits`]) to the wire where one declared what `meets` the filter's key
+    /// ([`Self::made_waits`]) to the wire where one declared what `meets` the filter's key
     /// ([`Self::peers_meet`]): `made` then names those to tell, or none.
     pub fn tell_waiting(&mut self, made: &mut own_key::Made, meets: bool) {
         for key in &mut made.told {

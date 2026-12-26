@@ -16286,8 +16286,12 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             };
             let mut made = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
                 .expect("a filter with room");
-            assert_eq!(made.waits, announce == first_match, "{announce:?}: {key}");
-            if made.waits {
+            assert_eq!(
+                tables.made_waits(&made),
+                announce == first_match,
+                "{announce:?}: {key}"
+            );
+            if tables.made_waits(&made) {
                 tables.tell_waiting(&mut made, declares);
             }
             let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
@@ -16311,8 +16315,8 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             };
             let mut again = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
                 .expect("a second filter with room");
-            assert_eq!(again.waits, told.is_none(), "{key} again");
-            if again.waits {
+            assert_eq!(tables.made_waits(&again), told.is_none(), "{key} again");
+            if tables.made_waits(&again) {
                 tables.tell_waiting(&mut again, declares);
             }
             assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
@@ -16325,7 +16329,7 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
         let made = declare_routed(&mut tables, ask, subscriber, &mut || false, &mut None)
             .expect("a row with room");
-        assert!(!made.waits, "{announce:?}: a listener's key");
+        assert!(!tables.made_waits(&made), "{announce:?}: a listener's key");
         assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
     }
 }

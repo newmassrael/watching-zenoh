@@ -368,13 +368,14 @@ fn a_publishers_declaration_asks_its_peer_once() {
 /// the declaration, before the session reads anything more, and its puts name the key by its id
 /// once the peer's answer opens the filter: as `at-declare` does, with the same ids in the same
 /// order, each time the publisher is let go of and declared again, whatever the key's retraction and
-/// its telling again say, on a subscriber of the key itself and one of a key around it. Turned red
-/// by a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or
+/// its telling again say, on a subscriber of the key itself and one of a key around it, and whether
+/// or not another publisher holds the key told meanwhile, where `once` tells nothing more. The id a
+/// put names is the session's own in either case, never the peer's subscription's. Turned red by a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or
 /// one held again that the peer is told nothing of where `at-declare` tells it.
 #[test]
 fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
     const CYCLES: usize = 3;
-    let ran = |seed, announce, scope, retire, again, subscribes| {
+    let ran = |seed, announce, scope, retire, again, subscribes, held: bool| {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
@@ -383,6 +384,10 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
         let (listener, to) = listening(&sim, policy);
         let peer = dials(&sim, &listener, to, 3, 1);
         declares(&sim, &listener, &peer, 1, subscribes);
+        if held {
+            publishes(&listener, "lab/x");
+            sim.rest(&listener);
+        }
         (0..CYCLES)
             .map(|_| {
                 let filter = publishes(&listener, "lab/x");
@@ -409,11 +414,17 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
             for retire in [DeclaredKeyRetire::AtUndeclare, DeclaredKeyRetire::AtClose] {
                 for again in [RedeclaredKeyAnnounce::Once, RedeclaredKeyAnnounce::Again] {
-                    for subscribes in ["lab/x", "lab/**"] {
+                    for (subscribes, held) in [
+                        ("lab/x", false),
+                        ("lab/**", false),
+                        ("lab/x", true),
+                        ("lab/**", true),
+                    ] {
                         let under =
-                            |announce| ran(seed, announce, scope, retire, again, subscribes);
+                            |announce| ran(seed, announce, scope, retire, again, subscribes, held);
                         let here = under(DeclaredKeyAnnounce::AtFirstMatch);
-                        let case = format!("{scope:?}, {retire:?}, {again:?}, {subscribes}");
+                        let case =
+                            format!("{scope:?}, {retire:?}, {again:?}, {subscribes}, held {held}");
                         assert_eq!(here, under(DeclaredKeyAnnounce::AtDeclare), "{case}");
                         for (cycle, (inside, puts, _)) in here.iter().enumerate() {
                             let ids = inside.last().expect("told inside the declaration");
@@ -424,6 +435,10 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
                                     .all(|(id, rest)| u64::from(*id) == *ids && rest.is_none()),
                                 "{case}: a put named {puts:?}, told {inside:?}"
                             );
+                        }
+                        let told = here[CYCLES - 1].0.len();
+                        if held && again == RedeclaredKeyAnnounce::Once {
+                            assert_eq!(told, 1, "{case}: the key held is told once");
                         }
                     }
                 }
