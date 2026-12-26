@@ -46,10 +46,10 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_closure_query, z_closure_reply,
-    z_config_default, z_declare_queryable, z_encoding_from_str, z_encoding_move,
-    z_encoding_to_string, z_get, z_get_options_default, z_get_options_t, z_internal_encoding_check,
-    z_loaned_query_t, z_loaned_reply_t, z_owned_config_t, z_owned_encoding_t, z_owned_queryable_t,
-    z_owned_session_t, z_query_reply_err, z_query_reply_err_options_default,
+    z_config_default, z_declare_queryable, z_encoding_equals, z_encoding_from_str, z_encoding_loan,
+    z_encoding_move, z_encoding_text_plain, z_encoding_to_string, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_owned_config_t, z_owned_encoding_t,
+    z_owned_queryable_t, z_owned_session_t, z_query_reply_err, z_query_reply_err_options_default,
     z_query_reply_err_options_t, z_reply_err, z_reply_err_encoding, z_reply_err_payload,
     z_reply_is_ok, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     Z_OK,
@@ -124,9 +124,8 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, ctx: *mut c_void) 
                 Z_OK
             );
             assert!(
-                !z_internal_encoding_check(&encoding),
-                "z_query_reply_err consumes the options' moved encoding, as pico's \
-                 drops it"
+                z_encoding_equals(z_encoding_loan(&encoding), z_encoding_text_plain()),
+                "z_query_reply_err leaves the moved encoding its id, as zenoh-pico's does"
             );
         }
         // ARM 2 - the negative arm: NULL options.

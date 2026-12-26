@@ -679,8 +679,8 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
    `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
    while their faces are given, and two wide again. A test of the C ABI that widened the
-   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
-   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   process's pool once its listener had started (gone since, its fact held in the engine's own
+   tests) named the width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
    fixed at the first start is a process's, which a test beside it in one process could fix first.
    Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
    none taken off), the places past the width are taken off. Estimated from the layout, measured
@@ -1384,19 +1384,26 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-20)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-21)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
 the whole line is gone.
 
-- **OD-7, a document read before is not read again.** A config's place goes back to its pool with
-  the policies it composed and a text room past its values, and the next config takes the lowest
-  free place, the same one. The pool keeps one word that says the place still holds a document of
-  policies and limits alone; the word goes when the place is taken by anything else. The next
-  document of the same bytes, stated on a config that stated the same before it, takes the policies
-  as they lie. No memory is added but the word. A text with no room is not kept, nor one that
-  states a key, an endpoint or a credential. 1,900 and, with the dictionary's own keeping, 4,235.
+- **OD-7, a document with a dictionary is not read again.** The dictionary of key ids keeps the
+  document's text and, past it, what the document states beside its key ids in the build's places:
+  its profile, its policies, its limits, its transport and its node's address, 2 to 10 B each. A
+  document of the same bytes is known before it is checked as UTF-8 and stated from those rows. The
+  block is as wide as it was, and what is kept goes with the dictionary's last holder. One that
+  states a key of the config, a link's form, a link set, a group, a gossip key or `zext/e2e` is not
+  kept, nor one a door states a policy over. 4,235 instructions of a second session's prepare under
+  a profile. A first session pays for the keeping, about 35 code lines.
+- **OD-21, a document with no dictionary is known by its config's place.** A config's place goes back
+  to its pool with a text room past its values, and the next config takes the lowest free place, the
+  same one. The text and OD-7's rows lie past the values, and the pool keeps one word that says so;
+  the word goes when the place is taken by anything else. No memory is added but the word. A text
+  with no room is not kept. 1,900 instructions of the plain cell. OD-7's reader is the one reader of
+  the rows.
 - **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
   place in the table and an offset in the text (8 B), and the listener entries one checked slice
   read again where they are written. `apply_document` 2,208 B to about 320.

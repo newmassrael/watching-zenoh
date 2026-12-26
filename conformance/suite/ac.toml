@@ -34,6 +34,12 @@ fields = [
 ]
 
 [[message]]
+name = "hold-reads"
+from = "lower"
+summary = "Hold the reading of the link, or end the hold. `begin`: the adapter reads at most the message it waits for already, so what the implementation sends stays in the line and fills it. `end`: it reads on, and hands what the line held in its order. The implementation's end of the link is heard once the hold ends. A hold of a multicast group is an error of the test case."
+fields = [{ name = "step", type = "enum", values = ["begin", "end"] }]
+
+[[message]]
 name = "link-closed"
 from = "adapter"
 summary = "The implementation ended the link. `eof`: a read found the end of the stream, inside a message or between two. `reset`: the stack ended the connection abnormally, by a reset or by any other error a read gave. Nothing follows it on the link, and a later send on the link is an error of the test case."

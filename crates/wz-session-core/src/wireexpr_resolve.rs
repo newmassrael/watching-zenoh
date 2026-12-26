@@ -1501,7 +1501,7 @@ impl<'f> ViewedParts<'f> {
     /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
     /// the literal of id 0, and an id the sender declared with nothing after it. Every other form
     /// is composed in the buffer [`Self::resolve`] is lent.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[inline]
     pub(crate) fn lies_whole(&self) -> bool {
         self.id == 0 || (self.senders && self.suffix.is_none())
@@ -1509,7 +1509,7 @@ impl<'f> ViewedParts<'f> {
 
     /// [`Self::resolve`] with no buffer to compose a key in: a key that has to be composed
     /// ([`Self::lies_whole`]) is past the bound of it.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     pub(crate) fn resolve_whole<'k, P: Storage, O: Storage>(
         &self,
         spaces: &MappingSpaces<'k, P, O>,
@@ -2330,7 +2330,7 @@ mod bounded_space_tests {
     /// suffix joined to an id and our own space's id are refused, though the buffer resolves both.
     /// Turned red by a form counted among the whole ones that is composed
     /// (`ViewedParts::lies_whole`), or one resolved otherwise than by the shared rule.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[test]
     fn a_key_that_lies_whole_resolves_with_no_buffer() {
         let peer = table_of("peers/space/temp");
