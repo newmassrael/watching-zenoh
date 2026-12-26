@@ -23957,7 +23957,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keys_once: own,
             #[cfg(wz_own_snapshot)]
             given: if own { interest_id } else { EntityId::MAX },
-            ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
+            ..registry::KnownTokens::of_faces(
+                wz_session_core::keyexpr_match::AskedKey::new(keyexpr),
+                RowLinks::ANY,
+            )
         };
         let interest_id = u64::from(interest_id);
         #[cfg(wz_own_snapshot)]

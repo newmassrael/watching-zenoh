@@ -594,6 +594,7 @@ sites = [
 ]
 source = "crates/wz-keyexpr-match/src/lib.rs"
 register = []
+allow = "two facts: a key with what matching reads off its text, and the id, rest and mapping a Request named its key by, which its reply turns; neither holds what the other says"
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
