@@ -17,7 +17,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use wz_runtime_coop::session_drive::{LinkWaits, ReadySet, WaitOn};
+use wz_runtime_coop::session_drive::{AnySet, LinkWaits, WaitOn};
 
 use super::super::leader_seat::LentSet;
 use super::super::owners::{Owned, OwnedRun, MOST_OWNERS};
@@ -45,7 +45,7 @@ pub(super) struct ReadHeld {
     /// the task's own thread lets go of, from below the turn that holds that list.
     faces: Vec<Owned>,
     /// The task's readiness set, made at its first start and kept for the session's life.
-    pub(super) set: Option<Arc<dyn ReadySet>>,
+    pub(super) set: Option<Arc<AnySet>>,
 }
 
 impl PathTasks {
@@ -84,9 +84,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// The set of a path's receive task, made at its first start where the stack makes one.
-    pub(super) fn path_set(&self, held: &mut ReadHeld) -> Option<Arc<dyn ReadySet>> {
+    pub(super) fn path_set(&self, held: &mut ReadHeld) -> Option<Arc<AnySet>> {
         if held.set.is_none() {
-            held.set = LinkWaits::ready_set(self.rooms.waits()).map(Arc::from);
+            held.set = LinkWaits::ready_set(self.rooms.waits()).map(Arc::new);
         }
         held.set.clone()
     }
@@ -236,7 +236,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn leave_path(
         &self,
         path: &PathTask,
-        set: &dyn ReadySet,
+        set: &AnySet,
         member: usize,
         run: usize,
         which: impl Fn(usize) -> bool,

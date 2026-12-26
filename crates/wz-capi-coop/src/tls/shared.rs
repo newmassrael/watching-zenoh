@@ -18,7 +18,7 @@ use wz_platform::secret_bytes::SecretBytes;
 
 /// A value the library made of a secret, beside what it was made of, which an open is compared
 /// with to share it.
-pub(crate) struct Made<T> {
+pub struct Made<T> {
     value: T,
     /// What names the value and is no secret: a certificate chain, a pre-shared key's identity.
     public: Vec<u8>,

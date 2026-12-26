@@ -455,12 +455,6 @@ impl IdentitySlot {
     }
 }
 
-impl AsRef<Identity> for Identity {
-    fn as_ref(&self) -> &Identity {
-        self
-    }
-}
-
 impl Drop for Identity {
     fn drop(&mut self) {
         // SAFETY: this identity's own pointer, freed once; a session borrowing it cannot outlive
@@ -614,13 +608,6 @@ impl Psk {
 }
 
 #[cfg(feature = "psk")]
-impl AsRef<Psk> for Psk {
-    fn as_ref(&self) -> &Psk {
-        self
-    }
-}
-
-#[cfg(feature = "psk")]
 impl Drop for Psk {
     fn drop(&mut self) {
         for byte in &mut self.key {
@@ -703,51 +690,40 @@ impl Handed for AnyTransport {
     type At<'t> = Lent<'t>;
 }
 
-/// A transport of any type, lent for one call: its place, and its two calls on that place.
-///
-/// What a `&dyn Transport` is, but for its table of functions: a table is written data in a library
-/// loaded at any address, and these two are read off the code where the value is made.
+wz_session_core::thin_fn! {
+    /// [`Transport::send`] of a lent transport.
+    struct SendCall: Fn(buf: &[u8]) -> Io;
+}
+
+wz_session_core::thin_fn! {
+    /// [`Transport::recv`] of a lent transport.
+    struct RecvCall: Fn(buf: &mut [u8]) -> Io;
+}
+
+/// A transport of any type, lent for one call as its two calls: what a `&dyn Transport` is but for
+/// its table of functions, which a library loaded at any address writes as it is loaded.
 pub struct Lent<'t> {
-    on: *const (),
-    send: unsafe fn(*const (), &[u8]) -> Io,
-    recv: unsafe fn(*const (), &mut [u8]) -> Io,
-    _lent: PhantomData<&'t ()>,
+    send: SendCall<'t>,
+    recv: RecvCall<'t>,
 }
 
 impl<'t> Lent<'t> {
     /// `io`, lent for as long as this value lives.
     pub fn of<T: Transport>(io: &'t T) -> Self {
-        /// # Safety
-        /// `on` is the place of a live `T`.
-        unsafe fn send_to<T: Transport>(on: *const (), buf: &[u8]) -> Io {
-            // SAFETY: the caller's contract.
-            unsafe { &*on.cast::<T>() }.send(buf)
-        }
-        /// # Safety
-        /// As [`send_to`].
-        unsafe fn recv_from<T: Transport>(on: *const (), buf: &mut [u8]) -> Io {
-            // SAFETY: the caller's contract.
-            unsafe { &*on.cast::<T>() }.recv(buf)
-        }
         Self {
-            on: core::ptr::from_ref(io).cast(),
-            send: send_to::<T>,
-            recv: recv_from::<T>,
-            _lent: PhantomData,
+            send: SendCall::over(io, |io, buf| io.send(buf)),
+            recv: RecvCall::over(io, |io, buf| io.recv(buf)),
         }
     }
 }
 
 impl Transport for Lent<'_> {
     fn send(&self, buf: &[u8]) -> Io {
-        // SAFETY: `on` is the place of the `T` this value was made of (`Self::of`), whose borrow
-        // it holds, and `send` is the call made for that `T`.
-        unsafe { (self.send)(self.on, buf) }
+        self.send.call(buf)
     }
 
     fn recv(&self, buf: &mut [u8]) -> Io {
-        // SAFETY: as `send`.
-        unsafe { (self.recv)(self.on, buf) }
+        self.recv.call(buf)
     }
 }
 

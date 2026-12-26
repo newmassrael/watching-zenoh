@@ -35,6 +35,7 @@ use alloc::sync::Arc;
 #[cfg(not(feature = "host-lock"))]
 use core::cell::RefCell;
 use core::ffi::CStr;
+use core::marker::PhantomData;
 use core::net::SocketAddr;
 
 use wz_runtime_coop::locator_text::HOST_NAME_MAX;
@@ -175,21 +176,40 @@ impl<T> SessionCell<T> {
 #[cfg(not(feature = "host-lock"))]
 const REENTERED: TlsError = TlsError::State;
 
-/// A value of the library's counted by what uses it: each policy made of it holds it, and each
-/// session that reads it, so it ends with the last of them. A program that keeps a value for its
-/// life lends it (`&'static`) and counts nothing, as every program of one thread does.
-#[cfg(all(feature = "host-lock", feature = "alloc"))]
-pub type Shared<T> = Arc<dyn AsRef<T> + Send + Sync>;
+/// What a program keeps the library's values in: the types a policy has them of, which name the
+/// value each keeps. A program that keeps one beside something of its own (what it was made of)
+/// states a type of this ([`MbedPolicy::chain_counted`]); one that keeps the values alone is
+/// [`Alone`].
+pub trait Keeps: 'static {
+    /// What a value of the library's, an identity or a pre-shared key, is kept in.
+    type In<T: Send + Sync + 'static>: Send + Sync + 'static;
 
-/// How a policy has a value its sessions read: a program's own, lent for its life, or a counted
-/// one.
-enum Hold<T: 'static> {
-    Lent(&'static T),
-    #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    Counted(Shared<T>),
+    /// The value kept in `kept`.
+    fn value<T: Send + Sync + 'static>(kept: &Self::In<T>) -> &T;
 }
 
-impl<T> Clone for Hold<T> {
+/// The library's values kept by themselves.
+pub enum Alone {}
+
+impl Keeps for Alone {
+    type In<T: Send + Sync + 'static> = T;
+
+    fn value<T: Send + Sync + 'static>(kept: &T) -> &T {
+        kept
+    }
+}
+
+/// How a policy has a value its sessions read, kept as `P` keeps it: lent for the program's life, or
+/// counted by what uses it. Each policy made of a counted one holds it, and each session that
+/// reads it, so it ends with the last of them. A program that keeps a value for its life lends it
+/// and counts nothing, as every program of one thread does.
+enum Hold<P: Keeps, T: Send + Sync + 'static> {
+    Lent(&'static P::In<T>),
+    #[cfg(all(feature = "host-lock", feature = "alloc"))]
+    Counted(Arc<P::In<T>>),
+}
+
+impl<P: Keeps, T: Send + Sync> Clone for Hold<P, T> {
     fn clone(&self) -> Self {
         match self {
             Self::Lent(value) => Self::Lent(value),
@@ -199,10 +219,10 @@ impl<T> Clone for Hold<T> {
     }
 }
 
-impl<T> Hold<T> {
+impl<P: Keeps, T: Send + Sync> Hold<P, T> {
     /// A count of the value for a user of its own, where it is counted.
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    fn counted(&self) -> Option<Shared<T>> {
+    fn counted(&self) -> Option<Arc<P::In<T>>> {
         match self {
             Self::Lent(_) => None,
             Self::Counted(value) => Some(Arc::clone(value)),
@@ -216,10 +236,10 @@ impl<T> Hold<T> {
     /// what is answered.
     unsafe fn value(&self) -> &'static T {
         match self {
-            Self::Lent(value) => value,
+            Self::Lent(value) => P::value(value),
             #[cfg(all(feature = "host-lock", feature = "alloc"))]
             Self::Counted(value) => {
-                let value: &T = (**value).as_ref();
+                let value: &T = P::value(value);
                 // SAFETY: the value lies in the block the count holds, which stays where it is
                 // and is reached by no exclusive borrow for as long as a hold is there, and the
                 // caller keeps one past the last use.
@@ -230,15 +250,16 @@ impl<T> Hold<T> {
 }
 
 /// One Mbed TLS session: the channel a [`TlsStream`] runs over.
-pub struct MbedChannel {
+pub struct MbedChannel<P: Keeps = Alone> {
     state: SessionCell<Sealing>,
+    _keeps: PhantomData<fn() -> P>,
     /// The count of the identity the session presents, which the session reads until it is freed:
     /// declared after it, so dropped after it.
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    _presented: Option<Shared<Identity>>,
+    _presented: Option<Arc<P::In<Identity>>>,
 }
 
-impl SealedChannel for MbedChannel {
+impl<P: Keeps> SealedChannel for MbedChannel<P> {
     type Error = TlsError;
 
     // Done only once the last flight has reached the stream below: the library sends what it holds
@@ -298,7 +319,8 @@ impl SealedChannel for MbedChannel {
 /// exactly these (`Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_*`, `ENABLE_MTLS`, `VERIFY_NAME_ON_CONNECT`,
 /// the certificate and key of the end).
 ///
-/// `I` is how the end's identity is had: lent for the program, or counted (`Shared`).
+/// `I` is how the end's identity is had: lent for the program, or counted
+/// ([`MbedPolicy::chain_counted`]).
 #[derive(Clone, Copy)]
 pub struct ChainTrust<I = &'static Identity> {
     /// The certificate chain and key this end presents: always by a listener, by a dialer only
@@ -319,17 +341,28 @@ pub struct ChainTrust<I = &'static Identity> {
 }
 
 /// How a dial or a listener answers "who is the peer".
-#[derive(Clone)]
-enum Policy {
+enum Policy<P: Keeps> {
     Pinned(&'static Identity),
-    Chain(ChainTrust<Hold<Identity>>),
+    Chain(ChainTrust<Hold<P, Identity>>),
     #[cfg(feature = "psk")]
-    Psk(Hold<Psk>),
+    Psk(Hold<P, Psk>),
 }
 
-impl Policy {
+// Not derived: a derive would ask `Clone` of what the values are kept in.
+impl<P: Keeps> Clone for Policy<P> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Pinned(identity) => Self::Pinned(identity),
+            Self::Chain(chain) => Self::Chain(chain.clone()),
+            #[cfg(feature = "psk")]
+            Self::Psk(psk) => Self::Psk(psk.clone()),
+        }
+    }
+}
+
+impl<P: Keeps> Policy<P> {
     /// The channel of a session of `role`, for a dial of the server `name` when it is the client.
-    fn channel(&self, role: Role, name: Option<DialName<'_>>) -> Result<MbedChannel, TlsError> {
+    fn channel(&self, role: Role, name: Option<DialName<'_>>) -> Result<MbedChannel<P>, TlsError> {
         let host;
         #[cfg(all(feature = "host-lock", feature = "alloc"))]
         let mut presented = None;
@@ -382,6 +415,7 @@ impl Policy {
         let session = Session::open_by(role, answer)?;
         Ok(MbedChannel {
             state: SessionCell::new(Sealing { session, again: 0 }),
+            _keeps: PhantomData,
             #[cfg(all(feature = "host-lock", feature = "alloc"))]
             _presented: presented,
         })
@@ -427,17 +461,21 @@ impl NameText {
 #[derive(Clone)]
 pub struct TlsDial<D, A = AcceptBudget>(tls::TlsDial<D, MbedPolicy, A>);
 
-/// What makes an Mbed TLS session for a dial or an accept: who the peer must be.
-#[derive(Clone)]
-pub struct MbedPolicy {
-    policy: Policy,
+/// What makes an Mbed TLS session for a dial or an accept: who the peer must be. `P` is what the
+/// program keeps the values it is made of in.
+pub struct MbedPolicy<P: Keeps = Alone> {
+    policy: Policy<P>,
+}
+
+impl<P: Keeps> Clone for MbedPolicy<P> {
+    fn clone(&self) -> Self {
+        Self {
+            policy: self.policy.clone(),
+        }
+    }
 }
 
 impl MbedPolicy {
-    const fn of(policy: Policy) -> Self {
-        Self { policy }
-    }
-
     /// The chain-verified policy of `trust`.
     pub const fn chain(trust: ChainTrust) -> Self {
         Self::of(Policy::Chain(ChainTrust {
@@ -451,9 +489,22 @@ impl MbedPolicy {
         }))
     }
 
-    /// [`Self::chain`] of an identity counted by the policy and each of its sessions.
+    /// The policy whose ends prove the pre-shared key `psk`.
+    #[cfg(feature = "psk")]
+    pub const fn psk(psk: &'static Psk) -> Self {
+        Self::of(Policy::Psk(Hold::Lent(psk)))
+    }
+}
+
+impl<P: Keeps> MbedPolicy<P> {
+    const fn of(policy: Policy<P>) -> Self {
+        Self { policy }
+    }
+
+    /// The chain-verified policy of `trust` ([`MbedPolicy::chain`]), its identity counted by the
+    /// policy and each of its sessions.
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    pub fn chain_counted(trust: ChainTrust<Shared<Identity>>) -> Self {
+    pub fn chain_counted(trust: ChainTrust<Arc<P::In<Identity>>>) -> Self {
         Self::of(Policy::Chain(ChainTrust {
             identity: trust.identity.map(Hold::Counted),
             roots: trust.roots,
@@ -462,28 +513,23 @@ impl MbedPolicy {
         }))
     }
 
-    /// The policy whose ends prove the pre-shared key `psk`.
-    #[cfg(feature = "psk")]
-    pub const fn psk(psk: &'static Psk) -> Self {
-        Self::of(Policy::Psk(Hold::Lent(psk)))
-    }
-
-    /// [`Self::psk`] of a key counted by the policy.
+    /// The policy whose ends prove the pre-shared key `psk` ([`MbedPolicy::psk`]), the key
+    /// counted by the policy.
     #[cfg(all(feature = "psk", feature = "host-lock", feature = "alloc"))]
-    pub fn psk_counted(psk: Shared<Psk>) -> Self {
+    pub fn psk_counted(psk: Arc<P::In<Psk>>) -> Self {
         Self::of(Policy::Psk(Hold::Counted(psk)))
     }
 }
 
-impl ChannelPolicy for MbedPolicy {
-    type Channel = MbedChannel;
+impl<P: Keeps> ChannelPolicy for MbedPolicy<P> {
+    type Channel = MbedChannel<P>;
 
     // The policy first: one that cannot make a session never connects.
     fn open(
         &self,
         role: Role,
         name: Option<DialName<'_>>,
-    ) -> Result<MbedChannel, Refused<TlsError>> {
+    ) -> Result<MbedChannel<P>, Refused<TlsError>> {
         self.policy.channel(role, name).map_err(Refused::Channel)
     }
 

@@ -25,6 +25,7 @@ use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -35,9 +36,9 @@ use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
-use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy, Shared};
+use wz_tls_mbedtls::stream::{ChainTrust, Keeps, MbedPolicy};
 
-use super::shared::OpenMaterial;
+use super::shared::{Made, OpenMaterial};
 use super::{HostChannel, HostTlsError};
 
 /// The bytes the library's allocations come from on a host. The memory is zeroed and so reserved
@@ -316,6 +317,18 @@ fn unix_now() -> Option<i64> {
     i64::try_from(secs).ok()
 }
 
+/// A session's values kept beside what each was made of ([`Made`]), which an open is compared with
+/// to share them.
+pub enum OfMaterial {}
+
+impl Keeps for OfMaterial {
+    type In<T: Send + Sync + 'static> = Made<T>;
+
+    fn value<T: Send + Sync + 'static>(kept: &Made<T>) -> &T {
+        kept.as_ref()
+    }
+}
+
 /// The channel of Mbed TLS: its library started on its arena, its identities and roots made once
 /// for each distinct PEM, and the time of each dial and accept stated to the roots.
 pub struct MbedTls;
@@ -323,9 +336,9 @@ pub struct MbedTls;
 impl HostChannel for MbedTls {
     type Error = TlsError;
     type Material = Infallible;
-    type Identity = Shared<Identity>;
+    type Identity = Arc<Made<Identity>>;
     type Roots = Trust;
-    type Policy = MbedPolicy;
+    type Policy = MbedPolicy<OfMaterial>;
 
     fn start() -> Result<(), TlsError> {
         ARENA.started(channel::start)
@@ -334,7 +347,7 @@ impl HostChannel for MbedTls {
     fn identity(
         chain: &[u8],
         key: &SecretBytes,
-    ) -> Result<Shared<Identity>, HostTlsError<TlsError>> {
+    ) -> Result<Arc<Made<Identity>>, HostTlsError<TlsError>> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
         let made = OPEN.of(chain, key, || identity_of(chain, key))?;
         Ok(made)
@@ -360,11 +373,11 @@ impl HostChannel for MbedTls {
     }
 
     fn chain(
-        identity: Option<Shared<Identity>>,
+        identity: Option<Arc<Made<Identity>>>,
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
         Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
@@ -375,7 +388,10 @@ impl HostChannel for MbedTls {
 
     /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+    fn psk(
+        key: &SecretBytes,
+        identity: &[u8],
+    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
         let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
         Ok(MbedPolicy::psk_counted(made))

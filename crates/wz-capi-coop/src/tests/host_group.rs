@@ -1415,7 +1415,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
 fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     use crate::engine::owners::{OwnedRun, PooledSession};
     use std::sync::atomic::Ordering::SeqCst;
-    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
     use wz_session_core::policy::ConcurrentReads;
 
     const BOUND: usize = wz_session_core::caps::GROUP_READS_PER_MOVE;
@@ -1468,7 +1468,15 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     let turns = || engine.takes.group_row_turns.load(SeqCst);
     let units = || engine.takes.group_walk_units.load(SeqCst);
     let mut pass = |came: &[usize]| {
-        let pass = PooledSession::own_pass(&*engine, MEMBER, RUN, 0, &mut mine, came, &Silent);
+        let pass = PooledSession::own_pass(
+            &*engine,
+            MEMBER,
+            RUN,
+            0,
+            &mut mine,
+            came,
+            &AnySet::new(Silent),
+        );
         assert!(pass.gone.none(), "the row stays the owner's");
         pass.wait_ms.expect("the session runs")
     };
@@ -1560,7 +1568,7 @@ fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
 fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_runs() {
     use crate::engine::owners::{OwnedRun, PooledSession, RUN_MARKS};
     use std::sync::atomic::Ordering::SeqCst;
-    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
     use wz_session_core::policy::ConcurrentReads;
 
     const MEMBER: usize = 0;
@@ -1625,7 +1633,15 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         faces: faces.clone(),
         ..OwnedRun::default()
     };
-    let pass = PooledSession::own_pass(&*engine, MEMBER, RUN, 0, &mut earlier, &[at], &Silent);
+    let pass = PooledSession::own_pass(
+        &*engine,
+        MEMBER,
+        RUN,
+        0,
+        &mut earlier,
+        &[at],
+        &AnySet::new(Silent),
+    );
     assert!(pass.wait_ms.is_none(), "the earlier run is over");
     assert_eq!(
         turns(),
@@ -1636,7 +1652,15 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         faces,
         ..OwnedRun::default()
     };
-    let pass = PooledSession::own_pass(&*engine, MEMBER, LATER, 0, &mut later, &[at], &Silent);
+    let pass = PooledSession::own_pass(
+        &*engine,
+        MEMBER,
+        LATER,
+        0,
+        &mut later,
+        &[at],
+        &AnySet::new(Silent),
+    );
     assert!(pass.wait_ms.is_some(), "CONTROL: the later run goes on");
     assert_eq!(
         turns() - before,
