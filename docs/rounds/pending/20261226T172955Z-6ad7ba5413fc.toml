@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A step of no time waits as every other read of the session does.
+A step that found no look standing asked each link's transport one at a time whether it held input (Session::links_tell), a loop of its own beside the wait every read makes. It now makes that wait with no time in it: the links' stack is asked once for all the entries, the marks and the port are answered by the same body, and what the wait found is left as the step's look (Session::look_stands). links_tell, LinkHolds and LinkWaits::holds are deleted, with the reader's word of whether its links can be asked one by one.
+'''
+changes = '''
+- wz-capi-coop engine/direct.rs: Session::look_stands; Session::pump_wait's arms told and looks_anew, Session::links_tell, ReaderOwn::asks_links and SessionWaits::UNTOLD deleted. wz-runtime-coop session_drive.rs, app_link.rs, either_links.rs: LinkHolds and LinkWaits::holds deleted. Register rows one-read-5f2, one-read-5i, rxs-lend-1 and rxs-due-1; one-read-5g folded into 5i. The step's test of marked turns says what a build of link expiry reads.
+'''
+verification = '''
+- wz-capi-coop: 474 of the step, receive, listen, get, group and program-transport tests in one form with groups, queries and threads, 25 in the one-lock form, 13 in the form of one thread. wz-runtime-coop: the entry's mark and the wait's mark, 2 passed. wz-capi-pico: the step's tests, 5 passed.
+- One of the step's tests was red in the form with link expiry, whose build asks the session for its link's end at every step of the row: the test says so now, and 29 passed there.
+- Clippy passed for wz-capi-coop in four forms and for wz-runtime-coop in its default form and with every feature.
+- The 18 static gates, size_register_gate --check and land_preflight.py --tip: 0.
+- Images against the merge base: nostd +0, pdef -16, no RAM moved; the other two were not made yet. No body was turned off to see its tests fail.
+- wz-capi-coop with every feature was not built: at this base wz-session-core does not compile there (send_place.rs).
+'''
+carry = '''
+- one-read-5i, next: the two loops of the read into one. Then the turn's end, which counts anew the times a message does not move.
+- The instructions and lines of this step are not measured on this commit.
+'''
