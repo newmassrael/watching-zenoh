@@ -660,8 +660,9 @@ unsafe fn ask_of<'k, 'o>(
 /// written once the entity is declared.
 ///
 /// # Safety
-/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it; `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a
-/// kind that takes none), `options` null or valid options of it, `out` a writable owned block of it.
+/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it;
+/// `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a kind
+/// that takes none), `options` null or valid options of it, `out` a writable owned block of it.
 #[cfg(feature = "open-declared")]
 #[inline(never)]
 pub(crate) unsafe fn declare_prepared(
