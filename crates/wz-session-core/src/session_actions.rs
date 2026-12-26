@@ -11900,14 +11900,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             outbound:
                 crate::transport_tx::Outbound {
                     conduit,
-                    // R2923 — the message's congestion control, off its own ext_qos:
-                    // `Drop` may be dropped when its conduit's link is congested, `Block`
-                    // waits and closes the session if the link never frees.
-                    //
-                    // R2952 — the whole `ext_qos`, not only its congestion control: a
-                    // `BlockFirst` message's slot is keyed by its own priority.
-                    qos,
                     size: worst_case_payload,
+                    // Read where a stage asks it, by the builds that have the stage.
+                    qos: _,
                 },
             // What the counters take of the message once it is pushed.
             count: _count,
@@ -12104,7 +12099,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Scheduled or dropped, it is a sent message to the caller, as
         // upstream's `schedule` reports it. A lend-only session sends it as a blocking one.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+        let block_first =
+            message.outbound.qos.congestion() == crate::qos::CongestionControl::BlockFirst;
         #[cfg(all(
             feature = "alloc",
             not(feature = "tx-lend-only"),
@@ -12116,7 +12112,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             match self.schedule_block_first(
                 message_priority,
                 Conduit::new(priority, reliable),
-                qos,
+                message.outbound.qos,
                 worst_case_payload,
                 _count,
                 encode_body,
@@ -12340,7 +12336,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 reserved,
                 behind: Self::SENDS_BEHIND,
                 #[cfg(not(feature = "transport-qos"))]
-                express: qos.is_express(),
+                express: message.outbound.qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
                 control: message_priority == Priority::Control,
                 #[cfg(feature = "transport-lowlatency")]
