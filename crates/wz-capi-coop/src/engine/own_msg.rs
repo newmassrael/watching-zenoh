@@ -46,7 +46,7 @@ where
     #[cfg(feature = "lease-beside-read")]
     Paced(&'a OnPaced<'a>),
     /// A keep-alive the program asks for on every link ([`Self::KEEP_ALIVE`]).
-    KeepAlive(core::marker::PhantomData<fn() -> &'a Session<L, C, Abi>>),
+    KeepAlive(core::marker::PhantomData<&'a Session<L, C, Abi>>),
     /// The request of a get, where it is told the faces by the take that decides it and not
     /// written after that take; and what a test does under a query's place.
     #[cfg(any(
