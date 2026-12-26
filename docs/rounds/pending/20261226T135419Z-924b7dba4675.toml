@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two forms were red at every turn of the forms' set whatever landed, because cargo builds their packages on no host as they stand. The example of a repository that pins wz is a workspace cargo reads only once wz is laid out under it, and the control of the sanitizer is a library without std, linked alone, whose workspace unwinds, which a stable compiler refuses. The forms were derived from every member of every workspace, and only a board's image was left out. The derivation now leaves these two kinds out as well, reading each from the manifests and the crate's root attribute, with no package named; a change that touches one is told so on a line of its own. The programs that lay the example out and give the control its profile still build both.
+'''
+changes = '''
+- scripts/lib/leg_forms.py: the packages no form is asked of are derived in one place (unbuilt), for the forms of a change and for every form of main; the selftest holds eight fixtures and the set this tree has.
+- scripts/lib/land_compiles.py: the compile before a landing reads the same set.
+'''
+verification = '''
+- leg_forms.py --selftest and land_compiles.py --selftest: exit 0 (47 cases in the second).
+- The set derived for this tree, beside the boards' images, is the two packages and no other: the selftest compares it whole.
+- The fourteen static gates and the four gates of tools/wz-verify a lane runs: exit 0. The landing preflight's --tip: exit 0.
+- Not run: a turn of the forms' set. The two reds close when the next turn no longer finds their units.
+'''
+carry = '''
+- None.
+'''
