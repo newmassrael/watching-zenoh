@@ -1377,8 +1377,11 @@ The open's deepest stack at `2505b20893b` is 3,904 B (M), 240 over that at `fa15
 grew from 928 to 1,328 when the assembly's two steps came into its frame, and it stood under
 `read_open_in`, 1,504. The first step now reads the config and then calls the assembly
 (`assemble_read`), so neither frame stands under the other. What the reading answers lies in the
-session's block already, so nothing is copied for it. The reading's path is about 2,700 (E); the
-assembly's is not read yet.
+session's block already, so nothing is copied for it. At `65c63f53d6f` the reading's path is
+2,976 B and the assembly's 3,176, the deepest (M): `assemble_read` is 1,344 of it, under which
+three calls are about as deep as each other, the build's 1,056, the prepare's 832 and
+`state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
+1,746 under the profile (M).
 
 ### 7.4 The rest of the cell, by owner
 
