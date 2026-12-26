@@ -113,7 +113,7 @@ use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
     Entry, Handle, Removal, RowLayout, SlotMap, SlotRows, Slots, SlotsLend, SlotsMut, SlotsRef,
-    Vacant,
+    Vacant, MAX_SLOTS,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -4008,10 +4008,10 @@ impl TableRows {
 // bytes are bound by the build's and an open whose limits are the build's writes none of them.
 #[derive(Clone, Copy, Debug)]
 struct PlaneBounds {
-    under_publishers: usize,
-    under_queriers: usize,
+    under_publishers: u16,
+    under_queriers: u16,
     #[cfg(feature = "key-matching-listener")]
-    under_listeners: usize,
+    under_listeners: u16,
 }
 
 impl PlaneBounds {
@@ -4035,18 +4035,18 @@ impl PlaneBounds {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
             (FilterOwner::KeyListener { .. }, _) => {
-                under(build.key_listeners, self.under_listeners)
+                rows_under(build.key_listeners, self.under_listeners)
             }
             (FilterOwner::Entity, Plane::Subscribers) => {
-                under(build.publishers, self.under_publishers)
+                rows_under(build.publishers, self.under_publishers)
             }
             (FilterOwner::Entity, Plane::Queryables { .. }) => {
-                under(build.queriers, self.under_queriers)
+                rows_under(build.queriers, self.under_queriers)
             }
             // An aggregate stands for one publisher at least, so its filters are no more than the
             // publishers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            (FilterOwner::Aggregate, _) => under(build.publishers, self.under_publishers),
+            (FilterOwner::Aggregate, _) => rows_under(build.publishers, self.under_publishers),
         }
     }
 }
@@ -4058,8 +4058,8 @@ impl PlaneBounds {
 #[cfg(feature = "liveliness-get")]
 #[derive(Clone, Copy, Debug)]
 struct GetBounds {
-    under_queries: usize,
-    under_snapshots: usize,
+    under_queries: u16,
+    under_snapshots: u16,
 }
 
 #[cfg(feature = "liveliness-get")]
@@ -4080,8 +4080,8 @@ impl GetBounds {
     fn of_kind(self, kind: GetKind) -> usize {
         let build = TableRows::BUILD;
         match kind {
-            GetKind::Query => under(build.pending_queries, self.under_queries),
-            GetKind::Snapshot => under(build.pending_snapshots, self.under_snapshots),
+            GetKind::Query => rows_under(build.pending_queries, self.under_queries),
+            GetKind::Snapshot => rows_under(build.pending_snapshots, self.under_snapshots),
         }
     }
 }
@@ -4095,13 +4095,13 @@ impl GetBounds {
 // one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
-    under_samples: usize,
-    under_tokens: usize,
-    under_own: usize,
-    under_queries: usize,
-    under_history: usize,
-    under_share: usize,
-    under_matching: usize,
+    under_samples: u16,
+    under_tokens: u16,
+    under_own: u16,
+    under_queries: u16,
+    under_history: u16,
+    under_share: u16,
+    under_matching: u16,
 }
 
 impl SubscriberBounds {
@@ -4132,8 +4132,8 @@ impl SubscriberBounds {
         }
         let build = TableRows::BUILD.history_queryables;
         (
-            under(build, self.under_history),
-            under(build, self.under_share),
+            rows_under(build, self.under_history),
+            rows_under(build, self.under_share),
         )
     }
 
@@ -4146,24 +4146,40 @@ impl SubscriberBounds {
     fn of_kind(self, kind: ListenerKind) -> usize {
         let build = TableRows::BUILD;
         match kind {
-            ListenerKind::Samples => under(build.subscribers, self.under_samples),
-            ListenerKind::Tokens => under(build.liveliness_subscribers, self.under_tokens),
-            ListenerKind::Token => under(build.tokens, self.under_own),
-            ListenerKind::Queries => under(build.queryables, self.under_queries),
-            ListenerKind::Matching => under(build.matching_listeners, self.under_matching),
+            ListenerKind::Samples => rows_under(build.subscribers, self.under_samples),
+            ListenerKind::Tokens => rows_under(build.liveliness_subscribers, self.under_tokens),
+            ListenerKind::Token => rows_under(build.tokens, self.under_own),
+            ListenerKind::Queries => rows_under(build.queryables, self.under_queries),
+            ListenerKind::Matching => rows_under(build.matching_listeners, self.under_matching),
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => under(build.subscribers, self.under_samples),
+            ListenerKind::Aggregate => rows_under(build.subscribers, self.under_samples),
         }
     }
 }
 
-/// What `rows` is under `build`, and the rows of a bound that is so far under it: each undoes the
-/// other, past the build's as under it, so a bound of no rows past a table's own
-/// ([`TableRows::UNBOUND`]) is kept as one under it is.
-const fn under(build: usize, rows: usize) -> usize {
-    build.wrapping_sub(rows)
+/// What `rows` is under `build`, each read as no more than a table's most rows
+/// ([`table_most`]): what a bound is kept as, which [`rows_under`] undoes, past the build's as
+/// under it, so a bound of no rows past a table's own ([`TableRows::UNBOUND`]) is kept as one
+/// under it is.
+const fn under(build: usize, rows: usize) -> u16 {
+    table_most(build).wrapping_sub(table_most(rows))
+}
+
+/// The rows of a bound that is `under` below `build` ([`under`]).
+const fn rows_under(build: usize, under: u16) -> usize {
+    table_most(build).wrapping_sub(under) as usize
+}
+
+/// `rows`, or a table's most rows where it is past them: no table holds more, so a bound past them
+/// bounds as they do.
+const fn table_most(rows: usize) -> u16 {
+    if rows > MAX_SLOTS {
+        u16::MAX
+    } else {
+        rows as u16
+    }
 }
 
 /// The entity ids a session's tables handed out, counted, so tables of all zero bytes have handed

@@ -11445,7 +11445,7 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
     let zero: PlaneBounds = unsafe { core::mem::zeroed() };
     assert_eq!(
         zero.of_filter(Plane::Subscribers, FilterOwner::Entity),
-        caps::MAX_PUBLISHERS
+        caps::MAX_PUBLISHERS.min(MAX_SLOTS)
     );
     assert_eq!(
         zero.of_filter(
@@ -11454,17 +11454,18 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
             },
             FilterOwner::Entity
         ),
-        caps::MAX_QUERIERS
+        caps::MAX_QUERIERS.min(MAX_SLOTS)
     );
     let unbound = PlaneBounds::UNBOUND;
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
-        usize::MAX
+        MAX_SLOTS,
+        "a table's most rows, which bounds nothing"
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
-        usize::MAX
+        MAX_SLOTS
     );
     let rows = TableRows {
         publishers: 3,
@@ -11488,6 +11489,32 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
         bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
+}
+
+/// A bound is read back as the rows it was given, under the build's, at it and past it, and as a
+/// table's most where either is past what a table holds. Turned red by a difference kept in fewer
+/// bits than a table's rows are counted in, or by rows past a table's most kept as their low bits.
+#[test]
+fn a_bound_is_read_back_as_its_rows_or_a_tables_most() {
+    for build in [0, 4, MAX_SLOTS, usize::MAX] {
+        for rows in [
+            0,
+            3,
+            4,
+            5,
+            MAX_SLOTS - 1,
+            MAX_SLOTS,
+            MAX_SLOTS + 1,
+            usize::MAX,
+        ] {
+            assert_eq!(
+                rows_under(build, under(build, rows)),
+                rows.min(MAX_SLOTS),
+                "{rows} rows under {build}"
+            );
+        }
+        assert_eq!(under(build, build), 0, "the build's own is kept as zero");
+    }
 }
 
 /// A session's tables of the region policy, their rows and their key arena, as a region of the
