@@ -57,7 +57,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 use super::lock;
-use super::registry::{FaceRow, HeldFace};
+use super::registry::{FaceId, FaceRow, HeldFace};
 use super::KeyStore;
 
 /// The watch events the dispatch of one message makes at most: the one declaration or retraction
@@ -395,9 +395,13 @@ struct Watch {
     /// Owed what the peers hold, told before any live event, which it is not told meanwhile.
     catching_up: bool,
     /// The declaration its catch-up told last, by its face and its id ([`next_held`]): what a
-    /// catch-up told in parts goes on from, `None` before its first.
-    read: Option<(HeldFace, u64)>,
+    /// catch-up told in parts goes on from, [`UNREAD`] before its first.
+    read: (HeldFace, u64),
 }
+
+/// Where a catch-up stands before its first declaration: at the first place, on the face of no id.
+/// An `Option` of the pair is a word wider than the pair, which has no spare value for `None`.
+const UNREAD: (HeldFace, u64) = (HeldFace::new(0, FaceId::MAX), 0);
 
 /// A row: the watch it holds, if any, and the cell its sink lies in. The watch is the table's,
 /// reached with its lock held ([`Held`]); the cell lies outside the lock, as a call of the watch
@@ -807,7 +811,7 @@ fn next_held<'f, I>(
     plane: DeclPlane,
     key: &Option<WatchedKey>,
     faces: &impl Fn() -> I,
-    read: Option<(HeldFace, u64)>,
+    (last, read): (HeldFace, u64),
     told: &mut Told,
 ) -> Option<CaughtUp>
 where
@@ -815,11 +819,10 @@ where
 {
     let mut found: Option<CaughtUp> = None;
     for (face, tables, peer) in faces() {
-        let after = match read {
-            Some((last, _)) if face.at() < last.at() => continue,
-            Some((last, id)) if face == last => Some(id),
-            _ => None,
-        };
+        if face.at() < last.at() {
+            continue;
+        }
+        let after = (face == last).then_some(read);
         held_of(plane, tables, |id, keyexpr| {
             if after.is_some_and(|after| id <= after) {
                 return;
@@ -1046,7 +1049,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             key,
             lost: 0,
             catching_up: true,
-            read: None,
+            read: UNREAD,
         });
         Ok(id)
     }
@@ -1166,7 +1169,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                 let Some(caught) = caught else {
                     break;
                 };
-                watch.read = Some(caught.read);
+                watch.read = caught.read;
                 if caught.fits {
                     return Some(WatchCall::begun(cell));
                 }
@@ -1624,8 +1627,8 @@ mod tests {
         assert_eq!(hand_all(watches), 4, "two watches for each event");
         let [declared_b, _] = told_of(1, "demo/b");
         let [_, retracted_a] = told_of(2, "demo/a");
-        assert_eq!(*lock(&b), [declared_b.clone()]);
-        assert_eq!(*lock(&a), [retracted_a.clone()]);
+        assert_eq!(*lock(&b), core::slice::from_ref(&declared_b));
+        assert_eq!(*lock(&a), core::slice::from_ref(&retracted_a));
         assert_eq!(*lock(&every), [declared_b, retracted_a]);
         assert!(!watches.owes());
     }
