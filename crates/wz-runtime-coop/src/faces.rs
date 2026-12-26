@@ -152,7 +152,7 @@ pub trait FaceSession {
 
     /// Whether the link's session ended on a Close its peer sent
     /// (`SessionLinkActions::handshake_loss`), which the life of a face that dials again reads
-    /// for the session's `peer-close-is-final` ([`FaceRead::closed_by_peer`]). The provided
+    /// for the session's `peer-close-is-final` ([`FaceNews::closed_by_peer`]). The provided
     /// form says not, as [`Self::end_cause`] tells nothing.
     fn closed_by_peer(&self) -> bool {
         false
@@ -3609,7 +3609,7 @@ enum NodeLinks {
 /// link stands, and what it did since. The answer of its dial, kept for the link it made, is
 /// written where the reader asked for it, so a step that reads an established face moves no
 /// room for a link it does not have.
-pub struct FaceRead {
+pub struct FaceNews {
     /// Which face it is: the dial role's, or one taken besides.
     pub role: LinkRole,
     /// What the face's link came to since it was last read, as its life's input.
@@ -5254,10 +5254,10 @@ impl<
         now_us: u64,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
-    ) -> FaceRead {
+    ) -> FaceNews {
         let role = faces.role_at(at);
         let Some(place) = faces.face_mut(at) else {
-            return FaceRead {
+            return FaceNews {
                 role,
                 input: LinkInput::Tick,
                 closed_by_peer: false,
@@ -5305,7 +5305,7 @@ impl<
             _ => None,
         };
         if let Some(input) = dialled {
-            return FaceRead {
+            return FaceNews {
                 role,
                 input,
                 closed_by_peer: false,
@@ -5325,7 +5325,7 @@ impl<
         let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
         let _ = over;
-        FaceRead {
+        FaceNews {
             role,
             input,
             closed_by_peer,
@@ -6591,7 +6591,7 @@ mod tests {
                 .any(|(_, place)| place.link.wire().is_some_and(|wire| wire.owes_write()))
         }
 
-        fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
+        fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceNews {
             self.links
                 .read_face(&mut self.table, at, now_us, &self.texts, &mut InCell)
         }
