@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A watch of the peers' declarations keeps where its catch-up stands in three words again. The place was an option of a pair that has no spare value for none, which made each row a word longer than its bound in the builds that have the watches. It now starts at a pair that names no face.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/decl_watch.rs: `UNREAD`, the place a catch-up starts at, in the stead of an option; two test assertions compare their one event without a copy of it
+'''
+verification = '''
+- On 37a2884ed35: cargo test -p wz-capi-coop --lib decl_watch in the build of declarations-synced-event, liveliness and remote-declaration-watch, ran 33; none failed
+- On 37a2884ed35: clippy --all-targets of wz-capi-coop in the same build with warnings denied, exit 0
+- On 37a2884ed35: the static gates and the landing preflight, exit 0
+- Not run: the size of the images
+'''
+carry = '''
+- Nothing
+'''
