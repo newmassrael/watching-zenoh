@@ -75,9 +75,8 @@ zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature of
 [package.metadata.wz-docs]
 refused = ["domain-api", "domain-platform"]
 # The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
-# (`wz-runtime-tokio`'s guards), and `api-compat-rust` reaches that engine through the zenoh
-# crate: the AP sets give up the slot profile, the MCU sets the Rust API and every other door to
-# that crate, whose sessions the heap engine `wz-capi-coop` opens (`zenoh-engine-coop`, which the
+# (`wz-runtime-tokio`'s guards): the AP sets give up the slot profile, the MCU sets the Rust API
+# and every other door to the zenoh crate, whose sessions the heap engine `wz-capi-coop` opens (`zenoh-engine-coop`, which the
 # advanced zenoh-ext and the storage host build on, and the REST bridge). The zenoh-pico C library
 # runs on its own lend-only engine, which the tokio engine refuses too: its set gives up the tokio
 # runtime and the Rust API, and the MCU sets give the C library up.
@@ -1346,8 +1345,7 @@ ext-pubsub-serde-codec = ["wz-runtime-tokio?/ext-pubsub-serde-codec"]
 # The REST -> zenoh HTTP/1.1 bridge. Pulls the wz-rest crate, which serves a
 # session of the Rust API. It selects no engine for that session: the program
 # opens it from the zenoh crate it names (`api-compat-rust` or
-# `zenoh-engine-coop` here, or the crate itself), and `api-compat-rust` would
-# turn on the tokio engine for every build that carries the bridge. The marker
+# `zenoh-engine-coop` here, or the crate itself). The marker
 # has the tokio engine's plugin registry report `rest` as `Loaded` in a build
 # that also carries that engine; the bridge no longer runs on it, so the build
 # that composes both is where the fact lives.
@@ -1386,9 +1384,7 @@ api-compat-rust = [
     "zenoh-ext/default",
 ]
 # The zenoh crate on the cooperative engine (docs/design/tokio-engine-exit.md, T9), re-exported as
-# `wz::zenoh_family::zenoh`: the session API alone, its sessions opened by `wz-capi-coop`. A build
-# that turns on `api-compat-rust` too runs the tokio engine, which that feature's `open-policies`
-# door names; a program that must run on the cooperative one reads `zenoh::FEATURES`.
+# `wz::zenoh_family::zenoh`: the session API alone, its sessions opened by `wz-capi-coop`.
 zenoh-engine-coop = ["dep:zenoh", "zenoh/engine-coop"]
 # zenoh-ext's advanced publisher and subscriber over the zenoh crate on the cooperative engine
 # (docs/design/zenoh-ext-on-the-session-engine.md), re-exported as `wz::zenoh_family::zenoh_ext`:

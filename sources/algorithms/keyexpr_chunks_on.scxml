@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Where the key k goes on `count` chunks behind s, where a chunk begins: the
+  start of a chunk, or the length of k where none is left.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="keyexpr_chunks_on"
+       version="1.0">
+  <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
+  <sce:signature>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
+    <sce:param name="s" type="uint32"/>
+    <sce:param name="count" type="uint32"/>
+    <sce:return type="uint32"/>
+    <sce:exempt obligation="cost" reason="a key is as long as its peer makes it"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="n" type="uint32" init="len(k)"/>
+    <sce:var name="at" type="uint32" init="s"/>
+    <sce:var name="left" type="uint32" init="count"/>
+    <sce:while cond="left &gt; 0" max-iter="key_text=4294967295">
+      <sce:var name="e" type="uint32" init="keyexpr_chunk_end(k, at)"/>
+      <sce:assign target="at" expr="n"/>
+      <sce:if cond="e &lt; n">
+        <sce:assign target="at" expr="e + 1"/>
+      </sce:if>
+      <sce:assign target="left" expr="left - 1"/>
+    </sce:while>
+    <sce:return expr="at"/>
+  </sce:body>
+</scxml>

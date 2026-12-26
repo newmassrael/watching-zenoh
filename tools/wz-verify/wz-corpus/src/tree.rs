@@ -25,6 +25,7 @@ use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::{as_written, Syntax};
 use crate::trace::{Read, Tracer, LOCATION};
+use crate::type_graph::TypeGraph;
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -506,6 +507,9 @@ pub(crate) fn cargo_pathspecs(subcommand: &str) -> Vec<String> {
     specs
 }
 
+/// A type graph and what it was read from.
+type GraphRead = (Arc<TypeGraph>, BTreeSet<Read>);
+
 /// Each submodule asked of a corpus, read once.
 type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
 
@@ -556,6 +560,7 @@ pub struct Corpus {
     files: Vec<SourceFile>,
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
+    graphs: Mutex<HashMap<BTreeSet<String>, GraphRead>>,
     cargo: Mutex<CargoRuns>,
     cargo_inputs: Mutex<CargoInputs>,
     cargo_answers: Option<CargoAnswers>,
@@ -848,6 +853,7 @@ impl Corpus {
             files,
             index,
             test_only: Mutex::new(HashMap::new()),
+            graphs: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
             cargo_inputs: Mutex::new(HashMap::new()),
             cargo_answers: None,
@@ -1332,6 +1338,29 @@ impl Corpus {
         Ok(found)
     }
 
+    /// The type graph of `crates` ([`TypeGraph::read`]), read once of this tree. A traced run it is
+    /// handed to records what it was read from. What its types hold is of one asking
+    /// ([`TypeGraph::holdings`]), so who asks that reads a graph of its own.
+    pub fn type_graph(
+        &self,
+        crates: &BTreeSet<String>,
+    ) -> std::result::Result<Arc<TypeGraph>, String> {
+        let mut held = self
+            .graphs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((graph, reads)) = held.get(crates) {
+            for read in reads {
+                self.tracer.record(read.clone());
+            }
+            return Ok(Arc::clone(graph));
+        }
+        let (graph, reads) = self.tracer.recorded(|| TypeGraph::read(self, crates));
+        let graph = Arc::new(graph?);
+        held.insert(crates.clone(), (Arc::clone(&graph), reads));
+        Ok(graph)
+    }
+
     fn find_test_only_files(&self, dir: &str) -> Result<BTreeSet<String>> {
         let roots = self.rust_sources(dir);
         for parsed in self.par_map(&roots, |file| file.syntax().map(|_| ())) {
@@ -1443,8 +1472,10 @@ mod tests {
     use crate::scratch::Fixture;
     use crate::Literals;
     use std::cmp::Ordering;
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::Arc;
 
     /// What `corpus` records of what `f` reads, as each read is named.
     fn traced(corpus: &Corpus, f: impl FnOnce(&Corpus)) -> Vec<String> {
@@ -1596,6 +1627,38 @@ mod tests {
                 "the names crates/a/**/*.rs matches",
             ]
         );
+    }
+
+    /// Red when a graph is read twice of one tree, or a run it is handed to records other reads than
+    /// the run that read it did; and when the run that read it loses what it read beside it.
+    #[test]
+    fn a_type_graph_is_read_once_and_each_run_records_what_it_was_read_from() {
+        let corpus = Corpus::in_memory([
+            ("crates/Cargo.toml", "[workspace]\n"),
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("crates/a/src/lib.rs", "mod held;\n"),
+            ("crates/a/src/held.rs", "pub struct Held { of: u8 }\n"),
+            ("notes.txt", ""),
+        ]);
+        let crates = BTreeSet::from(["a".to_string()]);
+        let mut graphs = Vec::new();
+        let mut read = |beside: bool| {
+            traced(&corpus, |c| {
+                if beside {
+                    c.text("notes.txt").unwrap();
+                }
+                graphs.push(c.type_graph(&crates).unwrap());
+            })
+        };
+        let (mut first, second) = (read(true), read(false));
+        assert!(second.contains(&"crates/a/src/held.rs".to_string()));
+        let at = first.iter().position(|read| read == "notes.txt");
+        first.remove(at.expect("what was read before the graph"));
+        assert_eq!(first, second);
+        assert!(Arc::ptr_eq(&graphs[0], &graphs[1]));
+        assert_eq!(graphs[0].find("a::held::Held").len(), 1);
+        let other = corpus.type_graph(&BTreeSet::new()).unwrap();
+        assert!(!Arc::ptr_eq(&graphs[0], &other));
     }
 
     #[test]

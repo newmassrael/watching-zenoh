@@ -2160,7 +2160,7 @@ pub(crate) mod tests {
             let mut owned = z_owned_encoding_t::null_value();
             // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
             assert_eq!(
-                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain;s".as_ptr()) },
                 Z_OK
             );
             owned
@@ -2217,8 +2217,9 @@ pub(crate) mod tests {
                 parts.source_info().as_ref().map(|info| info.eid()),
                 Some(0x11)
             );
+            drop(parts);
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            assert!(crate::encoding::spent(&coding));
 
             let (mut attachment, mut ts) = (bytes(c"del"), stamp(22));
             let mut del: z_query_reply_del_options_t = core::mem::zeroed();
@@ -2252,7 +2253,8 @@ pub(crate) mod tests {
             assert!(parts.encoding().is_some(), "the Err reply's encoding");
             assert!(parts.timestamp().is_none() && parts.source_info().is_none());
             assert!(!parts.is_express());
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            drop(parts);
+            assert!(crate::encoding::spent(&coding));
         }
     }
 
@@ -2372,7 +2374,7 @@ pub(crate) mod tests {
             let mut payload = bytes(c"e");
             let mut coding = crate::encoding::z_owned_encoding_t::null_value();
             assert_eq!(
-                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain".as_ptr()),
+                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain;s".as_ptr()),
                 Z_OK
             );
             let mut err: z_query_reply_err_options_t = core::mem::zeroed();
@@ -2391,7 +2393,7 @@ pub(crate) mod tests {
                 row(&REPLY_ERR_SEND),
                 "z_query_reply_err reads by its row"
             );
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            assert!(crate::encoding::spent(&coding));
         }
     }
 

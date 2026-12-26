@@ -9,6 +9,7 @@ use super::test_session::TestFace;
 use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{recording_actions, RecordingLinkDriver};
 use super::*;
+use crate::gateway_handover::Handover;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::parse_frame_payload;
 
@@ -83,7 +84,7 @@ fn held(kind: EntityKind, id: u64, keyexpr: &str) -> ToldBefore {
 fn node_over(before: &HeldByPeer) -> (RouterForwarder, Arc<RecordingLinkDriver>) {
     let node = RouterForwarder::peer(zid(0x05));
     let (peer, sink) = face(zid(0xAA), WIRE_PEER);
-    node.take_over(PEER, &peer);
+    node.take_over(PEER, &peer, Handover::default());
     node.go_on_from(PEER, before);
     (node, sink)
 }
@@ -264,7 +265,7 @@ fn a_client_goes_on_from_the_ids_the_session_told_it() {
     };
     let node = RouterForwarder::peer(zid(0x05));
     let (client, sink) = face(zid(0xCC), WIRE_CLIENT);
-    node.take_over(PEER, &client);
+    node.take_over(PEER, &client, Handover::default());
     node.go_on_from(PEER, &before);
     let asks = wz_session_core::interest_build::build_interest_propagated_as(
         7,
@@ -391,7 +392,7 @@ fn the_interests_the_session_asked_end_and_the_nodes_own_take_no_id_of_theirs() 
         ended: true,
         ..HeldByPeer::default()
     };
-    node.take_over(PEER, &router);
+    node.take_over(PEER, &router, Handover::default());
     node.go_on_from(PEER, &before);
     node.declare_local_interest(1, "demo/asked", false);
     node.settle(PEER, &before);
@@ -412,7 +413,7 @@ fn a_query_the_session_has_out_is_answered_to_it_and_keeps_its_number() {
     let (a, _) = face(zid(0xAA), WIRE_PEER);
     let (b, sink_b) = face(zid(0xBB), WIRE_PEER);
     for (id, face) in [(FaceId(0), &a), (FaceId(1), &b)] {
-        node.take_over(id, face);
+        node.take_over(id, face, Handover::default());
         node.go_on_from(id, &before);
     }
     let told = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -502,8 +503,8 @@ fn a_liveliness_get_the_session_has_out_is_answered_to_it() {
     let (peer, _) = face(zid(0xAA), WIRE_PEER);
     let (client, _) = face(zid(0xCC), WIRE_CLIENT);
     let faces = [FaceId(0), FaceId(1)];
-    node.take_over(faces[0], &peer);
-    node.take_over(faces[1], &client);
+    node.take_over(faces[0], &peer, Handover::default());
+    node.take_over(faces[1], &client, Handover::default());
     let told = Arc::new(std::sync::Mutex::new(Vec::new()));
     let kept = told.clone();
     node.attach_local_face(Arc::new(move |event| {

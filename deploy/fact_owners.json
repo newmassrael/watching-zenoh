@@ -44,8 +44,8 @@
       "crate": "wz-capi-core",
       "layer": "engine",
       "basis": {
-        "at": "docs/c-abi-migration/arch-l4-facade.md:72",
-        "quote": "It is the tokio engine that the `engine-tokio` leg of"
+        "at": "docs/c-abi-migration/arch-l4-facade.md:74",
+        "quote": "It is the tokio engine, which no crate runs a session on,"
       }
     },
     {
@@ -251,6 +251,8 @@
         "wz-capi-coop::engine::owed::OwesMark.refused",
         "wz-capi-coop::engine::EngineParts.taken",
         "wz-capi-coop::engine::push::repeats",
+        "wz-capi-coop::engine::gossip::SessionGossip.heard",
+        "wz-capi-coop::engine::gossip::held::GossipRows.heard",
         "wz-capi-coop::engine::replay::PutOff",
         "wz-capi-coop::engine::path_tasks"
       ],

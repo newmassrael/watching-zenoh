@@ -1,12 +1,15 @@
-title = "a document read before is not read again"
+title = "a document with a dictionary is not read again"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "branch"
+branch = "open-kept-document-1226"
+change = "I2059f6ffd07ccbca1e46f1d4a549542c4c8c535f"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
-# About 1,900 instructions of a second session's prepare in the plain cell and 4,235 under a
-# profile, estimated; the profile's needs the dictionary kept as well.
+# About 4,235 instructions of a second session's prepare under a profile, estimated.
 estimate = [0, 250]
-deletes = ["the second reading of a document a session of the process was opened with"]
+# No image holds the document's reader but the packages': nostd gives back what the step before cost.
+measured = ["nostd=-16", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["the second reading of a document whose dictionary a session holds"]
 after = ["OD-6"]

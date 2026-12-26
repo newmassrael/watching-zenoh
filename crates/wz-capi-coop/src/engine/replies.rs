@@ -161,7 +161,9 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 ) -> bool {
     #[cfg(not(wz_request_after_take))]
     use wz_session_core::get_legs::LegColumn;
-    if core.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachToken) {
+    if tables(&core.app).tokens().is_empty()
+        || core.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachToken)
+    {
         return false;
     }
     #[cfg(any(feature = "get-to-peer", not(wz_request_after_take)))]

@@ -69,12 +69,11 @@ in peer, 53 and 40,660 in api (in client `declare_write_filter` 2,197, `undeclar
 `get_on_wire` 4,618 and the held operation of `declare_write_filter` 3,241). They are where the
 port's vocabulary is read back into L3's, around the L3 work each does.
 
-`wz-capi-core` is linked by none of the three. It is the tokio engine that the `engine-tokio` leg of
-the pico ABI and the zenoh-c ABI (`wz-capi-c`) run on, and it implements the same port
-(`crates/wz-capi-core/src/engine_port.rs` @ `impl SessionEngine for SharedSession {`); in those
-builds it holds the session's facts once more (its face registry and its record of the
-declarations). Phase P5 of `docs/c-abi-engine-and-memory.md` removes its place under the C
-libraries. Nothing below counts it as a cost of the C library.
+`wz-capi-core` is linked by none of the three.
+The pico ABI and the zenoh-c ABI (`wz-capi-c`) run on the cooperative engine alone.
+It is the tokio engine, which no crate runs a session on, and it implements the same port
+(`crates/wz-capi-core/src/engine_port.rs` @ `impl SessionEngine for SharedSession {`).
+`docs/design/tokio-engine-exit.md` deletes it. Nothing below counts it as a cost of the C library.
 
 Most of the doors area's excess (+20,357 in client, +28,882 in peer, +118,931 in api) is not a
 second holder: `base-doors.md` reads the client's as the same work counted in the doors where

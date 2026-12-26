@@ -1895,7 +1895,7 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
 /// included, as the match answers for it: a growable backing, which has no bound, pins that row.
 /// Turned red by a match that takes such a key.
-#[cfg(not(feature = "key-set-closed"))]
+#[cfg(all(not(feature = "key-set-closed"), feature = "keyexpr-wildcard-double"))]
 #[test]
 fn a_key_deeper_than_the_bound_pins_no_row() {
     let mut tables = latched_tables();
@@ -6213,8 +6213,8 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// its retraction read off its row. The CONTROL is the subscriber on the same key, which a
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
-/// of a peer's tokens that does not pass a token's row by, or by `end_entity` handing a token
-/// back as another kind.
+/// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
+/// back as another kind, or by a token `count_token` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -6260,6 +6260,18 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     }
     let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
     assert_eq!(tokens, [token.handle]);
+    assert_eq!(tables.tokens().len(), 1, "the refused one is not counted");
+    let steps = |tables: &SessionTables<Calls, Region>| {
+        let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+        let before = walked();
+        let found = tables.tokens().next_from(&mut 0).is_some();
+        (found, walked() - before)
+    };
+    assert_eq!(
+        steps(&tables),
+        (true, 2),
+        "CONTROL: past the subscriber's row"
+    );
     assert!(
         tables.tokens().get(sub.tag()).is_none(),
         "a subscriber's row is no token"
@@ -6283,6 +6295,12 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
+    assert!(tables.tokens().is_empty() && tables.tokens().iter().next().is_none());
+    assert_eq!(
+        steps(&tables),
+        (false, 0),
+        "no row is read where no token stands"
+    );
 }
 
 /// An entity's row keeps the loan of its key (`KeyLoan`), written as the row is put: the key's
@@ -7153,6 +7171,51 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
     assert!(tables.cancel_get(query.handle, |_| {}).is_some());
     assert!(tables.has_room_for_get(GetKind::Query));
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
+}
+
+/// Whether a kind of get has room is told by how many rows the table holds while they are fewer
+/// than its bound, with none walked, and by a count of its kind past that: a query asked beside as
+/// many rows as its bound, one of them a snapshot's, is counted and held. Turned red by a question
+/// that walks the rows at every get.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_get_under_its_kinds_bound_walks_no_row_of_another_get() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        pending_queries: 3,
+        pending_snapshots: 2,
+        ..rows()
+    });
+    let mut begun = |kind, callback| {
+        super::quota_counts::of(|| {
+            tables
+                .begin_get(
+                    PendingGetAsk {
+                        kind,
+                        accept: ReplyAcceptance::Any,
+                        mode: ConsolidationMode::None,
+                        deadline: u64::MAX,
+                        told: DeadlineTold::Reply,
+                    },
+                    callback,
+                )
+                .is_ok()
+        })
+    };
+    assert_eq!(begun(GetKind::Snapshot, 1), (0, true));
+    assert_eq!(begun(GetKind::Query, 2), (0, true));
+    assert_eq!(begun(GetKind::Query, 3), (0, true));
+    assert_eq!(
+        begun(GetKind::Query, 4),
+        (1, true),
+        "three rows, two of its kind"
+    );
+    assert_eq!(begun(GetKind::Query, 5), (1, false), "its bound is reached");
+    assert_eq!(
+        begun(GetKind::Snapshot, 6),
+        (1, true),
+        "and the other's is not"
+    );
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine

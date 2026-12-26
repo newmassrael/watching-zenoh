@@ -2564,6 +2564,54 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
     SessionDrive::close(&*member);
 }
 
+/// A group's beacon states the terms its config's profile states, the lease, the width of its
+/// sequence numbers, that of its request ids and its batch, and one leaves each interval the
+/// profile states: a member that compares them with its own admits the session by what it was
+/// told. Each term differs from the one the tests' profile states. Turned red by a term of the
+/// JOIN read from anywhere but the group's profile (`GroupProfile::params`, `group_params`), or by
+/// a beacon that keeps another interval.
+#[test]
+fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
+    use wz_session_core::join_decode::decode_join;
+    use wz_session_core::policy::SnResolution;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    // A build that holds one width alone states that one.
+    let width = SnResolution::WIDTHS
+        .into_iter()
+        .find(|width| {
+            *width != profile().seq_num_res
+                && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+        })
+        .unwrap_or(profile().seq_num_res);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let stated = &mut config.groups[0].profile;
+        stated.lease_ms = 7_500;
+        stated.join_interval_ms = 500;
+        stated.seq_num_res = width;
+        stated.req_id_res = 0x01;
+        stated.batch_size = 1_024;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(450);
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        turns.for_ms(100);
+        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+            let Some(join) = decode_join(datagram) else {
+                continue;
+            };
+            assert_eq!(
+                (join.lease, join.s.map(|s| (s.sn_res, s.batch_size))),
+                (7_500, Some((width.wire_code() | 0x01 << 2, 1_024)))
+            );
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
 /// place, its join up once the open's turn joined it, and a put on the group moves no row: the
@@ -8618,6 +8666,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -8632,7 +8681,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, GROUP};
+    use super::{member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -8738,7 +8787,7 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually(
+        until(
             "the publish on every link to be sent on both groups",
             || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
         );
@@ -8839,7 +8888,7 @@ mod link_slots {
         };
         subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
-        eventually(
+        until(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
@@ -8851,6 +8900,74 @@ mod link_slots {
             !sent.on(SECOND, b"demo/slots/limited"),
             "the second group is the next slot"
         );
+        SessionDrive::close(&*engine);
+    }
+
+    /// Each other kind the session announces on a group goes by its set as a subscriber does: a
+    /// token and a queryable limited to the first group slot are announced on the first group
+    /// alone. The CONTROL is the one of each kind on every link, declared after it, announced on
+    /// both groups. Turned red by a kind told to every group whatever its set
+    /// (`Replays::announce`), or to none of them.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_token_and_a_queryable_on_the_first_group_slot_are_announced_on_that_group_alone() {
+        use wz_capi_port::{ListenerAsk, QueryableSink};
+
+        let (engine, sent) = open_on_two_groups();
+        let token_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set");
+        };
+        let queryable_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(|_, _, _| {}),
+                    ),
+                )
+                .expect("the session declares the queryable on its set");
+        };
+        token_on("demo/slots/token/limited", slots([FIRST]));
+        token_on("demo/slots/token/every", LinkRestriction::Any);
+        queryable_on("demo/slots/queryable/limited", slots([FIRST]));
+        queryable_on("demo/slots/queryable/every", LinkRestriction::Any);
+        for (limited, every) in [
+            (
+                &b"demo/slots/token/limited"[..],
+                &b"demo/slots/token/every"[..],
+            ),
+            (
+                &b"demo/slots/queryable/limited"[..],
+                &b"demo/slots/queryable/every"[..],
+            ),
+        ] {
+            until(
+                "the one on every link to be announced on both groups",
+                || sent.on(GROUP, every) && sent.on(SECOND, every),
+            );
+            assert!(
+                sent.on(GROUP, limited),
+                "the first group slot is the first group"
+            );
+            assert!(
+                !sent.on(SECOND, limited),
+                "the second group is the next slot"
+            );
+        }
         SessionDrive::close(&*engine);
     }
 }

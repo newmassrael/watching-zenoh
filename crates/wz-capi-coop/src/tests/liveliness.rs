@@ -345,7 +345,7 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
 /// whether it is handed a token first or the session knows none it hears. The key of a subscriber
 /// that hears its own session alone, which is told to no peer, goes alone. The CONTROL is the peer,
 /// which holds the token and lets go of it. Turned red by an engine that hands its link the two
-/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::write_owed`) or in the
+/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::OwedWalk`) or in the
 /// other order, by a key passed over with the entity that tells nothing (`Replays::tell_made`), and
 /// by a key told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]

@@ -13,18 +13,16 @@
 
   The three share every step but the last, in zenoh's order. Equal bytes
   relate; an empty chunk relates to nothing else; a chunk that begins with `@`
-  (VERBATIM, the admin namespace) relates to nothing else; then `*` (when
-  `wild_single`): a `*` of a relates to any chunk, and a `*` of b to any
-  chunk for the intersection, to nothing but `*` for the inclusion, and is a
-  literal for the match. Then `$*` (when `wild_dsl`): for the match and the
-  inclusion a `$*` chunk of a relates to what its sub-parts are found in, the
-  other chunk's text read as the haystack, and a chunk of a without `$*` to no
-  chunk it does not equal. For the intersection either side's `$*` chunk
-  meets a chunk without `$*` its sub-parts are found in, and two `$*` chunks
-  meet when their leading sub-parts are prefix-compatible and their trailing
-  ones suffix-compatible, since each side's middle sub-parts can be spelled
-  inside the other's `$*`. A wildcard whose flag is off is a literal. `**`
-  never reaches here as a wildcard: the programme over the chunks resolves it.
+  (VERBATIM, the admin namespace) relates to nothing else. Then `$*` (when
+  `wild_dsl`): for the match and the inclusion a `$*` chunk of a relates to
+  what its sub-parts are found in, the other chunk's text read as the
+  haystack, and a chunk of a without `$*` to no chunk it does not equal. For
+  the intersection either side's `$*` chunk meets a chunk without `$*` its
+  sub-parts are found in, and two `$*` chunks meet when their leading
+  sub-parts are prefix-compatible and their trailing ones suffix-compatible,
+  since each side's middle sub-parts can be spelled inside the other's `$*`.
+  With the flag off a `$*` is a literal. A `*` or a `**` never reaches here
+  as a wildcard: the walk (keyexpr_walk) answers for each by its kind.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -44,7 +42,6 @@
     <sce:param name="b_start" type="uint32"/>
     <sce:param name="b_end" type="uint32"/>
     <sce:param name="relation" type="uint8"/>
-    <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="bool"/>
     <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
@@ -65,18 +62,6 @@
     <!-- @verbatim: reached only by an equal chunk. -->
     <sce:if cond="a[a_start] === 64 || b[b_start] === 64">
       <sce:return expr="false"/>
-    </sce:if>
-    <sce:if cond="wild_single">
-      <sce:var name="a_next" type="uint32" init="a_start + 1"/>
-      <sce:var name="b_next" type="uint32" init="b_start + 1"/>
-      <sce:if cond="a[a_start] === 42 &amp;&amp; a_next === a_end">
-        <sce:return expr="true"/>
-      </sce:if>
-      <!-- A `*` of b: any chunk meets it, only `*` covers it, and to a
-           match it is a byte. -->
-      <sce:if cond="relation !== 0 &amp;&amp; b[b_start] === 42 &amp;&amp; b_next === b_end">
-        <sce:return expr="relation === 1"/>
-      </sce:if>
     </sce:if>
     <sce:if cond="!wild_dsl">
       <sce:return expr="false"/>
