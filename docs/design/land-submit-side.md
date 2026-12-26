@@ -313,8 +313,17 @@ items of 2026-12-24 were submitted unasked by the gates of tools/wz-verify, whos
 hook refused both; the size register was given fifteen seconds and spent them in almost every submission, on a
 git call for each of its rows (`size_register_gate.Git.history` reads the history once now). A binary that is not
 kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
-the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
-fleet answer; past it bx goes on, and the next submission finds the binary.
+the merge's commit for it. Who waits is the next paragraphs' process, never the call that submits.
+
+**The gates' binary is made before the item is judged by it** (`--later`, `land_making.py --judge`). An item that changes
+tools/wz-verify is judged by a binary of sources nobody had before: the merge of its change and main's. Of 1,389 submissions
+read on 2026-12-26, 51 waited 90 seconds or more for that build, 48 of them such items, and seven ended at `ENDS_SECS`
+unjudged and unsubmitted. The call that submits asks once whether the binary is at hand (`wz-verify.sh --at-hand`: kept here,
+or placed by bx, never built). Where it is not, the gates that need none are asked in the call, and a refusal of theirs ends
+it there. Else the commit is handed to the process below, which makes the binary, asks everything of the commit on the
+same tip of main, and submits what that takes. No gate is passed over: what was not asked in the call is asked there.
+It is judged once. A main that moved meanwhile is the integrator's to judge, so a busy main cannot keep an item from the queue.
+`--tip` has the binary made in the same way, ends NOT JUDGED, and is answered when it is asked again.
 
 **An item's generated code is made before it is submitted** (`previewed`, `scripts/lib/land_making.py`). The integrator
 derives out/** and the transport chart's modules of its candidate. Three places can wait for a result nobody has made:
@@ -337,12 +346,15 @@ third now. A result somebody made already is still an answer within the call.
   the integrator, which takes the results bx keeps. On 0 the same process submits the
   item, so nobody has to notice that it is done and submit it again. On 1, what the queue would return it for, and on
   2, no answer, it does not; `--status` shows both with their words for a day, and `--wait <commit>` ends with them.
+- **It is not lost.** The making's record is on the disk before the call ends. One whose process was killed, or whose machine
+  was turned off, stays in `--status` with the call that goes on with it, until the commit is submitted again, cancelled or in
+  main. What was made of it is kept by its content, so going on makes none of it again.
 - **It can be taken back.** What is being made is no item yet, so `bx --land-cancel` has nothing to name.
   `land.sh --cancel <commit>` keeps it from being submitted. The cancel and the submission are decided under one lock, so
   a cancel that says so is never followed by the item, and a later one names the item to cancel in the queue. The derive
   runs on: a round written again changes nothing it reads, and the next submission takes its result.
 
-The item's gates are not asked again when the making ends: main may have moved, as it may under an item that waits in
+The gates that answered in the call are not asked again when a generator's making ends: main may have moved, as it may under an item that waits in
 the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the same inputs is derived
 again by the integrator.
 
