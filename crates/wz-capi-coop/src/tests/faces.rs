@@ -76,7 +76,7 @@ fn a_closed_session_refuses_a_face_watch() {
 
 /// The kinds of the changes a watcher of `engine` is told from now on, its history first where
 /// `history` asks for it.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 fn kinds_told(engine: &super::sim::IpEngine, history: bool) -> Arc<Mutex<Vec<FaceEventKind>>> {
     let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
     let into = told.clone();
@@ -95,22 +95,16 @@ fn kinds_told(engine: &super::sim::IpEngine, history: bool) -> Arc<Mutex<Vec<Fac
 /// does not; both are told its departure. CONTROL: a watcher from before the face is told its
 /// arrival after them, as the hand-out goes on. Turned red by a watch owed the changes not yet told
 /// (told the arrival twice, or without a history), and by a history read apart from the watch.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = super::listen::world_listener_under(
-            &sim,
-            SESSION_HOST,
-            |_| {},
-            crate::engine::resolve_policy,
-        );
-        let listener = sim.hand(listener);
+        let (listener, endpoint) = super::transport_mode::listener(&sim, super::client_config());
         let before = kinds_told(&listener, false);
         let _ = listener.begin_face_history();
-        let client = super::listen::world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the face to be up", || listener.faces_up() == 1);
+        let client =
+            super::transport_mode::dialler(&sim, &listener, &endpoint, super::client_config());
         let quiet = kinds_told(&listener, false);
         let asking = kinds_told(&listener, true);
         let told = || [&before, &quiet, &asking].map(|told| told.lock().unwrap().clone());
@@ -131,20 +125,14 @@ fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
 
 /// A watcher whose sink unwinds in its history leaves the hand-out running: the face's departure
 /// is told to the watcher from before it. Turned red by a history no unwinding ends.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "push", feature = "listen"))]
 #[test]
 fn a_history_whose_sink_unwinds_holds_no_change_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = super::listen::world_listener_under(
-            &sim,
-            SESSION_HOST,
-            |_| {},
-            crate::engine::resolve_policy,
-        );
-        let listener = sim.hand(listener);
-        let client = super::listen::world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("the face to be up", || listener.faces_up() == 1);
+        let (listener, endpoint) = super::transport_mode::listener(&sim, super::client_config());
+        let client =
+            super::transport_mode::dialler(&sim, &listener, &endpoint, super::client_config());
         sim.turns_to_rest();
         let before = kinds_told(&listener, false);
         let engine: &super::sim::IpEngine = &listener;
