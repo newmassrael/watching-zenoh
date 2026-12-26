@@ -269,6 +269,30 @@ when = "The LT sends a Request with request id 5 whose key scope is that id, M c
 then = "The UT indicates one query on a/b."
 
 [[purpose]]
+id = "TP-REQ-8"
+asks = [
+    { of = "B-REQ-2", words = ["The target of a Request is 0 best matching", "a Request without the target extension is best matching"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with no extension, and then one with the target extension of the value 0."
+then = "The UT indicates one query on a/b for each."
+
+[[purpose]]
+id = "TP-REQ-9"
+asks = [
+    { of = "B-REQ-2", words = ["and a receiver refuses another value."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/**."
+when = "The LT sends a Request on a/b with the target extension of the value 3, and then one on a/c with no extension."
+then = "The UT indicates no query on a/b: the first it indicates is on a/c, or the implementation ends the link."
+
+[[purpose]]
 id = "TP-REPLY-1"
 asks = [
     { of = "B-REPLY-2", words = ["A Reply ... carries that attachment", "or its Del."] },

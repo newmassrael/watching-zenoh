@@ -118,6 +118,18 @@ when = "The UT opens a client session that dials the LT."
 then = "The InitSyn the LT reads has an extension of the id 0x1 that is a unit and whose M is clear."
 
 [[purpose]]
+id = "TP-INIT-9"
+asks = [
+    { of = "B-INIT-2", words = ["An Init without S states the defaults: 32-bit frame sequence numbers, 32-bit request ids"] },
+    { of = "B-INIT-8", words = ["For each ... than the InitSyn did"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn that leaves S clear."
+then = "The InitAck states no more than 32 bits for either resolution, or leaves S clear."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
