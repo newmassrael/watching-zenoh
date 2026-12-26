@@ -74,6 +74,105 @@ fn a_closed_session_refuses_a_face_watch() {
     });
 }
 
+/// The kinds of the changes a watcher of `engine` is told from now on, its history first where
+/// `history` asks for it.
+#[cfg(feature = "listen")]
+fn kinds_told(engine: &super::sim::IpEngine, history: bool) -> Arc<Mutex<Vec<FaceEventKind>>> {
+    let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+    let into = told.clone();
+    let sink =
+        wz_session_core::face::FaceEventSink::of_arc(Arc::new(move |kind, _: &FaceSnapshot| {
+            into.lock().unwrap().push(kind);
+        }));
+    engine
+        .watch_faces_with(sink, history)
+        .expect("an open session watches its faces");
+    told
+}
+
+/// A face that stands while its arrival is still owed to the watchers is told once to a watcher
+/// that asks for the history, by the history and before the watch returns, and never to one that
+/// does not; both are told its departure. CONTROL: a watcher from before the face is told its
+/// arrival after them, as the hand-out goes on. Turned red by a watch owed the changes not yet told
+/// (told the arrival twice, or without a history), and by a history read apart from the watch.
+#[cfg(feature = "listen")]
+#[test]
+fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::listen::world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |_| {},
+            crate::engine::resolve_policy,
+        );
+        let listener = sim.hand(listener);
+        let before = kinds_told(&listener, false);
+        let _ = listener.begin_face_history();
+        let client = super::listen::world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the face to be up", || listener.faces_up() == 1);
+        let quiet = kinds_told(&listener, false);
+        let asking = kinds_told(&listener, true);
+        let told = || [&before, &quiet, &asking].map(|told| told.lock().unwrap().clone());
+        let (up, down) = (FaceEventKind::Up, FaceEventKind::Down);
+        assert_eq!(told(), [vec![], vec![], vec![up]], "seed {seed:#x}");
+        listener.end_face_history();
+        assert_eq!(told(), [vec![up], vec![], vec![up]], "seed {seed:#x}");
+        drop(client);
+        sim.turns_until("the face to go", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            told(),
+            [vec![up, down], vec![down], vec![up, down]],
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// A watcher whose sink unwinds in its history leaves the hand-out running: the face's departure
+/// is told to the watcher from before it. Turned red by a history no unwinding ends.
+#[cfg(feature = "listen")]
+#[test]
+fn a_history_whose_sink_unwinds_holds_no_change_back() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::listen::world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |_| {},
+            crate::engine::resolve_policy,
+        );
+        let listener = sim.hand(listener);
+        let client = super::listen::world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the face to be up", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        let before = kinds_told(&listener, false);
+        let engine: &super::sim::IpEngine = &listener;
+        let sink = wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+            |kind: FaceEventKind, _: &FaceSnapshot| {
+                if kind.is_arrival() {
+                    std::panic::resume_unwind(Box::new(()));
+                }
+            },
+        ));
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || engine.watch_faces_with(sink, true)
+            ))
+            .is_err(),
+            "CONTROL: the history was told"
+        );
+        drop(client);
+        sim.turns_until("the face to go", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            *before.lock().unwrap(),
+            [FaceEventKind::Down],
+            "seed {seed:#x}"
+        );
+    });
+}
+
 /// A watcher is told when the face goes and when the link dialled again brings one up, in that
 /// order and with what the face was. The face the open brought up is no event to a watcher that
 /// came after it. The sink runs with the session free: it lists the faces from inside the event.
