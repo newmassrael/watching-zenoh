@@ -1,0 +1,79 @@
+{
+  "target": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+  "items": {
+    "4828": {
+      "commit": "cee025fdb99a2020394d7e0765d1fbe54511aea4",
+      "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "clean_on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "state": "clean",
+      "alone": {
+        "state": "unjudged",
+        "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+        "why": "it passed alone on 6fde763fb971, which screens the same commit"
+      }
+    },
+    "4829": {
+      "commit": "35f3c9c0ba329025680382abd9dac2e132a67ab8",
+      "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "clean_on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "state": "clean",
+      "alone": {
+        "state": "unjudged",
+        "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+        "why": "the running candidate holds it"
+      }
+    },
+    "4830": {
+      "commit": "1dc9d0597447f2bacd50816052212d9bfff5c41a",
+      "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "clean_on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "state": "clean",
+      "alone": {
+        "state": "unjudged",
+        "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+        "why": "the running candidate holds it"
+      }
+    },
+    "4831": {
+      "commit": "8f73d85d7cf8d5f5556601060ab80b5769c69226",
+      "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "clean_on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "state": "clean",
+      "after": [
+        {
+          "seq": 4830,
+          "commit": "1dc9d0597447f2bacd50816052212d9bfff5c41a",
+          "machine": "mf977c53d872e"
+        }
+      ],
+      "alone": {
+        "state": "unjudged",
+        "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+        "why": "the running candidate holds it"
+      }
+    },
+    "4832": {
+      "commit": "544bfef11aed956ea75c38e98c3ec0e2008e1d50",
+      "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "clean_on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+      "state": "clean",
+      "after": [
+        {
+          "seq": 4830,
+          "commit": "1dc9d0597447f2bacd50816052212d9bfff5c41a",
+          "machine": "mf977c53d872e"
+        },
+        {
+          "seq": 4831,
+          "commit": "8f73d85d7cf8d5f5556601060ab80b5769c69226",
+          "machine": "mf977c53d872e"
+        }
+      ],
+      "alone": {
+        "state": "unjudged",
+        "on": "839d54dc3f76e3785b4d1789b6ae07807eec4682",
+        "why": "the running candidate holds it"
+      }
+    }
+  }
+}
