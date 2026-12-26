@@ -1209,15 +1209,15 @@ pub type KeyexprHolds = u16;
 pub enum KeyexprStage {
     /// Declared in the session alone: no peer was told it, so a key it begins is sent whole.
     Local,
-    /// Told to the links whose peer declared what it names, and to no other: a key it begins is
-    /// named by its id to a face that was told it ([`SessionTables::is_told`]) and sent whole to
-    /// any other, until an entity's own declaration names it on every link.
-    Matched,
     /// Told to the peers, which name a key it begins by its id.
     OnWire,
     /// Told to the peers and held by no one: still declared to them, its id kept from every other
     /// key, until the session closes or the table needs its row.
     Retired,
+    /// Told to the links whose peer declared what it names, and to no other: a key it begins is
+    /// named by its id to a face that was told it ([`SessionTables::is_told`]) and sent whole to
+    /// any other, until an entity's own declaration names it on every link.
+    Matched,
 }
 
 impl KeyexprStage {

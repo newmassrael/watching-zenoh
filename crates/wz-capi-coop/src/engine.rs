@@ -29699,7 +29699,7 @@ mod up_facts_tests {
     /// Every peer holds the dictionary while some face stands and none that does names keys
     /// otherwise: not with no face, not while one stands apart, and again once that one's session
     /// ended, its link was lost or came up naming keys by the dictionary. Turned red by a count of
-    /// the faces apart that a move leaves behind (`FacesStanding::went`), or one read with no face
+    /// the faces apart that a move leaves behind (`FacesStanding::moved`), or one read with no face
     /// standing (`FacesStanding::all_share_ids`).
     #[cfg(feature = "shared-key-ids")]
     #[test]
