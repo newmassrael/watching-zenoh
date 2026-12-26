@@ -32,7 +32,8 @@ One turn of a set runs at a time, and the next starts at the newest landing: tho
 do not wait for each other: these six (`--plan-compiles`, `--plan-gates`, `--plan-lanes`, `--plan`, `--plan-legs`, `--plan-rest`), and that of the counts (`perf_landings.py --count-plan`).
 
 What a landing put together, crates made of files its item and main never had in one tree, is compiled first, in one build
-and in a set of its own (`--plan-compiles`; `land_compiles.py` says which), so that it waits for no hours of forms. Its reds
+and in a set of its own (`--plan-compiles`; `land_compiles.py` says which), so that it waits for no hours of forms; and so is the C
+interface with every feature a host holds at once, whoever changed what it is made of, no more often than `WIDE_SECS`. Its reds
 head what `--show` says, each with the item it came in with and the items that one met on main.
 
 The static gates (Layer C0) are judged whole at every turn of a set of their own (`--plan-gates`), in the few units of
@@ -180,10 +181,12 @@ SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
          COMPILES_SET: "--plan-compiles"}
-#: The builds of `COMPILES_SET` in a day past which its line is red. The owner's condition for the set (2026-12-26) is 30
-#: core-minutes a day, and no turn says what it took: the dearest build measured before it was turned on took 98
-#: core-seconds, and as many as these stay under it where each takes as much.
-COMPILES_MOST = 18
+#: How long after an answer of its widest build (`land_compiles.WIDE`) `COMPILES_SET` asks for the next, and the builds of the
+#: set in a day past which its line is red. The owner's condition for the set (2026-12-26) is 30 core-minutes a day, and no
+#: turn says what it took. That build took 40 and 68 core-seconds in two runs, so the 19 this allows a day take at most 22
+#: minutes, and 7 of another package at 70 core-seconds the rest.
+WIDE_SECS = 75 * 60.0
+COMPILES_MOST = 26
 DAY_SECS = 86400.0
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
@@ -825,31 +828,38 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
 
 
 def plan_compiles(root: Path, base: str, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
-                  whole: set[str] | None = None) -> list[dict]:
+                  whole: set[str] | None = None, now: float = 0.0) -> list[dict]:
     """The units of a turn of the set of what the landings of `base`..`tip` put together (`land_compiles.py`), as the lines of a bx
-    plan: those the range asks for, and those that are red or got no answer, each where what it is built of moved since its last
-    answer. `whole` is given the plain build of every package."""
+    plan: the widest build, which stands for the library's, what the range asks for beside it, and those that are red or got no answer, each where what it
+    is built of moved since its last answer; the widest, unless it is red, no sooner than `WIDE_SECS` after that. `whole` is
+    given every build the set can ask for."""
     asked = land_compiles.asked_of(root, base, tip)
-    keys = {form.unit_id(): key for key, form in asked.forms.items()}
+    builds, wide = asked.every(), asked.wide.unit_id()
     if whole is not None:
-        whole.update(keys)
+        whole.update(builds)
     tell(land_compiles.said(asked))
-    return [asked.line(keys[unit]) for unit, _ in to_judge(known, {unit: unit for unit in keys}, asked.names(),
-                                                           lambda units: {u: asked.stamps[keys[u]] for u in units}, 0)]
+    called = [wide, *(asked.forms[key].unit_id() for key in asked.builds if asked.forms[key].package != land_compiles.LIBRARY)]
+    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, called,
+                                           lambda units: {u: asked.stamps[builds[u].key] for u in units}, 0)]
+    last = known.get(wide, Last())
+    if wide in judged and last.at and not last.red and now - last.at < WIDE_SECS:
+        judged.remove(wide)
+        tell(f"{wide} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
+    return [asked.line(builds[unit]) for unit in judged]
 
 
-def print_compiles(root: Path, env: dict[str, str], names: Iterable[str] = ()) -> int:
-    """The plan of the set of what the landings put together, as `print_plan` prints the forms'."""
+def print_compiles(root: Path, env: dict[str, str], names: Iterable[str] = (), now: float = 0.0) -> int:
+    """The plan of the set of what the landings put together, made at `now`, as `print_plan` prints the forms'."""
     def alone(tip: str, unit: str) -> list[dict]:
         asked = land_compiles.asked_of(root, "", tip)
-        return [asked.line(key) for key, form in asked.forms.items() if form.unit_id() == unit]
+        return [asked.line(form) for name, form in asked.every().items() if name == unit]
 
     def of_all(tip: str) -> list[dict]:
         asked = land_compiles.asked_of(root, "", tip)
-        return [asked.line(key) for key in asked.forms]
+        return [asked.line(form) for form in asked.every().values()]
 
     whole: set[str] = set()
-    return print_units(COMPILES_SET, env, lambda tip, known, tell: plan_compiles(root, env.get(BASE_ENV, ""), tip, known, tell, whole),
+    return print_units(COMPILES_SET, env, lambda tip, known, tell: plan_compiles(root, env.get(BASE_ENV, ""), tip, known, tell, whole, now),
                        lambda _names: whole, alone, lambda: by_hand(root, names, alone, of_all))
 
 
@@ -1083,7 +1093,7 @@ def apart(root: Path, red: Red, landing: str, items_of: Callable[[str], str]) ->
     """The line of a build that fails of files its items never had together: its first error, the landing it came in with, the
     items that landed since that one's was cut from main and changed what it is built of, and the command that asks again."""
     try:
-        met = [items_of(at) for at in land_compiles.met_at(root, landing, red.unit.partition(":")[2])]
+        met = [items_of(at) for at in land_compiles.met_at(root, landing, land_compiles.package_of(red.unit))]
     except (GitError, ValueError, KeyError, lane_graph.GraphError):
         met = ["not read here"]
     return (f"RED: main does not compile: {cause_of(red)[0][:CAUSE_MOST]} | {red.unit} | with {red.came} | after "
@@ -2036,13 +2046,25 @@ def selftest() -> int:
         both_at = fx.commit({"engine/src/lib.rs": "//! one\n"})
         held = git(fx.root, "commit-tree", "-p", base, "-p", engine_at, "-m", "Merge", f"{engine_at}^{{tree}}", env=FIXTURE_COMMIT_ENV).decode().strip()
         tip = git(fx.root, "commit-tree", "-p", held, "-p", app_at, "-m", "Merge", f"{both_at}^{{tree}}", env=FIXTURE_COMMIT_ENV).decode().strip()
-        stamp = land_compiles.asked_of(fx.root, held, tip).line(next(iter(land_compiles.asked_of(fx.root, held, tip).builds)))["stamp"]
+        lines = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, held, tip, {})}
+        wide = "compile:wz-capi-pico.host"
+        stamp, wide_at = lines["compile:app"], Last(lines[wide], 5.0)
 
-        def planned(at: str, known: dict[str, Last], since: str = held) -> list[str]:
-            return [unit["name"] for unit in plan_compiles(fx.root, since, at, known)]
+        def planned(at: str, known: dict[str, Last], since: str = held, now: float = 5.0 + WIDE_SECS) -> list[str]:
+            """What a turn asks for beside the widest build, which is answered of the files of `tip` unless `known` says else."""
+            return [unit["name"] for unit in plan_compiles(fx.root, since, at, {wide: wide_at, **known}, now=now)]
 
-        expect("a landing asks for the build of what it put together", planned(tip, {}) == ["compile:app"], planned(tip, {}))
+        expect("a landing asks for the widest build and that of what it put together", list(lines) == [wide, "compile:app"], lines)
         expect("and not again for one answered of the same files", planned(tip, {"compile:app": Last(stamp, 5.0)}) == [])
+        # Red if the widest build waits for a landing that puts something together, which one author's change never does, or is
+        # asked for at every landing, which is more than the day may hold.
+        stale = {"compile:app": Last(stamp, 5.0), wide: Last("s", 5.0)}
+        expect("the widest is asked for once what it is made of moved, though the range puts nothing together", planned(tip, stale, tip) == [wide])
+        expect("and not before its time is over since its last answer", planned(tip, stale, tip, 4.0 + WIDE_SECS) == [])
+        expect("a red one waits for none of it", planned(tip, {**stale, wide: Last("s", 5.0, red=True)}, tip, 6.0) == [wide])
+        told: list[str] = []
+        plan_compiles(fx.root, tip, tip, stale, told.append, now=65.0)
+        expect("and what it waits for is said", told[-1] == f"{wide} was answered 1 min ago and is asked for once {_span(WIDE_SECS)} are over", told)
         # Red if a build that failed is not asked for again by the landing that mends it, whoever changed what.
         mended = fx.commit({"app/src/lib.rs": "//! mended\n"})
         expect("a red one is asked for once what it is built of moved, though the landing puts nothing together",
@@ -2054,11 +2076,14 @@ def selftest() -> int:
             code = print_compiles(fx.root, {BASE_ENV: held, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), FIELDS_ENV: GONE})
         printed = [json.loads(text) for text in out.getvalue().splitlines()]
         expect("the plan is printed as the other sets' are, with the unit whose package is gone", code == EXIT_OK
-               and [x.get("name", x.get(GONE)) for x in printed] == ["compile:app", ["compile:gone"]]
+               and [x.get("name", x.get(GONE)) for x in printed] == [wide, "compile:app", ["compile:gone"]]
                and err.getvalue().startswith(f"{COMPILES_SET}: 1 package(s)"), (printed, err.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = print_compiles(fx.root, {BASE_ENV: held, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: "compile:tool"})
         expect("a question of one build gives that one", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, ["compile:tool"]))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = print_compiles(fx.root, {BASE_ENV: held, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: wide})
+        expect("the widest by its name too", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, [wide]))
 
     print(f"postsubmit_forms selftest: {cases} cases pass")
     return 0
@@ -2082,7 +2107,7 @@ def main(argv: list[str]) -> int:
     if args.plan_gates:
         return print_gates(ROOT, dict(os.environ), names=args.unit)
     if args.plan_compiles:
-        return print_compiles(ROOT, dict(os.environ), names=args.unit)
+        return print_compiles(ROOT, dict(os.environ), names=args.unit, now=time.time())
     if args.plan_lanes:
         return print_lanes(ROOT, dict(os.environ), names=args.unit)
     if args.plan_rest:

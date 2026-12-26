@@ -11,5 +11,8 @@ owner = "rx-session-1223"
 # For each batch received in its place: unit_over (53 instructions, 4.4 lines of L1 on receive-gathered-keys-4, one
 # thread) is not run, what it did there laid in line. For each unit behind another in one place (express puts, the
 # replies of a stream query): one reading of its front in place of two.
+# Read on the board, one thread, the deployment profile (345c327cb30 against d2c05bf6da2): receive-express 2,831 to 2,801
+# instructions and 171 to 161 lines of L1, receive-keys-1 142 to 132, receive-gathered-express 23,536 to 22,231 and 187 to
+# 180. receive-gathered-keys-2, -4 and -8 did not move.
 deletes = ["AfterUnit::ReadOn", "the second reading of a front between two units of one place", "the keep of a place between two units (StreamFlow::unit_over)", "the asks of a held place in keep_pool, read_out_turn and next_unit"]
 after = ["one-read-5d"]

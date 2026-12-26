@@ -23,6 +23,9 @@
 //! family print upstream's words, so the search leaves them out and a barrier on a node of that API
 //! names its line there by a `barrier-producer` declaration.
 //!
+//! A wrapper or a `const` a test file imports from another file of its package is read under the
+//! name it is imported by, as one of its own is.
+//!
 //! # Differences from the script
 //!
 //! 1. The files are the corpus's: the tracked files of the tree (a staged addition included), in
@@ -53,6 +56,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use wz_corpus::py::{self, py_repr_str};
 use wz_corpus::pyre::{self, Re, NONE};
+use wz_corpus::shapes::UseDecl;
 use wz_corpus::{Corpus, SourceFile};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
@@ -769,12 +773,65 @@ fn scope_of(path: &str) -> String {
     crate_of(path)
 }
 
-/// The scopes a file in `scope` reads names from: its own, then its package's.
-fn visible_scopes(scope: &str) -> Vec<String> {
-    match scope.split_once('|') {
-        Some((package, _)) => vec![scope.to_string(), package.to_string()],
-        None => vec![scope.to_string()],
+/// What a test file imports from another test file, which the package's scope does not hold.
+struct Import {
+    /// The scope of the file it is declared in.
+    scope: String,
+    /// The item and the name the file calls it by; none where the whole module is open to it.
+    item: Option<(String, String)>,
+}
+
+impl Import {
+    /// The names the importing file calls `item` of `scope` by.
+    fn called(&self, scope: &str, item: &str) -> Option<String> {
+        if self.scope != scope {
+            return None;
+        }
+        match &self.item {
+            None => Some(item.to_string()),
+            Some((of, bound)) => (of == item).then(|| bound.clone()),
+        }
     }
+
+    /// Where the item the importing file calls `name` is declared.
+    fn declared(&self, name: &str) -> Option<FnKey> {
+        let item = match &self.item {
+            None => name,
+            Some((of, bound)) if bound == name => of,
+            Some(_) => return None,
+        };
+        Some((self.scope.clone(), item.to_string()))
+    }
+}
+
+/// What the test file at `path` imports from the other test files of `corpus`.
+fn imports_of(corpus: &Corpus, path: &str) -> Vec<Import> {
+    let own = scope_of(path);
+    if !own.contains('|') {
+        return Vec::new();
+    }
+    let Some(shapes) = corpus.file(path).and_then(|f| f.shapes().ok()) else {
+        return Vec::new();
+    };
+    let import = |used: &UseDecl| {
+        let (file, taken) = corpus.opened_module(path, &used.path)?;
+        let scope = scope_of(&file);
+        if scope == own || !scope.contains('|') {
+            return None;
+        }
+        let item = match (&used.path[taken..], &used.bind) {
+            ([], _) => None,
+            ([item], Some(bound)) => Some((item.clone(), bound.clone())),
+            _ => return None,
+        };
+        Some(Import { scope, item })
+    };
+    shapes
+        .uses
+        .iter()
+        .filter(|used| used.inline.is_empty())
+        .filter_map(import)
+        .collect()
 }
 
 fn is_test_support(krate: &str) -> bool {
@@ -920,6 +977,7 @@ struct Src {
     fns: Vec<FnItem>,
     /// The parameter names of each of `fns`.
     params: Vec<Vec<String>>,
+    imports: Vec<Import>,
 }
 
 impl Src {
@@ -953,7 +1011,46 @@ impl Src {
             views,
             fns,
             params,
+            imports: Vec::new(),
         }
+    }
+
+    /// The file of `corpus` at `path`, with what it imports.
+    fn of_corpus(corpus: &Corpus, path: &str, views: Arc<Views>) -> Src {
+        Src {
+            imports: imports_of(corpus, path),
+            ..Src::with_views(path, views)
+        }
+    }
+
+    /// Where what this file calls `name` may be declared: in the file itself, then in one it
+    /// imports it from, then in the package.
+    fn places(&self, name: &str) -> Vec<FnKey> {
+        let mut out = vec![(self.scope.clone(), name.to_string())];
+        out.extend(self.imports.iter().filter_map(|i| i.declared(name)));
+        if let Some((package, _)) = self.scope.split_once('|') {
+            out.push((package.to_string(), name.to_string()));
+        }
+        out
+    }
+
+    /// Each of `fns` this file can call, by the name it calls it, the package's first, then those
+    /// it imports, then its own, so that the last of a name is the one a call here means.
+    fn callable<'e>(&self, fns: impl Iterator<Item = &'e (FnKey, Entry)>) -> Vec<(String, Entry)> {
+        let mut out: Vec<(u8, String, Entry)> = Vec::new();
+        for ((scope, name), entry) in fns {
+            if *scope == self.scope {
+                out.push((2, name.clone(), *entry));
+            } else if self.scope.split_once('|').is_some_and(|(p, _)| p == scope) {
+                out.push((0, name.clone(), *entry));
+            }
+            let imported = self.imports.iter().filter_map(|i| i.called(scope, name));
+            out.extend(imported.map(|bound| (1, bound, *entry)));
+        }
+        out.sort_by_key(|(rank, ..)| *rank);
+        out.into_iter()
+            .map(|(_, name, entry)| (name, entry))
+            .collect()
     }
 
     fn lit(&self) -> &str {
@@ -1192,11 +1289,11 @@ impl<'s> Tree<'s> {
         tree
     }
 
-    /// The fns `name` can mean in file `si`: the file's own, then the package's.
+    /// The fns `name` can mean in file `si`: the file's own, those it imports, the package's.
     fn fns_named(&self, si: usize, name: &str) -> Vec<FnRef> {
         let mut out = Vec::new();
-        for sc in visible_scopes(&self.srcs[si].scope) {
-            if let Some(found) = self.fn_by_name.get(&(sc, name.to_string())) {
+        for place in self.srcs[si].places(name) {
+            if let Some(found) = self.fn_by_name.get(&place) {
                 out.extend(found.iter().copied());
             }
         }
@@ -1264,14 +1361,8 @@ impl<'s> Tree<'s> {
             changed = false;
             for (si, s) in self.srcs.iter().enumerate() {
                 let mut known: Ordered<String, usize> = Ordered::default();
-                // The package's scope first and the file's own after it, so a local fn of the
-                // same name is the one a call in this file means.
-                for sc in visible_scopes(&s.scope).iter().rev() {
-                    for ((c, n), (i, _)) in wrappers.iter().chain(echo.iter()) {
-                        if c == sc {
-                            known.insert(n.clone(), *i);
-                        }
-                    }
+                for (name, (i, _)) in s.callable(wrappers.iter().chain(echo.iter())) {
+                    known.insert(name, i);
                 }
                 if let Some(i) = self.base.get(&s.krate) {
                     known.insert(BASE_WAIT.to_string(), *i);
@@ -1303,12 +1394,12 @@ impl<'s> Tree<'s> {
     }
 
     fn lookup_const(&self, si: usize, name: &str) -> Vec<(usize, String)> {
-        let mut visible = Vec::new();
-        for sc in visible_scopes(&self.srcs[si].scope) {
-            if let Some(found) = self.consts.get(&(sc, name.to_string())) {
-                visible.extend(found.iter().cloned());
-            }
-        }
+        let places = self.srcs[si].places(name);
+        let visible = places
+            .iter()
+            .find_map(|place| self.consts.get(place))
+            .cloned()
+            .unwrap_or_default();
         let local: Vec<(usize, String)> = visible
             .iter()
             .filter(|(cs, _)| *cs == si)
@@ -1508,8 +1599,13 @@ impl<'s> Tree<'s> {
             .aliases
             .get(&(s.path.clone(), e.to_string()))
             .map_or(e, String::as_str);
+        let mut found = self.lookup_const(si, target);
+        if found.is_empty() && target != e {
+            // An import of another test file is held by the name it binds.
+            found = self.lookup_const(si, e);
+        }
         let mut out = Vec::new();
-        for (cs, rhs) in self.lookup_const(si, target) {
+        for (cs, rhs) in found {
             if let Some(Got::Texts(texts)) = self.resolve(cs, &rhs, None, 0, depth + 1) {
                 out.extend(texts);
             }
@@ -1530,17 +1626,12 @@ impl<'s> Tree<'s> {
         let (mut sites, mut unresolved) = (Vec::new(), Vec::new());
         let (mut forwarded, mut echo) = (0, 0);
         for (si, s) in self.srcs.iter().enumerate() {
-            let scopes = visible_scopes(&s.scope);
             let mut names: Ordered<String, (usize, Option<usize>)> = Ordered::default();
             if let Some(i) = self.base.get(&s.krate) {
                 names.insert(BASE_WAIT.to_string(), (*i, None));
             }
-            for sc in scopes.iter().rev() {
-                for ((c, n), (i, np)) in self.wrappers.iter().chain(self.echo_fns.iter()) {
-                    if c == sc {
-                        names.insert(n.clone(), (*i, Some(*np)));
-                    }
-                }
+            for (name, (i, np)) in s.callable(self.wrappers.iter().chain(self.echo_fns.iter())) {
+                names.insert(name, (i, Some(np)));
             }
             for (name, (idx, nparams)) in names.iter() {
                 for (at, args) in s.calls(name) {
@@ -1560,9 +1651,10 @@ impl<'s> Tree<'s> {
                         Some(Got::Forwarded) => forwarded += 1,
                         Some(Got::Echo) => echo += 1,
                         Some(Got::Texts(texts)) => {
-                            let send_and_wait = scopes
+                            let send_and_wait = s
+                                .places(name)
                                 .iter()
-                                .any(|sc| self.echo_fns.contains(&(sc.clone(), name.clone())));
+                                .any(|place| self.echo_fns.contains(place));
                             if send_and_wait {
                                 // A caller of a send-and-wait fn.
                                 echo += 1;
@@ -2099,7 +2191,7 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
     for (k, r) in rust.iter().enumerate() {
         if r.raw.contains(BASE_WAIT) {
             taken[k] = true;
-            srcs.push(Src::with_views(r.path, Arc::clone(&r.views)));
+            srcs.push(Src::of_corpus(corpus, r.path, Arc::clone(&r.views)));
         }
     }
     loop {
@@ -2115,9 +2207,11 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
         let more: Vec<usize> = (0..rust.len())
             .filter(|k| {
                 !taken[*k]
-                    && calls
-                        .iter()
-                        .any(|(n, call)| rust[*k].raw.contains(n) && call.is_match(rust[*k].raw))
+                    && calls.iter().any(|(n, call)| {
+                        let raw = rust[*k].raw;
+                        // A file may import the wrapper by another name and call that.
+                        raw.contains(n) && (call.is_match(raw) || raw.contains(&format!("{n} as ")))
+                    })
             })
             .collect();
         if more.is_empty() {
@@ -2125,7 +2219,11 @@ fn load_tree(corpus: &Corpus) -> Result<Loaded<'_>, String> {
         }
         for k in more {
             taken[k] = true;
-            srcs.push(Src::with_views(rust[k].path, Arc::clone(&rust[k].views)));
+            srcs.push(Src::of_corpus(
+                corpus,
+                rust[k].path,
+                Arc::clone(&rust[k].views),
+            ));
         }
     }
     let c_paths: Vec<&SourceFile> = corpus
@@ -2804,6 +2902,78 @@ mod tests {
         assert!(unresolved.is_empty());
         assert_eq!(texts_of(&sites), ["after \u{e9}"]);
         assert_eq!(sites[0].0.line, 4);
+    }
+
+    /// Red when a barrier behind a wait another test file declares goes unread: by its name, by an
+    /// `as` name, by its module's, or with a `const` of that file for its needle. A file that
+    /// declares a fn of the same name means its own.
+    #[test]
+    fn barrier_needle_gate_reads_a_wait_a_test_file_imports_from_another() {
+        let files = "crates/c/tests/it/files";
+        let corpus = Corpus::in_memory([
+            (
+                "crates/c/src/lib.rs".to_string(),
+                "pub fn wait_for_substring(file: &mut File, needle: &str, t: u64) {}\n".to_string(),
+            ),
+            ("crates/c/tests/it/main.rs".to_string(), "mod files;\n".to_string()),
+            (
+                format!("{files}/mod.rs"),
+                "mod as_name;\nmod by_module;\nmod by_name;\nmod own;\n\
+                 #[path = \"../../system/files/waits.rs\"]\nmod waits;\n"
+                    .to_string(),
+            ),
+            (
+                "crates/c/tests/system/files/waits.rs".to_string(),
+                "pub const READY: &str = \"the const text\";\n\
+                 pub fn until_said(f: &mut File, line: &str) { wait_for_substring(f, line, 5); }\n"
+                    .to_string(),
+            ),
+            (
+                format!("{files}/by_name.rs"),
+                "use super::waits::{until_said, READY};\n\
+                 fn t() { until_said(&mut f, \"by name\"); until_said(&mut f, READY); }\n"
+                    .to_string(),
+            ),
+            (
+                format!("{files}/as_name.rs"),
+                "use crate::files::waits::until_said as said;\n\
+                 fn t() { said(&mut f, \"by another name\"); }\n"
+                    .to_string(),
+            ),
+            (
+                format!("{files}/by_module.rs"),
+                "use super::waits;\nfn t() { waits::until_said(&mut f, \"by module\"); }\n"
+                    .to_string(),
+            ),
+            (
+                format!("{files}/own.rs"),
+                "use super::waits::READY;\nfn until_said(f: &mut File, line: &str) {}\n\
+                 fn t() { until_said(&mut f, \"no barrier\"); wait_for_substring(&mut f, READY, 5); }\n"
+                    .to_string(),
+            ),
+        ]);
+        let loaded = load_tree(&corpus).unwrap();
+        let (sites, unresolved, forwarded, echo) = Tree::new(&loaded.srcs).needle_sites();
+        let mut read: Vec<(&str, &str)> = sites
+            .iter()
+            .map(|(site, text)| {
+                let file = site.path.rsplit('/').next().unwrap();
+                (file, text.as_str())
+            })
+            .collect();
+        read.sort_unstable();
+        assert_eq!(
+            read,
+            [
+                ("as_name.rs", "by another name"),
+                ("by_module.rs", "by module"),
+                ("by_name.rs", "by name"),
+                ("by_name.rs", "the const text"),
+                ("own.rs", "the const text"),
+            ]
+        );
+        assert!(unresolved.is_empty(), "{unresolved:?}");
+        assert_eq!((forwarded, echo), (1, 0));
     }
 
     #[test]

@@ -495,14 +495,15 @@
     },
     {
       "module": "LentPlaces",
-      "decision": "the two places of a stream link and the loan of one, crates/wz-session-core/src/app_link_table.rs and app_link_table/places.rs, and the commit, crates/wz-capi-pico/src/receive_place.rs",
+      "decision": "the ring of a stream link and the loan of a run of it, crates/wz-session-core/src/app_link_table.rs, and the commit, crates/wz-capi-pico/src/receive_place.rs",
       "parts": {
         "SettleAtOnce": "TRUE",
         "OneLoan": "TRUE",
         "KeepLentRow": "TRUE",
         "KeepReadRow": "TRUE",
         "CloseKeepsLoan": "TRUE",
-        "OldestFirst": "TRUE",
+        "RestPassedOver": "TRUE",
+        "LeastFits": "TRUE",
         "HoldTransport": "TRUE",
         "RefLast": "TRUE"
       },
@@ -516,12 +517,12 @@
         {
           "config": "LentPlaces.cfg",
           "expect": "holds",
-          "states": 53928
+          "states": 117896
         },
         {
           "config": "LentPlaces_live.cfg",
           "expect": "holds",
-          "states": 17008
+          "states": 32256
         },
         {
           "config": "LentPlaces_live_without_fairness.cfg",
@@ -575,11 +576,19 @@
           "promise": "broken"
         },
         {
-          "config": "LentPlaces_without_oldest_first.cfg",
+          "config": "LentPlaces_without_rest_passed_over.cfg",
           "expect": "violates",
           "invariant": "ReadInOrder",
-          "without": "OldestFirst",
+          "without": "RestPassedOver",
           "promise": "broken"
+        },
+        {
+          "config": "LentPlaces_without_least_fits.cfg",
+          "expect": "violates",
+          "invariant": "ReadDownHasRun",
+          "without": "LeastFits",
+          "promise": "kept",
+          "why": "a stream read to its last byte has all its storage free, which is the latest moment the promise names; a program told drained before that asks, finds none and is owed another"
         },
         {
           "config": "LentPlaces_without_hold_transport.cfg",

@@ -1304,6 +1304,13 @@ impl Corpus {
             .collect()
     }
 
+    /// The file the module path at the head of `path` opens, with how many of its segments that
+    /// path is: `path` is one a `use` of the file at `from` writes from `crate`, `self` or `super`,
+    /// and what follows is the item it names there.
+    pub fn opened_module(&self, from: &str, path: &[String]) -> Option<(String, usize)> {
+        modules::opened(self, from, path)
+    }
+
     /// Every file that exists only in a test build, of those the `.rs` files under `dir`
     /// reach through their module declarations: a module a test-only node declares, and every
     /// module such a file declares, transitively. Computed once per `dir` outside a traced run.

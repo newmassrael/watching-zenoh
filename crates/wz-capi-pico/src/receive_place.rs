@@ -79,7 +79,7 @@ impl zext_receive_place_t {
 /// No call of the program's is made.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or place; Z_EINVAL for a `struct_size` short of the
-/// struct, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where neither place has room,
+/// struct, or while a place of the link is lent; ZEXT_ERR_LINK_FULL where none is free,
 /// the program's `drained` following once one has; ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_LINK_NOT_OPEN and
 /// ZEXT_ERR_LINK_CLOSED as `zext_transport_received` answers them; ZEXT_ERR_LINK_KIND for a link
 /// that is no stream.
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn zext_transport_receive_lend(
 /// next one of the link, or names none. Every answer to a loan that is out ends it. No call of the
 /// program's is made but its `drop(context)`, where the loan's hold of the transport was the last.
 ///
-/// Z_OK, with `data` NULL where neither place has room, the program's `drained` following once one
+/// Z_OK, with `data` NULL where none is free, the program's `drained` following once one
 /// has; Z_OK with `data` NULL and no `drained` for a `len` of 0, whatever became of the link and
 /// its session: the place is given back. Z_ERR_NULL for a NULL place or one whose `data` is NULL;
 /// Z_EINVAL for a `struct_size` short of the struct, a place whose loan ended before, a `link` that
@@ -323,7 +323,7 @@ mod tests {
         unsafe { zext_transport_drop(zext_transport_move(this)) };
     }
 
-    /// A link of `kind` that queues 16 bytes: a stream's places are 8 bytes each.
+    /// A link of `kind` that queues 16 bytes.
     fn open(this: &zext_owned_transport_t, kind: AppLinkKind) -> zext_link_t {
         session(this).begin_open(kind, "tcp/192.0.2.8:7447", Quota::at_most(16))
     }
@@ -375,25 +375,24 @@ mod tests {
         let link = open(&this, AppLinkKind::StreamDial);
         let mut place = lend(&this, link);
         let first = place.data;
-        assert_eq!((place.len, place.link), (8, link));
+        assert_eq!((place.len, place.link), (16, link));
         assert_eq!(commit(&program, &mut place, b"abc"), Z_OK);
         assert_eq!(place.struct_size, size_of::<zext_receive_place_t>());
-        assert!(!place.data.is_null() && place.data != first, "the other");
-        assert_eq!(commit(&program, &mut place, b"defghijk"), Z_OK);
+        assert_eq!(place.data, first.wrapping_add(3), "behind what is held");
+        assert_eq!(commit(&program, &mut place, b"defghijklmnop"), Z_OK);
         assert_eq!(
             place,
             zext_receive_place_t {
                 struct_size: size_of::<zext_receive_place_t>(),
                 ..zext_receive_place_t::none(link)
             },
-            "neither place has room"
+            "none is free"
         );
         assert_eq!(program.drained.get(), 0);
         program.asks_in_drained.set(Some(loan(&this)));
-        assert_eq!(read(&this, link), (first, b"abc".to_vec()));
+        assert_eq!(read(&this, link), (first, b"abcdefghijklmnop".to_vec()));
         assert_eq!(program.drained.get(), 1);
         let mut asked = program.asked.take().expect("lent inside drained");
-        assert_eq!(read(&this, link).1, b"defghijk");
         assert_eq!(read(&this, link), (first, b"!".to_vec()));
         assert_eq!(commit(&program, &mut asked, b""), Z_OK);
         assert_eq!(program.within_a_commit.get(), 0);

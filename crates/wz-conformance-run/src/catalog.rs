@@ -585,7 +585,8 @@ pub(crate) mod tests {
                 "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
                 other => panic!("{}: {other} is no configuration of a case yet", case.id),
             };
-            // A pico-family build routes for no one and answers no Interest.
+            // A pico-family build routes for no one, answers no Interest and has no channels of
+            // priorities.
             let unmet: Vec<&str> = match &case.selected {
                 Selected::Yes => Vec::new(),
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
@@ -593,6 +594,7 @@ pub(crate) mod tests {
             let expected: &[&str] = match purpose.configuration.as_str() {
                 "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
                 _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
+                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
                 _ => &[],
             };
             assert_eq!(unmet, expected, "{case:?}");

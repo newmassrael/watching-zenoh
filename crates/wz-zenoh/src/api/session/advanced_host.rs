@@ -37,16 +37,18 @@ use wz_session_core::sample::{EncodingHint, EntityGlobalId as EngineEntityId, Ti
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use zenoh_config::wrappers::{EntityGlobalId, ZenohId};
+use zenoh_core::Wait;
 use zenoh_protocol::core::CongestionControl;
 use zenoh_result::ZResult;
 
 use super::{port_glue, Engine, Session, SessionClosedError, WeakSession};
 use crate::api::{
+    builders::publisher::PublisherBuilder,
     cancellation::SyncGroup,
     encoding::Encoding,
     key_expr::KeyExpr,
-    publisher::Priority,
-    sample::{Locality, Sample, SourceInfo},
+    publisher::{Priority, Publisher},
+    sample::{Locality, Sample, SourceInfo, TimedWrites},
     subscriber::{HostRetraction, Subscriber, SubscriberInner, SubscriberKind},
     timestamp_stack::TimestampSource,
 };
@@ -236,6 +238,16 @@ pub fn stamps_of(options: &PublishOptions<'_>) -> (Option<uhlc::Timestamp>, Opti
 /// caller set, which the sample is sent and kept with.
 pub fn timestamp_hint(timestamp: &uhlc::Timestamp) -> TimestampHint {
     port_glue::timestamp_hint_of(timestamp)
+}
+
+/// Declare the publisher `declaration` asks for as one that stamps what it writes, as an advanced
+/// publisher's plain one does with its host's stamps: its writes may state a time on a session
+/// whose `entity-timestamp-opt-in` policy is on, where any other publisher's are refused. Said
+/// once, by the declaration, and internal: a program that declares a publisher has no such door.
+pub fn declare_stamping<'b>(declaration: PublisherBuilder<'_, 'b>) -> ZResult<Publisher<'b>> {
+    let mut publisher = declaration.wait()?;
+    publisher.timed_writes = TimedWrites::Sent;
+    Ok(publisher)
 }
 
 /// The engine's hint for `encoding`, or `None` for the default one, as a publication of this

@@ -4,7 +4,8 @@
 //! The records of `conformance/suite/ats/records`, one of a live run of each test case on each of
 //! two implementations whose answers select it, replayed with no implementation: each ends with the
 //! verdict `conformance/suite/ats/expected` says of the implementation, which is the one its run
-//! ended with. A directory is named by the upper tester the run was above.
+//! ended with. A directory is named by the upper tester the run was above. Where neither of the two
+//! passes a test case, another implementation that does has a record of it too.
 //!
 //! `wz-integration-tests` prints the record of every run it makes
 //! (`tests/system/files/conformance_cases_netns.rs`), which is what a file here holds. A test case whose

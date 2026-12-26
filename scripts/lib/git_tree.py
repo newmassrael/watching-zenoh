@@ -1394,6 +1394,10 @@ _SCOPE_WITHS = frozenset({"scratch_objects", "objects_beside", "Fixture"})
 _SCOPE_SHELL_WRITE = re.compile(
     r"\bgit\b[^\n;|&]*?\s(write-tree|commit-tree|mktree|merge-tree|hash-object\b[^\n;|&]*\s-w)\b")
 _SCOPE_SHELL_FUNC = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
+#: Where a machine keeps the writes found in each script (plan_store.py), and how many scripts' it keeps for
+#: each one a tree has: the trees judged side by side differ in few.
+SITES_STORE = "scope-sites"
+_SITES_KEPT = 4
 #: The definitions of this file that name the commands as data (the rule's tables and its cases).
 _SCOPE_DATA = frozenset({"SCOPE_WRITERS", "SCOPE_HASH_WRITE", "SCOPE_ALLOWED", "_scope_selftest"})
 _SCOPE_SELF = "scripts/lib/git_tree.py"
@@ -1529,15 +1533,18 @@ def _scope_defines(node: ast.AST) -> set[str]:
 def scope_python_sites(path: str, text: str) -> list[ScopeSite]:
     """Every object write of the Python module `text`."""
     tree = ast.parse(text)
-    guards, docs = _scope_guards(tree), _scope_docstrings(tree)
+    asks = "in_scratch" in text
+    guards = _scope_guards(tree) if asks else set()
+    docs: set[int] | None = None
     data = _SCOPE_DATA if path == _SCOPE_SELF else frozenset()
     found: dict[tuple[int, str], ScopeSite] = {}
 
     def visit(node: ast.AST, stack: tuple[str, ...], scoped: bool) -> None:
+        nonlocal docs
         if not stack and _scope_defines(node) & data:
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            inner = scoped or (not isinstance(node, ast.ClassDef) and _scope_asks_guard(node, guards))
+            inner = scoped or (asks and not isinstance(node, ast.ClassDef) and _scope_asks_guard(node, guards))
             for child in ast.iter_child_nodes(node):
                 visit(child, (*stack, node.name), inner)
             return
@@ -1553,9 +1560,11 @@ def scope_python_sites(path: str, text: str) -> list[ScopeSite]:
         command = None
         if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
             command = _scope_command(_scope_words(node))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             met = _SCOPE_SHELL_WRITE.search(node.value)
-            command = _scope_shell_command(met) if met else None
+            if met:
+                docs = _scope_docstrings(tree) if docs is None else docs
+                command = None if id(node) in docs else _scope_shell_command(met)
         if command:
             found.setdefault((node.lineno, command), ScopeSite(path, node.lineno, ".".join(stack), command, scoped))
         for child in ast.iter_child_nodes(node):
@@ -1602,16 +1611,60 @@ def scope_kind(path: str, text: str) -> str | None:
     return None
 
 
-def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, str, str], str]) -> list[str]:
+def scope_sites(path: str, text: str) -> list[ScopeSite]:
+    """Every object write of the script `text`, none for a file that is no script; a SyntaxError where a module
+    does not parse."""
+    which = scope_kind(path, text)
+    return [] if which is None else scope_python_sites(path, text) if which == "py" else scope_shell_sites(path, text)
+
+
+class KeptSites:
+    """`scope_sites`, which are a function of a script's path and text, of this file and of the interpreter that
+    parses it: told again from the one record `at` the last two name, and found where it has none. A module that does not
+    parse is kept by nothing. What was found is kept when the `with` ends."""
+
+    def __init__(self, root: Path) -> None:
+        code = hashlib.sha256(f"{sys.version}\0".encode() + Path(__file__).read_bytes()).hexdigest()
+        self.at = root / f"{code}.json"
+        self.told: dict[str, list] = {}
+        self.asked: dict[str, list] = {}
+        self.made = 0
+
+    def __enter__(self) -> "KeptSites":
+        try:
+            told = json.loads(_store().read_text(self.at))
+            self.told = told if isinstance(told, dict) else {}
+        except (OSError, ValueError):
+            pass  # none is kept, or none that reads: every script is read, and it is written over
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if not self.made:
+            return
+        room = max(0, (_SITES_KEPT - 1) * len(self.asked))
+        others = [name for name in self.told if name not in self.asked][-room:] if room else []
+        with contextlib.suppress(OSError):  # a store that cannot be written costs the reading again
+            _store().write_text(self.at, json.dumps({**{n: self.told[n] for n in others}, **self.asked}))
+
+    def __call__(self, path: str, text: str) -> list[ScopeSite]:
+        name = hashlib.sha256(f"{path}\0{text}".encode("utf-8")).hexdigest()
+        try:
+            sites = [ScopeSite(path, *site) for site in self.told[name]]
+        except (KeyError, TypeError):
+            sites = scope_sites(path, text)
+            self.made += 1
+        self.asked[name] = [list(site[1:]) for site in sites]
+        return sites
+
+
+def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, str, str], str],
+                   sites_of: Callable[[str, str], list[ScopeSite]] = scope_sites) -> list[str]:
     """What is wrong with `files` (path, text): each write outside a scope that `allowed` gives no
-    reason for, and each entry of `allowed` that names no write."""
+    reason for, and each entry of `allowed` that names no write. `sites_of` finds the writes of one."""
     out, used = [], set()
     for path, text in files:
-        which = scope_kind(path, text)
-        if which is None:
-            continue
         try:
-            sites = scope_python_sites(path, text) if which == "py" else scope_shell_sites(path, text)
+            sites = sites_of(path, text)
         except SyntaxError as err:
             out.append(f"{path}: not read as Python ({err.msg}, line {err.lineno})")
             continue
@@ -1648,7 +1701,8 @@ def scope_files(tree: "_Tree") -> list[tuple[str, str]]:
 
 def scope_check(tree: "_Tree") -> int:
     """0 when every object write of `tree`'s scripts is a scope's or reasoned; 1, saying each, else."""
-    found = scope_findings(scope_files(tree), SCOPE_ALLOWED)
+    with KeptSites(_store().store(SITES_STORE)) as sites_of:
+        found = scope_findings(scope_files(tree), SCOPE_ALLOWED, sites_of)
     for line in found:
         print(f"FAIL: {line}", file=sys.stderr)
     if found:
@@ -1697,6 +1751,31 @@ def _scope_selftest(expect: Callable[..., None]) -> None:
     # Red if this file's own tables are read as writes, or the same names elsewhere are not.
     expect("this file's tables and cases are data, the same names in another file are not",
            scope_findings([(_SCOPE_SELF, data)], {}) == [] and len(scope_findings([("scripts/lib/x.py", data)], {})) == 2)
+    with tempfile.TemporaryDirectory(prefix="scope-sites-") as scratch:
+        def kept(files: list[tuple[str, str]]) -> tuple[list[str], int]:
+            with KeptSites(Path(scratch)) as sites_of:
+                return scope_findings(files, {}, sites_of), sites_of.made
+
+        two = [("scripts/lib/x.py", bare), ("scripts/x.sh", shell)]
+        want = scope_findings(two, {})
+        expect("writes are found, then told again", (kept(two), kept(two)) == ((want, 2), (want, 0)), kept(two))
+        # Red if a script is told by its path or by its text alone.
+        moved = [("scripts/lib/x.py", scoped), ("scripts/lib/y.py", bare), two[1]]
+        expect("a script whose text or whose path is another is read", kept(moved) == (scope_findings(moved, {}), 2), kept(moved))
+        expect("another tree's are kept beside it", kept(two) == (want, 0))
+        # Red if a refusal is kept as a module with no write.
+        broken = [("scripts/lib/x.py", "def x(:\n")]
+        met = [kept(broken)[0] for _ in range(2)]
+        expect("a module that does not parse is a finding each time", met[0] == met[1] and "not read as Python" in met[0][0], met)
+        for bad in ("{", "[1]", json.dumps({hashlib.sha256(f"{p}\0{t}".encode()).hexdigest(): 1 for p, t in two})):
+            for record in Path(scratch).glob("*.json"):
+                record.write_text(bad, encoding="utf-8")
+            expect(f"the record {bad[:9]} is written over", (kept(two), kept(two)) == ((want, 2), (want, 0)))
+        # Red if a record grows with every script any tree ever had.
+        for n in range(3 * _SITES_KEPT):
+            kept([("scripts/lib/x.py", f"x = {n}\n")])
+        held = [len(json.loads(p.read_text(encoding="utf-8"))) for p in Path(scratch).glob("*.json")]
+        expect("a record holds so many scripts for each of a tree's", held == [_SITES_KEPT], held)
     with Fixture() as fx:
         made = fx.commit({"scripts/x.sh": shell, "docs/x.md": bare})
         # Red if the check reads another tree than the commit's, or passes a finding.
