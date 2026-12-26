@@ -7500,7 +7500,7 @@ fn an_entitys_undeclaration_hands_back_the_declaration_it_held_last() {
     };
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
-    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.on.links()));
     assert_eq!(told(undeclared.key), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
