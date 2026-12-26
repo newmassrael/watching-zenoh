@@ -59,6 +59,12 @@ impl GroupTransport for Sender {
         let _ = self.socket.send_to(self.group, datagram);
     }
 
+    // The world spends its clock by the hold, as a host's sender sleeps it.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.socket.hold_for(timeout_us)
+    }
+
     // What a put that finds the session held waits on for the group's room: the socket, asked before
     // the group's link takes it and says what it does with a datagram it has no room for.
     fn room_wait(&self) -> Option<WaitOn> {
@@ -122,6 +128,9 @@ pub(super) struct WorldGroups {
 
 impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
     type Transport = Sender;
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
 
     fn join(
         &self,

@@ -41,6 +41,8 @@ pub const TEST_LINK_INTERFACE: &str = "X-TEST-LINK-INTERFACE";
 pub enum ComponentEnd {
     /// The implementation dials the lower tester (`accepts`).
     Accepts,
+    /// The implementation dials the lower tester, on a link that little fills (`accepts-narrow`).
+    AcceptsNarrow,
     /// The lower tester dials the implementation (`dials`).
     Dials,
     /// The lower tester and the implementation are members of one multicast group (`group`).
@@ -54,10 +56,12 @@ impl FromStr for ComponentEnd {
     fn from_str(end: &str) -> Result<Self, String> {
         match end {
             "accepts" => Ok(ComponentEnd::Accepts),
+            "accepts-narrow" => Ok(ComponentEnd::AcceptsNarrow),
             "dials" => Ok(ComponentEnd::Dials),
             "group" => Ok(ComponentEnd::Group),
             other => Err(format!(
-                "{other:?} is no end of a lower tester component: accepts, dials or group"
+                "{other:?} is no end of a lower tester component: accepts, accepts-narrow, dials or \
+                 group"
             )),
         }
     }
@@ -185,7 +189,9 @@ impl TestLinkPixit {
     /// [`group_address`] for the group's, refuses.
     pub fn address(&self, end: ComponentEnd) -> io::Result<SocketAddr> {
         match end {
-            ComponentEnd::Accepts => tcp_address(stated(LT_LOCATORS, &self.lt_locator)?),
+            ComponentEnd::Accepts | ComponentEnd::AcceptsNarrow => {
+                tcp_address(stated(LT_LOCATORS, &self.lt_locator)?)
+            }
             ComponentEnd::Dials => tcp_address(stated(IUT_LOCATORS, &self.iut_locator)?),
             ComponentEnd::Group => group_address(stated(GROUP_LOCATOR, &self.group_locator)?),
         }
@@ -365,6 +371,7 @@ mod tests {
     #[test]
     fn a_component_end_is_read_from_its_word() {
         assert_eq!("accepts".parse(), Ok(ComponentEnd::Accepts));
+        assert_eq!("accepts-narrow".parse(), Ok(ComponentEnd::AcceptsNarrow));
         assert_eq!("dials".parse(), Ok(ComponentEnd::Dials));
         assert_eq!("group".parse(), Ok(ComponentEnd::Group));
         assert!("listens".parse::<ComponentEnd>().is_err());

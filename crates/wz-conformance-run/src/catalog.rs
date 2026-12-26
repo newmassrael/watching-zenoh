@@ -473,6 +473,7 @@ impl Catalog {
 fn end_of(end: End) -> ComponentEnd {
     match end {
         End::Accepts => ComponentEnd::Accepts,
+        End::AcceptsNarrow => ComponentEnd::AcceptsNarrow,
         End::Dials => ComponentEnd::Dials,
         End::Group => ComponentEnd::Group,
     }
@@ -481,7 +482,7 @@ fn end_of(end: End) -> ComponentEnd {
 /// The PIXIT items that place a link whose lower tester end is `end`, its locator's first.
 fn places(end: ComponentEnd) -> &'static [&'static str] {
     match end {
-        ComponentEnd::Accepts => &[LT_LOCATORS],
+        ComponentEnd::Accepts | ComponentEnd::AcceptsNarrow => &[LT_LOCATORS],
         ComponentEnd::Dials => &[IUT_LOCATORS],
         ComponentEnd::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
     }
@@ -578,6 +579,7 @@ pub(crate) mod tests {
             assert_eq!(case.configuration, purpose.configuration);
             let (links, end) = match purpose.configuration.as_str() {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
+                "CF-UC-IUT-DIALS-NARROW" => (one, End::AcceptsNarrow),
                 "CF-UC-LT-DIALS" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
                 "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
@@ -610,7 +612,7 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(case.links, links);
             let placing: &[&str] = match end {
-                End::Accepts => &[LT_LOCATORS],
+                End::Accepts | End::AcceptsNarrow => &[LT_LOCATORS],
                 End::Dials => &[IUT_LOCATORS],
                 End::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
             };
