@@ -243,7 +243,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         ended: &mut bool,
-        say: &dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool,
+        say: &SayAhead<'_, C, L>,
     ) -> Wrote {
         let ask = self.ask();
         self.on_link(wire, |actions| {
@@ -3664,6 +3664,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 #[cfg(not(wz_told_at_once))]
 pub(super) type Made =
     wz_session_core::session_tables::told::MadeRows<{ 4 + cfg!(feature = "open-plan") as usize }>;
+
+/// The send of what a link's other sends are held behind ([`Reach::send_ahead`]): whether the
+/// session took it.
+#[cfg(feature = "gossip")]
+type SayAhead<'s, C, L> = dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool + 's;
 
 /// One message told to a face ([`Offer::change`]): what its link answered, as [`Legs::tell`] answers.
 #[cfg(feature = "interest-answer")]
