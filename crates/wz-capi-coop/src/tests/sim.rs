@@ -1972,6 +1972,15 @@ fn run_beside_the_last_receive(net: &Net, at: SocketAddr) {
     }
 }
 
+/// Run what was set beside the drop of the session's stream (`Sim::beside_the_link_drop`), once,
+/// on the thread that lets it go, before the world lets go of it.
+fn run_beside_the_link_drop() {
+    let beside = WORLD.with(|world| world.beside_drop.borrow_mut().take());
+    if let Some(beside) = beside {
+        beside();
+    }
+}
+
 /// Run what was set beside the pause of a put's admission retry (`Sim::beside_a_retry_pause`),
 /// once, on the publishing thread between two of the put's passes. Nothing on a thread no
 /// simulation runs on.
@@ -3245,6 +3254,9 @@ impl SimStream {
 
 impl Drop for SimStream {
     fn drop(&mut self) {
+        if self.local.ip() == SESSION_HOST {
+            run_beside_the_link_drop();
+        }
         uncounted(|| self.net.state().release_stream(self.id));
     }
 }
@@ -3301,6 +3313,9 @@ struct World {
     /// What the test runs inside the receive that leaves a datagram end none waiting
     /// (`Sim::beside_the_last_receive`).
     beside_receive: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs inside the next drop of a stream of the session's host
+    /// (`Sim::beside_the_link_drop`).
+    beside_drop: RefCell<Option<Box<dyn FnOnce()>>>,
     /// What the test runs inside the next pause of a put's admission retry
     /// (`Sim::beside_a_retry_pause`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
@@ -3808,6 +3823,7 @@ impl Sim {
             world.turn_in.set(0);
             world.beside.borrow_mut().take();
             world.beside_receive.borrow_mut().take();
+            world.beside_drop.borrow_mut().take();
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
@@ -5269,6 +5285,14 @@ impl Sim {
             .map_or(0, BTreeSet::len)
     }
 
+    /// Run `beside` once, on this thread, inside the next drop of a stream of the session's host,
+    /// before the world lets go of it: the session takes the link apart there, so what another
+    /// thread calls meanwhile meets it half gone.
+    #[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+    pub(super) fn beside_the_link_drop(&self, beside: impl FnOnce() + 'static) {
+        WORLD.with(|world| *world.beside_drop.borrow_mut() = Some(Box::new(beside)));
+    }
+
     /// Run `beside` once, on this thread, inside the next receive of a datagram end that leaves it
     /// no other datagram waiting, before the datagram is lent: what another thread does between a
     /// read's questions and the record it was waiting for, the one interleaving a second thread
@@ -6253,6 +6277,7 @@ impl Drop for Sim {
                 world.beside_idle.borrow_mut().take(),
                 world.beside.borrow_mut().take(),
                 world.beside_receive.borrow_mut().take(),
+                world.beside_drop.borrow_mut().take(),
             )
         });
         drop(handed);

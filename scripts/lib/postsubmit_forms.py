@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- every form of main compiles: what bx judges after a landing.
 
+    postsubmit_forms.py --plan-compiles [--unit NAME]... print those a turn of the set of what the landings put together judges
     postsubmit_forms.py --plan [--unit NAME]...         print the units a turn of bx's after-landing set of the forms judges
     postsubmit_forms.py --plan-lanes [--unit NAME]...   print those a turn of the set of the lanes judges
     postsubmit_forms.py --plan-legs [--unit NAME]...    print those a turn of the set of the test legs judges
@@ -28,7 +29,11 @@ bx starts a turn of each set of `[land] after` of bx.toml after each landing by 
 commit `BX_LAND_TIP`, over what bx knows of each unit of its set (the file `BX_LAND_KNOWN`).
 
 One turn of a set runs at a time, and the next starts at the newest landing: those between are read with it. The sets
-do not wait for each other: these five (`--plan-gates`, `--plan-lanes`, `--plan`, `--plan-legs`, `--plan-rest`), and that of the counts (`perf_landings.py --count-plan`).
+do not wait for each other: these six (`--plan-compiles`, `--plan-gates`, `--plan-lanes`, `--plan`, `--plan-legs`, `--plan-rest`), and that of the counts (`perf_landings.py --count-plan`).
+
+What a landing put together, crates made of files its item and main never had in one tree, is compiled first, in one build
+and in a set of its own (`--plan-compiles`; `land_compiles.py` says which), so that it waits for no hours of forms. Its reds
+head what `--show` says, each with the item it came in with and the items that one met on main.
 
 The static gates (Layer C0) are judged whole at every turn of a set of their own (`--plan-gates`), in the few units of
 `gate_turn.py`, so that a gate a landing broke is named within minutes of it. That plan reads no digest and asks no unit what moved.
@@ -152,6 +157,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gate_ledger as ledger  # noqa: E402
 import gate_turn  # noqa: E402
+import land_compiles  # noqa: E402
 import land_preflight as preflight  # noqa: E402
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
@@ -169,9 +175,11 @@ EXIT_OK, EXIT_USAGE = 0, 2
 #: The sets, as bx.toml names them: the two planned here, and the one perf_landings.py plans.
 LANES_SET, SET, LEGS_SET = "postsubmit-lanes", "postsubmit-forms", "postsubmit-legs"
 COUNTS_SET, GATES_SET, REST_SET = "postsubmit-counts", "postsubmit-gates", "postsubmit-rest"
-SETS = (GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
+COMPILES_SET = land_compiles.SET
+SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET)
 #: The option that prints the plan of each set planned here.
-PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest"}
+PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
+         COMPILES_SET: "--plan-compiles"}
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8c", "C1zen", "C1cap")
 #: What a unit of such a lane leaves beside its answer, by lane: a pass of Z8c says that no file of the suite did less than
@@ -811,6 +819,35 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
                        lambda: by_hand(root, names, alone, lambda _tip: lines()))
 
 
+def plan_compiles(root: Path, base: str, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
+                  whole: set[str] | None = None) -> list[dict]:
+    """The units of a turn of the set of what the landings of `base`..`tip` put together (`land_compiles.py`), as the lines of a bx
+    plan: those the range asks for, and those that are red or got no answer, each where what it is built of moved since its last
+    answer. `whole` is given the plain build of every package."""
+    asked = land_compiles.asked_of(root, base, tip)
+    keys = {form.unit_id(): key for key, form in asked.forms.items()}
+    if whole is not None:
+        whole.update(keys)
+    tell(land_compiles.said(asked))
+    return [asked.line(keys[unit]) for unit, _ in to_judge(known, {unit: unit for unit in keys}, asked.names(),
+                                                           lambda units: {u: asked.stamps[keys[u]] for u in units}, 0)]
+
+
+def print_compiles(root: Path, env: dict[str, str], names: Iterable[str] = ()) -> int:
+    """The plan of the set of what the landings put together, as `print_plan` prints the forms'."""
+    def alone(tip: str, unit: str) -> list[dict]:
+        asked = land_compiles.asked_of(root, "", tip)
+        return [asked.line(key) for key, form in asked.forms.items() if form.unit_id() == unit]
+
+    def of_all(tip: str) -> list[dict]:
+        asked = land_compiles.asked_of(root, "", tip)
+        return [asked.line(key) for key in asked.forms]
+
+    whole: set[str] = set()
+    return print_units(COMPILES_SET, env, lambda tip, known, tell: plan_compiles(root, env.get(BASE_ENV, ""), tip, known, tell, whole),
+                       lambda _names: whole, alone, lambda: by_hand(root, names, alone, of_all))
+
+
 def by_hand(root: Path, names: Iterable[str], alone: Callable[[str, str], list[dict]],
             every: Callable[[str], list[dict]]) -> list[dict]:
     """The plan of a question asked by hand at the checkout's commit: the lines `alone` gives of the units `names`, or
@@ -1037,6 +1074,17 @@ def gates_of(root: Path, red: Red, marks: dict, items_of: Callable[[str], str]) 
     return [red._replace(leg=leg, said=f"{leg}: {why or 'its reason is in the log of the unit'}", came=came(leg)) for leg, why in named.items()]
 
 
+def apart(root: Path, red: Red, landing: str, items_of: Callable[[str], str]) -> str:
+    """The line of a build that fails of files its items never had together: its first error, the landing it came in with, the
+    items that landed since that one's was cut from main and changed what it is built of, and the command that asks again."""
+    try:
+        met = [items_of(at) for at in land_compiles.met_at(root, landing, red.unit.partition(":")[2])]
+    except (GitError, ValueError, KeyError, lane_graph.GraphError):
+        met = ["not read here"]
+    return (f"RED: main does not compile: {cause_of(red)[0][:CAUSE_MOST]} | {red.unit} | with {red.came} | after "
+            f"{'; '.join(met[:CAME_NAMED]) or 'no other it is built of'}{f'; {len(met) - CAME_NAMED} more' if len(met) > CAME_NAMED else ''} | {ask_of(red)}")
+
+
 def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[str]]:
     """What the judge of the queue's tip knows (queue_forms.py): the forms main does not compile in, and a line for each
     item still in the queue that is red or was not judged."""
@@ -1080,11 +1128,16 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: 
     out += [f"RED: {hole}" for name in dict.fromkeys([*SETS, *(t["set"] for t in turns)]) for hole in holes(name, turns, chain, now)]
     gone = [red for red in after["red"] if chain and dropped(root, red, chain[0][0], answered)]
     when = dict(chain)
+    broken: list[str] = []
     for red in after["red"]:
         if red not in gone:
             last = (red.get("last") or red["since"])["commit"]
             one = Red(red["set"], red["unit"], red.get("said") or "", last, landed_at(root, last, when), came_with(red, items_of))
+            if one.set == COMPILES_SET:
+                broken.append(apart(root, one, red["since"]["commit"], items_of))
+                continue
             reds += gates_of(root, one, (gates or {}).get(one.unit, {}), items_of) if one.set == GATES_SET else [one]
+    out = [*broken, *out]
     if reds:
         # A form both judges hold red is one unit.
         out += table(root, list({(red.unit, red.leg): red for red in reds}.values()), chain[0][0], now, items_of)
@@ -1317,6 +1370,13 @@ def selftest() -> int:
                 ({}, ()), ({}, ("gates:1",)), ({TIP_ENV: two, KNOWN_ENV: os.devnull}, ()), ({TIP_ENV: two, KNOWN_ENV: os.devnull, UNIT_ENV: unit}, ()))]
         expect("a turn asks every unit of the gates, and a question by name that one", codes == [EXIT_OK] * 4 and [json.loads(x)["name"] for x in
                out.getvalue().splitlines()] == [unit, "gates:1", "gates:1", unit, "gates:1", unit], out.getvalue())
+        # Red if a build two landings broke between them is a line among the others, or names the landing it came in with alone.
+        told = show(root, {"items": [], "after": {"turns": [{**t, "landing": two, "items": [8], "over": [{"landing": one, "items": [7], "at": 1}]} for t in both],
+                                                  "red": [{"set": COMPILES_SET, "unit": "compile:app", "said": broken + "1", "since": {"commit": two},
+                                                           "green": {"commit": first}, "between": []}]}}, chain, late)
+        expect("a build two landings broke between them is said first, by its first error",
+               told[0].startswith(f"RED: main does not compile: error: gone --> {engine}:3 | compile:app | with item 8 | after ")
+               and told[0].endswith(f"{PLANS[COMPILES_SET]} --unit compile:app"), told)
         expect("a set no turn was taken of is red", show(root, {"after": {"turns": [], "red": []}}, chain, 0.0)
                == [f"RED: no turn of {name} was taken" for name in SETS])
         # Red if the account is read through a ref of the clone, which another landing of it may hold.
@@ -1916,6 +1976,42 @@ def selftest() -> int:
         expect("a lane its reader gives no unit of is no answer, and is named", short[:2] == (EXIT_USAGE, 0) and LANES[1] in short[2]
                and "postsubmit-lanes: what the landing asks for could not be planned" in short[2], short)
 
+    # The plan of what landings put together, over three landings of a workspace of its own.
+    with Fixture() as fx:
+        start = land_compiles.fixture_tree()
+        base = fx.commit(start)
+        engine_at = git(fx.root, "commit-tree", "-p", base, "-m", "x", f"{fx.commit({'engine/src/lib.rs': '//! one' + chr(10)})}^{{tree}}",
+                        env=FIXTURE_COMMIT_ENV).decode().strip()
+        app_at = git(fx.root, "commit-tree", "-p", base, "-m", "x",
+                     f"{fx.commit({'engine/src/lib.rs': start['engine/src/lib.rs'], 'app/src/lib.rs': '//! two' + chr(10)})}^{{tree}}",
+                     env=FIXTURE_COMMIT_ENV).decode().strip()
+        both_at = fx.commit({"engine/src/lib.rs": "//! one\n"})
+        held = git(fx.root, "commit-tree", "-p", base, "-p", engine_at, "-m", "Merge", f"{engine_at}^{{tree}}", env=FIXTURE_COMMIT_ENV).decode().strip()
+        tip = git(fx.root, "commit-tree", "-p", held, "-p", app_at, "-m", "Merge", f"{both_at}^{{tree}}", env=FIXTURE_COMMIT_ENV).decode().strip()
+        stamp = land_compiles.asked_of(fx.root, held, tip).line(next(iter(land_compiles.asked_of(fx.root, held, tip).builds)))["stamp"]
+
+        def planned(at: str, known: dict[str, Last], since: str = held) -> list[str]:
+            return [unit["name"] for unit in plan_compiles(fx.root, since, at, known)]
+
+        expect("a landing asks for the build of what it put together", planned(tip, {}) == ["compile:app"], planned(tip, {}))
+        expect("and not again for one answered of the same files", planned(tip, {"compile:app": Last(stamp, 5.0)}) == [])
+        # Red if a build that failed is not asked for again by the landing that mends it, whoever changed what.
+        mended = fx.commit({"app/src/lib.rs": "//! mended\n"})
+        expect("a red one is asked for once what it is built of moved, though the landing puts nothing together",
+               planned(mended, {"compile:app": Last(stamp, 5.0, red=True), "compile:tool": Last("s", 5.0)}, mended) == ["compile:app"])
+        expect("and while it did not move the red stands", planned(tip, {"compile:app": Last(stamp, 5.0, red=True)}, tip) == [])
+        (fx.root / "known").write_text(json.dumps({"unit": "compile:gone", "last": {"verdict": "pass", "commit": base, "at": 9, "stamp": "s"}}) + "\n",
+                                       encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = print_compiles(fx.root, {BASE_ENV: held, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), FIELDS_ENV: GONE})
+        printed = [json.loads(text) for text in out.getvalue().splitlines()]
+        expect("the plan is printed as the other sets' are, with the unit whose package is gone", code == EXIT_OK
+               and [x.get("name", x.get(GONE)) for x in printed] == ["compile:app", ["compile:gone"]]
+               and err.getvalue().startswith(f"{COMPILES_SET}: 1 package(s)"), (printed, err.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = print_compiles(fx.root, {BASE_ENV: held, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: "compile:tool"})
+        expect("a question of one build gives that one", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, ["compile:tool"]))
+
     print(f"postsubmit_forms selftest: {cases} cases pass")
     return 0
 
@@ -1937,6 +2033,8 @@ def main(argv: list[str]) -> int:
     account_cargo(os.environ, Path.home())
     if args.plan_gates:
         return print_gates(ROOT, dict(os.environ), names=args.unit)
+    if args.plan_compiles:
+        return print_compiles(ROOT, dict(os.environ), names=args.unit)
     if args.plan_lanes:
         return print_lanes(ROOT, dict(os.environ), names=args.unit)
     if args.plan_rest:

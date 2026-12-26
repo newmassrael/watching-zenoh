@@ -8502,7 +8502,15 @@ mod locator_kind_tests {
         );
         #[cfg(feature = "serial")]
         {
-            let endpoint = "serial/7.8?prio=1#baudrate=115200";
+            // A build without the QoS of a link refuses a text that states a band.
+            let endpoint = if cfg!(all(
+                feature = "endpoint-metadata",
+                feature = "session-extqos"
+            )) {
+                "serial/7.8?prio=1#baudrate=115200"
+            } else {
+                "serial/7.8#baudrate=115200"
+            };
             let line = crate::locator_text::parse_locator(endpoint).expect("a pin pair");
             assert_eq!(told(line, endpoint), endpoint);
         }
