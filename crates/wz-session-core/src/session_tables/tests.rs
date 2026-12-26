@@ -16394,7 +16394,8 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     let declared = tables.declare_keyexpr("demo/k").unwrap();
     moves.moved();
     assert_eq!(tables.filter_moves(), moves, "one held back more");
-    let watched = |tables: &SessionTables<Calls, _>, kind, key| tables.watches_declared(kind, key);
+    let watched =
+        |tables: &SessionTables<Calls, _>, kind, key| tables.watches_declared(kind, key, None);
     for (kind, key, reached) in [
         (DeclKind::Subscriber, "demo/k", true),
         (DeclKind::Queryable, "demo/k/beneath", true),
