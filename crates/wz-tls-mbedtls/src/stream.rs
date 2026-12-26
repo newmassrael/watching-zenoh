@@ -47,7 +47,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(feature = "psk")]
 use crate::channel::Psk;
 use crate::channel::{
-    Answer, AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
+    Answer, AnyTransport, Identity, Lent, Role, ServerName, Session, Step, TlsError, Trust, Zid,
 };
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
@@ -101,7 +101,7 @@ impl Sealing {
     /// Write `bytes` record by record through `io`, each counted once it has reached the stream
     /// below: how many of them are taken. A caller that hands over fewer bytes than a write it
     /// must finish is [`TlsError::State`].
-    fn write(&mut self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
+    fn write(&mut self, io: &Lent<'_>, bytes: &[u8]) -> Result<usize, TlsError> {
         let mut taken = 0;
         loop {
             let rest = bytes.get(taken..).ok_or(TlsError::State)?;
@@ -244,16 +244,18 @@ impl SealedChannel for MbedChannel {
     // Done only once the last flight has reached the stream below: the library sends what it holds
     // before each step, and the step that ends the handshake sends nothing
     // (`vendor/mbedtls/library/ssl_tls.c` @ `static int ssl_prepare_handshake_step(`).
-    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, TlsError> {
-        self.state.call(|state| state.session.handshake(io))
+    fn handshake<T: Transport>(&self, io: &T) -> Result<Step<()>, TlsError> {
+        self.state
+            .call(|state| state.session.handshake(&Lent::of(io)))
     }
 
-    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
-        self.state.call(|state| state.write(io, bytes))
+    fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, TlsError> {
+        self.state.call(|state| state.write(&Lent::of(io), bytes))
     }
 
-    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
-        self.state.call(|state| state.session.read(io, buf))
+    fn read<T: Transport>(&self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+        self.state
+            .call(|state| state.session.read(&Lent::of(io), buf))
     }
 
     // A part of a record the session keeps is not among the bytes it holds: it waits for the rest
@@ -267,8 +269,10 @@ impl SealedChannel for MbedChannel {
     // A record a write left half sent goes in the notice's place, and the end of the stream below
     // is what ends that write (`vendor/mbedtls/library/ssl_msg.c` @
     // `int mbedtls_ssl_send_alert_message(`).
-    fn close_notify(&self, io: &dyn Transport) {
-        let _ = self.state.with(|state| state.session.close_notify(io));
+    fn close_notify<T: Transport>(&self, io: &T) {
+        let _ = self
+            .state
+            .with(|state| state.session.close_notify(&Lent::of(io)));
     }
 
     fn peer_zid(&self) -> Result<Zid, TlsError> {

@@ -695,12 +695,60 @@ impl<T: Transport> Handed for T {
 }
 
 /// The transport of a session whose calls are each handed whatever transport the caller has, as a
-/// `&dyn Transport` that lives for the call: the session of a channel the stream over it hands
-/// the stream below to (`stream::MbedChannel`).
+/// [`Lent`] that lives for the call: the session of a channel the stream over it hands the stream
+/// below to (`stream::MbedChannel`).
 pub enum AnyTransport {}
 
 impl Handed for AnyTransport {
-    type At<'t> = dyn Transport + 't;
+    type At<'t> = Lent<'t>;
+}
+
+/// A transport of any type, lent for one call: its place, and its two calls on that place.
+///
+/// What a `&dyn Transport` is, but for its table of functions: a table is written data in a library
+/// loaded at any address, and these two are read off the code where the value is made.
+pub struct Lent<'t> {
+    on: *const (),
+    send: unsafe fn(*const (), &[u8]) -> Io,
+    recv: unsafe fn(*const (), &mut [u8]) -> Io,
+    _lent: PhantomData<&'t ()>,
+}
+
+impl<'t> Lent<'t> {
+    /// `io`, lent for as long as this value lives.
+    pub fn of<T: Transport>(io: &'t T) -> Self {
+        /// # Safety
+        /// `on` is the place of a live `T`.
+        unsafe fn send_to<T: Transport>(on: *const (), buf: &[u8]) -> Io {
+            // SAFETY: the caller's contract.
+            unsafe { &*on.cast::<T>() }.send(buf)
+        }
+        /// # Safety
+        /// As [`send_to`].
+        unsafe fn recv_from<T: Transport>(on: *const (), buf: &mut [u8]) -> Io {
+            // SAFETY: the caller's contract.
+            unsafe { &*on.cast::<T>() }.recv(buf)
+        }
+        Self {
+            on: core::ptr::from_ref(io).cast(),
+            send: send_to::<T>,
+            recv: recv_from::<T>,
+            _lent: PhantomData,
+        }
+    }
+}
+
+impl Transport for Lent<'_> {
+    fn send(&self, buf: &[u8]) -> Io {
+        // SAFETY: `on` is the place of the `T` this value was made of (`Self::of`), whose borrow
+        // it holds, and `send` is the call made for that `T`.
+        unsafe { (self.send)(self.on, buf) }
+    }
+
+    fn recv(&self, buf: &mut [u8]) -> Io {
+        // SAFETY: as `send`.
+        unsafe { (self.recv)(self.on, buf) }
+    }
 }
 
 /// The transport a session's call was handed, from the context the library hands back: the place
@@ -1180,6 +1228,31 @@ mod tests {
         fn recv(&self, _: &mut [u8]) -> Io {
             Io::WouldBlock
         }
+    }
+
+    /// A lent transport is the one it was made of: each call reaches that transport's own, with the
+    /// bytes it was handed, and answers what it answered. Turned red by a `Lent` that hands on
+    /// another place, or one of its calls for the other.
+    #[test]
+    fn a_lent_transport_calls_the_one_it_was_made_of() {
+        struct Echo(core::cell::Cell<usize>);
+        impl Transport for Echo {
+            fn send(&self, buf: &[u8]) -> Io {
+                self.0.set(self.0.get() + buf.len());
+                Io::Done(buf.len())
+            }
+            fn recv(&self, buf: &mut [u8]) -> Io {
+                buf.fill(0x5a);
+                Io::Failed
+            }
+        }
+        let echo = Echo(core::cell::Cell::new(1));
+        let lent = Lent::of(&echo);
+        assert_eq!(lent.send(&[1, 2, 3]), Io::Done(3));
+        assert_eq!(echo.0.get(), 4);
+        let mut read = [0; 2];
+        assert_eq!(lent.recv(&mut read), Io::Failed);
+        assert_eq!((read, echo.0.get()), ([0x5a; 2], 4));
     }
 
     /// An opening the C side does not make is refused before a session is made: an answer no
