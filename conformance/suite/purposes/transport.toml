@@ -284,7 +284,7 @@ asks = [
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN"]
 with = "A session is established, and the UT requests nothing more."
-when = "The link stays idle for three of the implementation's leases."
+when = "The LT sends a KeepAlive for each batch it reads and nothing else, for three of the implementation's leases."
 then = "The implementation sends KeepAlives, each no later than the lease divided by the PICS's T-KA-PER-LEASE after its last message, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
