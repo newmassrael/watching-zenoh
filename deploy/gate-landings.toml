@@ -77,6 +77,7 @@
 "night_dispatch.py" = "4982"
 "no_panic_gate.py" = "5006"
 "nondefault-tests-census.sh" = "7504"
+"nondefault_census.py" = "7978"
 "nondefault_records.py" = "5750"
 "opcount_lowered.py" = "5995"
 "opcount_ratchet.py" = "5995"

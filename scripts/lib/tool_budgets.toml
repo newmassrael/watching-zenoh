@@ -1246,6 +1246,14 @@ where = "bx"
 mem_mb = 128
 where = "local"
 
+[tool."nondefault_census.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_census.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."nondefault_feature_legs_gate.py"]
 mem_mb = 512
 where = "local"

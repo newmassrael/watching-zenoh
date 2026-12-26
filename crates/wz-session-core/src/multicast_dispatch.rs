@@ -249,15 +249,6 @@ pub struct MulticastConfig {
         crate::policy::LinkLease,
         { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
     >,
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, `MulticastDispatcher::stale_ends_chain`):
-    /// the group's session's where the config is a group session's (`Self::of_group`), the
-    /// build's for one built of the lease alone. Held in no byte where the build's domain is one
-    /// value.
-    pub stale_sn_chain: crate::policy_binding::Bound<
-        crate::policy::StaleSnChain,
-        { <crate::policy::StaleSnChain as crate::policy_binding::PolicyValue>::HELD },
-    >,
     /// What a start marker on a member's fragment past a gap does to the message under way in the
     /// member's own buffers (`fragment-first-after-gap`, `MulticastDispatcher::first_after_gap`):
     /// the group's session's where the config is a group session's (`Self::of_group`), the
@@ -296,7 +287,6 @@ impl MulticastConfig {
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
             link_lease: crate::policy_binding::Bound::build_default(),
-            stale_sn_chain: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
         }
     }
@@ -366,7 +356,6 @@ impl MulticastConfig {
                 params.policy.known_peer_mismatch(),
             ),
             link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
-            stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),
             first_after_gap: crate::policy_binding::Bound::inside(
                 params.policy.fragment_first_after_gap(),
             ),
@@ -468,8 +457,7 @@ pub struct JoinBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadIngest {
     /// The member keyed at the address was heard and its gates judged the head.
-    /// [`sn::RxAdmit::Stale`] drops it, and a fragment's channel chain with it, as pico clears
-    /// the channel's buffer; any other verdict admits it, a gap included, as pico's multicast
+    /// [`sn::RxAdmit::Stale`] drops it alone; any other verdict admits it, a gap included, as pico's multicast
     /// receive does. `peer_idx` is the member's row, the key of its reassembly chains
     /// ([`multicast_chain_key`]); `sn_mask` the ring its JOIN gave, which a chain's continuation
     /// is compared on.
@@ -2921,27 +2909,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         crate::reassembly_dispatch::FirstAfterGap::of_policy(self.config.first_after_gap.get())
     }
 
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of that channel, as the session's `stale-sn-chain` says: zenoh-pico
-    /// clears the member's buffer where its gate drops a `Frame` or a `Fragment`
-    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
-    /// `static z_result_t _z_multicast_handle_frame(_z_transport_multicast_t *ztm, uint8_t header, _z_t_msg_frame_t *msg,`),
-    /// zenoh leaves it
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
-    #[cfg(all(
-        feature = "reassembly",
-        feature = "storage-profile",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close"
-    ))]
-    pub(crate) fn stale_ends_chain(&self) -> bool {
-        matches!(
-            self.config.stale_sn_chain.get(),
-            crate::policy::StaleSnChain::End
-        )
-    }
-
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
     /// rows of one that does not.
     // One body: the scan compares an address of either family against every row, and each of the
@@ -3125,19 +3092,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get(on_event.hold())
         .admit_member_head(src, head, now_ms);
     let (peer_idx, sn_mask, follows) = match judged {
+        // Dropped alone: the message under way on its channel is as it was.
         HeadIngest::Judged {
-            peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
             ..
-        } => {
-            let table = dispatcher.exclusive(on_event.hold());
-            if table.stale_ends_chain() {
-                if let Some(chains) = table.member_chains_mut(peer_idx) {
-                    reasm.clear_channel(peer_idx, chains, priority, reliable);
-                }
-            }
-            return;
-        }
+        } => return,
         HeadIngest::Judged {
             peer_idx,
             sn_mask,
@@ -3323,7 +3282,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 
 /// Where a group's members' fragments rejoin, keyed by each member's row of the member table: the
 /// face's reassembly Router (`ReassemblyDispatcher`), its chains keyed by
-/// [`multicast_chain_key`], or a member's own buffers, one for each reliability, which lie in its
+/// [`multicast_chain_key`], or a member's own buffers, one for each channel, which lie in its
 /// row of that table (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs. `X` is what the table's rows keep ([`MemberRow::Chains`]): each call that reads or
 /// changes a member's chains is handed its row's. A row's chains are let go of before the row is
@@ -3338,15 +3297,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 pub(crate) trait MemberChains<X> {
     /// A fragment read into its member's chains ([`Self::stage`]), for [`Self::hand`].
     type Staged<'f>;
-    /// The gate of the member at `member` dropped a message of `priority` on the channel of
-    /// `reliable`: the partial message under way there is dropped.
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    );
     /// The member at `member` leaves: every chain of its row is let go of.
     fn let_go(&mut self, member: usize, chains: &mut X);
     /// End the chains past their deadline at `now_ms`, each told `on_event`; nothing where a
@@ -3386,16 +3336,6 @@ where
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
     type Staged<'f> = MemberFragment<'f>;
-
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        _: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        self.abort_channel(&multicast_chain_key(member), priority, reliable);
-    }
 
     fn let_go(&mut self, member: usize, _: &mut X) {
         abort_peer_chains(self, member);
@@ -3482,19 +3422,6 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
 {
     type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
 
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        match self {
-            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
-            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
-        }
-    }
-
     fn let_go(&mut self, member: usize, chains: &mut X) {
         match self {
             Self::Router(router) => router.let_go(member, chains),
@@ -3549,7 +3476,7 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::RejoinPair<S::Chain>>
+impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::PeerRejoin<S::Chain>>
     for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
@@ -3561,17 +3488,7 @@ where
         crate::face_rejoin::FragmentRead<S::Chain>,
     );
 
-    fn clear_channel(
-        &mut self,
-        _member: usize,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        crate::face_rejoin::MemberRejoin::clear_channel(self, chains, reliable, priority);
-    }
-
-    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::RejoinPair<S::Chain>) {
+    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>) {
         crate::face_rejoin::MemberRejoin::let_go(self, chains);
     }
 
@@ -3584,7 +3501,7 @@ where
 
     fn stage<'f>(
         &mut self,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>,
         fragment: MemberFragment<'f>,
     ) -> Self::Staged<'f> {
         let MemberFragment {
@@ -6724,7 +6641,7 @@ mod tests {
         #[cfg(feature = "alloc")]
         type OwnRow = crate::member_row::RowWithChains<
             core::cell::Cell<u64>,
-            crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>,
+            crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>,
         >;
 
         /// What the members of a table of [`OwnRow`]s claim their buffers of, four at most.
@@ -6829,24 +6746,26 @@ mod tests {
             );
             assert!(d.stop().release());
             assert_eq!(d.peers.len(), 1, "the grown row went with the session");
-            assert!(d.member_chains_mut(0).is_some_and(|bufs| !bufs.holds(true)));
+            assert!(d
+                .member_chains_mut(0)
+                .is_some_and(|bufs| !bufs.holds(true, crate::qos::Priority::DEFAULT)));
             chains.let_go_every();
             assert_eq!(claims_left(&chains), 4);
         }
 
-        /// A table states what its rows claim: two buffers for each member where the rows hold
-        /// them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
+        /// A table states what its rows claim: a buffer for each channel of each member where the
+        /// rows hold them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
         /// red by a claim that does not read the row's type (`ChainClaims`).
         #[test]
         fn a_table_claims_what_its_rows_hold() {
             use crate::chain_staging::{ChainClaims, HeapChain};
             type Row = crate::member_row::RowWithChains<
                 core::cell::Cell<u64>,
-                crate::face_rejoin::RejoinPair<HeapChain<4096>>,
+                crate::face_rejoin::PeerRejoin<HeapChain<4096>>,
             >;
             assert_eq!(
                 <MulticastDispatcher<3, FixedTable, Row> as ChainClaims>::AT_ONCE,
-                Some(6)
+                Some(3 * crate::sn::PEER_CHANNELS)
             );
             assert_eq!(<MulticastDispatcher<3> as ChainClaims>::AT_ONCE, Some(0));
             #[cfg(feature = "alloc")]
@@ -7204,99 +7123,35 @@ mod tests {
             assert_eq!(r.active_chains(), 0);
         }
 
-        /// A channel-gate rejection (stale / replayed fragment SN) aborts
-        /// the channel's in-progress chain silently (pico clears the dbuf
-        /// and logs; the fragment never reaches the Router).
+        /// A fragment whose number is behind its channel's is dropped alone, unreported, and the
+        /// chain under way there stands, so the fragment that follows it in order completes the
+        /// message, as zenoh leaves the buffer
+        /// (`io/zenoh-transport/src/multicast/rx.rs` @
+        /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). Turned red by a stale fragment that
+        /// ends its channel's chain (`ingest_multicast_fragment_in_place`).
         #[test]
-        fn stale_fragment_aborts_channel_chain() {
+        fn a_stale_fragment_leaves_its_channels_chain() {
             let mut d = running_dispatcher::<4>(5_000);
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             let mut r = reasm();
             let mut cap = Captured::default();
+            let batch = push_batch_bytes("demo/mc", b"told-in-two");
+            let (head, tail) = batch.split_at(batch.len() / 2);
+            for (sn, more, part, chains) in
+                [(0, true, head, 1), (0, true, head, 1), (1, false, tail, 0)]
             {
-                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
+                    frag(SRC_A, true, sn, more, part),
                     0,
-                    &mut *on_event,
+                    &mut cap,
                 );
-                assert_eq!(r.active_chains(), 1);
-                // Replay of SN 0: channel-gate reject -> chain aborted.
-                ingest_multicast_fragment(
-                    &mut d,
-                    &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
-                    1,
-                    &mut *on_event,
-                );
+                assert_eq!(r.active_chains(), chains, "after {sn}, more: {more}");
             }
-            assert_eq!(r.active_chains(), 0, "channel reject clears the chain");
-            assert!(cap.payloads.is_empty() && cap.drops.is_empty());
-        }
-
-        /// Under `stale-sn-chain` = `keep` a stale fragment is dropped and the chain it would
-        /// have ended stays open, so the fragment that follows it in order completes the message;
-        /// under `end` the chain ends with the stale fragment and the message is not delivered. Turned red by a stale fragment that
-        /// clears its chain whatever the policy (`ingest_multicast_fragment_in_place`).
-        #[test]
-        fn a_stale_fragment_ends_or_keeps_the_chain_as_the_policy_says() {
-            use crate::policy::StaleSnChain;
-            use crate::policy_binding::Bound;
-            let mut read = 0;
-            for (value, delivered) in [(StaleSnChain::End, 0usize), (StaleSnChain::Keep, 1)] {
-                let Ok(stale_sn_chain) = Bound::select(value) else {
-                    continue;
-                };
-                read += 1;
-                let mut d = running_with::<4>(MulticastConfig {
-                    stale_sn_chain,
-                    ..MulticastConfig::new(5_000)
-                });
-                d.ingest_join(ZID_A, SRC_A, sn0(), 0);
-                let mut r = reasm();
-                let mut cap = Captured::default();
-                let batch = push_batch_bytes("demo/mc", b"kept-or-not");
-                let (head, tail) = batch.split_at(batch.len() / 2);
-                {
-                    let on_event = &mut cap;
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        0,
-                        &mut *on_event,
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        1,
-                        &mut *on_event,
-                    );
-                    assert_eq!(
-                        r.active_chains(),
-                        delivered,
-                        "{value:?}: the chain after the stale fragment"
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 1, false, tail),
-                        2,
-                        &mut *on_event,
-                    );
-                }
-                // The message whole is one record; under `end` its tail alone holds none whole.
-                let whole = cap.payloads.iter().filter(|p| p.2 == 1).count();
-                assert_eq!(whole, delivered, "{value:?}: {:?}", cap.payloads);
-                assert_eq!(r.active_chains(), 0, "{value:?}");
-            }
-            assert!(
-                read > 0,
-                "the build's domain holds a value of stale-sn-chain"
-            );
+            // The message whole is one record.
+            assert_eq!(cap.payloads.iter().filter(|p| p.2 == 1).count(), 1);
+            assert_eq!((cap.payloads.len(), cap.drops.len()), (1, 0));
         }
 
         /// A fragment from an address that never JOINed opens no chain and
