@@ -8,7 +8,9 @@
 # inline function kept, less that object of the headers it includes. So a figure is what
 # the row's own functions can cost an image that uses all of them, not what one image pays,
 # and no function is in two of those rows. A statechart is weighed whole, its translation unit with
-# no function kept, which is what an image that links it pays.
+# no function kept, which is what an image that links it pays but for the engine it runs
+# on. That engine is SCE's, one for every machine of a program: the row sce_c_engine is the
+# units of it the statecharts link between them, which an image holds once.
 #
 # Every figure is MEASURED by `bash scripts/c11-lane.sh --record`, with the compiler
 # named on the measured-with line, never estimated. A figure moves only by a commit
@@ -74,13 +76,9 @@ keep_alive	98	1	0	0
 key_facts	118	0	0	0
 key_facts_schema	0	0	0	0
 keyexpr_chunk_end	36	0	0	0
-keyexpr_chunk_includes	166	0	0	0
-keyexpr_chunk_intersects	544	0	0	0
 keyexpr_chunk_kind	68	0	0	0
-keyexpr_chunk_matches	132	0	0	0
 keyexpr_dsl_matches	262	0	0	0
 keyexpr_has_dsl	54	0	0	0
-keyexpr_matches	138	0	0	0
 keyexpr_range_equal	66	0	0	0
 keyexpr_relation	348	0	0	0
 keyexpr_walk	696	0	0	0
@@ -120,12 +118,6 @@ request	596	0	0	0
 reset_peer_schema	0	0	0	0
 response	570	0	0	0
 response_final	818	20	0	0
-sce/forge/algorithm.h	5766	85	0	0
-sce/forge/bytes.h	0	0	0	0
-sce/forge/codec.h	1344	0	0	0
-sce/forge/limits.h	0	0	0	0
-sce/forge/map.h	4458	0	0	0
-sce/forge/optional.h	1166	0	0	0
 sce/mem.h	0	0	0	0
 sce/portability.h	0	0	0	0
 sce/sample.h	116	257	0	0
