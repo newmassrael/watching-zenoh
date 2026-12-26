@@ -85,7 +85,8 @@ fn run(bytes: &[u8]) -> (*const u8, usize) {
 }
 
 /// The parts of the encoding of id `id` whose schema is `schema`, which splits at `split`, asked for a
-/// schema that is split alone; an empty schema is none, as the encoding's text renders it.
+/// schema that is split alone; an empty schema is none, as the encoding's text renders it. Its
+/// `struct_size` is the whole struct's.
 #[inline(always)]
 pub(crate) fn parts_of(
     id: u32,
@@ -120,7 +121,7 @@ pub(crate) fn parts_of(
             ((mime, mime_len), (schema, schema_len))
         };
     zext_encoding_parts_t {
-        struct_size: 0,
+        struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
         id,
         reserved: [0; 6],
         mime,
@@ -152,21 +153,52 @@ pub unsafe extern "C" fn zext_encoding_get_parts(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let out = match unsafe { Out::of(out) } {
-            Ok(out) => out,
-            Err(code) => return code,
-        };
-        // SAFETY: the caller's: a live loan or null, which reads as the default id with no schema.
-        let (id, at, len) = unsafe { id_and_schema(encoding) };
-        let schema: &[u8] = match len {
-            0 => &[],
-            // SAFETY: a schema that is not empty is `len` bytes at its place.
-            _ => unsafe { core::slice::from_raw_parts(at, len) },
-        };
-        // SAFETY: an encoding with a schema is a live loan, and this is its schema.
-        out.put_in_line(|| parts_of(id, schema, || unsafe { split_of(encoding, schema) }));
-        Z_OK
+        if let Some(whole) = unsafe { Out::whole(out) } {
+            // SAFETY: the caller's: a live loan or null, which reads as the default id with no schema.
+            let read = unsafe { id_and_schema(encoding) };
+            let is_text = read.id == u32::from(ENCODING_ID_DEFAULT) && read.len != 0;
+            if !is_text || read.split != Split::UNKNOWN {
+                // SAFETY: the caller's loan, which outlives this.
+                let parts = parts_of(read.id, unsafe { read.schema() }, || read.split);
+                // SAFETY: the caller's: a struct of this build's size, at any address.
+                unsafe { whole.write_unaligned(parts) };
+                return Z_OK;
+            }
+        }
+        // SAFETY: the caller's.
+        unsafe { parts_past_the_whole(encoding, out) }
     })
+}
+
+/// [`zext_encoding_get_parts`] into a struct that is not this build's size, and of a text kept whole
+/// whose split nobody looked for. Out of line, and the last thing the door does: a door that writes a
+/// struct of its own size saves no register and makes no struct on the stack for it.
+///
+/// # Safety
+/// As [`zext_encoding_get_parts`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn parts_past_the_whole(
+    encoding: *const z_loaned_encoding_t,
+    out: *mut zext_encoding_parts_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    let out = match unsafe { Out::of(out) } {
+        Ok(out) => out,
+        Err(code) => return code,
+    };
+    // SAFETY: the caller's; the schema is read while the loan lives.
+    let (read, schema) = unsafe {
+        let read = id_and_schema(encoding);
+        let schema = read.schema();
+        (read, schema)
+    };
+    out.put(&parts_of(read.id, schema, || match read.split {
+        // SAFETY: an encoding with a schema is a live loan, and this is its schema.
+        Split::UNKNOWN => unsafe { split_of(encoding, schema) },
+        split => split,
+    }));
+    Z_OK
 }
 
 /// The text of the id of `encoding` in the library's table, a static C string: what
@@ -180,8 +212,8 @@ pub unsafe extern "C" fn zext_encoding_get_parts(
 #[no_mangle]
 pub unsafe extern "C" fn zext_encoding_name(encoding: *const z_loaned_encoding_t) -> *const c_char {
     // SAFETY: the caller's: a live loan. Taken as a reference, it is not asked whether it is null.
-    let (id, _, _) = unsafe { id_and_schema(&*encoding) };
-    usize::try_from(id)
+    let read = unsafe { id_and_schema(&*encoding) };
+    usize::try_from(read.id)
         .ok()
         .and_then(|id| ENCODING_NAMES.text_from(id))
         .map_or(core::ptr::null(), |text| text.as_ptr().cast())

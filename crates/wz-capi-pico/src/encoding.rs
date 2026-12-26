@@ -574,19 +574,18 @@ pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
     // SAFETY: the caller's: an owned encoding, null or live, and nothing else reads it here.
     unsafe {
         let handle = (*owned).handle;
-        if handle.is_null() || is_whole(handle) {
-            return;
-        }
-        let packed_id = if is_mark(handle) {
-            *owned = z_owned_encoding_t::null_value();
-            (handle.addr() & ID_BITS) as u32
-        } else {
+        if is_mark(handle) {
+            // Nothing is held past the words, whose schema is no more the encoding's once its handle
+            // word counts none of it.
+            if !is_whole(handle) {
+                (*owned).handle = handle_after_drop((handle.addr() & ID_BITS) as u32);
+            }
+        } else if !handle.is_null() {
             // The id is read before the slot that holds it is given back.
             let packed_id = (*handle.cast::<EncodingState>()).packed_id;
             let_go(owned);
-            packed_id
-        };
-        (*owned).handle = handle_after_drop(packed_id);
+            (*owned).handle = handle_after_drop(packed_id);
+        }
     }
 }
 
@@ -610,34 +609,47 @@ unsafe fn live_for_rows(block: *mut u8) {
 }
 
 /// The handle word a dropped encoding of wire word `packed_id` is left with: its id's, with no schema.
+#[inline(always)]
 fn handle_after_drop(packed_id: u32) -> *mut c_void {
-    let bare = EncodingRef {
-        packed_id: packed_id & !1,
-        schema: None,
-    };
-    mark_for(bare, Split::UNKNOWN).unwrap_or(core::ptr::null_mut())
+    let bare = packed_id & !1;
+    if bare as usize > ID_BITS {
+        return core::ptr::null_mut();
+    }
+    core::ptr::without_provenance_mut(mark_of(bare, 0, Split::UNKNOWN))
 }
 
 /// Copy the `len` bytes at `from` to `to`, which may be some of the same bytes. A schema of four to
 /// eight bytes is too short for a call to copy it by: its first and its last four, which meet or
-/// overlap, are each read before either is written.
+/// overlap, are each read before either is written. `Z_OK`, the answer of the doors this ends.
 ///
 /// # Safety
 /// `from` is `len` readable bytes and `to` as many writable ones.
 #[inline(always)]
-unsafe fn copy_here(from: *const u8, to: *mut u8, len: usize) {
+unsafe fn copy_here(from: *const u8, to: *mut u8, len: usize) -> ZResult {
+    /// The copy of any other length. Out of line, and answering for the door, so that a door which ends
+    /// in it saves no register for it.
+    ///
+    /// # Safety
+    /// As [`copy_here`]'s.
+    #[inline(never)]
+    unsafe fn copy_by_call(from: *const u8, to: *mut u8, len: usize) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { core::ptr::copy(from, to, len) };
+        Z_OK
+    }
     // SAFETY: the caller's, the two words read and written where the length holds them.
     unsafe {
         match len {
-            0 => {}
+            0 => Z_OK,
             4..=8 => {
                 let last = len.wrapping_sub(core::mem::size_of::<u32>());
                 let head = from.cast::<u32>().read_unaligned();
                 let tail = from.add(last).cast::<u32>().read_unaligned();
                 to.cast::<u32>().write_unaligned(head);
                 to.add(last).cast::<u32>().write_unaligned(tail);
+                Z_OK
             }
-            _ => core::ptr::copy(from, to, len),
+            _ => copy_by_call(from, to, len),
         }
     }
 }
@@ -660,8 +672,9 @@ pub(crate) unsafe fn store_encoding(
 /// `encoding` gave it. `Z_OK`, or `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with `dst` as it was when the schema is longer
 /// than a slot has room for or the pool has none free.
 ///
-/// One body out of line: every door that hands an encoding back stores it this way, and so does the
-/// set of a schema over an encoding that has no slot, whose own words the schema may lie in.
+/// One body out of line: every door that hands an encoding back stores it this way, but a text read into
+/// the encoding's own words, and so does the set of a schema over an encoding that has no slot, whose
+/// own words the schema may lie in.
 ///
 /// # Safety
 /// `dst` is an owned encoding that holds no slot.
@@ -672,24 +685,65 @@ unsafe fn store_split(
     split: Split,
 ) -> ZResult {
     let schema = encoding.schema.unwrap_or_default();
-    let handle = match mark_for(encoding, split) {
-        Some(mark) => {
-            // SAFETY: the mark's length is within the words, which the caller's `dst` holds; the
-            // schema may lie in them already.
-            copy_here(
-                schema.as_ptr(),
-                core::ptr::addr_of_mut!((*dst)._pad).cast(),
-                schema.len(),
-            );
-            mark
+    if let Some(mark) = mark_for(encoding, split) {
+        (*dst).handle = mark;
+        let words = core::ptr::addr_of_mut!((*dst)._pad).cast();
+        // SAFETY: the mark's length is within the words, which the caller's `dst` holds; the schema may
+        // lie in them already, and never in the handle word before them.
+        return copy_here(schema.as_ptr(), words, schema.len());
+    }
+    match HeldEncoding::place(encoding, split) {
+        Some(held) => {
+            (*dst).handle = held.cast();
+            Z_OK
         }
-        None => match HeldEncoding::place(encoding, split) {
-            Some(held) => held.cast(),
-            None => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        },
+        None => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    }
+}
+
+/// Keep the text of `len` bytes at `s` in the owned encoding at `dst` as [`store_split`] does, when its
+/// name, its first `end` bytes, is not the whole of one of the table's or its schema is past the words;
+/// `id` is that of a name that is. `dst` is written without being read, and left null when it is
+/// refused.
+///
+/// Out of line and handed what [`z_encoding_from_substr`] read, so that door ends in it and a text of
+/// a name the table holds saves nothing for it.
+///
+/// # Safety
+/// `dst` is an owned encoding's room, and `s` a text whose name ends at `end`
+/// (`wz_session_core::encoding_hint::name_end`).
+#[cold]
+#[inline(never)]
+unsafe fn store_text(
+    dst: *mut z_owned_encoding_t,
+    s: *const u8,
+    len: usize,
+    end: usize,
+    id: Option<u16>,
+) -> ZResult {
+    dst.write(z_owned_encoding_t::null_value());
+    // SAFETY: the caller's: a name is some of the text.
+    let (text, name) = unsafe {
+        (
+            core::slice::from_raw_parts(s, len),
+            core::slice::from_raw_parts(s, end),
+        )
     };
-    (*dst).handle = handle;
-    Z_OK
+    let id = id.or_else(|| wz_codecs::encoding_ids::id_begun_by(name));
+    let (read, split) = wz_session_core::encoding_hint::ref_and_split_at(text, end, id);
+    // SAFETY: the caller's; a null encoding holds no slot.
+    unsafe { store_split(dst, read, split_kept(split)) }
+}
+
+/// What this build keeps of where a text's schema splits.
+#[cfg(feature = "encoding-parts")]
+const fn split_kept(split: Split) -> Split {
+    split
+}
+
+#[cfg(not(feature = "encoding-parts"))]
+const fn split_kept(_split: wz_session_core::encoding_hint::SchemaSplit) -> Split {
+    Split::UNKNOWN
 }
 
 /// Read the encoding behind a loaned encoding, where its own words or its state keep it; `None` for a
@@ -755,7 +809,9 @@ pub unsafe extern "C" fn z_encoding_from_str(
 }
 
 /// Build an encoding from an explicitly-sized `id;schema` substring (pico
-/// `z_encoding_from_substr`): the one split of an `id;schema` text and its keeping.
+/// `z_encoding_from_substr`): the one split of an `id;schema` text and its keeping. pico keeps the bytes it
+/// is handed, UTF-8 or not, and so does this. A text of a name the table holds, with a schema the
+/// encoding's own words do, is written there from here; any other is [`store_text`]'s.
 ///
 /// Out of line: the `_from_str` door ends in this one.
 #[no_mangle]
@@ -771,20 +827,28 @@ pub unsafe extern "C" fn z_encoding_from_substr(
         }
         // pico nulls the slot first and treats a NULL string as "leave it
         // null", which is a SUCCESS there — an encoding a program never set.
-        *encoding = z_owned_encoding_t::null_value();
         if s.is_null() {
+            encoding.write(z_owned_encoding_t::null_value());
             return Z_OK;
         }
-        // pico stores the bytes it is handed, UTF-8 or not, and so does this.
-        let bytes = core::slice::from_raw_parts(s.cast::<u8>(), len);
-        #[cfg(feature = "encoding-parts")]
-        let (read, split) = wz_session_core::encoding_hint::ref_and_split_from_bytes(bytes);
-        #[cfg(not(feature = "encoding-parts"))]
-        let (read, split) = (
-            wz_session_core::encoding_hint::ref_from_bytes(bytes),
-            Split::UNKNOWN,
-        );
-        store_split(encoding, read, split)
+        let s = s.cast::<u8>();
+        let end = wz_session_core::encoding_hint::name_end(core::slice::from_raw_parts(s, len));
+        // SAFETY: a name is some of its text.
+        let name = core::slice::from_raw_parts(s, end);
+        let id = wz_codecs::encoding_ids::id_of_name(name);
+        // The bytes past the name and its separator, none for a text that is a name alone.
+        let schema_len = len.wrapping_sub(end).saturating_sub(1);
+        let Some(id) = id.filter(|_| schema_len <= HERE_BYTES) else {
+            return store_text(encoding, s, len, end, id);
+        };
+        let mark = mark_of(u32::from(id) << 1, schema_len, Split::UNKNOWN);
+        core::ptr::addr_of_mut!((*encoding).handle).write(core::ptr::without_provenance_mut(mark));
+        // SAFETY: a schema that is not empty starts past the separator, and the words hold it.
+        copy_here(
+            s.wrapping_add(end).wrapping_add(1),
+            core::ptr::addr_of_mut!((*encoding)._pad).cast(),
+            schema_len,
+        )
     })
 }
 
@@ -822,88 +886,105 @@ pub unsafe extern "C" fn z_encoding_equals(
     right: *const z_loaned_encoding_t,
 ) -> bool {
     // SAFETY: the caller's: each is null or a live loan.
-    let ((left, left_at, left_len), (right, right_at, len)) =
-        unsafe { (id_and_schema(left), id_and_schema(right)) };
+    let (left, right) = unsafe { (id_and_schema(left), id_and_schema(right)) };
     // A callback that asks each message for one encoding asks two of no schema: no bytes are compared.
-    left == right
-        && left_len == len
-        && (len == 0
-            // SAFETY: a schema that is not empty is `len` bytes at its place, on either side.
-            || unsafe {
-                core::slice::from_raw_parts(left_at, len)
-                    == core::slice::from_raw_parts(right_at, len)
-            })
+    left.id == right.id
+        && left.len == right.len
+        && (left.len == 0
+            // SAFETY: the caller's loans, which outlive this.
+            || unsafe { left.schema() == right.schema() })
+}
+
+/// A loaned encoding as [`id_and_schema`] reads it: its id, and its schema's place, read only for a
+/// length past zero.
+pub(crate) struct ReadEncoding {
+    pub(crate) id: u32,
+    at: *const u8,
+    pub(crate) len: usize,
+    /// Where the schema splits, as the encoding keeps it.
+    #[cfg(feature = "encoding-parts")]
+    pub(crate) split: Split,
+}
+
+impl ReadEncoding {
+    /// The schema's bytes, none for an encoding with no schema.
+    ///
+    /// # Safety
+    /// The loan read lives for `'a`.
+    pub(crate) unsafe fn schema<'a>(&self) -> &'a [u8] {
+        match self.len {
+            0 => &[],
+            // SAFETY: a schema that is not empty is `len` bytes at its place, its loan's.
+            len => unsafe { core::slice::from_raw_parts(self.at, len) },
+        }
+    }
 }
 
 /// The id of a loaned encoding and where its schema lies, of no bytes when it has none: what the null
-/// encoding reads as for a null loan or a null one. The place is read only for a length past zero.
+/// encoding reads as for a null loan or a null one.
 ///
 /// # Safety
 /// As [`encoding_view`]'s.
-pub(crate) unsafe fn id_and_schema(ptr: *const z_loaned_encoding_t) -> (u32, *const u8, usize) {
-    const NULL: (u32, *const u8, usize) = (NULL_READS_AS.packed_id >> 1, core::ptr::null(), 0);
+#[inline(always)]
+pub(crate) unsafe fn id_and_schema(ptr: *const z_loaned_encoding_t) -> ReadEncoding {
+    const NULL: ReadEncoding = ReadEncoding {
+        id: NULL_READS_AS.packed_id >> 1,
+        at: core::ptr::null(),
+        len: 0,
+        #[cfg(feature = "encoding-parts")]
+        split: Split::UNKNOWN,
+    };
     // SAFETY: the caller's.
     let Some(loaned) = (unsafe { ptr.as_ref() }) else {
         return NULL;
     };
     let word = loaned.handle.addr();
     if is_mark(loaned.handle) {
-        return (
-            (word & ID_BITS) as u32 >> 1,
-            core::ptr::from_ref(&loaned._pad).cast(),
-            word >> LEN_AT,
-        );
+        return ReadEncoding {
+            id: (word & ID_BITS) as u32 >> 1,
+            at: core::ptr::from_ref(&loaned._pad).cast(),
+            len: word >> LEN_AT,
+            #[cfg(feature = "encoding-parts")]
+            split: Split::of_word((word >> SPLIT_AT) & SPLIT_BITS),
+        };
     }
     // SAFETY: the caller's: null or the address of a live state, whose length is zero for a schema
     // it has none of (`EncodingState::lent`).
     match unsafe { loaned.handle.cast::<EncodingState>().as_ref() } {
-        Some(state) => (state.packed_id >> 1, state.schema_start, state.schema_len),
+        Some(state) => ReadEncoding {
+            id: state.packed_id >> 1,
+            at: state.schema_start,
+            len: state.schema_len,
+            #[cfg(feature = "encoding-parts")]
+            split: Split::of_word(state.split.load(core::sync::atomic::Ordering::Relaxed)),
+        },
         None => NULL,
     }
 }
 
-/// Where `schema`, the bytes of the encoding behind `ptr`, splits: as the encoding keeps it, and
-/// looked for where it keeps none, which one that has a state then does.
+/// The bits of a split in a held-here word.
+#[cfg(feature = "encoding-parts")]
+const SPLIT_BITS: usize = (1 << (LEN_AT - SPLIT_AT)) - 1;
+
+/// Where `schema`, the bytes of the encoding behind `ptr`, splits, looked for: an encoding that has a
+/// state keeps it from then on.
 ///
 /// # Safety
 /// `ptr` is a live loan as [`encoding_view`]'s, of an encoding whose schema is `schema`.
 #[cfg(feature = "encoding-parts")]
-#[inline(always)]
 pub(crate) unsafe fn split_of(ptr: *const z_loaned_encoding_t, schema: &[u8]) -> Split {
-    /// Out of line: most encodings read back as text are made of one, and keep their split.
-    ///
-    /// # Safety
-    /// `handle` is a handle word of a live encoding that is not null.
-    #[cold]
-    #[inline(never)]
-    unsafe fn look(handle: *mut c_void, schema: &[u8]) -> Split {
-        let found = Split::of(schema);
-        if !is_mark(handle) {
-            // SAFETY: the caller's: the address of a live state, whose split is a cell.
-            let state = unsafe { &*handle.cast::<EncodingState>() };
-            // Nothing else is read by it: whoever reads the word reads the whole split.
-            state
-                .split
-                .store(found.word(), core::sync::atomic::Ordering::Relaxed);
-        }
-        found
+    let found = Split::of(schema);
+    // SAFETY: the caller's: an encoding with a schema is no null one.
+    let handle = unsafe { (*ptr).handle };
+    if !is_mark(handle) {
+        // SAFETY: the caller's: the address of a live state, whose split is a cell.
+        let state = unsafe { &*handle.cast::<EncodingState>() };
+        // Nothing else is read by it: whoever reads the word reads the whole split.
+        state
+            .split
+            .store(found.word(), core::sync::atomic::Ordering::Relaxed);
     }
-    /// The bits of a split in a held-here word.
-    const SPLIT_BITS: usize = (1 << (LEN_AT - SPLIT_AT)) - 1;
-    // SAFETY: the caller's.
-    unsafe {
-        let handle = (*ptr).handle;
-        let kept = if is_mark(handle) {
-            (handle.addr() >> SPLIT_AT) & SPLIT_BITS
-        } else {
-            let state = &*handle.cast::<EncodingState>();
-            state.split.load(core::sync::atomic::Ordering::Relaxed)
-        };
-        match Split::of_word(kept) {
-            Split::UNKNOWN => look(handle, schema),
-            split => split,
-        }
-    }
+    found
 }
 
 /// Replace an encoding's schema from a NUL-terminated string (pico
@@ -1286,8 +1367,61 @@ mod tests {
             let view = encoding_view(z_encoding_loan(&owned)).expect("kept");
             assert_eq!(view.packed_id, 1 << 1, "id 1, no schema flag");
             assert!(view.schema.is_none());
-            assert!(is_mark(owned.handle));
-            assert!(owned._pad.iter().all(|p| p.is_null()));
+            assert!(is_whole(owned.handle), "none of its words is a schema's");
+        }
+    }
+
+    /// A drop of an encoding of no schema writes nothing: the encoding is its handle word, which reads
+    /// after the drop as it did before. Turned red by a drop that clears the words after the handle, or
+    /// one that writes the handle back.
+    #[test]
+    fn a_drop_of_an_encoding_of_no_schema_leaves_the_struct_as_it_was() {
+        // SAFETY: a `'static` view.
+        let handle = unsafe { (*z_encoding_text_plain()).handle };
+        let mut owned = z_owned_encoding_t {
+            handle,
+            _pad: [handle; 4],
+        };
+        // SAFETY: a live local.
+        unsafe { z_encoding_drop(z_encoding_move(&mut owned)) };
+        assert_eq!(owned.handle, handle);
+        assert_eq!(owned._pad, [handle; 4]);
+    }
+
+    /// A text is kept as it reads whichever way its keeping goes: its name the table's, the start of one
+    /// or of none, its schema of every length up to past the encoding's own words. The struct is written
+    /// without being read. Turned red by a schema of a length copied short, by a name's start read as no
+    /// name, or by a schema past the words kept in them.
+    #[test]
+    fn a_text_is_kept_as_it_reads_whatever_its_name_and_its_length() {
+        let schema: Vec<u8> = (0..=HERE_BYTES as u8).map(|at| b'a' + at % 26).collect();
+        for name in [&b"text/plain"[..], b"text/pl", b"custom/x", b""] {
+            for len in 0..=schema.len() {
+                for is_split in [false, true] {
+                    let mut text = name.to_vec();
+                    if is_split {
+                        text.push(b';');
+                    }
+                    text.extend_from_slice(&schema[..len]);
+                    let stale = core::ptr::without_provenance_mut(usize::MAX << 3);
+                    let mut owned = z_owned_encoding_t {
+                        handle: stale,
+                        _pad: [stale; 4],
+                    };
+                    let read = wz_session_core::encoding_hint::ref_from_bytes(&text);
+                    let held = read.schema.map_or(0, <[u8]>::len);
+                    // SAFETY: a live local and a live text of the length given, dropped once.
+                    unsafe {
+                        let made =
+                            z_encoding_from_substr(&mut owned, text.as_ptr().cast(), text.len());
+                        assert_eq!(made, Z_OK);
+                        let kept = encoding_view(z_encoding_loan(&owned));
+                        assert_eq!(kept, Some(read), "{text:?}");
+                        assert_eq!(is_mark(owned.handle), held <= HERE_BYTES, "{text:?}");
+                        z_encoding_drop(z_encoding_move(&mut owned));
+                    }
+                }
+            }
         }
     }
 
@@ -1407,7 +1541,6 @@ mod tests {
                     crate::owned_rows::releases(|| z_encoding_drop(z_encoding_move(&mut copy)));
                 assert_eq!(freed, held, "a schema of {} bytes", schema.len());
                 assert_eq!(copy.handle, (*z_encoding_text_plain()).handle);
-                assert!(copy._pad.iter().all(|p| p.is_null()));
                 z_encoding_drop(z_encoding_move(&mut owned));
             }
         }
