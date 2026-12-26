@@ -263,7 +263,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(wz_window_waits)]
+    #[cfg(any(wz_window_waits, wz_prepared_puts))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));

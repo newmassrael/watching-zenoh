@@ -2284,6 +2284,9 @@ struct RouterFaceState {
     /// the link came up is held when the program can declare anything
     /// ([`FaceRouter::initial_declares_pending`]). Set by the arrival, never by a timer.
     initial_final: bool,
+    /// Whether the far end told this node a link-state list since the face came up, one of no
+    /// entry among them ([`FaceRouter::list_told`]).
+    list_told: bool,
     /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
     /// face keeps for them ([`AliasRoutes`]) are of one count alone.
     aliases_changed: u64,
@@ -5233,6 +5236,7 @@ router_entry_points! { on_tables:
     fn ingested(&self) -> usize;
     fn initial_declares_pending(&self) -> usize;
     fn initial_declarations_owed(&self, id: FaceId) -> Option<bool>;
+    fn list_told(&self, id: FaceId) -> bool;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
     fn data_sent(&self) -> usize;
@@ -6663,6 +6667,16 @@ impl<
             !state.facts.initial_final
                 && self.exchanges_initial_declarations(state.runtime.tier, &state.runtime.actions)
         })
+    }
+
+    /// Whether the far end of face `id` told this node a link-state list since the face came up,
+    /// whatever the list held: what an open waits for of a node that ends no declarations. No for
+    /// a face the node does not hold.
+    pub fn list_told(&self, id: FaceId) -> bool {
+        self.tables
+            .faces
+            .get(&id)
+            .is_some_and(|state| state.facts.list_told)
     }
 
     /// How many nodes an autoconnect dial was sent for whose face has not come up
@@ -8541,6 +8555,9 @@ impl<
         // originate, so a later tier cannot be added and silently miss it.
         self.emit_dial_intents(tier, &changes);
         self.ingested.bump();
+        if let Some(face) = self.tables.face_mut(face) {
+            face.list_told = true;
+        }
         changes
     }
 
@@ -16856,6 +16873,7 @@ impl<
                 keyexpr_table: hashbrown::HashMap::new(),
                 named_before: None,
                 initial_final: false,
+                list_told: false,
                 aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
@@ -19492,6 +19510,25 @@ mod tests {
             !sent_in_order(&peer_sink).contains(&initial_final()),
             "a router node holds a peer in a south region and answers it when it asks"
         );
+    }
+
+    /// A face told a list once one came in on it, one of no entry among them, and no other face
+    /// told it: an open waits for each node by itself. A face that comes up in its place told
+    /// none. Turned red by a list noted for every face, or by the nodes it names.
+    #[test]
+    fn a_list_is_told_by_the_face_it_came_in_on_whatever_it_names() {
+        let fwd = RouterForwarder::peer(zid(0x01));
+        for (id, z) in [(0, 0xAA), (1, 0xBB)] {
+            fwd.register(FaceId(id), &face(zid(z), WIRE_ROUTER).0);
+        }
+        let told = || [0, 1, 2].map(|id| fwd.list_told(FaceId(id)));
+        assert_eq!(told(), [false; 3], "no list came, and no face 2 is held");
+        let empty = build_linkstate_oam_owned(&list(Vec::new())).expect("build oam");
+        forward_one(&fwd, FaceId(1), NetworkMessage::Oam(empty));
+        assert_eq!(told(), [false, true, false], "face 1 told one of no entry");
+        fwd.deregister(FaceId(1));
+        fwd.register(FaceId(1), &face(zid(0xBB), WIRE_ROUTER).0);
+        assert_eq!(told(), [false; 3], "the link that came up since told none");
     }
 
     /// A face owes the end of its initial declarations until the end comes in, whether read on

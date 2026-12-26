@@ -2606,8 +2606,17 @@ impl Default for LivelinessInterestKeyexprs {
 /// `at-first-entity` keeps it in the session until a publisher, subscriber, queryable,
 /// querier, token or liveliness subscriber is declared on it, and sends it then, before
 /// that entity; a put, a delete or a get on a key no entity named yet sends the key whole.
-/// A key no entity ever named is never on the wire, and its undeclaration sends nothing.
-/// What the session receives is read the same under either value.
+/// `at-first-match` does the same for a subscriber, a queryable, a token and a liveliness
+/// subscriber, whose own declaration names the key, and keeps a publisher's and a querier's
+/// key, and one the program only declared, in the session until a peer declares a
+/// subscriber or a queryable whose key meets it or a key beneath it: every link is told the
+/// key then, once, and each later link as it comes up. Until then a put, a delete, a get
+/// and the Interest a publisher or a querier asks send the key whole, so it suits a session
+/// most of whose publishers no peer listens to. A peer's declaration is known only where
+/// the peer is asked for it, so a key put on with no publisher declared may stay whole. A
+/// key told stays told when the peer's declaration goes. A key that was never told is never
+/// on the wire, and its undeclaration sends nothing. What the session receives is read the
+/// same under every value.
 /// Upstream: Sends a key expression's declaration as the program declares it
 /// (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2616,6 +2625,8 @@ pub enum DeclaredKeyAnnounce {
     AtDeclare,
     /// `at-first-entity`.
     AtFirstEntity,
+    /// `at-first-match`.
+    AtFirstMatch,
 }
 
 impl DeclaredKeyAnnounce {
@@ -2624,11 +2635,12 @@ impl DeclaredKeyAnnounce {
         match self {
             Self::AtDeclare => "at-declare",
             Self::AtFirstEntity => "at-first-entity",
+            Self::AtFirstMatch => "at-first-match",
         }
     }
 
-    const CHOICES: [&str; 2] = ["at-declare", "at-first-entity"];
-    const ALL: [Self; 2] = [Self::AtDeclare, Self::AtFirstEntity];
+    const CHOICES: [&str; 3] = ["at-declare", "at-first-entity", "at-first-match"];
+    const ALL: [Self; 3] = [Self::AtDeclare, Self::AtFirstEntity, Self::AtFirstMatch];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE");
@@ -17582,13 +17594,15 @@ type DeclaredKeyAnnounceBound = Bound<DeclaredKeyAnnounce, { DeclaredKeyAnnounce
 
 impl PolicyValue for DeclaredKeyAnnounce {
     const POLICY: &'static str = "declared-key-announce";
-    const ALL: &'static [Self] = &[Self::AtDeclare, Self::AtFirstEntity];
-    const IDS: &'static [&'static str] = &["at-declare", "at-first-entity"];
-    const NAMES: &'static str = "declared-key-announce\0at-declare\0at-first-entity";
+    const ALL: &'static [Self] = &[Self::AtDeclare, Self::AtFirstEntity, Self::AtFirstMatch];
+    const IDS: &'static [&'static str] = &["at-declare", "at-first-entity", "at-first-match"];
+    const NAMES: &'static str =
+        "declared-key-announce\0at-declare\0at-first-entity\0at-first-match";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_DECLARE"),
             option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY"),
+            option_env!("WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_MATCH"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -19901,7 +19915,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
     0b11,
-    0b11,
+    0b111,
     0b11,
     0b11,
     0b11,
