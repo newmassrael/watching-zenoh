@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests of the gates' own suite went red on main without a gate being wrong. Two held the list of every gate that answers a change, so a gate that began to answer one, and a rule that came to ask for a module's main block, broke tests that no one who edits a gate runs by its name. The third held the number of units the verify lanes run. A fourth red was a usage line in the docs of wz-plan that the doc tests compiled. Correcting the lists would leave the next change to break them again.
+'''
+changes = '''
+- The cases of what a gate says of a change stand in that gate's own test module, and the case is judged by that gate alone, so running a gate's tests by name runs them and another gate's change moves none.
+- One test holds every gate that answers a change to the reads it declares, over a small tree, whichever gates those are.
+- The test of the lanes' crates judges a plan of its own, and the usage line of wz-plan parity is a text block.
+- bx.toml says why the baselines of the pico C ABI are not among what an ABI filing rewrites: each is written from the history it held.
+'''
+verification = '''
+- cargo test -p wz-verify, by name (change_, change::, code::tests, verify_plan): 32 passed, 0 failed.
+- cargo test -p wz-plan --doc parity: 0 failed; the usage line is compiled as no test.
+- cargo clippy -p wz-verify --all-targets with warnings denied: clean.
+- Not run: the whole suite of the gates' tests.
+'''
+carry = '''
+- The cases of the other gates that answer a change stand in their own modules already; none of them is judged through the commit hook's command.
+'''
