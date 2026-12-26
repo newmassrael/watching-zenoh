@@ -369,16 +369,26 @@ impl Unacknowledged {
     /// ones, as upstream's reactor computes it
     /// (`io/zenoh-transport/src/unicast/establishment/ext/shm/handoff.rs` @
     /// `let to_pop = self.handoffs_len.load(SeqCst) as isize - self.counter.counter() as isize;`).
+    ///
+    /// The counter is read with the queue held: every slice in the queue was counted before it was
+    /// kept, so what is read there counts each one its receiver has not acknowledged. Read before
+    /// the queue is taken, it misses a message sent between the two, whose chunk would go back to
+    /// its provider with its receiver still to read it.
     fn let_go(&self, counter: &AtomicU32) {
-        let counted = counter.load(Ordering::Relaxed) as usize;
-        // Dropping a hard reference takes the confirmator's lock, so the entries are taken out
-        // under the queue's lock and dropped after it.
-        let acknowledged: Vec<_> = {
-            let mut queue = self.0.lock();
-            let n = queue.len().saturating_sub(counted);
-            queue.drain(..n).collect()
-        };
-        drop(acknowledged);
+        loop {
+            let acknowledged = {
+                let mut queue = self.0.lock();
+                // Acquire, with the receiver's Release: what it read of the chunk it read before
+                // the chunk is let go of.
+                if queue.len() <= counter.load(Ordering::Acquire) as usize {
+                    return;
+                }
+                queue.pop_front()
+            };
+            // Dropping a hard reference takes the confirmator's lock, so it is dropped with the
+            // queue's let go of.
+            drop(acknowledged);
+        }
     }
 }
 
