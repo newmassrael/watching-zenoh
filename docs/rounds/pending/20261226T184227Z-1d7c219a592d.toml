@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The weights that deal the non-default test legs to the hosted shards were two tables written by hand, held at every commit to a row for nine legs of ten, so a lane that added a leg could be refused for a time nobody had measured yet. The seconds are something each run already says. The plan now reads them from the layer's record of times, which the hosted shards' logs feed whatever their verdict, and the share, the check that held it and the refresh from a log are gone. Nothing reads the two tables; the files stay for as long as branches in work hold rows of them, since a deletion would meet each of those as a conflict, and go after that. A build or a leg no run has timed takes the median of its package's, else of all, and the run says how many it guessed. The gate reads the record only through a file its caller names, as the census of the tests no leg runs does, so a filing moves no unit of the lane. The weights still decide the balance of the shards and no verdict.
+
+The record is empty until a nightly run prints the new lines, so it starts with what five nightly runs of 2026-12-19 to 2026-12-24 measured: 1,047 of 1,215 legs and 855 builds. Those runs kept their times as artifacts, which nothing keeps any more, since the log carries them.
+'''
+changes = '''
+- scripts/lib/nondefault_legs.py: a plan weighs builds and legs by `--seconds`; the build's time is said for the record beside the leg's; `--check`, `weights-from-log`, `--times`, the share of nine in ten and both table readers are removed
+- scripts/lib/c1bnl_leg_weights.tsv, scripts/lib/c1bnl_build_weights.tsv: read by nothing; they stay, with their merge by rows, until the branches that hold rows of them have landed, and say so at their head; lane_digest.py and both census shard planners name them no more
+- scripts/lib/nondefault-tests-gate.sh, .github/workflows/nightly.yml: the job writes the record's rows for its tier into a file and names it in `WZ_LEGS_SECONDS`; the artifact of times is gone
+- scripts/lib/retired-scripts.tsv: the digest of census_shard_plan.py, changed together with its port
+- deploy/test-sets/pending/times: the first record of the layer, from five nightly runs
+- scripts/run-ci.sh: the leg that held the tables to the table of legs is removed; docs/design/nondefault-build-once.md section 7 says how the times go round
+'''
+verification = '''
+- Selftests, exit 0: nondefault_legs.py, row_table.py (109 cases), census_shard_plan.py, postsubmit_forms.py (327), lane_digest.py (661). New cases: a build or a leg with no time weighs the median of its package's and not of all, a package with none the median of all, no time at all weighs every piece one; what a run says of a build's and a passed leg's time reads back through the record as the weights of a plan; a run on one shard opens no times.
+- cargo test -p wz-verify census_shard_plan: 7 passed, 0 failed. Clippy of wz-verify, all targets, warnings denied: exit 0. Both before main was merged; main changed nothing under tools/wz-verify.
+- On the merged tip the fourteen static gates: exit 0. actionlint of the workflow: exit 0.
+- The landing preflight's --tip: exit 0 on the tip. Before its last commit gate 1i refused the merge: the register held the old digest of census_shard_plan.py, whose port had changed with it. The last commit writes the digest.
+- The four gates of wz-verify a lane runs by hand (facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate), before that last commit: exit 0.
+- lane_digest.py --check (Layer C0ld), before the merge: exit 1, on units and tools this change does not touch. Layer C1bnl is not among the units a filed time moves.
+- The deal over the seeded record, computed apart from the gate: 981 builds, 142 with no time, 1,215 legs, 168 with no time, 42,200 s in all, 2,638 s on each of the 16 shards.
+- Not run: the hosted job itself. Its next nightly run is the first to read the record and to print the new lines.
+'''
+carry = '''
+- None.
+'''
