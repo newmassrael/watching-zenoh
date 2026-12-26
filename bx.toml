@@ -2616,7 +2616,16 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in six sets. One turn of a set runs
+# WHAT A LANDING PUTS TOGETHER (scripts/lib/land_compiles.py): one `cargo check` in the default form, whatever the number
+# of packages of the merged tree that are made of files neither its item nor main had together: the library that ships
+# where it is one of them, else one that changed. The others are `postsubmit-forms`'s. It keeps the band of any run, for the
+# reason `postsubmit-gates` does.
+[checks.land-compiles]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
+cache = true
+local = "never"
+
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in seven sets, `land-compiles` the first. One turn of a set runs
 # at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
 # waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
@@ -2775,7 +2784,7 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest"]
+after          = ["land-compiles", "postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"
