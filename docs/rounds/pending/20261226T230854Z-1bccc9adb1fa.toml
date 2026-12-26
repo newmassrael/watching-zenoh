@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The arena's host tests name their memories as an open takes them
+
+An open takes the memory of its session by value since the memory lost its table, and four places of
+the tests that read which pages an open touched still handed it as before: two by the borrow, two by
+a name their module did not import. The library's tests did not compile where a session listens and
+its links are lent.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/arena_host.rs: two opens name their memory by AnyMemory::of, and the module of a listener's first use imports the type.
+'''
+verification = '''
+- Red before: cargo test of wz-capi-coop with listen, connectivity and transport-multilink stopped at the four places (E0433 twice, E0308 twice).
+- cargo check --tests of wz-capi-coop in the same form passes. The tests of the file were not run.
+'''
+carry = '''
+- None.
+'''
