@@ -1513,15 +1513,17 @@
 
 # The same with the groups a session joins (`group`, over the program's transport): the groups
 # numbered by their row in the group slots and a set that reaches the groups whose slots it names
-# (`engine::link_sets::`), and a publish and a subscriber on the first group's slot sent on that
-# group alone (`tests::group::link_slots::`). The row above keeps the build without groups, whose
-# numbering has no slot past the faces'. One build for the two rows, the lane's: 20 and 2
-# passed in 32 s and 7 s through bx on a 32-core host, the build in the first (2026-12-03).
+# (`engine::link_sets::`), and a publish and an entity of each kind on the first group's slot sent
+# on that group alone (`tests::group::link_slots::`, whose token needs `liveliness`). The row above
+# keeps the build without groups, whose numbering has no slot past the faces'. One build for the
+# two rows, the lane's: 20 and 2 passed in 32 s and 7 s through bx on a 32-core host, the build in
+# the first (2026-12-03).
 "wz-capi-coop:link_sets:::232a6708" = "wz-capi-coop|lane|link_sets::|"
 "wz-capi-coop:link_sets:::232a6708 app-transport" = ""
 "wz-capi-coop:link_sets:::232a6708 group" = ""
 "wz-capi-coop:link_sets:::232a6708 link-sets" = ""
 "wz-capi-coop:link_sets:::232a6708 listen" = ""
+"wz-capi-coop:link_sets:::232a6708 liveliness" = ""
 "wz-capi-coop:link_sets:::232a6708 query" = ""
 "wz-capi-coop:link_sets:::232a6708 queryable" = ""
 
@@ -2766,6 +2768,7 @@
 "wz-capi-coop:tests::group::link_slots:::232a6708 group" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 link-sets" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 listen" = ""
+"wz-capi-coop:tests::group::link_slots:::232a6708 liveliness" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 query" = ""
 "wz-capi-coop:tests::group::link_slots:::232a6708 queryable" = ""
 

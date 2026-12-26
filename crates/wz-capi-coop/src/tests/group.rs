@@ -8618,6 +8618,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -8632,7 +8633,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, GROUP};
+    use super::{member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -8738,7 +8739,7 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually(
+        until(
             "the publish on every link to be sent on both groups",
             || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
         );
@@ -8839,7 +8840,7 @@ mod link_slots {
         };
         subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
-        eventually(
+        until(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
@@ -8906,7 +8907,7 @@ mod link_slots {
                 &b"demo/slots/queryable/every"[..],
             ),
         ] {
-            eventually(
+            until(
                 "the one on every link to be announced on both groups",
                 || sent.on(GROUP, every) && sent.on(SECOND, every),
             );
