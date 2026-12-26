@@ -6747,20 +6747,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the Interest of the write filter `row` names its key to the face at `at` as its row
     /// states it: not where that is by a declaration told by match which the face was not told, whose
-    /// peer is asked with the key whole. One `face` is never told, as its link names it by an id
-    /// both hold, is named by that. The key's row is found once for all of it.
-    pub fn names_filter_on(&self, row: DeclaredRow, at: usize, face: told::ToldFace) -> bool {
+    /// peer is asked with the key whole, which a link that names keys by the dictionary sends by the
+    /// dictionary's id all the same. The key's row is found once for all of it.
+    pub fn names_filter_on(&self, row: DeclaredRow, at: usize) -> bool {
         if !self.tells_by_match() {
             return true;
         }
         row.handle::<kind::WriteFilter>()
             .and_then(|handle| self.kept_write_filter(handle))
             .and_then(|filter| self.keyexpr(filter.own?))
-            .is_none_or(|own| {
-                !own.stage().told_by_match()
-                    || own.row().faces.has(at)
-                    || !face.hears(own.told_on())
-            })
+            .is_none_or(|own| !own.stage().told_by_match() || own.row().faces.has(at))
     }
 
     /// [`Self::named_by`] for a holder that names the declaration with its row: read there while

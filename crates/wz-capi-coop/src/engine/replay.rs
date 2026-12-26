@@ -1469,7 +1469,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "interest-answer")]
             asks: told_as_asked(asks, face.facts.get()),
             at,
-            face: told_face,
             row: &mut face.row,
             sends_ended: false,
         };
@@ -1996,7 +1995,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "interest-answer")]
             asks: told_as_asked(asks, face.facts.get()),
             at,
-            face: told_face,
             row: &mut face.row,
             sends_ended,
         };
@@ -3742,8 +3740,6 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
     asks: bool,
     /// The face's place, by which the tables say what it was told.
     at: usize,
-    /// The face as a row is asked whether it is told to it.
-    face: super::ToldFace,
     /// What the face's peer declared and asked.
     row: &'f mut super::registry::FaceRow,
     /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
@@ -3795,7 +3791,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         let change = if key.is_none()
             && !named
             && row.table == DeclaredTable::Interests
-            && !read.names_filter_on(row, self.at, self.face)
+            && !read.names_filter_on(row, self.at)
         {
             whole = change.asking_whole();
             &whole

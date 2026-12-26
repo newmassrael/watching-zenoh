@@ -634,8 +634,7 @@ fn a_publishers_own_key_goes_whole_to_the_link_that_was_not_told_it() {
 /// Where a router stands beside a peer that holds the dictionary, a publisher on a key of the
 /// dictionary that the program held first, and the router was told for its match, asks both by the
 /// dictionary's id: the peer was told nothing and holds the id all the same. Turned red by an
-/// Interest that goes whole to a link for not being told a key both ends hold
-/// (`SessionTables::names_filter_on`).
+/// Interest whose key goes as the tables name it and not as its link does (`send_interest`).
 #[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
 #[test]
 fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
