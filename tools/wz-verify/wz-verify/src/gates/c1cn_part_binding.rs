@@ -17,15 +17,19 @@
 //! would stop the feature builds while every job stays green, and running it twice pays for
 //! nothing.
 //!
-//! A sharded census lists units and judges nothing: a member's population and its legs may lie in
-//! two shards, so its verdict is the join's (`WZ_C1CN_PART=join`, `nondefault-tests-census.sh
-//! --census-join`), which reads every shard's units. So, when a census job has more than one
+//! A census lists what each crate holds and judges no leg: a leg is built once, by the job that
+//! runs it (`--layer C1bnl`), and the verdict is the join's (`WZ_C1CN_PART=join`,
+//! `nondefault-tests-census.sh --census-join`), which reads every census shard's units and the
+//! names every leg listed. So, when a census job has more than one
 //! shard, it names where its units go (`WZ_CENSUS_OUT`) and hands that directory on with
 //! `actions/upload-artifact` under `if: always()`, so a shard that failed still hands on what it
 //! listed; and exactly one job sets `join`, `needs` every census job, runs under `if: always()`,
 //! names its directory (`WZ_CENSUS_JOIN_DIR`) and fills it with `actions/download-artifact`, whose
-//! `pattern` takes every name the census jobs upload. An unsharded census judges itself, and a join
-//! beside it is a finding.
+//! `pattern` takes every name the census jobs upload. The same holds of each job that runs the
+//! legs, of which there is one at least: it names `WZ_LEGS_NAMES_DIR`, hands it on whatever its
+//! verdict, the join `needs` it, and downloads it into `legs` under its directory. Without that a
+//! night knows of no leg that runs a test, and its census is red on every crate. A join beside a
+//! census that is not sharded is a finding: nothing hands it units.
 //!
 //! The jobs are read from every hosted workflow (`HOSTED_WORKFLOWS`), and the jobs that run the
 //! layer must all be jobs of one of them: a join `needs` only jobs of its own workflow.
@@ -64,6 +68,8 @@ pub const READS: Reads = Reads {
 };
 
 pub const LAYER: &str = "--layer C1cn";
+/// The layer whose jobs run the legs, and list the names each one holds.
+const LEGS_LAYER: &str = "--layer C1bnl";
 pub const PARTS: [&str; 3] = ["census", "builds", "join"];
 
 /// The entries of a mapping; none for any other value (difference 1).
@@ -74,8 +80,8 @@ fn items(value: Option<&Y>) -> &[(Y, Y)] {
     }
 }
 
-/// Whether one of a job's steps runs the layer.
-fn runs_layer(job: &Y) -> bool {
+/// Whether one of a job's steps runs `layer`.
+fn runs_layer(job: &Y, layer: &str) -> bool {
     let steps: &[Y] = match job.get("steps") {
         Some(Y::List(steps)) => steps,
         _ => &[],
@@ -85,7 +91,7 @@ fn runs_layer(job: &Y) -> bool {
             && step
                 .get("run")
                 .map_or(String::new(), Y::py_str)
-                .contains(LAYER)
+                .contains(layer)
     })
 }
 
@@ -107,12 +113,17 @@ fn lookup<'y>(entries: &'y [(Y, Y)], key: &str) -> Option<&'y Y> {
 /// A job that runs the layer: its name, the job and its `env` entries.
 type LayerJob<'w> = (&'w Y, &'w Y, &'w [(Y, Y)]);
 
-/// The jobs of a workflow that run the layer.
+/// The jobs of a workflow that run Layer C1cn.
 fn layer_jobs(workflow: &Y) -> Vec<LayerJob<'_>> {
+    jobs_running(workflow, LAYER)
+}
+
+/// The jobs of a workflow that run `layer`.
+fn jobs_running<'w>(workflow: &'w Y, layer: &str) -> Vec<LayerJob<'w>> {
     let jobs = workflow.get("jobs").filter(|jobs| jobs.truthy());
     items(jobs)
         .iter()
-        .filter(|(_, job)| matches!(job, Y::Map(_)) && runs_layer(job))
+        .filter(|(_, job)| matches!(job, Y::Map(_)) && runs_layer(job, layer))
         .map(|(name, job)| (name, job, items(job.get("env").filter(|env| env.truthy()))))
         .collect()
 }
@@ -176,9 +187,9 @@ fn needs(job: &Y) -> Vec<Y> {
     }
 }
 
-/// The findings over the join of a sharded census: where the shards hand their units and the one
-/// job that waits for them and judges them.
-fn join_findings(census: &[(&Y, &Y)], joins: &[(&Y, &Y)]) -> Vec<String> {
+/// The findings over the join of a sharded census: where its shards hand their units and the jobs
+/// of the legs their names, and the one job that waits for them and judges them.
+fn join_findings(census: &[(&Y, &Y)], legs: &[(&Y, &Y)], joins: &[(&Y, &Y)]) -> Vec<String> {
     let mut out = Vec::new();
     let join_names = Y::List(joins.iter().map(|(name, _)| (*name).clone()).collect()).py_str();
     let shards: Vec<(&Y, &Y)> = census
@@ -189,41 +200,25 @@ fn join_findings(census: &[(&Y, &Y)], joins: &[(&Y, &Y)]) -> Vec<String> {
     if shards.is_empty() {
         if !joins.is_empty() {
             out.push(format!(
-                "join job(s) {join_names} beside a census that is not sharded: it judges itself, so \
-                 the join would judge nothing"
+                "join job(s) {join_names} beside a census that is not sharded: it hands its units to \
+                 no job, so the join would judge nothing"
             ));
         }
         return out;
     }
-    let mut prefixes: BTreeSet<String> = BTreeSet::new();
-    for (name, job) in &shards {
-        let name = name.py_str();
-        let dir = text_at(job.get("env"), "WZ_CENSUS_OUT");
-        if dir.is_empty() {
-            out.push(format!(
-                "sharded census job `{name}` names no WZ_CENSUS_OUT, so its units go nowhere the \
-                 join can read"
-            ));
-            continue;
-        }
-        let uploads = on_dir(job, "actions/upload-artifact", &dir);
-        if uploads.is_empty() {
-            out.push(format!(
-                "sharded census job `{name}` does not upload its WZ_CENSUS_OUT ({dir}) with \
-                 actions/upload-artifact"
-            ));
-            continue;
-        }
-        for step in uploads {
-            if !always(step) {
-                out.push(format!(
-                    "census job `{name}` uploads its units without `if: always()`, so a shard \
-                     that failed hands the join nothing it listed"
-                ));
-            }
-            let named = text_at(step.get("with"), "name");
-            prefixes.insert(named.split("${{").next().unwrap_or("").to_string());
-        }
+    let units = handed_on(
+        &shards,
+        "WZ_CENSUS_OUT",
+        "sharded census job",
+        "units",
+        &mut out,
+    );
+    let names = handed_on(legs, "WZ_LEGS_NAMES_DIR", "legs job", "names", &mut out);
+    if legs.is_empty() {
+        out.push(format!(
+            "no job runs `{LEGS_LAYER}`, so no leg's names reach the join and it knows of no leg \
+             that runs a test"
+        ));
     }
     let [(name, job)] = joins else {
         out.push(format!(
@@ -235,13 +230,15 @@ fn join_findings(census: &[(&Y, &Y)], joins: &[(&Y, &Y)]) -> Vec<String> {
     };
     let name = name.py_str();
     let waits = needs(job);
-    for (shard_job, _) in &shards {
-        if !waits.contains(*shard_job) {
-            out.push(format!(
-                "join job `{name}` does not need census job `{}`, so it may judge before that \
-                 job's units exist",
-                shard_job.py_str()
-            ));
+    for (of, handing, what) in [("census", &shards[..], "units"), ("legs", legs, "names")] {
+        for (handing_job, _) in handing {
+            if !waits.contains(*handing_job) {
+                out.push(format!(
+                    "join job `{name}` does not need {of} job `{}`, so it may judge before that \
+                     job's {what} exist",
+                    handing_job.py_str()
+                ));
+            }
         }
     }
     if !always(job) {
@@ -251,30 +248,87 @@ fn join_findings(census: &[(&Y, &Y)], joins: &[(&Y, &Y)]) -> Vec<String> {
         ));
     }
     let dir = text_at(job.get("env"), "WZ_CENSUS_JOIN_DIR");
-    let downloads = on_dir(job, "actions/download-artifact", &dir);
+    let dir = dir.trim_end_matches('/');
+    taken(job, &name, dir, "its WZ_CENSUS_JOIN_DIR", &units, &mut out);
+    if !names.is_empty() && !dir.is_empty() {
+        let legs_dir = format!("{dir}/legs");
+        taken(job, &name, &legs_dir, "the legs' names", &names, &mut out);
+    }
+    out
+}
+
+/// The prefixes of the names under which `jobs` upload the directory their `key` names, and in
+/// `out` a finding for each that names none, uploads it nowhere, or only when it passed.
+fn handed_on(
+    jobs: &[(&Y, &Y)],
+    key: &str,
+    of: &str,
+    what: &str,
+    out: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut prefixes = BTreeSet::new();
+    for (name, job) in jobs {
+        let name = name.py_str();
+        let dir = text_at(job.get("env"), key);
+        if dir.is_empty() {
+            out.push(format!(
+                "{of} `{name}` names no {key}, so its {what} go nowhere the join can read"
+            ));
+            continue;
+        }
+        let uploads = on_dir(job, "actions/upload-artifact", &dir);
+        if uploads.is_empty() {
+            out.push(format!(
+                "{of} `{name}` does not upload its {key} ({dir}) with actions/upload-artifact"
+            ));
+            continue;
+        }
+        for step in uploads {
+            if !always(step) {
+                out.push(format!(
+                    "{of} `{name}` uploads its {what} without `if: always()`, so a shard that \
+                     failed hands the join nothing it listed"
+                ));
+            }
+            let named = text_at(step.get("with"), "name");
+            prefixes.insert(named.split("${{").next().unwrap_or("").to_string());
+        }
+    }
+    prefixes
+}
+
+/// In `out`, a finding when join job `name` does not download into `dir` what was uploaded under
+/// each of `prefixes`.
+fn taken(
+    job: &Y,
+    name: &str,
+    dir: &str,
+    what: &str,
+    prefixes: &BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    let downloads = on_dir(job, "actions/download-artifact", dir);
     if dir.is_empty() || downloads.is_empty() {
         out.push(format!(
-            "join job `{name}` does not fill its WZ_CENSUS_JOIN_DIR ({}) with \
-             actions/download-artifact",
-            py_str(&dir)
+            "join job `{name}` does not fill {what} ({}) with actions/download-artifact",
+            py_str(dir)
         ));
-        return out;
+        return;
     }
     let patterns: BTreeSet<String> = downloads
         .iter()
         .map(|step| text_at(step.get("with"), "pattern"))
         .collect();
     let listed: Vec<&String> = patterns.iter().collect();
-    for prefix in &prefixes {
+    for prefix in prefixes {
         if !patterns.contains(&format!("{prefix}*")) {
             out.push(format!(
-                "join job `{name}` downloads {}, which does not take the census's uploads named \
+                "join job `{name}` downloads {}, which does not take the uploads named \
                  {prefix}<shard>",
                 py_str_list(&listed)
             ));
         }
     }
-    out
 }
 
 /// The one workflow (by path) whose jobs run the layer, and the findings when more than one does;
@@ -333,7 +387,11 @@ pub fn findings(workflow: &Y) -> Vec<String> {
             ));
         }
     }
-    out.extend(join_findings(&census, &joins));
+    let legs: Vec<(&Y, &Y)> = jobs_running(workflow, LEGS_LAYER)
+        .into_iter()
+        .map(|(name, job, _)| (name, job))
+        .collect();
+    out.extend(join_findings(&census, &legs, &joins));
     if builds.len() != 1 {
         out.push(format!(
             "Layer C1cn's builds run in {} job(s) {}, not exactly one",
@@ -465,28 +523,47 @@ const SHARDED: &[(&str, &str)] = &[
 ];
 const JOIN_DIR: &[(&str, &str)] = &[("WZ_CENSUS_JOIN_DIR", "got")];
 
-fn upload(when: &str) -> Y {
+/// The step that uploads directory `what` under a shard's name, run `when`.
+fn upload(what: &str, when: &str) -> Y {
     map(vec![
         ("uses", s("actions/upload-artifact@v4")),
         ("if", s(when)),
         (
             "with",
             map(vec![
-                ("name", s("units-${{ matrix.shard }}")),
-                ("path", s("units/")),
+                ("name", s(&format!("{what}-${{{{ matrix.shard }}}}"))),
+                ("path", s(&format!("{what}/"))),
             ]),
         ),
     ])
 }
 
-fn download(pattern: &str) -> Y {
+/// A job that runs the legs, whose env names `dir` for their names, with `steps` after its run.
+fn legs_job(dir: &str, steps: Vec<Y>) -> Y {
+    let mut all = vec![map(vec![(
+        "run",
+        s(&format!("bash scripts/run-ci.sh {LEGS_LAYER}")),
+    )])];
+    all.extend(steps);
+    map(vec![
+        ("env", map(vec![("WZ_LEGS_NAMES_DIR", s(dir))])),
+        ("steps", Y::List(all)),
+    ])
+}
+
+/// A job of the legs that hands their names on under `if: always()`.
+fn handing_legs() -> Y {
+    legs_job("names", vec![upload("names", "always()")])
+}
+
+fn download(pattern: &str, dir: &str) -> Y {
     map(vec![
         ("uses", s("actions/download-artifact@v4")),
         (
             "with",
             map(vec![
                 ("pattern", s(pattern)),
-                ("path", s("got")),
+                ("path", s(dir)),
                 ("merge-multiple", Y::Bool(true)),
             ]),
         ),
@@ -497,8 +574,18 @@ fn download(pattern: &str) -> Y {
 fn handing_census() -> Y {
     with_steps(
         job(Some("census"), SHARDED),
-        vec![run_step(), upload("always()")],
+        vec![run_step(), upload("units", "always()")],
     )
+}
+
+/// The two downloads that fill the join's directory: `units` by that pattern, and the names.
+fn fills(units: &str) -> Vec<Y> {
+    vec![download(units, "got"), download("names-*", "got/legs")]
+}
+
+/// The jobs whose artifacts the join reads.
+fn both() -> Y {
+    Y::List(vec![s("a"), s("l")])
 }
 
 /// A join job with `steps` before the layer's and the other `keys`.
@@ -506,17 +593,29 @@ fn join_job(steps: Vec<Y>, keys: Vec<(&str, Y)>) -> Y {
     job_with(Some("join"), JOIN_DIR, steps, keys)
 }
 
-/// The join that waits for census job `a` under `if: always()` and fills its directory.
+/// The join that waits for census job `a` and legs job `l` under `if: always()` and fills its
+/// directory.
 fn waiting_join() -> Y {
     join_job(
-        vec![download("units-*")],
-        vec![("needs", s("a")), ("if", s("always()"))],
+        fills("units-*"),
+        vec![("needs", both()), ("if", s("always()"))],
     )
 }
 
-/// A sharded census `a`, its builds `b` and its join `j`, with `extra` jobs after them.
+/// A sharded census `a`, its builds `b`, the legs `l` and its join `j`, with `extra` jobs after
+/// them.
 fn joined(census: Y, join: Y, extra: Vec<(&str, Y)>) -> Y {
-    let mut jobs = vec![("a", census), ("b", job(Some("builds"), &[])), ("j", join)];
+    joined_over(census, handing_legs(), join, extra)
+}
+
+/// [`joined`] with `legs` for the job of the legs.
+fn joined_over(census: Y, legs: Y, join: Y, extra: Vec<(&str, Y)>) -> Y {
+    let mut jobs = vec![
+        ("a", census),
+        ("b", job(Some("builds"), &[])),
+        ("l", legs),
+        ("j", join),
+    ];
     jobs.extend(extra);
     workflow(jobs)
 }
@@ -537,17 +636,37 @@ fn join_failure() -> Option<String> {
     let no_join = workflow(vec![
         ("a", handing_census()),
         ("b", job(Some("builds"), &[])),
+        ("l", handing_legs()),
     ]);
-    let early = join_job(vec![download("units-*")], vec![("if", s("always()"))]);
-    let skipped = join_job(
-        vec![download("units-*")],
-        vec![("needs", Y::List(vec![s("a")]))],
+    let legless = workflow(vec![
+        ("a", handing_census()),
+        ("b", job(Some("builds"), &[])),
+        ("j", waiting_join()),
+    ]);
+    let early = join_job(
+        fills("units-*"),
+        vec![("needs", s("l")), ("if", s("always()"))],
     );
-    let empty = join_job(Vec::new(), vec![("needs", s("a")), ("if", s("always()"))]);
+    let skipped = join_job(fills("units-*"), vec![("needs", both())]);
+    let empty = join_job(Vec::new(), vec![("needs", both()), ("if", s("always()"))]);
     let wrong = join_job(
-        vec![download("other-*")],
+        fills("other-*"),
+        vec![("needs", both()), ("if", s("always()"))],
+    );
+    // The join of a night that ran the census alone: it waits for no leg, or takes no names.
+    let before_legs = join_job(
+        fills("units-*"),
         vec![("needs", s("a")), ("if", s("always()"))],
     );
+    let nameless = join_job(
+        vec![download("units-*", "got")],
+        vec![("needs", both()), ("if", s("always()"))],
+    );
+    let other_names = join_job(
+        vec![download("units-*", "got"), download("other-*", "got/legs")],
+        vec![("needs", both()), ("if", s("always()"))],
+    );
+    let over = |legs: Y| joined_over(handing_census(), legs, waiting_join(), Vec::new());
     let nowhere = job(
         Some("census"),
         &[
@@ -558,9 +677,31 @@ fn join_failure() -> Option<String> {
     );
     let passed_only = with_steps(
         job(Some("census"), SHARDED),
-        vec![run_step(), upload("success()")],
+        vec![run_step(), upload("units", "success()")],
     );
-    let checks: [(Y, &str); 10] = [
+    let checks: [(Y, &str); 17] = [
+        (legless, "no job runs `--layer C1bnl`"),
+        (over(legs_job("", Vec::new())), "names no WZ_LEGS_NAMES_DIR"),
+        (
+            over(legs_job("names", Vec::new())),
+            "does not upload its WZ_LEGS_NAMES_DIR",
+        ),
+        (
+            over(legs_job("names", vec![upload("names", "success()")])),
+            "uploads its names without",
+        ),
+        (
+            joined(handing_census(), before_legs, Vec::new()),
+            "does not need legs job",
+        ),
+        (
+            joined(handing_census(), nameless, Vec::new()),
+            "does not fill the legs' names",
+        ),
+        (
+            joined(handing_census(), other_names, Vec::new()),
+            "does not take the uploads named names-",
+        ),
         (beside, "not sharded"),
         (no_join, "joined by 0 job(s)"),
         (
@@ -835,10 +976,10 @@ mod tests {
     }
 
     /// Turned red by reading a census whose count is its own rows as unsharded: its join would be
-    /// refused as the join of a census that judges itself, and a census with no join passed.
+    /// refused as beside a census that hands it nothing, and a census with no join passed.
     #[test]
     fn c1cn_part_binding_reads_a_count_of_its_own_rows_as_sharded() {
-        let ci = "jobs:\n  census:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n      WZ_CENSUS_SHARDS: 2\n      WZ_CENSUS_OUT: units\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: units-${{ matrix.shard }}\n          path: units/\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  join:\n    needs: [census]\n    if: ${{ always() }}\n    env:\n      WZ_C1CN_PART: join\n      WZ_CENSUS_JOIN_DIR: got\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: units-*\n          path: got\n      - run: bash scripts/run-ci.sh --layer C1cn\n".replace("WZ_CENSUS_SHARDS: 2", "WZ_CENSUS_SHARDS: ${{ strategy.job-total }}");
+        let ci = "jobs:\n  census:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n      WZ_CENSUS_SHARDS: 2\n      WZ_CENSUS_OUT: units\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: units-${{ matrix.shard }}\n          path: units/\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  legs:\n    env:\n      WZ_LEGS_NAMES_DIR: names\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1bnl\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: names-${{ matrix.shard }}\n          path: names/\n  join:\n    needs: [census, legs]\n    if: ${{ always() }}\n    env:\n      WZ_C1CN_PART: join\n      WZ_CENSUS_JOIN_DIR: got\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: units-*\n          path: got\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: names-*\n          path: got/legs\n      - run: bash scripts/run-ci.sh --layer C1cn\n".replace("WZ_CENSUS_SHARDS: 2", "WZ_CENSUS_SHARDS: ${{ strategy.job-total }}");
         let hosted = |text: &str| {
             Corpus::in_memory(vec![
                 (".github/workflows/ci.yml", text),
@@ -860,7 +1001,7 @@ mod tests {
 
     #[test]
     fn c1cn_part_binding_reads_a_sharded_census_and_its_join() {
-        let ci = "jobs:\n  census:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n      WZ_CENSUS_SHARDS: 2\n      WZ_CENSUS_OUT: units\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: units-${{ matrix.shard }}\n          path: units/\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  join:\n    needs: [census]\n    if: ${{ always() }}\n    env:\n      WZ_C1CN_PART: join\n      WZ_CENSUS_JOIN_DIR: got\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: units-*\n          path: got\n      - run: bash scripts/run-ci.sh --layer C1cn\n";
+        let ci = "jobs:\n  census:\n    env:\n      WZ_C1CN_PART: census\n      WZ_CENSUS_SHARD: ${{ matrix.shard }}\n      WZ_CENSUS_SHARDS: 2\n      WZ_CENSUS_OUT: units\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: units-${{ matrix.shard }}\n          path: units/\n  builds:\n    env: {WZ_C1CN_PART: builds}\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1cn\n  legs:\n    env:\n      WZ_LEGS_NAMES_DIR: names\n    steps:\n      - run: bash scripts/run-ci.sh --layer C1bnl\n      - uses: actions/upload-artifact@v4\n        if: always()\n        with:\n          name: names-${{ matrix.shard }}\n          path: names/\n  join:\n    needs: [census, legs]\n    if: ${{ always() }}\n    env:\n      WZ_C1CN_PART: join\n      WZ_CENSUS_JOIN_DIR: got\n    steps:\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: units-*\n          path: got\n      - uses: actions/download-artifact@v4\n        with:\n          pattern: names-*\n          path: got/legs\n      - run: bash scripts/run-ci.sh --layer C1cn\n";
         let corpus = Corpus::in_memory(vec![
             (".github/workflows/ci.yml", ci),
             (".github/workflows/nightly.yml", "jobs: {}\n"),

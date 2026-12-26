@@ -6213,8 +6213,8 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// its retraction read off its row. The CONTROL is the subscriber on the same key, which a
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
-/// of a peer's tokens that does not pass a token's row by, or by `end_entity` handing a token
-/// back as another kind.
+/// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
+/// back as another kind, or by a token `count_token` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -6260,6 +6260,18 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     }
     let tokens: Vec<TokenHandle> = tables.tokens().iter().map(|(handle, _)| handle).collect();
     assert_eq!(tokens, [token.handle]);
+    assert_eq!(tables.tokens().len(), 1, "the refused one is not counted");
+    let steps = |tables: &SessionTables<Calls, Region>| {
+        let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+        let before = walked();
+        let found = tables.tokens().next_from(&mut 0).is_some();
+        (found, walked() - before)
+    };
+    assert_eq!(
+        steps(&tables),
+        (true, 2),
+        "CONTROL: past the subscriber's row"
+    );
     assert!(
         tables.tokens().get(sub.tag()).is_none(),
         "a subscriber's row is no token"
@@ -6283,6 +6295,12 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
+    assert!(tables.tokens().is_empty() && tables.tokens().iter().next().is_none());
+    assert_eq!(
+        steps(&tables),
+        (false, 0),
+        "no row is read where no token stands"
+    );
 }
 
 /// An entity's row keeps the loan of its key (`KeyLoan`), written as the row is put: the key's
@@ -13182,30 +13200,64 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     );
 }
 
-/// A walk of a claim of one get ends at that get, its cursor past every row, while one of a claim
-/// of more goes on past the get it found. The CONTROL is the walk that finds nothing, whose claim
-/// of one get left. Turned red by a claim of one that walks on, or a claim of more that stops.
+/// The take of a claim of one get reads that get's row by its handle and no other row, so its
+/// cursor ends past every row wherever the get lies, and a second take is none; a claim of more
+/// walks from one of its gets to the next. A get of a claim of one that left before its take, its
+/// slot another get's by then, is taken by none, and the other stands unmarked. Turned red by a
+/// claim of one that names no get (its cursor stops past the row it found), or by a take that
+/// reads the row in the get's place whatever its generation.
 #[test]
-fn a_walk_of_a_claim_of_one_get_reads_no_row_past_it() {
+fn a_claim_of_one_get_is_taken_by_its_name() {
     let mut tables = of_build::<Calls>();
-    let gets: Vec<_> = (0..3)
+    let gets: Vec<_> = (0..4)
         .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
         .collect();
-    assert!(tables.time_out_get(gets[0]));
+    let take = |tables: &mut Tables, claim, cursor: &mut usize| {
+        tables
+            .take_get(
+                GetsPicked::Claim(claim),
+                cursor,
+                crate::policy::HeldRepliesAtDeadline::Discard,
+                &mut Ender::default(),
+            )
+            .map(|taken| (taken.handle, taken.end, taken.more))
+    };
+    assert!(tables.time_out_get(gets[2]));
     let one = tables.take_ended_gets().expect("a get ended");
-    for get in [gets[1], gets[2]] {
+    for get in [gets[0], gets[3]] {
         assert!(tables.time_out_get(get));
     }
     let more = tables.take_ended_gets().expect("two gets ended");
-    let step = |tables: &Tables, claim| {
-        let mut cursor = 0;
-        let found = tables.next_to_end(GetsPicked::Claim(claim), &mut cursor);
-        (found.map(|(get, _)| get), cursor == usize::MAX)
-    };
-    assert_eq!(step(&tables, one), (Some(gets[0]), true));
-    assert_eq!(step(&tables, more), (Some(gets[1]), false));
-    assert!(tables.cancel_get(gets[0], |_| {}).is_some());
-    assert_eq!(step(&tables, one).0, None, "CONTROL: the claim's get left");
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, one, &mut cursor),
+        Some((gets[2], GetFate::TimedOut, false))
+    );
+    assert_eq!(cursor, usize::MAX);
+    assert_eq!(take(&mut tables, one, &mut cursor), None);
+    let mut cursor = 0;
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[0], GetFate::TimedOut, true))
+    );
+    assert_eq!(cursor, 1, "CONTROL: a claim of more walks on");
+    assert_eq!(
+        take(&mut tables, more, &mut cursor),
+        Some((gets[3], GetFate::TimedOut, false))
+    );
+    assert!(tables.time_out_get(gets[1]));
+    let gone = tables.take_ended_gets().expect("the last get ended");
+    assert!(tables.cancel_get(gets[1], |_| {}).is_some());
+    let after: Vec<_> = (4..8)
+        .map(|callback| begun_get(&mut tables, GetKind::Query, callback).handle)
+        .collect();
+    assert_eq!(take(&mut tables, gone, &mut 0), None);
+    for get in after {
+        assert_eq!(
+            tables.kept_pending_get(get).map(GetRow::fate),
+            Some(GetFate::Standing)
+        );
+    }
 }
 
 /// The gets two holds leave for another thread are taken together by the first that asks, and by it

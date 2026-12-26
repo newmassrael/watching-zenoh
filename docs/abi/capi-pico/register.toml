@@ -2820,6 +2820,34 @@ _Z_ERR_KEYEXPR_NOT_MATCH and send nothing, where they answered _Z_ERR_NULL.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the empty key is no key of the query, which the code says; NULL alone is _Z_ERR_NULL.
 '''
 
+[[revision]]
+revision = 151
+major = 1
+records = ["spent-encoding-keeps-its-id"]
+summary = '''
+An encoding moved into a call keeps its id and loses its schema, where the call used to leave it null:
+z_internal_encoding_check still answers true for it when the id is not the default one, and a program that
+moves it into a second call sends the id again. An encoding of the default id with no schema, zenoh/bytes,
+is read as unset by z_internal_encoding_check, which answered true for one a program made or cloned.
+z_encoding_drop and the calls that take an encoding write nothing into one that has no schema, so
+ZP_ENCODING_TEXT_PLAIN and the other constants may be moved into a call though they lie in read-only data.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: zenoh-pico's header offers its constants to be set in a call's options, and a call that wrote into the one it was handed would fault there.
+'''
+
+[[revision]]
+revision = 152
+major = 1
+records = ["retire-stale-sn-chain"]
+summary = '''
+The session policy `stale-sn-chain` is retired, and its values `end` and `keep` with it: a frame or a
+fragment whose sequence number is behind its channel's last is dropped alone, and the message being
+rejoined on the channel is handed on once its remaining fragments come. It was lost where a program
+stated nothing. A program that states the policy by name, through zext_config_set_policy or in a config
+document, is answered as for any policy the library does not know, Z_ERR_CONFIG_INVALID_VALUE,
+whichever value it states, and the config is left as it was. Its name is never given to another policy.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that a defect of zenoh-pico is not to be followed (2026-12-24) and that an interface that stands moves to the right structure without a question of its own (2026-12-26). The one value left, zenoh's, chooses nothing: a doubled fragment took with it a message whose every fragment came.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

@@ -723,6 +723,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `storage-backend-filesystem` is a forward: the filesystem volume is
             # `wz-storage-filesystem`'s, and this package gates only its tests on it.
             "storage-backend-filesystem",
+            # `storage-aligner` and `storage-replication` are forwards to `wz-storage`'s features
+            # of the names; the exchange on a session is `wz-storage-host`'s.
+            "storage-aligner",
+            "storage-replication",
             "storage-history",
             "storage-mgr-complete-flag",
             # `storage-mgr-dynamic-volume-loading` is a forward: the loaded volume is

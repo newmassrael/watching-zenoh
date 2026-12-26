@@ -50,7 +50,7 @@ rxs-U took part of it, so the sums are counted anew on the sha the code is writt
 
 Rows 1 to 5 share one word already and one load. Every other row is a word of its own or a walk to one.
 
-### 1.2 The step's door (`stands_quiet`, asked by both steps of a message)
+### 1.2 The step's door (`Session::door` since one-read-5f, asked by both steps of a message)
 
 | # | asked of each row | instr a message | set by | cleared by |
 |---|---|---:|---|---|
@@ -212,7 +212,7 @@ Against the distances of section 0 (24 with threads, 12 in one) it is not shown 
 
 - That the 62 cells are won by it. The record's reading and the hand-out hold more lines than the turn does.
 - Any count on the sha the code will be written on: rxs-O and rxs-U moved some of these lines.
-- That `stirred` can go. The dues of the life and the pump are still written beside the row's words.
+- That `stirred` can go. It went with one-read-5f: the look's own word says it.
 
 ## 8. Completion proof: what the receive's steps owe
 

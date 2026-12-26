@@ -1069,8 +1069,7 @@ impl Drop for SourceJobs {
 /// (thin glue over [`run_period`])
 /// and the R2621 retention sweep (thin glue over
 /// [`State::reclaim_expired_sources`]). Dropping it aborts the loop, so an
-/// undeclared subscriber stops re-asking and stops sweeping at once (the
-/// [`crate::storage_replication_service::DigestPublisher`] teardown shape).
+/// undeclared subscriber stops re-asking and stops sweeping at once.
 ///
 /// R2817 — ONE type for both, as upstream holds both in one
 /// (`zenoh-ext/src/advanced_subscriber.rs` @ `_gc_task: AbortOnDropHandle<()>,`

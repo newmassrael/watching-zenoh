@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Where a key goes on behind the last `**` of a segment, the chunks up to its
+  next VERBATIM chunk or its end: the record keyexpr_tail returns.
+
+  whole  - whether no chunk the reading passed is empty.
+  star   - whether the segment holds a `**`; without one, the tail is all of it.
+  start  - where the tail begins: the key's length where nothing is behind it.
+  chunks - how many chunks the tail has.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="event-schema"
+       name="keyexpr_tail_schema"
+       sce:event-name="keyexpr.tail">
+  <datamodel>
+    <data id="whole" sce:type="bool" sce:direction="in"/>
+    <data id="star" sce:type="bool" sce:direction="in"/>
+    <data id="start" sce:type="uint32" sce:direction="in"/>
+    <data id="chunks" sce:type="uint32" sce:direction="in"/>
+  </datamodel>
+</scxml>

@@ -64,6 +64,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reassembly_dispatch::{
     ChainPeers, FirstAfterGap, PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
 };
+use wz_session_core::sn::PEER_CHANNELS;
 
 // Re-export the types the MCU loop needs to drive the dispatcher, so a
 // consumer reaches them through the seam without naming wz-session-core
@@ -142,7 +143,7 @@ pub const LENT_CHAINS: usize = crate::reassembly_pool_mcu::PER_PEER_QUOTA as usi
 /// which all its faces' Routers share whatever their number, holds what the session's
 /// `REASSEMBLY_CHAINS` states, whose default is this count, up to what its links claim at once
 /// (`wz_session_core::chain_staging::ChainClaims`): a link that rejoins in its own buffers claims
-/// one for each reliability, and its message is read where that buffer holds it. A session that
+/// one for each channel its peer numbers its fragments on (`PEER_CHANNELS`), and its message is read where that buffer holds it. A session that
 /// states fewer has a chain refused and counted where this many would have rejoined it.
 pub const SESSION_CHAIN_BUFFERS: usize = LENT_CHAINS + 1;
 
@@ -191,17 +192,19 @@ pub const SESSION_REASSEMBLY_SLOTS: usize = LENT_CHAINS;
 /// build's `PICO_FRAG_MAX_BYTES`, the buffer every chain is staged in, lent at the open or taken
 /// at its first fragment, whatever the session's `transport/link/rx/max_message_size` lowers it
 /// to. Only the build sizes that buffer, so the type is the one place that reads its bound.
-/// `F` is the flag of the table, the one form the session's tables are lent in.
+/// `F` is the flag of the table, the one form the session's tables are lent in, and `SLOTS` the most
+/// chains the stage holds: a Router's slots, or a link's own buffers (`PEER_CHANNELS`).
 #[cfg(not(feature = "growing-chains"))]
-pub type SessionChains<F = Cell<bool>> =
-    LentStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, F>;
+pub type SessionChains<F = Cell<bool>, const SLOTS: usize = SESSION_REASSEMBLY_SLOTS> =
+    LentStaging<SLOTS, { caps::PICO_FRAG_MAX_BYTES }, F>;
 
 /// The staging of a session's one Router: the session's chain table, with no ceiling of the
 /// build's, each chain's buffer growing as it is written, so the session's
 /// `transport/link/rx/max_message_size` alone bounds it, as upstream's defragmentation buffer is
 /// bounded (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`).
 #[cfg(feature = "growing-chains")]
-pub type SessionChains<F = Cell<bool>> = LentStaging<SESSION_REASSEMBLY_SLOTS, { usize::MAX }, F>;
+pub type SessionChains<F = Cell<bool>, const SLOTS: usize = SESSION_REASSEMBLY_SLOTS> =
+    LentStaging<SLOTS, { usize::MAX }, F>;
 
 /// The longest chain a session's Routers and its faces' buffers stage: the ceiling of the
 /// session's chain table ([`SessionChains`]).
@@ -211,10 +214,10 @@ pub const SESSION_CHAIN_CAP: usize = <SessionChains>::CHAIN_CAP;
 /// buffer of the session's table of the allocator's buffers, taken at its first fragment and
 /// given back when it ends, or, kept by its delivery, when the delivery lets it go.
 #[cfg(feature = "alloc")]
-pub type OwnSessionChains<F = Cell<bool>> =
-    OwnStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, F>;
+pub type OwnSessionChains<F = Cell<bool>, const SLOTS: usize = SESSION_REASSEMBLY_SLOTS> =
+    OwnStaging<SLOTS, SESSION_CHAIN_CAP, F>;
 
-/// Where the chains of a session's Routers take their buffers, as the storage policy of the
+/// Where the chains of a session's Routers and of its links' own buffers take their buffers, as the storage policy of the
 /// session's tables says: a table the open lent ([`Lent`]), whose buffers the session's Routers
 /// share, or the allocator at each chain's first fragment (`OnUse`), counted against a table of
 /// the same count, which the Routers share as they share a lent one. The session holds a
@@ -226,8 +229,12 @@ pub trait ChainStore<F: CellFlag = Cell<bool>> {
     type Source: 'static;
     /// A Router's staging.
     type Chains: ReclaimsChains<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP> + 'static;
+    /// What a link's own buffers, or a group member's, are claimed of.
+    type OwnChains: ReclaimsChains<PEER_CHANNELS, SESSION_CHAIN_CAP> + 'static;
     /// The staging of one Router, over `source`.
     fn chains(source: &Self::Source) -> Self::Chains;
+    /// The staging of one link's own buffers, over `source`.
+    fn own_chains(source: &Self::Source) -> Self::OwnChains;
 }
 
 /// The chain buffers of a table a session's arena lent, which its Routers share, and the most
@@ -256,8 +263,13 @@ impl<F: CellFlag> LentChainTable<F> {
 impl<F: CellFlag> ChainStore<F> for Lent {
     type Source = LentChainTable<F>;
     type Chains = SessionChains<F>;
+    type OwnChains = SessionChains<F, PEER_CHANNELS>;
 
     fn chains(source: &LentChainTable<F>) -> SessionChains<F> {
+        SessionChains::over(&source.cells, source.chains)
+    }
+
+    fn own_chains(source: &LentChainTable<F>) -> SessionChains<F, PEER_CHANNELS> {
         SessionChains::over(&source.cells, source.chains)
     }
 }
@@ -330,8 +342,13 @@ impl<F: CellFlag> HeapChains<F> {
 impl<F: CellFlag> ChainStore<F> for OnUse {
     type Source = HeapChains<F>;
     type Chains = OwnSessionChains<F>;
+    type OwnChains = OwnSessionChains<F, PEER_CHANNELS>;
 
     fn chains(source: &HeapChains<F>) -> OwnSessionChains<F> {
+        OwnSessionChains::over(&source.cells, source.chains)
+    }
+
+    fn own_chains(source: &HeapChains<F>) -> OwnSessionChains<F, PEER_CHANNELS> {
         OwnSessionChains::over(&source.cells, source.chains)
     }
 }
@@ -352,32 +369,33 @@ const _: () =
 pub type SessionReassembly<P, S = SessionChains> =
     ReassemblyDispatcher<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S, P>;
 
-/// A link's own buffers of a session, one for each reliability, claimed of the session's chain
-/// buffers `S` (the session's chain table, or each chain's own buffer, as its [`ChainStore`]
-/// says): what a link's receive rejoins its messages in where its engine names no Router, as
-/// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
+/// A link's own buffers of a session, one for each reliability of each conduit
+/// (`wz_session_core::face_rejoin::PeerRejoin`), claimed of the session's chain buffers `S` (the
+/// session's chain table, or each chain's own buffer, as its [`ChainStore`] says): what a link's
+/// receive rejoins its messages in where its engine names no Router, as zenoh-pico rejoins a peer's
+/// messages in a buffer for each reliability.
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionFaceRejoin<S = SessionChains> =
-    wz_session_core::face_rejoin::FaceRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
+pub type SessionFaceRejoin<S = SessionChains<Cell<bool>, PEER_CHANNELS>> =
+    wz_session_core::face_rejoin::FaceRejoin<PEER_CHANNELS, SESSION_CHAIN_CAP, S>;
 
 /// What the members of a session's group claim their buffers of, the session's chain buffers `S`,
-/// the buffers themselves, two for each member, lying in the member's row of the group's member
+/// the buffers themselves, each member's its own, lying in the member's row of the group's member
 /// table ([`SessionMemberRow`]): what a group's read rejoins its members' messages in where its
 /// engine names no Router, as each of zenoh-pico's member entries holds a buffer for each
 /// reliability.
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRejoin<S = SessionChains> =
-    wz_session_core::face_rejoin::MemberRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
+pub type SessionMemberRejoin<S = SessionChains<Cell<bool>, PEER_CHANNELS>> =
+    wz_session_core::face_rejoin::MemberRejoin<PEER_CHANNELS, SESSION_CHAIN_CAP, S>;
 
 /// A row of a group's member table whose member's gates are kept in `W`, which holds its
-/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in,
+/// member's own buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in,
 /// and whose told column is `T` (`wz_session_core::member_row::MemberTold`).
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRow<W, S = SessionChains, T = ()> =
+pub type SessionMemberRow<W, S = SessionChains<Cell<bool>, PEER_CHANNELS>, T = ()> =
     wz_session_core::member_row::RowWithChains<
         W,
-        wz_session_core::face_rejoin::RejoinPair<
-            <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
+        wz_session_core::face_rejoin::PeerRejoin<
+            <S as ChainStaging<PEER_CHANNELS, SESSION_CHAIN_CAP>>::Chain,
         >,
         T,
     >;

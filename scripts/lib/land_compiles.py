@@ -165,7 +165,7 @@ def made_of(tree) -> Made:
 
 def forms_of(tree, ws: lane_graph.Workspace) -> dict[str, leg_forms.Form]:
     """The plain build of every package of the workspace the host builds, by package."""
-    images = leg_forms.board_images(tree, HOST)
+    images = leg_forms.unbuilt(tree, {SPACE: ws}, HOST)
     return {key: leg_forms.Form(SPACE, key, p.name, (), lint=False, plain=True)
             for key, p in ws.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
 

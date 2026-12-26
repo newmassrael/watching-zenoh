@@ -19,8 +19,9 @@
 //! test that waits forever does not fail: it spends the job and hides every verdict after it. A
 //! site passes when `timeout` or `deadline` appears in the six lines above it, when it is a
 //! non-blocking listener (`set_nonblocking(true)` in the file) polled in a loop its owner ends with
-//! a stop flag, or when its fn made that listener non-blocking and asks it once: in no loop and no
-//! closure, so it answers at once whether or not the partner dialled. Accepts whose partner is in
+//! a stop flag or by the tests' one wait (`wz_host_test_support::stall::until`, which says what it
+//! waits for all the while), or when its fn made that listener non-blocking and asks it once: in no
+//! loop and no closure, so it answers at once whether or not the partner dialled. Accepts whose partner is in
 //! the same process are out of scope; they are counted and printed. The library is read because a
 //! relay the tests share accepts there for all of them.
 //!
@@ -65,6 +66,11 @@ const DEADLINE_MARKERS: [&str; 2] = ["timeout", "deadline"];
 static STOP_LOOP: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"while\s+!\s*[\w.]+\.load\(", pyre::NONE));
 const NONBLOCKING_MARKER: &str = "set_nonblocking(true)";
+/// The tests' one wait (`wz_host_test_support::stall::until`): it asks again until the event came
+/// and says what it waits for all the while, so a partner that never dials is named, and the lane's
+/// own limit on a test that stands still ends it. It ends nothing by itself, so what it asks has to
+/// come back: the listener is one the file makes non-blocking.
+static GUARDED: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bstall::until\(", pyre::NONE));
 
 /// The receiver of an accept: the path the call is made on.
 static ACCEPT: LazyLock<Re> = LazyLock::new(|| Re::new(r"([\w.]+)\.accept\(\)", pyre::NONE));
@@ -85,7 +91,7 @@ fn has_deadline(lines: &[&str], index: usize) -> bool {
     {
         return true;
     }
-    (STOP_LOOP.search(&window).is_some()
+    ((STOP_LOOP.search(&window).is_some() || GUARDED.search(&window).is_some())
         && lines.iter().any(|line| line.contains(NONBLOCKING_MARKER)))
         || asked_once(lines, index)
 }
@@ -333,6 +339,15 @@ const POLLED: &str = concat!(
     "    let client = match listener.accept() {\n",
 );
 
+/// A listener asked through the tests' one wait.
+const WAITED: &str = concat!(
+    "Command::new(\"x\");\n",
+    "listener.set_nonblocking(true).unwrap();\n",
+    "let (s, _) = wz_host_test_support::stall::until(\"the dial\", || {\n",
+    "    listener.accept().ok()\n",
+    "});\n",
+);
+
 fn far() -> String {
     format!(
         "Command::new(\"x\");\nlet d = Instant::now() + D;\n{}let (s, _) = listener.accept().unwrap();\n",
@@ -382,6 +397,14 @@ fn blocking_stop() -> String {
     POLLED.replace("listener.set_nonblocking(true).unwrap();\n", "")
 }
 
+/// [`WAITED`] on a listener that blocks, and through a closure that is not the wait's.
+fn waited_wrongly() -> [String; 2] {
+    [
+        WAITED.replace("listener.set_nonblocking(true).unwrap();\n", ""),
+        WAITED.replace("stall::until(", "stall::told("),
+    ]
+}
+
 /// The selftest's failure lines, in its order.
 fn selftest_failures() -> Vec<&'static str> {
     let mut failures = Vec::new();
@@ -392,6 +415,16 @@ fn selftest_failures() -> Vec<&'static str> {
         failures.push(
             "selftest FAIL: a stop flag over a blocking accept was accepted -- it never ends \
              a wait the partner never ends",
+        );
+    }
+    if !verdict(WAITED, true) {
+        failures
+            .push("selftest FAIL: a non-blocking accept under the tests' one wait was rejected");
+    }
+    if waited_wrongly().iter().any(|text| verdict(text, true)) {
+        failures.push(
+            "selftest FAIL: a blocking accept under the tests' one wait, or an accept under \
+             another call, was accepted",
         );
     }
     if !verdict(ONCE, true) {
@@ -428,7 +461,7 @@ fn selftest_failures() -> Vec<&'static str> {
 mod tests {
     use super::{
         asked_more_than_once_or_blocking, blocking_stop, far, scan, selftest_failures, verdict,
-        BARE, FIXED, ONCE, POLLED,
+        waited_wrongly, BARE, FIXED, ONCE, POLLED, WAITED,
     };
     use wz_corpus::Corpus;
 
@@ -446,6 +479,18 @@ mod tests {
     #[test]
     fn accept_deadline_refuses_a_stop_flag_over_a_blocking_accept() {
         assert!(!verdict(&blocking_stop(), true));
+    }
+
+    #[test]
+    fn accept_deadline_passes_a_non_blocking_accept_under_the_tests_one_wait() {
+        assert!(verdict(WAITED, true));
+    }
+
+    #[test]
+    fn accept_deadline_refuses_the_wait_over_a_blocking_accept_and_any_other_call() {
+        for text in waited_wrongly() {
+            assert!(!verdict(&text, true), "{text}");
+        }
     }
 
     #[test]

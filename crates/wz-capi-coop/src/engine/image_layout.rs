@@ -185,8 +185,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
     #[cfg(any(feature = "listen", feature = "group"))]
-    engine.push(("stirred", offset_of!(Engine, stirred)));
-    #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
     #[cfg(wz_leaders)]
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
@@ -267,7 +265,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(any(wz_window_waits, wz_prepared_puts))]
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));

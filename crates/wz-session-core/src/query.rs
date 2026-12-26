@@ -5348,8 +5348,8 @@ mod tests {
                 schema: None,
             };
             // R311y834 — keyed on the QUERY's own expression, which is what the
-            // real aligner does on BOTH arms
-            // (`storage_aligner_service.rs:253,262` pass `view.keyexpr()`) and
+            // real aligner does (`answer_alignment_into` of
+            // `wz_storage::replica_exchange` answers under `view.keyexpr`) and
             // what zenoh's does (`.reply(query.key_expr(), ..)`,
             // `plugins/zenoh-plugin-storage-manager/src/replication/core/aligner_query.rs:351,356`).
             // This fixture used to say `"demo/a"` — a key that does not
