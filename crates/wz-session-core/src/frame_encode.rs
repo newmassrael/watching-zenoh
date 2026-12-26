@@ -985,7 +985,8 @@ pub struct FragmentPlan {
     sn: crate::sn::Sn,
     sn_mask: crate::sn::Sn,
     done: bool,
-    led: bool,
+    /// The width of the spans past the one that measures the message (`Self::led`).
+    rest: usize,
 }
 
 /// One fragment of a [`FragmentPlan`]: its SN, the byte range of the message it
@@ -1039,23 +1040,27 @@ impl FragmentPlan {
             let _ = ext_qos;
             false
         };
+        let chunk = fragment_chunk_size(mtu, qos);
         Self {
             len,
             off: 0,
-            chunk: fragment_chunk_size(mtu, qos),
+            chunk,
             sn: base_sn & sn_mask,
             sn_mask,
             done: false,
-            led: false,
+            rest: chunk,
         }
     }
 
-    /// The plan, its chain begun by one fragment that carries nothing where `led` says so: a
-    /// First fragment on the next number, and the chain's own First behind it. What a peer that
-    /// reads no marker drops with the chain it holds, at the number missing before it, in place
-    /// of the message's first bytes.
+    /// A plan measured by its first fragment, that fragment carrying nothing where `led` says so:
+    /// a First on the next number, and the chain's own First behind it. What a peer that reads no
+    /// marker drops with the chain it holds, at the number missing before it, in place of the
+    /// message's first bytes.
     pub fn led(mut self, led: bool) -> Self {
-        self.led = led;
+        // A width and not a flag: a flag the loop reads and clears had it compiled twice over.
+        if led {
+            self.chunk = 0;
+        }
         self
     }
 
@@ -1080,6 +1085,7 @@ impl FragmentPlan {
     /// that ends inside it.
     pub fn measure(&mut self, len: usize) {
         self.len = len;
+        self.chunk = self.rest;
     }
 
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
@@ -1128,11 +1134,7 @@ impl FragmentPlan {
         if self.done {
             return None;
         }
-        let end = if core::mem::take(&mut self.led) {
-            self.off
-        } else {
-            core::cmp::min(self.off.saturating_add(self.chunk), self.len)
-        };
+        let end = core::cmp::min(self.off.saturating_add(self.chunk), self.len);
         let more = end < self.len;
         let span = FragmentSpan {
             sn: self.sn,
@@ -2246,7 +2248,7 @@ mod chain_frames_tests {
 mod fragment_tests {
     use super::{
         build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
-        write_fragment, write_stop_fragment, FragmentBody, FragmentChain, FragmentSpan,
+        write_stop_fragment, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
     use crate::qos::Priority;

@@ -793,9 +793,9 @@ struct PlaceState {
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
     window: bool,
-    /// The channels, a bit each (`PlaceSn::channel`), whose last chain ended before its last
-    /// fragment with no stop fragment behind it: the next chain there begins with a fragment
-    /// that carries nothing toward a peer that reads no marker (`Self::chain`).
+    /// The channels, a bit each (`PlaceSn::channel`), whose last chain has not left whole, with no
+    /// stop fragment behind it: the next chain there begins with a fragment that carries nothing
+    /// toward a peer that reads no marker (`Self::chain`).
     #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
     broken: u16,
 }
@@ -2333,6 +2333,9 @@ impl PlaceState {
         if led {
             let _ = sns.mint(lane.priority, lane.reliable);
         }
+        // Until its last fragment leaves (`Self::chain_from`), so no way out of the chain before
+        // that has it to say.
+        self.broken |= channel;
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
             sns.next(lane.priority, lane.reliable),
@@ -2447,10 +2450,9 @@ impl PlaceState {
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
             // there; a link whose writer went takes no more of it. The first is written in the
-            // bytes claimed for the frame the message did not fit, where no fragment that leads
-            // the chain took them.
-            if span.first && self.claimed && !self.held() {
-                #[cfg(any(not(wz_ring_place), test))]
+            // bytes claimed for the frame the message did not fit, which are asked for no more.
+            #[cfg(any(not(wz_ring_place), test))]
+            if self.claimed && !self.held() {
                 io.lend.reopened(BatchFor {
                     priority: lane.priority,
                     reliable: lane.reliable,
@@ -2458,67 +2460,66 @@ impl PlaceState {
                     #[cfg(feature = "room-promises")]
                     promised: covered,
                 });
+            }
+            // Asked with the fragment's bytes, unless the sender holds the room (a covered
+            // wait).
+            let room = if !self.room(io, &mut deadline) {
+                Reserved::NoRoom(LinkRoom::Congested)
             } else {
-                // Asked with the fragment's bytes, unless the sender holds the room (a covered
-                // wait).
-                let room = if !self.room(io, &mut deadline) {
-                    Reserved::NoRoom(LinkRoom::Congested)
+                let ask = if covered {
+                    RoomAsk::not_with_bytes(true)
                 } else {
-                    let ask = if covered {
-                        RoomAsk::not_with_bytes(true)
-                    } else {
-                        RoomAsk::Within(&mut deadline)
-                    };
-                    self.claim_fragment(io, lane, &span, ask)
+                    RoomAsk::Within(&mut deadline)
                 };
-                match room {
-                    Reserved::Claimed => {}
-                    Reserved::Unlent => {
-                        self.cut_chain(io, sns, lane, !probing && !span.first);
-                        return io.lend.unlent(io.wire);
-                    }
-                    Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
-                    // A sender that comes back for its message has the chain kept here, its
-                    // number untaken, and nothing else written on the place until it does: the
-                    // wait between two fragments is made with nothing held, as the place may not
-                    // be held across a wait, and is still within the message's one deadline,
-                    // upstream's queue waiting for each fragment's batch until it
-                    // (`io/zenoh-transport/src/common/pipeline.rs` @
-                    // `// Wait for an available batch until deadline`).
-                    #[cfg(feature = "tx-kept-chain")]
-                    Reserved::NoRoom(_) if KEEPS && deadline.keeps_chain() => {
-                        plan.back_to(&span);
-                        self.kept = Some(KeptChain {
-                            sender: deadline.sender(),
-                            lane,
-                            plan,
-                            digest: message_digest(body),
-                            #[cfg(wz_chain_to_end)]
-                            to_end: deadline.goes_to_end(),
-                        });
-                        return Ok(PushOutcome::Congested);
-                    }
-                    // A probe waited for nothing, so its cut is not the message's expiry: the
-                    // message is its caller's, whose own wait for room bounds it, as is one of
-                    // which nothing left but the fragment that led its chain.
-                    Reserved::NoRoom(_) => {
-                        self.cut_chain(io, sns, lane, !probing && !span.first);
-                        return Ok(if span.first || deadline.droppable() || probing {
-                            PushOutcome::Congested
-                        } else {
-                            PushOutcome::ChainExpired
-                        });
-                    }
+                self.claim_fragment(io, lane, &span, ask)
+            };
+            match room {
+                Reserved::Claimed => {}
+                Reserved::Unlent => {
+                    self.cut_chain(io, sns, lane, !probing && !span.first);
+                    return io.lend.unlent(io.wire);
                 }
-                // A transport whose fragments are paid for out of a finite budget pays for this
-                // one; one that cannot cuts the chain, outside the budget, as one with no room,
-                // its stop written in the bytes the fragment was claimed.
-                #[cfg(feature = "tx-fragment-credit")]
-                if !span.first && deadline.credits_fragments() && !io.wire.take_fragment() {
-                    self.cut_chain(io, sns, lane, !probing);
-                    self.release(io);
-                    return Err(SendWireError::FragmentTxBudgetExhausted);
+                Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
+                // A sender that comes back for its message has the chain kept here, its
+                // number untaken, and nothing else written on the place until it does: the
+                // wait between two fragments is made with nothing held, as the place may not
+                // be held across a wait, and is still within the message's one deadline,
+                // upstream's queue waiting for each fragment's batch until it
+                // (`io/zenoh-transport/src/common/pipeline.rs` @
+                // `// Wait for an available batch until deadline`).
+                #[cfg(feature = "tx-kept-chain")]
+                Reserved::NoRoom(_) if KEEPS && deadline.keeps_chain() => {
+                    plan.back_to(&span);
+                    self.kept = Some(KeptChain {
+                        sender: deadline.sender(),
+                        lane,
+                        plan,
+                        digest: message_digest(body),
+                        #[cfg(wz_chain_to_end)]
+                        to_end: deadline.goes_to_end(),
+                    });
+                    return Ok(PushOutcome::Congested);
                 }
+                // A probe waited for nothing, so its cut is not the message's expiry: the
+                // message is its caller's, whose own wait for room bounds it, as is one of
+                // which nothing left but the fragment that led its chain.
+                Reserved::NoRoom(_) => {
+                    self.cut_chain(io, sns, lane, !probing && !span.first);
+                    return Ok(if span.first || deadline.droppable() || probing {
+                        PushOutcome::Congested
+                    } else {
+                        PushOutcome::ChainExpired
+                    });
+                }
+            }
+            // A transport whose fragments are paid for out of a finite budget pays for this
+            // one; one that cannot cuts the chain, outside the budget, as one with no room,
+            // its stop written in the bytes the fragment was claimed.
+            #[cfg(feature = "tx-fragment-credit")]
+            if !span.first && deadline.credits_fragments() && !io.wire.take_fragment() {
+                self.cut_chain(io, sns, lane, !probing);
+                self.release(io);
+                return Err(SendWireError::FragmentTxBudgetExhausted);
             }
             let (len, written) = match self.write_span(io, &span, message, lane) {
                 Ok(written) => written,
@@ -2545,10 +2546,6 @@ impl PlaceState {
             #[cfg(any(not(wz_ring_place), test))]
             io.lend.began();
             let _ = sns.mint(lane.priority, lane.reliable);
-            // Past every refusal of the chain, so a chain refused before a fragment of it left
-            // leaves the next one to begin as this one was to.
-            let channel = sns.channel(lane.priority, lane.reliable);
-            self.broken &= !channel;
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
             self.open = false;
@@ -2564,9 +2561,6 @@ impl PlaceState {
             // with no stop: its number was taken, and the gap tells a member to let go. A chain
             // none of which left is the caller's, as one that found no room for its first is.
             let given_up = self.send_batch(io, may_wait, 1);
-            if given_up || self.lost {
-                self.broken |= channel;
-            }
             if given_up {
                 #[cfg(feature = "link-loss-detail")]
                 if !span.first && !probing {
@@ -2592,6 +2586,9 @@ impl PlaceState {
             if KEEPS || cfg!(wz_place_keeps) {
                 deadline.next_fragment();
             }
+        }
+        if !self.lost {
+            self.broken &= !sns.channel(lane.priority, lane.reliable);
         }
         Ok(self.pushed(io, false))
     }
@@ -2644,7 +2641,7 @@ impl PlaceState {
         wz_data_send
     ))]
     // Out of line where it sends the stop: a chain is cut from each place that finds it no room,
-    // none of them a path a frame that leaves takes. Elsewhere it is one bit.
+    // none of them a path a frame that leaves takes. Elsewhere it tells the loss alone.
     #[cfg_attr(feature = "tx-fragment-credit", inline(never))]
     #[cfg_attr(not(feature = "tx-fragment-credit"), inline(always))]
     fn cut_chain<
@@ -2668,11 +2665,13 @@ impl PlaceState {
                 let _ = sns.mint(lane.priority, lane.reliable);
             }
             if self.owe_stop(io, sns, lane) {
-                return;
+                self.broken &= !sns.channel(lane.priority, lane.reliable);
             }
         }
-        let _ = (&io, lost);
-        self.broken |= sns.channel(lane.priority, lane.reliable);
+        #[cfg(not(feature = "tx-fragment-credit"))]
+        let _ = (io, sns, lane, lost);
+        #[cfg(not(feature = "link-loss-detail"))]
+        let _ = lost;
     }
 
     /// The chain being sent on `lane` was cut with some of it gone: its message, where it is data,
