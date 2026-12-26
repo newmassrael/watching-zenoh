@@ -101,3 +101,31 @@ fn a_put_names_a_listed_key_by_the_tables_id_on_a_link_that_agreed_the_table() {
     }
     assert_eq!(heard, key, "the router reads the key it was sent");
 }
+
+/// The ids of the build's table take turns with each key told once
+/// (`push_runs::listed_ids_take_turns`). The CONTROL is that a run that names a table was built with it.
+#[cfg(wz_push_runs)]
+#[test]
+fn the_tables_ids_take_turns_with_each_key_told_once() {
+    const TURNS: usize = 14;
+    let table = &wz_session_core::static_key_ids::BUILT;
+    let given = std::env::var_os("WZ_STATIC_KEY_IDS").is_some();
+    assert!(
+        !given || table.len() >= TURNS,
+        "CONTROL: a run that names a table was built with it"
+    );
+    let mut places = [false; 16];
+    // The keys of no wildcard, which one subscriber more on one of them does not meet.
+    let mut ids: Vec<(ExprId, &'static str)> =
+        table.iter().filter(|(_, key)| !key.contains('*')).collect();
+    ids.sort_unstable();
+    ids.retain(|(id, _)| !std::mem::replace(&mut places[usize::from(*id) % 16], true));
+    ids.truncate(TURNS);
+    if ids.is_empty() {
+        return;
+    }
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    super::push_runs::listed_ids_take_turns(&sim, &router, &engine, &ids, "built/**");
+}
