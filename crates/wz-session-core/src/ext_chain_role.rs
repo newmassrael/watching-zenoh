@@ -40,11 +40,20 @@ pub enum ExtChainRole {
 
 impl ExtChainRole {
     /// Every role, each at its own number: a session keeps the chain of a role at that index.
-    #[cfg(wz_ext_chains)]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "session-unicast",
+        wz_ext_chains
+    ))]
     pub(crate) const ALL: [Self; 4] = [Self::InitSyn, Self::InitAck, Self::OpenSyn, Self::OpenAck];
 }
 
-#[cfg(all(test, wz_ext_chains))]
+#[cfg(all(
+    test,
+    feature = "storage-profile",
+    feature = "session-unicast",
+    wz_ext_chains
+))]
 mod tests {
     use super::ExtChainRole;
 
