@@ -558,24 +558,43 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
 /// The carrier the chain `site` is judged against by the rules of C33 past what its document says:
 /// a network message's or a body's, and none for a transport or a scouting message's, whose
 /// documents say the whole rule, nor for a Reply's, whose document names no identity, so the hook
-/// is shown none of its entries.
+/// is shown none of its entries. A chain is asked by the constant its codec names it by, not by
+/// what a site holds, which is the codec runtime's.
 #[cfg(feature = "ext-body-rules")]
 fn carrier_of(site: ChainSite) -> Option<ExtCarrier> {
     use super::{DeclarationKind as K, NetworkEnvelope as N, ZenohBody as Z};
-    Some(match site.codec {
-        "push" => ExtCarrier::Network(N::Push),
-        "request" => ExtCarrier::Network(N::Request),
-        "response" => ExtCarrier::Network(N::Response),
-        "response_final" => ExtCarrier::Network(N::ResponseFinal),
-        "interest" => ExtCarrier::Network(N::Interest),
-        "declare" => ExtCarrier::Network(N::Declare),
-        "oam" => ExtCarrier::Network(N::Oam),
-        "undecl_subscriber" => ExtCarrier::Declaration(K::UndeclSubscriber),
-        "undecl_queryable" => ExtCarrier::Declaration(K::UndeclQueryable),
-        "undecl_token" => ExtCarrier::Declaration(K::UndeclToken),
-        "msg_put" => ExtCarrier::Zenoh(Z::Put),
-        "msg_del" => ExtCarrier::Zenoh(Z::Del),
-        "err" => ExtCarrier::Zenoh(Z::Err),
+    use wz_codecs as codecs;
+    Some(match site {
+        #[cfg(feature = "codec-push")]
+        codecs::push::PUSH_EXTENSIONS_SITE => ExtCarrier::Network(N::Push),
+        #[cfg(feature = "codec-request")]
+        codecs::request::REQUEST_EXTENSIONS_SITE => ExtCarrier::Network(N::Request),
+        #[cfg(feature = "codec-response")]
+        codecs::response::RESPONSE_EXTENSIONS_SITE => ExtCarrier::Network(N::Response),
+        #[cfg(feature = "codec-response-final")]
+        codecs::response_final::RESPONSE_FINAL_EXTENSIONS_SITE => {
+            ExtCarrier::Network(N::ResponseFinal)
+        }
+        codecs::interest::INTEREST_EXTENSIONS_SITE => ExtCarrier::Network(N::Interest),
+        #[cfg(feature = "codec-declare")]
+        codecs::declare::DECLARE_EXTENSIONS_SITE => ExtCarrier::Network(N::Declare),
+        codecs::oam::OAM_EXTENSIONS_SITE => ExtCarrier::Network(N::Oam),
+        #[cfg(feature = "codec-declare")]
+        codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE => {
+            ExtCarrier::Declaration(K::UndeclSubscriber)
+        }
+        #[cfg(feature = "codec-declare")]
+        codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE => {
+            ExtCarrier::Declaration(K::UndeclQueryable)
+        }
+        #[cfg(feature = "codec-declare")]
+        codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE => {
+            ExtCarrier::Declaration(K::UndeclToken)
+        }
+        codecs::msg_put::MSG_PUT_EXTENSIONS_SITE => ExtCarrier::Zenoh(Z::Put),
+        codecs::msg_del::MSG_DEL_EXTENSIONS_SITE => ExtCarrier::Zenoh(Z::Del),
+        #[cfg(feature = "codec-response")]
+        codecs::err::ERR_EXTENSIONS_SITE => ExtCarrier::Zenoh(Z::Err),
         _ => return None,
     })
 }
@@ -687,6 +706,86 @@ mod tests {
             #[cfg(feature = "ext-body-rules")]
             ChainRules::BODY,
         ]
+    }
+
+    /// Each chain C33 has a rule of its own for is the one its codec names, and a chain whose
+    /// document says the whole rule is none. Turned red by two rows of `carrier_of` exchanged, by
+    /// one that names another chain of the codec's set, and by a row left out.
+    #[cfg(feature = "ext-body-rules")]
+    #[test]
+    fn a_chain_is_judged_as_the_carrier_its_codec_names() {
+        use super::super::{DeclarationKind as K, NetworkEnvelope as N, ZenohBody as Z};
+        use wz_codecs as codecs;
+        let named = [
+            #[cfg(feature = "codec-push")]
+            (
+                codecs::push::PUSH_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Push),
+            ),
+            #[cfg(feature = "codec-request")]
+            (
+                codecs::request::REQUEST_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Request),
+            ),
+            #[cfg(feature = "codec-response")]
+            (
+                codecs::response::RESPONSE_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Response),
+            ),
+            #[cfg(feature = "codec-response-final")]
+            (
+                codecs::response_final::RESPONSE_FINAL_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::ResponseFinal),
+            ),
+            (
+                codecs::interest::INTEREST_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Interest),
+            ),
+            #[cfg(feature = "codec-declare")]
+            (
+                codecs::declare::DECLARE_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Declare),
+            ),
+            (
+                codecs::oam::OAM_EXTENSIONS_SITE,
+                ExtCarrier::Network(N::Oam),
+            ),
+            #[cfg(feature = "codec-declare")]
+            (
+                codecs::undecl_subscriber::UNDECL_SUBSCRIBER_EXTENSIONS_SITE,
+                ExtCarrier::Declaration(K::UndeclSubscriber),
+            ),
+            #[cfg(feature = "codec-declare")]
+            (
+                codecs::undecl_queryable::UNDECL_QUERYABLE_EXTENSIONS_SITE,
+                ExtCarrier::Declaration(K::UndeclQueryable),
+            ),
+            #[cfg(feature = "codec-declare")]
+            (
+                codecs::undecl_token::UNDECL_TOKEN_EXTENSIONS_SITE,
+                ExtCarrier::Declaration(K::UndeclToken),
+            ),
+            (
+                codecs::msg_put::MSG_PUT_EXTENSIONS_SITE,
+                ExtCarrier::Zenoh(Z::Put),
+            ),
+            (
+                codecs::msg_del::MSG_DEL_EXTENSIONS_SITE,
+                ExtCarrier::Zenoh(Z::Del),
+            ),
+            #[cfg(feature = "codec-response")]
+            (codecs::err::ERR_EXTENSIONS_SITE, ExtCarrier::Zenoh(Z::Err)),
+        ];
+        for (site, carrier) in named {
+            assert_eq!(carrier_of(site), Some(carrier), "{site:?}");
+        }
+        #[cfg(feature = "codec-declare")]
+        assert_eq!(
+            carrier_of(codecs::decl_token::DECL_TOKEN_EXTENSIONS_SITE),
+            None
+        );
+        #[cfg(feature = "codec-response")]
+        assert_eq!(carrier_of(codecs::reply::REPLY_EXTENSIONS_SITE), None);
     }
 
     /// The set the hook hands a read is the one its rules and its scouting rule name, and each is
