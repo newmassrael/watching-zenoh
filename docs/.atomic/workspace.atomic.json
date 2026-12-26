@@ -12477,6 +12477,65 @@
       "carry_forward_bullets": [
         "Debt: the history of key ids kept for rows that went is not counted under the ceiling, and a census holds four copies of it. The next item keeps one, counts it, and bounds the ids of a side by the width the wire gives them, past which an id reads as unknown and never as another key. An alias whose base another link declared is still unresolved for a reader that begins after both rows went."
       ]
+    },
+    "Round 7869": {
+      "decision_summary": "The register of the scripts a ported gate keeps, retired-scripts.tsv, moves from tools/wz-verify to scripts/lib, beside the scripts it registers. The gates' binary is keyed by every file under tools/wz-verify, no build of it reads the register, and each new digest in it gave every checkout a binary nobody had made. On 26 December three submissions waited 200, 598 and 600 seconds for a build after main had moved that file and nothing else of the tool.",
+      "changes_bullets": [
+        "scripts/lib/retired-scripts.tsv holds the rows; tools/wz-verify/retired-scripts.tsv is gone",
+        "retired_script_gate reads the register at its new place, which its declared reads cover already",
+        "bx.toml, .gitattributes and row_table.py name the new path for the row merge",
+        "bump_sweep.py, the pre-push hook's comment, PORTING.md and agent-reference.md name the new path"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-verify retired_script: 6 passed, 1 ignored",
+        "row_table.py --selftest (106 cases) and --check, bump_sweep.py --selftest: rc 0",
+        "git check-attr names wz-row-table for the new path"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A submission whose own change moves the gates' binary still waits for the build; the next step hands that wait to a process of its own",
+        "A branch that edits a row at the old path meets this move as a rename when it merges main"
+      ]
+    },
+    "Round 7870": {
+      "decision_summary": "Two forms of main refused the constructor that takes no list of key ids (a lint: a `new` with no arguments and no Default beside it). The type derives its default, which is the build's list alone, and the constructor that took nothing is gone; what takes the session's list stands.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub/placed_names.rs: KeyLists derives Default, new stands under shared-key-ids alone",
+        "crates/wz-capi-coop/src/engine/push/repeats.rs: a build whose sessions are handed no list takes the default"
+      ],
+      "verification_bullets": [
+        "clippy exit 0: wz-capi-coop in the form that was red and with every feature, wz-session-core with static-key-ids and storage-profile",
+        "tests placed_names: 3 passed with the build's list alone, 4 with the session's too",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not measured: the size of an image; the derived default is what the constructor said"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7871": {
+      "decision_summary": "What a look does under the session's lock has returned before the link's replay\n\nThe deepest call of both sessions was the first turn of a new link's replay, made at the end of a look\nover everything the look had held to judge the link's life. That part now lies in a body of its own,\nwhich returns before the replay runs. What is taken, in which order, and what the peer is told\nfirst did not change. The step is for the stack; it grows the images, and the replacement it belongs\nto is judged when it is finished.",
+      "changes_bullets": [
+        "Session::look calls look_held, which takes the places and the session's lock and hands back what is left to carry out",
+        "The settings of a new link and the face of one taken off a port are read in frames of their own",
+        "The step is filed in the size register and in the design's section 8.7"
+      ],
+      "verification_bullets": [
+        "Before the merge of main, all exit 0: 9, 93, 61 and 91 tests in four feature forms (one thread, several threads, router, groups); clippy with all targets in three forms",
+        "Sizes of b3f90f8fcee against dbbe7bbae9b: nostd +144, pdef +224, api +176, ship +284 bytes of flash; RAM 0 in all four",
+        "The merged tree was judged by the tip check, exit 0, and not built again; the stack is not measured yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The peak of both sessions after this step is to be measured, single-threaded and by phase"
+      ]
     }
   },
   "inventory_entries": {

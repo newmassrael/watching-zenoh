@@ -86,7 +86,7 @@ fn key_lists(given: &Option<KeyIds>) -> KeyLists<'_> {
 #[cfg(all(wz_names_kept, not(wz_pushes_apart), not(feature = "shared-key-ids")))]
 #[inline(always)]
 fn key_lists(_none: &()) -> KeyLists<'_> {
-    KeyLists::new()
+    KeyLists::default()
 }
 
 /// The Pushes of a frame behind the first of a stretch ([`Session::hand_stretch`]), each written over
