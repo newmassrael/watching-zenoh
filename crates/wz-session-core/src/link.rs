@@ -3136,6 +3136,13 @@ pub trait SessionRuntime: Runtime + Sized {
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
 
+    /// Whether one hold of the session's owner covers a send whole, from the write of its message
+    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
+    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
+    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
+    /// lock of their own, let go as the write returns, says `false`.
+    const SENDS_UNDER_ONE_HOLD: bool = false;
+
     /// Whether a sender of this profile's hands a key expression's message to go in the frame of
     /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
     /// linked): a profile whose owner tells each change by itself says `false`, and its senders

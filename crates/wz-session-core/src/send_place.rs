@@ -1586,12 +1586,71 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     where
         L: BatchLend<W>,
     {
+        self.push_to::<false, _, _>(wire, message, body, ride, deadline)
+    }
+
+    /// [`Self::push_riding`] that leaves the send of the batch it filled to its sender: a message
+    /// answered [`PushOutcome::Pushed`] whose batch the place still holds ([`Self::filled`]) leaves
+    /// in the sender's next call ([`Self::send_filled`]), so the link is written over the sender's
+    /// frame and not over the frame that wrote the message. For a sender whose hold of the place
+    /// covers both calls, as the batch is numbered in the first and leaves in the second.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::push_riding`]'s.
+    pub fn write_riding<W: PlaceWire + ?Sized, D: SenderDeadline>(
+        &mut self,
+        wire: &W,
+        message: PlaceMessage,
+        body: WireWriter<'_>,
+        ride: PlaceRide,
+        deadline: &mut D,
+    ) -> Result<PushOutcome, SendWireError>
+    where
+        L: BatchLend<W>,
+    {
+        self.push_to::<true, _, _>(wire, message, body, ride, deadline)
+    }
+
+    /// Whether the place holds a batch a write filled ([`Self::write_riding`]), which nothing holds
+    /// open and its link did not refuse.
+    #[inline(always)]
+    pub fn filled(&self) -> bool {
+        self.state.len != 0 && !self.state.open && !self.state.held()
+    }
+
+    /// Send the batch a write filled ([`Self::write_riding`]), whose message its body lays out as
+    /// `rides` says: what the push would have answered. A batch its wire has no room to begin is
+    /// kept where the place keeps one, and is given up otherwise.
+    pub fn send_filled<W: PlaceWire + ?Sized>(&mut self, wire: &W, rides: Rides) -> PushOutcome
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let io = &mut IoOf { lend, wire };
+        let given_up = state.send_batch(io, false, rides.messages());
+        state.pushed(io, given_up)
+    }
+
+    /// The one call of the pushes' body, whose batch is sent in it unless `BEHIND`.
+    #[inline(always)]
+    fn push_to<const BEHIND: bool, W: PlaceWire + ?Sized, D: SenderDeadline>(
+        &mut self,
+        wire: &W,
+        message: PlaceMessage,
+        body: WireWriter<'_>,
+        ride: PlaceRide,
+        deadline: &mut D,
+    ) -> Result<PushOutcome, SendWireError>
+    where
+        L: BatchLend<W>,
+    {
         let Self { lend, sns, state } = self;
         let io = &mut IoOf { lend, wire };
         if W::KEEPS_CHAINS {
-            state.push_within::<true, _, _, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<true, BEHIND, _, _, _, _>(io, sns, message, body, ride, deadline)
         } else {
-            state.push_within::<false, _, _, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<false, BEHIND, _, _, _, _>(io, sns, message, body, ride, deadline)
         }
     }
 
@@ -1698,10 +1757,12 @@ impl PlaceState {
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
     /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
     /// that keeps none has senders that hold no promise of room and never come back, so neither
-    /// is asked about. The deadline is made where a frame opens or something kept is in front, and
+    /// is asked about. `BEHIND` says the sender sends the batch the message fills
+    /// ([`SendPlace::write_riding`]). The deadline is made where a frame opens or something kept is in front, and
     /// not by a message that joins the frame its lane holds open.
     fn push_within<
         const KEEPS: bool,
+        const BEHIND: bool,
         L: BatchLend<W>,
         W: PlaceWire + ?Sized,
         S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
@@ -1746,7 +1807,7 @@ impl PlaceState {
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
                     let may_wait = || deadline.made().ask().wait_us() > 0;
-                    return Ok(self.written(io, message, ride.in_window, may_wait));
+                    return Ok(self.written::<BEHIND, _, _>(io, message, ride.in_window, may_wait));
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
@@ -1832,7 +1893,7 @@ impl PlaceState {
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message, ride.in_window, || may_wait))
+                Ok(self.written::<BEHIND, _, _>(io, message, ride.in_window, || may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2132,16 +2193,21 @@ impl PlaceState {
 
     /// `message` was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`),
-    /// where `may_wait` is asked whether its link may be waited for.
-    fn written<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+    /// where `may_wait` is asked whether its link may be waited for. `BEHIND`, it leaves in its
+    /// sender's next call instead ([`SendPlace::filled`]).
+    fn written<const BEHIND: bool, L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
         message: PlaceMessage,
         in_window: bool,
         may_wait: impl FnOnce() -> bool,
     ) -> PushOutcome {
-        let given_up = (message.express || !in_window || !io.lend.keeps_open())
-            && self.send_batch(io, may_wait(), message.rides.messages());
+        let leaves = message.express || !in_window || !io.lend.keeps_open();
+        if BEHIND && leaves {
+            self.open = false;
+            return PushOutcome::Pushed;
+        }
+        let given_up = leaves && self.send_batch(io, may_wait(), message.rides.messages());
         self.pushed(io, given_up)
     }
 
@@ -6264,6 +6330,76 @@ mod tests {
             overflow(true),
             (vec![Pushed, Lost, Pushed], [false, false, true])
         );
+    }
+
+    /// A message written for its sender to send its batch ([`SendPlace::write_riding`]) is on no
+    /// wire until the sender does, and then answered as the push of it is, whether the link takes
+    /// the batch, fails it or has no room for it. One a window holds is its window's, and an
+    /// express one leaves nothing in the window: its batch is its sender's. The CONTROL is the push.
+    /// Turned red by a batch sent in the write, one of a window called filled, or an answer read
+    /// off anything but the send.
+    #[test]
+    fn a_batch_a_write_filled_leaves_as_its_sender_sends_it() {
+        let written = |place: &mut Place, socket: &Socket, message, ride| {
+            let body = body(b"ab");
+            let mut deadline = PushDeadline::new(false, &waits(0));
+            place.write_riding(socket, message, WireWriter::new(&body), ride, &mut deadline)
+        };
+        for (room, fails) in [(8, false), (8, true), (0, false)] {
+            let link = || {
+                let socket = Socket::with_room(room);
+                socket.fail.set(fails);
+                socket
+            };
+            let (behind, at_once) = (link(), link());
+            let mut place = place(64, false);
+            assert_eq!(
+                written(&mut place, &behind, message(true, false), ALONE),
+                Ok(PushOutcome::Pushed)
+            );
+            assert!(place.filled());
+            assert!(behind.lanes.borrow().is_empty(), "nothing offered yet");
+            let answer = place.send_filled(&behind, Rides::Alone);
+            assert!(!place.filled(), "its batch is done with");
+            assert_eq!(
+                answer,
+                push(
+                    &mut super::tests::place(64, false),
+                    &at_once,
+                    message(true, false),
+                    b"ab"
+                ),
+                "room {room}, fails {fails}"
+            );
+            assert_eq!(behind.seen(), at_once.seen());
+        }
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let socket = Socket::with_room(8);
+        let mut window = place(64, false);
+        let held = message(true, false);
+        assert_eq!(
+            written(&mut window, &socket, held, windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(!window.filled(), "the window holds it");
+        let express = PlaceMessage {
+            express: true,
+            ..held
+        };
+        assert_eq!(
+            written(&mut window, &socket, express, windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(window.filled(), "the express message takes the frame");
+        assert!(socket.seen().is_empty());
+        assert_eq!(
+            window.send_filled(&socket, Rides::Alone),
+            PushOutcome::Pushed
+        );
+        assert_eq!(socket.seen().len(), 1, "both in one frame");
     }
 
     /// Of the messages lost, those told apart as data a frame had taken: the data messages of a
