@@ -1957,6 +1957,22 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when somebody has to submit it again, or a wait for its commit does not go on to the item's end.
         expect("land.sh: it is submitted by itself, and a wait for its commit is a wait for its item",
                took == [after] and waited_for.returncode == 1 and "waited for id9" in waited_for.stdout, (took, waited_for))
+        # One named so by mistake, taken back before it is an item.
+        (tools / "hold").touch()
+        rc, said, took, after = land(derived, "--commit", derived, *told)
+
+        def of_making(what: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "scripts/land.sh", what, after], cwd=root, env=env, capture_output=True, text=True, check=False)
+
+        taken = of_making("--cancel")
+        (tools / "hold").unlink()
+        ends = of_making("--wait")
+        # Red when what was taken back is submitted once it is made.
+        expect("land.sh: one that is being made is taken back, and is not submitted when it is made",
+               rc == 0 and taken.returncode == 0 and "is not submitted" in taken.stdout and ends.returncode == 3
+               and "cancelled" in ends.stderr and not (tools / "submitted").exists(), (said, taken, ends))
+        nobody = subprocess.run(["bash", "scripts/land.sh", "--cancel", "id9"], cwd=root, env=env, capture_output=True, text=True, check=False)
+        expect("land.sh: an item's id is none to cancel here", nobody.returncode == 2 and "whole commit id" in nobody.stderr, nobody)
         # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
         # file of the repository's, as a build directory is not.
         (root / ".git/info/exclude").write_text("/scripts/\n", encoding="utf-8")
