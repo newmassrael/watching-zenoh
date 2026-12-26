@@ -10281,6 +10281,52 @@ mod facts_lock {
             assert_eq!(actions.named_on_link(key), named, "{form:?}");
         }
     }
+
+    /// Where the session keeps its declarations, a link notes what its peer was told only under
+    /// `on-use`, where a send reads it, and one with no row left to note another by names the key
+    /// whole and declares nothing. Turned red by a link of another form that fills a list nobody
+    /// reads, or by a declaration sent whose retraction the link would not know it owes.
+    #[cfg(all(
+        feature = "keyexpr-declare-on-use",
+        feature = "session-keeps-keyexprs",
+        feature = "declare-keyexpr",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_link_with_no_row_for_a_told_id_names_the_key_whole() {
+        use crate::caps::MAX_DECLARED_KEYEXPRS;
+        use crate::named_key::{NamedKey, Prefix};
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::LinkKeys;
+        use crate::wire_id::ExprId;
+        use core::sync::atomic::Ordering;
+        let rows = ExprId::try_from(MAX_DECLARED_KEYEXPRS).expect("the build's rows fit an id");
+        let last = crate::wire_key::MappedId::new(rows + 1).expect("not zero");
+        let key = NamedKey::under("lab/rig/a", Prefix::of(last, "lab/rig")).expect("under it");
+        let whole = NamedKey::literal("lab/rig/a").expect("a key");
+
+        let (actions, _link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::Declared));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(!actions.with_facts(|facts| facts.own_keyexprs.was_told(3)));
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
+        actions
+            .with_facts(|facts| (1..=rows).for_each(|id| facts.own_keyexprs.told_declaration(id)));
+        let before = link.written.load(Ordering::SeqCst);
+        assert_eq!(actions.named_on_link(key), whole);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before,
+            "nothing declared"
+        );
+        actions.with_facts(|facts| facts.own_keyexprs.sent_retraction(1));
+        assert_eq!(actions.named_on_link(key), key, "CONTROL: a row was freed");
+        assert!(link.written.load(Ordering::SeqCst) > before);
+    }
 }
 
 /// The send budget is the least of the session's own advertisement, the link's bound and the
