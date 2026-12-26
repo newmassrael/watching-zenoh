@@ -15,13 +15,12 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
 // src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
 // derivative and a modified one, a module of this crate's `session.rs`: the query plane of a
-// session as either engine is handed it, which was this crate's `session.rs` until it was read
-// apart from the engines.
+// session as the engine is handed it, which was this crate's `session.rs` until it was read
+// apart from the engine.
 
-//! The query plane as either engine is handed it: the options of a get and the one callback its
+//! The query plane as the engine is handed it: the options of a get and the one callback its
 //! replies go to, consolidated across its legs, and the sink a queryable's queries go to, each
-//! answered through the engine that keeps it, and a reply or a value sent from shared memory, on
-//! either engine.
+//! answered through the engine that keeps it, and a reply or a value sent from shared memory.
 
 use std::{
     collections::BTreeMap,
@@ -135,7 +134,7 @@ impl ReplyPromotion {
 
     /// The promotion of a queryable of the engine `engine` holds, which asks the engine whether
     /// some peer could read a reply in shared memory; held weakly, as the queryable lives in it.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(super) fn of_held<H: EngineHolder>(
         promoter: Arc<crate::api::shm::transport::Promoter>,
         engine: &H,
@@ -438,11 +437,7 @@ fn write_answer(
             let meta = ReplyMeta::new()
                 .with_encoding(hint.as_ref().map(|hint| hint.view()))
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(Some(qos_level_of(sample.qos)));
             #[cfg(all(feature = "shared-memory", wz_engine))]

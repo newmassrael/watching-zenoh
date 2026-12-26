@@ -44,8 +44,8 @@ face takes it. A declaration retracted before any face was told it is owed to no
 its slot is free at once: no face is sent a retraction of an id it never held. A redeclaration
 owes every face the row again (`tell_again`).
 
-One writer writes a face what it is owed (`wz-session-control`, `owed.rs`, `write_owed`;
-`Replays::tell_owed` in the engine), one change at a time, each asking the face's link for room
+One walk answers what a face is owed (`wz-session-control`, `owed.rs`, `OwedWalk`) and one loop
+writes it (`Replays::tell_owed` in the engine), one change at a time, each asking the face's link for room
 once and waiting for none (`TriedSend`, `RoomAsk::Tries`). A change the link has no room for
 stays owed. The writer runs:
 

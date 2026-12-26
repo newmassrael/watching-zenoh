@@ -34,6 +34,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+mod codec_set;
 mod data;
 mod fixture;
 mod legs;
@@ -45,13 +46,17 @@ mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
+pub use codec_set::CodecBuild;
 pub use data::{data, data_dir, data_in, DataKind};
 pub use fixture::{
     ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
     FIXTURES_PROGRAM,
 };
 pub use legs::{run_legs, Leg, LegOut};
-pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
+pub use network::{
+    enter_network, output_relaying_waits, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM,
+    NET_FIXTURE_ENV,
+};
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that
 /// runs one of its own tests again as a child (`<exe> --exact <name>`).

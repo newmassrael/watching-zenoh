@@ -364,6 +364,10 @@ pub struct SensorMonitorPolicy {
     // saved state), bound when the machine is built and never empty
     // (docs/adr/0045): drawn, given by the host, or given by the parent.
     pub session_id: Option<String>,
+    // docs/adr/0150, D6: the incarnation of the session's root, drawn with its
+    // id or given with it, its parent's for a child, and the one a restore
+    // binds: none for a tree restored from a text saved before it was held.
+    pub incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>,
     // W3C SCXML 6.4: Parent engine external queue for #_parent send routing
     // Always generated under std — any SM can be invoked as a child. Under
     // `--no-std` (SCE Protocol-Synthesis RFC §synth-5-J-2) the SCXML `<invoke>` element
@@ -383,13 +387,15 @@ pub struct SensorMonitorPolicy {
 
 impl SensorMonitorPolicy {
 
-    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String) -> &'s mut Self {
+    fn build_in_place<'s>(sce_slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String, incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>) -> &'s mut Self {
         let sce_policy = sce_slot.as_mut_ptr();
         // SAFETY: `sce_policy` is the slot's address, which is valid for writes of the
         // policy and aligned for it; each field is written exactly once, through
         // its own address, so no reference to memory not yet written is formed.
         unsafe {
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).session_id), || Some(session_id));
+
+            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).incarnation), || incarnation);
 
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).parent_external_queue), || None);
 
@@ -402,6 +408,8 @@ impl SensorMonitorPolicy {
         let _every_field_is_listed = |sce_policy: &Self| {
             let Self {
                 session_id: _,
+
+                incarnation: _,
 
                 parent_external_queue: _,
 
@@ -421,8 +429,8 @@ unsafe { sce_slot.assume_init_mut() }
     /// randomness, a UUID version 4 (docs/adr/0045).
     ///
     /// Absent on a target with no source of randomness the runtime reads
-    /// (`wasm32-unknown-unknown`): a host there gives the id, through
-    /// [`new_with_session_id`](Self::new_with_session_id).
+    /// (`wasm32-unknown-unknown`): a host there gives the id and the
+    /// incarnation, through [`new_with_identity`](Self::new_with_identity).
     #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new() -> Self {
         ::sce_rust_runtime::place::by_value(|slot| Self::new_in_place(slot))
@@ -433,7 +441,7 @@ unsafe { sce_slot.assume_init_mut() }
     /// (`Engine::new_in_place_with`, `Engine::new_boxed_with`).
     #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>) -> &'s mut Self {
-        Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::drawn())
+        Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::drawn(), Some(::sce_rust_runtime::helpers::session_id::drawn_incarnation()))
     }
 
     /// Build the machine under the session id its host gives: the host's own
@@ -442,14 +450,17 @@ unsafe { sce_slot.assume_init_mut() }
     /// here and kept until the session ends; a restore binds the saved id in
     /// its place, since the session carries on.
     ///
-    /// With [`new_with_checked_session_id`](Self::new_with_checked_session_id),
-    /// the way this machine is built on `wasm32-unknown-unknown`, which has no
-    /// source of randomness the runtime reads.
+    /// The session's incarnation is drawn with the runtime's randomness
+    /// (docs/adr/0150, D6), so this is absent on a target with no source of it
+    /// the runtime reads (`wasm32-unknown-unknown`): a host there gives the
+    /// incarnation with the id, through
+    /// [`new_with_identity`](Self::new_with_identity).
     ///
     /// # Errors
     ///
     /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
     /// refused with the reason, and no machine is built.
+    #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new_with_session_id(session_id: &str) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
         ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_session_id_in_place(slot, session_id))
     }
@@ -463,36 +474,67 @@ unsafe { sce_slot.assume_init_mut() }
     ///
     /// As [`new_with_session_id`](Self::new_with_session_id): the id is judged
     /// before anything is written, and a refused one leaves the slot as it was.
+    #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new_with_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &str) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
-        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::given(session_id)?))
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::given(session_id)?, Some(::sce_rust_runtime::helpers::session_id::drawn_incarnation())))
+    }
+
+    /// Build the machine under the session id and the incarnation its host
+    /// gives (docs/adr/0150, D6): on every target, and the way this machine is
+    /// built on one with no source of randomness the runtime reads
+    /// (`wasm32-unknown-unknown`). A host that keeps its sessions gives an
+    /// incarnation drawn from its own source when it creates a root, and a test
+    /// that holds a saved text gives a fixed one, as it gives a fixed id. A
+    /// restore binds the saved incarnation in its place.
+    ///
+    /// # Errors
+    ///
+    /// An id that is not an XML Nmtoken (the empty text, a space, a `#`) is
+    /// refused with the reason, and no machine is built.
+    pub fn new_with_identity(session_id: &str, incarnation: ::sce_rust_runtime::helpers::session_id::Incarnation) -> Result<Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        ::sce_rust_runtime::place::try_by_value(|slot| Self::new_with_identity_in_place(slot, session_id, incarnation))
+    }
+
+    /// [`new_with_identity`](Self::new_with_identity), built in `slot` with no
+    /// copy of it on any stack (docs/adr/0175).
+    ///
+    /// # Errors
+    ///
+    /// As [`new_with_identity`](Self::new_with_identity): the id is judged
+    /// before anything is written, and a refused one leaves the slot as it was.
+    pub fn new_with_identity_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: &str, incarnation: ::sce_rust_runtime::helpers::session_id::Incarnation) -> Result<&'s mut Self, ::sce_rust_runtime::helpers::session_id::SessionIdRefusal> {
+        Ok(Self::build_in_place(slot, ::sce_rust_runtime::helpers::session_id::given(session_id)?, Some(incarnation)))
     }
 
     /// [`new_with_session_id`](Self::new_with_session_id) under an id already
     /// proven to be an XML Nmtoken (docs/adr/0073), so nothing is refused. With
     /// the id written as `sce_rust_runtime::session_id!("...")`, a bad one is a
     /// compile error and the program carries no run-time check of it.
+    #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new_with_checked_session_id(session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> Self {
         ::sce_rust_runtime::place::by_value(|slot| Self::new_with_checked_session_id_in_place(slot, session_id))
     }
 
     /// [`new_with_checked_session_id`](Self::new_with_checked_session_id), built
     /// in `slot` with no copy of it on any stack (docs/adr/0175).
+    #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
     pub fn new_with_checked_session_id_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: ::sce_rust_runtime::helpers::session_id::SessionId) -> &'s mut Self {
-        Self::build_in_place(slot, session_id.as_str().to_string())
+        Self::build_in_place(slot, session_id.as_str().to_string(), Some(::sce_rust_runtime::helpers::session_id::drawn_incarnation()))
     }
 
     /// The policy of a child its parent invokes, under the id the tree gives it,
     /// `<parent>.<invokeid>` (docs/adr/0045): formed by the parent from its own
     /// id and the invoke id, both held to the rule already, so it is not
-    /// judged again.
-    pub(crate) fn for_child(session_id: String) -> Self {
-        ::sce_rust_runtime::place::by_value(|slot| Self::for_child_in_place(slot, session_id))
+    /// judged again. `incarnation` is its root's, which the parent holds
+    /// (docs/adr/0150, D6): nothing is drawn for a child.
+    pub(crate) fn for_child(session_id: String, incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>) -> Self {
+        ::sce_rust_runtime::place::by_value(|slot| Self::for_child_in_place(slot, session_id, incarnation))
     }
 
     /// [`for_child`](Self::for_child), built in `slot`: the policy of a child
     /// its parent builds in the child's own box (docs/adr/0175, D5).
-    pub(crate) fn for_child_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String) -> &'s mut Self {
-        Self::build_in_place(slot, session_id)
+    pub(crate) fn for_child_in_place<'s>(slot: &'s mut ::core::mem::MaybeUninit<Self>, session_id: String, incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>) -> &'s mut Self {
+        Self::build_in_place(slot, session_id, incarnation)
     }
 
 
@@ -501,7 +543,8 @@ unsafe { sce_slot.assume_init_mut() }
 }
 
 // docs/adr/0045: a machine built with no arguments draws its session id, so it
-// has a default only where `new` can draw one.
+// has a default only where `new` can draw one, and only where `new` is
+// written (docs/adr/0086, section 16.11).
 #[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
 impl Default for SensorMonitorPolicy {
     fn default() -> Self {
@@ -885,6 +928,18 @@ impl StatePolicy for SensorMonitorPolicy {
     // docs/adr/0045: a restored session carries on under its saved id.
     fn bind_session_id(&mut self, session_id: &str) {
         self.session_id = Some(session_id.to_string());
+    }
+
+    // docs/adr/0150, D6: the incarnation of this session's root, which every
+    // identity it hands a host holds.
+    fn own_incarnation(&self) -> Option<::sce_rust_runtime::helpers::session_id::Incarnation> {
+        self.incarnation
+    }
+
+    // docs/adr/0150, D6: a restored session carries on under its saved
+    // incarnation, none for a tree saved before one was held.
+    fn bind_incarnation(&mut self, incarnation: Option<::sce_rust_runtime::helpers::session_id::Incarnation>) {
+        self.incarnation = incarnation;
     }
 }
 

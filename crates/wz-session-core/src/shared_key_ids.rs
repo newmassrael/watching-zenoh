@@ -1670,14 +1670,13 @@ impl NotedRequest {
 /// What one link knows of the key ids: the link's key-wire form, and, in a build with the
 /// dictionary, the dictionary and the key form of the queries it is answering. Held by the link's
 /// session, installed by the engine that opened it before the link carries anything.
+///
+/// Laid out as declared (`repr(C)`), what a send names its key by first (`peer_row`, "Lines").
 #[derive(Debug, Clone)]
+#[repr(C)]
 pub struct LinkKeys {
     #[cfg(feature = "shared-key-ids")]
     ids: Option<KeyIds>,
-    form: KeyWireForm,
-    /// The queries kept, the oldest first: the first `noted` rows.
-    #[cfg(feature = "shared-key-ids")]
-    requests: [NotedRequest; caps::LINK_NOTED_REQUESTS],
     #[cfg(feature = "shared-key-ids")]
     noted: u16,
     /// How many queries the link remembers the key form of at once: a query that is never ended
@@ -1685,6 +1684,10 @@ pub struct LinkKeys {
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     #[cfg(feature = "shared-key-ids")]
     noted_requests: u16,
+    form: KeyWireForm,
+    /// The queries kept, the oldest first: the first `noted` rows.
+    #[cfg(feature = "shared-key-ids")]
+    requests: [NotedRequest; caps::LINK_NOTED_REQUESTS],
     /// Under the `south-on-interest` value of `key-declaration-demand`, on a link of the
     /// `declared` form ([`Self::on_interest`]): the Interests in key expressions its peer holds.
     #[cfg(feature = "keyexpr-declare-on-interest")]

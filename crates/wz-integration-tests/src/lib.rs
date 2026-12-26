@@ -4883,6 +4883,39 @@ pub mod common {
         counted_mid: u8,
         fault: RelayFault,
     ) -> CountingRelay {
+        spawn_relay(upstream_port, counted_mid, fault, Upstream::Listens)
+    }
+
+    /// A faultless [`spawn_counting_relay`] whose upstream may start to listen after the first
+    /// dials reach the relay: a dial the upstream refuses is closed, as it would find that port
+    /// itself, and records nothing; the dialler's next one is relayed.
+    pub fn spawn_counting_relay_to_a_later_upstream(
+        upstream_port: u16,
+        counted_mid: u8,
+    ) -> CountingRelay {
+        spawn_relay(
+            upstream_port,
+            counted_mid,
+            RelayFault::None,
+            Upstream::MayListenLater,
+        )
+    }
+
+    /// Whether a relay's upstream listens before the first dial reaches the relay.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Upstream {
+        /// It does, so a refused dial to it is a defect of the leg.
+        Listens,
+        /// Not always, so a refused dial to it ends that one connection.
+        MayListenLater,
+    }
+
+    fn spawn_relay(
+        upstream_port: u16,
+        counted_mid: u8,
+        fault: RelayFault,
+        upstream: Upstream,
+    ) -> CountingRelay {
         assert_eq!(
             counted_mid & !TRANSPORT_MID_MASK,
             0,
@@ -4959,8 +4992,13 @@ pub mod common {
             // the investigation at the fragmenter instead of at the harness —
             // the failure mode every sibling spawn helper in this module
             // deliberately panics to avoid.
-            let acceptor_side = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port))
-                .expect("counting relay dials its upstream");
+            let dialled = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port));
+            if upstream == Upstream::MayListenLater
+                && matches!(&dialled, Err(refused) if refused.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return;
+            }
+            let acceptor_side = dialled.expect("counting relay dials its upstream");
             // R2226 (open-debt item 575) — BOUND THE KERNEL'S OWN BUFFER when a
             // stall fault is configured.
             //
@@ -8069,27 +8107,23 @@ pub mod common {
         /// skipped anyway (a line that begins `skip:`, this crate's form for one) is refused:
         /// the witness would be green over a leg that never ran.
         ///
-        /// `bound` is each leg's, and is the caller's to state: a leg here is a whole test
-        /// with its own bounded children inside, longer than one child run.
-        pub fn rerun_tests_inside(&self, tests: &[String], bound: Duration) {
+        /// A leg has no deadline here, and what it waits for is said as it waits
+        /// ([`wz_codegen_build::output_relaying_waits`]).
+        pub fn rerun_tests_inside(&self, tests: &[String]) {
             for test in tests {
                 let mut run = self.test_inside(test, &[]);
                 run.arg("--test-threads=1");
-                let out = run
-                    .output_within(bound)
+                let (status, stdout, stderr) = wz_codegen_build::output_relaying_waits(&mut run)
                     .unwrap_or_else(|e| panic!("run {test} in {}: {e}", self.ns));
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
                 let skipped = stdout
                     .lines()
                     .chain(stderr.lines())
                     .any(|line| line.trim_start().starts_with("skip:"));
                 assert!(
-                    out.status.success() && stdout.contains("1 passed") && !skipped,
-                    "{test} did not run and pass in {} ({:?}; skipped: {skipped}).\n\
+                    status.success() && stdout.contains("1 passed") && !skipped,
+                    "{test} did not run and pass in {} ({status:?}; skipped: {skipped}).\n\
                      --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
-                    self.ns,
-                    out.status
+                    self.ns
                 );
             }
         }
@@ -8520,118 +8554,6 @@ pub mod common {
         out
     }
 
-    /// The devices that hold a membership of the IPv4 `group` right now, from the
-    /// kernel's own table (`/proc/net/igmp`), or `None` where that table does not
-    /// exist.
-    ///
-    /// A multicast datagram that loops back on a device is delivered to a socket only
-    /// if the kernel holds the group on THAT device, so this set is exactly where a
-    /// Scout sent to the scouting group can reach a router on this host. It is a host
-    /// fact that other processes change (a router starting or stopping on one more
-    /// interface, a container's virtual interface appearing or vanishing), which is
-    /// why a count of the answers two sequential scouts get is only comparable when
-    /// the set did not move between them. Open-debt item 873.
-    pub fn devices_holding_group(group: Ipv4Addr) -> Option<BTreeSet<String>> {
-        let table = std::fs::read_to_string("/proc/net/igmp").ok()?;
-        Some(parse_igmp_devices(&table, group))
-    }
-
-    /// The addresses this host's interfaces hold right now, as `<device>=<address>`: every
-    /// non-loopback IPv4 or IPv6 address of an interface that is up and running (it has a
-    /// carrier), or `None` where the C library cannot list them.
-    ///
-    /// A node bound to the wildcard names exactly these in the Hello it answers a Scout with,
-    /// and a scout asks once per address of a multicast interface, so a comparison of two
-    /// scouts that ran one after the other holds only while this set did not move between
-    /// them. It does move on a shared lab host (an interface is given an address for a link
-    /// and loses it again), and [`devices_holding_group`] does not see that: the device keeps
-    /// its membership while its address comes and goes.
-    ///
-    /// Where the host has no `getifaddrs` (Windows), the answer is `None`: the lanes that ask
-    /// compare scouts on a host that has it.
-    #[cfg(unix)]
-    pub fn host_addresses() -> Option<BTreeSet<String>> {
-        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-        // SAFETY: `list` is a live pointer the call fills, and it is freed below on success.
-        if unsafe { libc::getifaddrs(&mut list) } != 0 {
-            return None;
-        }
-        let mut addresses = BTreeSet::new();
-        let mut at = list;
-        while !at.is_null() {
-            // SAFETY: `at` is an entry of the list `getifaddrs` returned, live until
-            // `freeifaddrs`.
-            let entry = unsafe { &*at };
-            at = entry.ifa_next;
-            let flags = entry.ifa_flags;
-            // Up AND running, which is the rule both libraries scout by (upstream's
-            // `get_multicast_interfaces` and wz's `multicast_interface_addresses`): an interface
-            // whose carrier drops is not asked on, so a window in which it did is a different
-            // world even while its address stays.
-            if flags & libc::IFF_UP as u32 == 0
-                || flags & libc::IFF_RUNNING as u32 == 0
-                || flags & libc::IFF_LOOPBACK as u32 != 0
-            {
-                continue;
-            }
-            if entry.ifa_addr.is_null() {
-                continue;
-            }
-            // SAFETY: a non-null `ifa_addr` points at a socket address whose family is valid.
-            let family = unsafe { (*entry.ifa_addr).sa_family } as libc::c_int;
-            let address = match family {
-                libc::AF_INET => {
-                    // SAFETY: an `AF_INET` address is a `sockaddr_in`.
-                    let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-                    std::net::IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)))
-                }
-                libc::AF_INET6 => {
-                    // SAFETY: an `AF_INET6` address is a `sockaddr_in6`.
-                    let sin6 = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in6) };
-                    std::net::IpAddr::V6(std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr))
-                }
-                _ => continue,
-            };
-            // SAFETY: `ifa_name` is a NUL-terminated string of the entry.
-            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
-            addresses.insert(format!("{name}={address}"));
-        }
-        // SAFETY: `list` is the list `getifaddrs` returned, freed once.
-        unsafe { libc::freeifaddrs(list) };
-        Some(addresses)
-    }
-
-    /// [`host_addresses`] where the host has no `getifaddrs`: no list.
-    #[cfg(not(unix))]
-    pub fn host_addresses() -> Option<BTreeSet<String>> {
-        None
-    }
-
-    /// [`devices_holding_group`] over the text of the table. Each device block starts
-    /// with `<idx>\t<device> : <count> <querier>` and its groups follow, one per
-    /// indented line, the first field being the group as the `__be32` it is stored as,
-    /// printed host-endian.
-    pub(crate) fn parse_igmp_devices(table: &str, group: Ipv4Addr) -> BTreeSet<String> {
-        let mut devices = BTreeSet::new();
-        let mut device: Option<&str> = None;
-        for line in table.lines().skip(1) {
-            if !line.starts_with(char::is_whitespace) {
-                device = line.split_whitespace().nth(1);
-                continue;
-            }
-            let Some(name) = device else { continue };
-            let Some(hex) = line.split_whitespace().next() else {
-                continue;
-            };
-            if u32::from_str_radix(hex, 16)
-                .is_ok_and(|raw| Ipv4Addr::from(u32::from_be(raw)) == group)
-            {
-                devices.insert(name.to_owned());
-            }
-        }
-        devices
-    }
-
     /// Run `function` of `scripts/lib/netns-topology.sh` (`netns_topology_up` or
     /// `netns_topology_reattach`) on `tag`, the two addresses and the words of the host end's
     /// qdisc (none for an unshaped link), and return the pair's interface stem. Panics on both
@@ -8766,8 +8688,8 @@ mod tests {
     use super::common::{
         cargo_tree_of_demo, configured_zid_value, coop_engine_build_refusal, demo_newest_source,
         face_zid_value, has_zid_shape, hello_zid_value, line_with, parse_build_features,
-        parse_igmp_devices, parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions,
-        read_whole, stale_demo_message, still_running_reason, wait_for_tcp_accept_alive,
+        parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions, read_whole,
+        stale_demo_message, still_running_reason, wait_for_tcp_accept_alive,
         workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope, ZenohSession, COOP_RUN,
         TOKIO_RUN, ZENOHD_TCP_ACCEPT_BUDGET,
     };
@@ -8947,30 +8869,6 @@ mod tests {
                  --config .cargo/capi-nostd.toml --target {HOST_TARGET} --target-dir /t"
             )
         );
-    }
-
-    /// The devices holding a group are read off the kernel's table: a device is named
-    /// when one of ITS groups is the one asked for, a group another device holds does
-    /// not name this one, and the group is compared as the address it is (the table
-    /// prints the `__be32` as a host-endian integer, so 224.0.0.1 reads `010000E0`).
-    #[test]
-    fn the_devices_holding_a_group_are_read_from_the_igmp_table() {
-        let table = "Idx\tDevice    : Count Querier\tGroup    Users Timer\tReporter\n\
-                     1\tlo        :     1      V3\n\
-                     \t\t\t\t010000E0     1 0:00000000\t\t0\n\
-                     3\twlp0s20f3 :     2      V3\n\
-                     \t\t\t\tE00000E0     1 0:00000000\t\t0\n\
-                     \t\t\t\t010000E0     1 0:00000000\t\t0\n\
-                     4\tdocker0   :     1      V3\n\
-                     \t\t\t\t010000E0     1 0:00000000\t\t0\n";
-        let devices = |group: [u8; 4]| -> Vec<String> {
-            parse_igmp_devices(table, std::net::Ipv4Addr::from(group))
-                .into_iter()
-                .collect()
-        };
-        assert_eq!(devices([224, 0, 0, 224]), ["wlp0s20f3"]);
-        assert_eq!(devices([224, 0, 0, 1]), ["docker0", "lo", "wlp0s20f3"]);
-        assert!(devices([239, 1, 1, 1]).is_empty());
     }
 
     /// A capture file holding `bytes`, as the tests make one: an anonymous temporary
@@ -10342,17 +10240,30 @@ mod tests {
         );
     }
 
+    /// The connection a relay makes to the stand-in `upstream` behind it.
+    fn relayed_to(upstream: &std::net::TcpListener) -> std::net::TcpStream {
+        upstream
+            .set_nonblocking(true)
+            .expect("the upstream is looked at");
+        let (served, _) =
+            wz_host_test_support::stall::until("the relay's dial to its upstream", || {
+                upstream.accept().ok()
+            });
+        served
+            .set_nonblocking(false)
+            .expect("the relayed connection blocks");
+        served
+    }
+
     /// The counting relay serves every dial made to it with the same taps: a client that dials
     /// again is relayed, and what each connection carried is read off the one relay, batch by
     /// batch.
     #[test]
     fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
-        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
-        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10366,8 +10277,7 @@ mod tests {
         for batch in sent {
             let mut client =
                 TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-            let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
-                .expect("the relay dials the upstream");
+            let mut served = relayed_to(&upstream);
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             client.write_all(&length).unwrap();
             client.write_all(batch).unwrap();
@@ -10386,18 +10296,47 @@ mod tests {
         assert_eq!(relay.acceptor_to_dialer_count(), 2);
     }
 
+    /// A relay whose upstream may listen later closes a dial made before it does, and relays the
+    /// next one. Red on a relay that panics at the refusal, which ends the process, or that keeps
+    /// the refused dial open.
+    #[test]
+    fn a_relay_to_a_later_upstream_closes_a_refused_dial_and_relays_the_next() {
+        use super::common::{spawn_counting_relay_to_a_later_upstream, PortReservation};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let reserved = PortReservation::pick();
+        let relay = spawn_counting_relay_to_a_later_upstream(reserved.port(), 0x06);
+        let mut early = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+        assert_eq!(
+            early
+                .read(&mut [0_u8; 1])
+                .expect("the relay closes the dial"),
+            0,
+            "a dial the upstream refused is closed"
+        );
+        let upstream =
+            TcpListener::bind(("127.0.0.1", reserved.port())).expect("the upstream listens");
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("it dials again");
+        let mut served = relayed_to(&upstream);
+        client.write_all(&[2, 0, 0x66, 1]).unwrap();
+        let mut received = [0_u8; 4];
+        served.read_exact(&mut received).unwrap();
+        assert_eq!(received, [2, 0, 0x66, 1], "the batch is forwarded whole");
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [2]);
+    }
+
     /// The session's batches are read past the handshake on each side: a batch that opens with
     /// an INIT (`0x01`) or an OPEN (`0x02`), whatever its flags, is left out, and every other batch
     /// is kept, in order. Red on a reading that keeps the handshake (it then equals
     /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
     #[test]
     fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
-        use super::bounded::{accept_before, CHILD_RUN_BOUND};
         use super::common::{spawn_counting_relay, RelayFault};
         use super::wire_tap::Side;
         use std::io::{Read as _, Write as _};
         use std::net::{TcpListener, TcpStream};
-        use std::time::Instant;
 
         let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
         let port = upstream
@@ -10406,8 +10345,7 @@ mod tests {
             .port();
         let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
-        let mut served = accept_before(&upstream, Instant::now() + CHILD_RUN_BOUND)
-            .expect("the relay dials the upstream");
+        let mut served = relayed_to(&upstream);
         let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
             let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
             from.write_all(&length).unwrap();

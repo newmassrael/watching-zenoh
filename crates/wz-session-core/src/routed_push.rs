@@ -16,7 +16,7 @@ use wz_codecs::push::{PushView, PushViewVariant};
 use crate::ext_nodeid::{read_two_z64_of, read_z64_of, NodeId, NODEID_EXT_HEADER};
 use crate::message_name::MessageName;
 use crate::push_routing_context::HOPLIMIT_EXT_HEADER;
-use crate::sample::{extract_source_info_in, TimestampHint, TimestampZid};
+use crate::sample::{extract_source_info_in, kept_source_info, TimestampHint, TimestampZid};
 use crate::wire::parts::WireexprOwnedVariant;
 use crate::wire::{PushOwned, PushOwnedVariant};
 use crate::wireexpr_resolve::{id_and_suffix, parts_name_a_declaration, ViewedParts};
@@ -124,7 +124,7 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
                     put.timestamp
                         .as_option()
                         .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
-                    extract_source_info_in(put.source_info.as_option()),
+                    kept_source_info(put.source_info.as_option()),
                     match &put.extensions_has_0x12 {
                         MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => {
                             Some(payload.into_inner().as_slice())
@@ -136,7 +136,7 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
                     del.timestamp
                         .as_option()
                         .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
-                    extract_source_info_in(del.source_info.as_option()),
+                    kept_source_info(del.source_info.as_option()),
                     Some(&[][..]),
                 ),
                 _ => return None,
