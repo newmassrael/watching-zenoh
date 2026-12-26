@@ -45,7 +45,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use wz_corpus::argparse::{Arg, Cli, Group};
-use wz_corpus::{Corpus, ObjectId, SourceFile};
+use wz_corpus::{Corpus, ObjectId};
 
 use super::deterministic_test_layer_gate as layer;
 use crate::base_tree;
@@ -1604,8 +1604,9 @@ struct Census {
     unread: Vec<String>,
 }
 
-/// What each file of `asked` gives, by its path: told by `parts` where they were asked the same of
-/// it, and by `known`, which keeps what this makes for the tree read after it. A file the grammar
+/// What each file of `asked` gives, by its path: what `known` has of a file asked the same is told
+/// from it, and it keeps the rest for the tree read after this one. The first tree of a run is told
+/// by `parts`; the next is another's but for what a change moved, which is read. A file the grammar
 /// refuses gives why.
 fn given(
     parts: &Parts,
@@ -1613,37 +1614,48 @@ fn given(
     asked: &[(String, Asked)],
     known: &mut Parsed,
 ) -> Vec<(String, Result<Arc<Given>, String>)> {
-    let read = |file: &SourceFile, asked: &Asked| {
-        let (path, blob) = (file.path(), file.blob_id().ok()?);
-        let held = known.get(path);
-        if let Some(kept) = held.filter(|kept| kept.blob == blob && kept.asked == *asked) {
-            return Some(Ok(Given::clone(&kept.given)));
-        }
+    let blob = |path: &str| corpus.file(path).and_then(|file| file.blob_id().ok());
+    let held = |known: &Parsed, path: &str, asked: &Asked| {
+        let kept = known.get(path)?;
+        let same = Some(kept.blob) == blob(path) && kept.asked == *asked;
+        same.then(|| Arc::clone(&kept.given))
+    };
+    let anew: Vec<(String, Asked)> = asked
+        .iter()
+        .filter(|(path, asked)| held(known, path, asked).is_none())
+        .cloned()
+        .collect();
+    let none = Parts::none();
+    let parts = if known.is_empty() { parts } else { &none };
+    let made = parts.of_asked(corpus, &anew, |file, asked| {
+        let path = file.path();
         let text = file.text().map_err(|e| format!("{path}: {e}"));
         Some(text.and_then(|text| read_file(path, text, asked)))
-    };
-    let mut made: BTreeMap<String, Result<Given, String>> =
-        parts.of_asked(corpus, asked, read).into_iter().collect();
-    let mut out = Vec::with_capacity(asked.len());
-    for (path, asked) in asked {
-        let blob = corpus.file(path).and_then(|file| file.blob_id().ok());
-        let given = match (made.remove(path), blob) {
-            (Some(Ok(given)), Some(blob)) => {
+    });
+    let mut refused: BTreeMap<String, String> = BTreeMap::new();
+    let mut anew: BTreeMap<String, Asked> = anew.into_iter().collect();
+    for (path, given) in made {
+        match (given, blob(&path), anew.remove(&path)) {
+            (Ok(given), Some(blob), Some(asked)) => {
                 let given = Arc::new(given);
-                let kept = Kept {
-                    blob,
-                    asked: asked.clone(),
-                    given: Arc::clone(&given),
-                };
-                known.insert(path.clone(), kept);
-                Ok(given)
+                known.insert(path, Kept { blob, asked, given });
             }
-            (Some(Err(why)), _) => Err(why),
-            _ => Err(format!("{path}: not a file of the tree")),
-        };
-        out.push((path.clone(), given));
+            (Err(why), ..) => {
+                refused.insert(path, why);
+            }
+            _ => {}
+        }
     }
-    out
+    asked
+        .iter()
+        .map(|(path, asked)| {
+            let given = held(known, path, asked).ok_or_else(|| {
+                let why = refused.remove(path);
+                why.unwrap_or_else(|| format!("{path}: not a file of the tree"))
+            });
+            (path.clone(), given)
+        })
+        .collect()
 }
 
 /// The sites of the files that gave `given`.
@@ -1895,7 +1907,10 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
         Err(e) => return failed(e),
     };
     let parts = cx.parts(GATE.name());
-    let mut known = Known::default();
+    let mut known = Known {
+        layer: layer::Held::of(cx),
+        ..Known::default()
+    };
     let (found, crates) = match whole(&parts, corpus, &mut known) {
         Ok(found) => found,
         Err(report) => return report,
@@ -2697,10 +2712,15 @@ mod tests {
             assert!(fresh[..n].iter().all(|other| other != one), "{one:?}");
         }
         let mut known = Parsed::new();
-        for parts in [kept.parts("g"), kept.parts("g"), Parts::none()] {
+        // Two runs, told by the records, and one that reads four trees.
+        for one_run in [false, false, true] {
             for (asked, fresh) in questions.iter().zip(&fresh) {
                 let asked = [(path.to_string(), asked.clone())];
-                let given = given(&parts, &corpus, &asked, &mut known);
+                let given = if one_run {
+                    given(&Parts::none(), &corpus, &asked, &mut known)
+                } else {
+                    given(&kept.parts("g"), &corpus, &asked, &mut Parsed::new())
+                };
                 let [(_, Ok(given))] = &given[..] else {
                     panic!("{given:?}");
                 };

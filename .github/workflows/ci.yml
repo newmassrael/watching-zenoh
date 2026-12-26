@@ -548,9 +548,9 @@ jobs:
         # R3009 — the reason moved, the tool stayed. The SCE pin of that round
         # took the XML codegen toolchain out of the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace and only
-        # `xtask` (a workspace of its own) reaches it. `libxml2-dev` is
-        # therefore on the jobs that run `xtask` and on no other; the census's
-        # excess arm enforces that direction. `pkg-config` stays here for the
+        # SCE's generator (built by `scripts/build-sce.sh`) reaches it.
+        # `libxml2-dev` is therefore on the jobs that build it and on no other;
+        # the census's excess arm enforces that direction. `pkg-config` stays here for the
         # reason R311y865 gave: a second of apt against not knowing which lane
         # reads a `.pc`.
         run: |
@@ -1443,7 +1443,7 @@ jobs:
         # What `sce-codegen` and `xtask` need, as `validate-codegen` recorded it
         # before the peel: cmake + libclang-dev for the toolchain, perl for
         # verify-codegen.sh's include sort, libxml2-dev + pkg-config because
-        # `xtask` links SCE's XML toolchain.
+        # `sce-codegen` links SCE's XML toolchain.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -6960,8 +6960,8 @@ jobs:
         # few seconds of apt for a first-run red on a dependency this job has
         # never been observed to need or not need. The one exception is
         # `libxml2-dev` (R3009), which `apt_package_census.py` derives: the
-        # only crate that probes for it is in the `xtask` workspace, and this
-        # job does not run `xtask`.
+        # only crate that probes for it is in SCE's generator, and this job
+        # does not build it.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 

@@ -208,7 +208,7 @@ impl RequestWriter<'_> {
         if let Some(info) = carried.source_info {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            out.zbuf(info.bytes());
+            out.source(info);
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);

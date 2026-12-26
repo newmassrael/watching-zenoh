@@ -3384,7 +3384,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // legs walks, and the one a bare put is kept for.
         let reach = publication.body.reach;
         let reached = self.faces_reached(&core.0, reach);
-        let (answer, sent) = 'sent: {
+        // Written where it is known, not carried out of the block: it holds the put's key, and in the
+        // pico form it is the one the take gave.
+        let answer;
+        let sent = 'sent: {
             // A put addressed to a list of nodes goes on as any put does, to the faces of those
             // reached; one addressed to a set goes to the face of every node of the set under its
             // promise of room, or to none (`Self::nodes_on_links`).
@@ -3393,7 +3396,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
                     let core = core.keeping(send);
                     let pass = self.nodes_on_links(core, publication, droppable, wait);
-                    break 'sent self.nodes_answer(pass, droppable, keyexpr);
+                    let (answered, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                    answer = answered;
+                    break 'sent sent;
                 }
             }
             let tx = self.every_face();
@@ -3403,12 +3408,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if opts.atomic_tx {
                     let core = core.keeping(send);
                     let sent = self.atomic_on_links(core, publication, opts.admission_retry, wait);
-                    break 'sent match sent {
-                        Ok(Some(sent)) => (Answer::Through(keyexpr), Ok(sent)),
-                        // Sent to no face, and so handed to no subscriber of the session.
-                        Ok(None) => (Answer::Dropped, atomic::unsent(opts.admission_retry)),
-                        Err(error) => (Answer::Through(keyexpr), Err(error)),
+                    // Sent to no face, it is handed to no subscriber of the session either.
+                    answer = match sent {
+                        Ok(None) => Answer::Dropped,
+                        _ => Answer::Through(keyexpr),
                     };
+                    break 'sent sent.and_then(|sent| {
+                        sent.map_or_else(|| atomic::unsent(opts.admission_retry), Ok)
+                    });
                 }
                 #[cfg(all(feature = "admission-retry", feature = "listen"))]
                 if let Some(retry) = opts.admission_retry {
@@ -3422,12 +3429,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         reported.as_ref(),
                         wait,
                     );
-                    break 'sent (Answer::Through(keyexpr), wait.answer(sent));
+                    answer = Answer::Through(keyexpr);
+                    break 'sent wait.answer(sent);
                 }
             }
             // An empty key names nothing a link carries.
             let Some(leg) = Self::leg_of(&core.0, publication) else {
-                break 'sent (Answer::Through(keyexpr), Err(FanoutError::ExceedsCapacity));
+                answer = Answer::Through(keyexpr);
+                break 'sent Err(FanoutError::ExceedsCapacity);
             };
             #[cfg(wz_write_reports)]
             if let Some(report) = &reported {
@@ -3499,7 +3508,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     )
                     .answer();
                 drop(send);
-                break 'sent (Answer::Through(keyexpr), sent);
+                answer = Answer::Through(keyexpr);
+                break 'sent sent;
             }
             // The groups beside the links are sent the put once, under the send lock the faces' first
             // pass is made under; a group that took it is a face that took it for the put's answer.
@@ -3516,7 +3526,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
             let groups: Result<usize, FanoutError> = Ok(0);
             let sent = self.put_by_passes(Leg::Taken(&leg), &reached, wait, send);
-            (Answer::Through(keyexpr), wait.answer(groups.and(sent)))
+            answer = Answer::Through(keyexpr);
+            wait.answer(groups.and(sent))
         };
         #[cfg(wz_puts_let_go)]
         let answer = self.unless_lost(answer, &sent, wait, &reached);
