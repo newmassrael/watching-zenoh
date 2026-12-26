@@ -54,7 +54,7 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::query::{stage_answer, AnswerOf};
-use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom, ShownQuery};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 
@@ -103,7 +103,7 @@ pub(super) fn queryable_id<Abi: EngineCallbacks>(
 /// since the call was begun: the one place a query is handed to a queryable's callback.
 pub(super) fn ask<Abi: EngineCallbacks>(
     row: &super::EntityLatched<Abi>,
-    query: &QueryRef<'_>,
+    query: &impl ShownQuery,
     at: QueryRow,
 ) {
     if row.retired() {

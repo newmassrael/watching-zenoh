@@ -118,6 +118,21 @@ pub struct QueryRef<'a> {
     pub link_peer: Option<crate::session_zid::SessionZid>,
 }
 
+/// A query a queryable's callback is handed before its record is made: the callback makes the
+/// record where it reads it, so a callback that builds a value of its own for its program holds no
+/// record of the query under the program's call.
+pub trait ShownQuery {
+    /// The query as one record.
+    fn shown(&self) -> QueryRef<'_>;
+}
+
+impl ShownQuery for QueryRef<'_> {
+    #[inline(always)]
+    fn shown(&self) -> QueryRef<'_> {
+        *self
+    }
+}
+
 #[cfg(feature = "storage-profile")]
 impl<'a> QueryRef<'a> {
     /// The query `rid` under `keyexpr`, arrived at `qos`, carrying nothing else: no value,

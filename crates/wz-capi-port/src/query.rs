@@ -234,8 +234,13 @@ impl QueryableSink {
 
 impl wz_session_core::callbacks::QueryableCallback for QueryableSink {
     #[inline]
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow, queryable: QblId) {
-        self.call(query, row, queryable);
+    fn ask(
+        &self,
+        query: &impl wz_session_core::query_sink::ShownQuery,
+        row: QueryRow,
+        queryable: QblId,
+    ) {
+        self.call(&query.shown(), row, queryable);
     }
 }
 
