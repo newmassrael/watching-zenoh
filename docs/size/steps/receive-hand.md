@@ -186,6 +186,7 @@ line makes. The lent form has none of it.
 |---|---|---|
 | R2-1 | a build that lends nothing reads a bounded stream's queue in place: `HeldTable::hold_stream` answers the ring's oldest run, `let_go_stream` consumes what was read of it | the copy out of the queue for every batch but one the storage's end cuts |
 | R2-2 | the lent form hands its stack the free run of the same ring, and reads by the same two functions | `app_link_table/places.rs` whole, `Link::push_placed`, `admit_placed`, `half_of`, the second answer of `has_room_again` |
+| R2-3 | the let go of a run answers whether the link holds more, and the walk reads that answer | the asks of the link after a let go: `input_held` in `unit_after` and `receive_placed`, `holds_input` of the walk's two receives |
 
 - **What is held is unread.** The bytes under the session's hand count against the bound until they are let go
   of, so a program told full is told by the let go that makes the room, and no push writes over them.
@@ -247,3 +248,29 @@ official cell lends. Preferring the front once the head is past a quarter would 
 
 **State.** A link of a build that lends holds the ring's `end` and the loan's name and length where it held two
 places of two words each, their order and their loan; one that does not lend holds what it held.
+
+### 8.5 R2-3: the let go says what the link holds
+
+A batch that ends its place asked its link three times whether more is to be read: the link itself as it read on, the
+walk after the take, and each of them the table's word through the socket and the link's own buffer. The table knows it
+as it takes the bytes back, under the lock it holds: `HeldTable::let_go_stream` answers it beside what is due, the socket
+hands it on (`StreamSocket::let_go_input`), and `unit_after` and `LinkSession::take_input_now` carry it to the walk in what a take leaves (`TakeRest`).
+
+| what it answers | who says it |
+|---|---|
+| more is unread, or the link's end is | the mark the let go left standing (`Link::lower_if_read`) |
+| a link whose pool is dry reads none of it | `StreamFlow::reads_unread` |
+| a unit kept, a record left, a buffer read part-way | `unit_over`, whose answer the take dropped before |
+| a take that found nothing, a walk that serves the session's time and takes nothing | the link, asked once, as before |
+
+**What comes in behind the let go** is the next walk's. The mark is raised by whoever hands it in, so the step's report
+and the reader's wait find it as they find what comes in behind a walk. What the program hands in while a record of the take
+is with it lies before the let go, and the same walk reads it.
+
+| body, a batch in one thread at bf85ecadf2c (M) | instructions | lines of L1 run | after (E) |
+|---|---:|---:|---|
+| `StreamFlow::input_held` | 50, two asks | 4 | not run for a batch that ends its place |
+| `LinkBody::holds_input` | 2 | 1 | not run |
+| `AppStreamSocket::let_go_input` | 84 | 8 | stays, with one word more in its answer |
+
+The sum is 50 instructions and 5 lines a batch (E). The link's framing, the plain sockets and the datagram links ask as they did.
