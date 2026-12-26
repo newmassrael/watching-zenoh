@@ -4029,11 +4029,12 @@ fn datagram_field_rows(
         // happens inside `feed_quic_stream_with_sink` while the recovered bytes
         // are still alive. The origin is a byte offset into the recovered
         // stream, which is the space the STREAM listing reports in.
+        let end = last_packet(flow);
         for (f, direction, origin, space, row) in &decrypted.rows {
             if *f != flow.flow {
                 continue;
             }
-            spaces.at_packet(recovered_row_packet(flow, *origin, *space));
+            spaces.at_packet(recovered_row_packet(end, *origin, *space));
             if let Some(cap) = messages_per_flow {
                 if shown >= cap {
                     omitted += 1;
@@ -4427,23 +4428,24 @@ pub fn samples(capture: &[u8], keylog: Option<&[u8]>) -> Result<Samples, Capture
     Ok(out)
 }
 
-/// The packet the keys of a row recovered on `flow` are read at: its own where it
-/// has one, and the last the flow's messages reach where the row stands at a byte
-/// of a stream the capture never held, which names no packet.
-fn recovered_row_packet(
-    flow: &wz_capture::DatagramDissection,
-    origin: usize,
-    space: OffsetSpace,
-) -> usize {
+/// The last packet the messages of `flow` reach, over every list it holds.
+fn last_packet(flow: &wz_capture::DatagramDissection) -> usize {
+    use wz_session_core::passive::OffsetSpace;
+    let heads = flow.frame_lists().flat_map(|list| list.heads_from(0));
+    heads
+        .filter(|head| head.offset_space == OffsetSpace::PacketIndex)
+        .map(|head| head.stream_offset)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The packet the keys of a recovered row are read at: its own where it has one,
+/// and `end`, its flow's [`last_packet`], where the row stands at a byte of a
+/// stream the capture never held, which names no packet.
+fn recovered_row_packet(end: usize, origin: usize, space: OffsetSpace) -> usize {
     match space {
         OffsetSpace::Packet => origin,
-        OffsetSpace::StreamByte { .. } | OffsetSpace::CiphertextRecord => flow
-            .frame_lists()
-            .flat_map(|list| list.heads_from(0))
-            .filter(|head| matches!(head.offset_space, OffsetSpace::Packet))
-            .map(|head| head.stream_offset)
-            .max()
-            .unwrap_or(0),
+        OffsetSpace::StreamByte { .. } | OffsetSpace::CiphertextRecord => end,
     }
 }
 
@@ -4562,6 +4564,7 @@ fn collect_datagram_samples(
         // is the same `FieldSink` the field listing uses rather than a second
         // one -- two walkers of one recovered stream would be two opinions
         // about where its messages are, with nothing comparing them.
+        let end = last_packet(flow);
         for (f, direction, origin, space, row) in &recovered.rows {
             if *f != flow.flow {
                 continue;
@@ -4580,7 +4583,7 @@ fn collect_datagram_samples(
                 OffsetSpace::Packet => file.ts_millis(*origin),
                 OffsetSpace::StreamByte { .. } | OffsetSpace::CiphertextRecord => None,
             };
-            spaces.at_packet(recovered_row_packet(flow, *origin, *space));
+            spaces.at_packet(recovered_row_packet(end, *origin, *space));
             push_sample(field, *direction, *origin, captured_at, spaces, out);
         }
     }
