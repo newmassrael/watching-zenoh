@@ -900,69 +900,58 @@ fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
     );
 }
 
-/// The bytes of the heap a session opened with the ids `ids` makes keeps past its end, a link of
-/// its own having carried its one face: the one it dials (`dials`) or the one its port took.
+/// The bytes of the heap a world of `seed` keeps past its end, whose one session was opened with
+/// the ids `ids` makes and held one link: the one it dialled (`dials`) or the one its port took.
 #[cfg(feature = "push")]
 fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyIds>) -> i64 {
-    use super::redial_heap::{held_after, uncounted};
-    let sim = Sim::new(seed);
-    let router = dials
-        .then(|| sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None));
-    let config = match dials {
-        true => sim.config(),
-        false => client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                ..config
-            })
-            .listen(vec![listen_at()]),
-    };
-    let mut peer = None;
-    let kept = held_after(|| {
+    super::redial_heap::held_after(|| {
+        let sim = Sim::new(seed);
+        let router = dials.then(|| {
+            sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None)
+        });
+        let config = match dials {
+            true => sim.config(),
+            false => client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![listen_at()]),
+        };
         let engine = open_keyed(&sim, config, ids(), policy_of(KeyWireForm::Declared))
             .expect("the session opens");
-        if !dials {
-            peer = uncounted(|| {
-                let at = crate::tests::listened(&engine).pop()?;
-                let at = at.strip_prefix("tcp/")?.parse().ok()?;
-                Some(sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client))
-            });
-        }
+        let peer = (!dials).then(|| {
+            let at = crate::tests::listened(&engine).pop().expect("a port");
+            let at = at.trim_start_matches("tcp/").parse().expect("an address");
+            sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client)
+        });
         sim.reads_until(&engine, "CONTROL: the session's face", || {
-            uncounted(|| sim.turn());
+            sim.turn();
             engine.faces_up() == 1
         });
-        drop(engine);
-    });
-    drop((router, peer));
-    kept
+        drop((engine, router, peer));
+    })
 }
 
 /// A session opened with the key ids every node shares gives back every byte of the heap it took
-/// as it goes, the dictionary's among them, whichever end its link came from, and so does the next.
-/// The CONTROL is the session that holds none. Turned red by a face that keeps a hold of the
-/// dictionary its going does not give back.
+/// as it goes, the dictionary's among them, whichever end its link came from, and so does the
+/// next. The CONTROL is the session that holds none, the first of each row. Turned red by a face
+/// that keeps a hold of the dictionary its going does not give back.
 #[test]
 #[cfg(feature = "push")]
 fn a_session_gives_the_dictionary_back_as_it_goes() {
     each_seed(|seed| {
-        for dials in [false, true] {
+        let kept = [false, true].map(|dials| {
             // What the process and the thread keep from their first session on is no session's.
-            let _ = kept_past_a_session(seed, dials, || None);
-            assert_eq!(
+            let _ = kept_past_a_session(seed, dials, || Some(dictionary()));
+            [
                 kept_past_a_session(seed, dials, || None),
-                0,
-                "CONTROL: a session with no dictionary (dials: {dials}, seed {seed:#x})"
-            );
-            for _ in 0..2 {
-                assert_eq!(
-                    kept_past_a_session(seed, dials, || Some(dictionary())),
-                    0,
-                    "the session that held the dictionary (dials: {dials}, seed {seed:#x})"
-                );
-            }
-        }
+                kept_past_a_session(seed, dials, || Some(dictionary())),
+                kept_past_a_session(seed, dials, || Some(dictionary())),
+            ]
+        });
+        assert_eq!(kept, [[0; 3]; 2], "seed {seed:#x}");
     });
 }
 
