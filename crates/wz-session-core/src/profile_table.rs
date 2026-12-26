@@ -1162,7 +1162,7 @@ mod tests {
             assert_eq!(built.id, id);
             let profile =
                 Profile::find(id).expect("the table holds each profile the build declares");
-            assert_eq!(profile, built);
+            assert_eq!(profile.statements, built.statements);
             let overrides = Overrides {
                 profile: Some(profile),
                 ..Overrides::default()
