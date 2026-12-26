@@ -92,6 +92,8 @@ const _: () = {
                 + size_of::<SplitCell>()
     );
     assert!(size_of::<z_loaned_encoding_t>() == LOANED_WORDS * size_of::<usize>());
+    // A state fills the words after the handle ([`z_loaned_encoding_t::holding`]).
+    assert!(size_of::<EncodingState>() == 4 * size_of::<usize>());
     assert!(align_of::<z_loaned_encoding_t>() == align_of::<usize>());
     assert!(align_of::<EncodingState>() > MARK);
     // The schema's words are a lent payload's, read as one where they lie (`EncodingState::schema`).
@@ -449,6 +451,42 @@ impl z_loaned_encoding_t {
             handle: core::ptr::null_mut(),
             _pad: [core::ptr::null_mut(); 4],
         }
+    }
+
+    /// A loaned view holding `state` in the four words the C side never reads, the null view for
+    /// none. Its handle says whether it holds one and names it once [`Self::bind_held`] ran where
+    /// the view stays.
+    #[cfg(feature = "queryable")]
+    pub(crate) fn holding(state: Option<EncodingState>) -> Self {
+        let mut view = Self::unbound();
+        if let Some(state) = state {
+            // SAFETY: a state is four whole words of no padding (asserted above), as the words are.
+            unsafe {
+                core::ptr::from_mut(&mut view._pad)
+                    .cast::<EncodingState>()
+                    .write(state)
+            };
+            view.handle = core::ptr::NonNull::<EncodingState>::dangling()
+                .as_ptr()
+                .cast();
+        }
+        view
+    }
+
+    /// Point the view at the state it holds, where it lies now; nothing for the null view.
+    #[cfg(feature = "queryable")]
+    pub(crate) fn bind_held(&mut self) {
+        if !self.handle.is_null() {
+            self.handle = core::ptr::from_mut(&mut self._pad).cast();
+        }
+    }
+
+    /// The state [`Self::holding`] wrote in this view, bound or not; none for the null view.
+    #[cfg(feature = "queryable")]
+    pub(crate) fn held(&self) -> Option<&EncodingState> {
+        // SAFETY: a view of this constructor whose handle is not null holds a state in its words.
+        (!self.handle.is_null())
+            .then(|| unsafe { &*core::ptr::from_ref(&self._pad).cast::<EncodingState>() })
     }
 }
 

@@ -112,6 +112,7 @@
 "class listen-in-background" = "none"
 "class listen-set" = "none"
 "class liveliness" = "none"
+"class liveliness-by-key" = "none"
 "class liveliness-get" = "none"
 "class liveliness-to-self" = "none"
 "class local-queryable" = "none"

@@ -1642,10 +1642,9 @@ impl SessionDatagramLink for SimEnd {
     }
 
     // A datagram is a receive of its own: what a session answers is counted alone.
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
-        self.unit_over(unit, AfterUnit::Passed);
-        None
+        Err(self.unit_over(unit, AfterUnit::Passed))
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
@@ -3985,7 +3984,7 @@ impl Sim {
     }
 
     /// The session `config` makes on the simulated network with none of its links opened, as the
-    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    /// ABI makes one it holds back to the program's start (`Prepared::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_under(config, policy)

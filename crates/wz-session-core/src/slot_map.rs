@@ -706,8 +706,8 @@ impl Core {
     /// table is at its bound or no slot is free; a slot is added free by the table's typed face,
     /// which alone knows its columns ([`SlotMap::raw_for_insert`]).
     ///
-    /// Held in the one body that takes a slot for every table of every policy and bound
-    /// ([`RawSlots::take`]).
+    /// Held in the one body that takes a slot for every table whose rows handles name
+    /// ([`RawSlots::take`]), and in the one that takes a chain's ([`ChainSlots::take`]).
     fn take_free(&mut self, mut meta: MarksMut<'_>) -> Option<(usize, u16)> {
         if self.held >= self.limit() {
             return None;
@@ -989,8 +989,8 @@ pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
 /// in a chain through the slots' metadata: a relation every face of a session shares, a face's table
 /// the chain of the rows its peer holds (`crate::row_pool`). It is a slot map of the lent policy
 /// whose head lies in its own span: the same slots and core, its slots taken and added by the same
-/// bodies as every lent and region table's (`take_span_slot`), and given back with no generation
-/// counted (`Core::give_back`). A live slot's link, which a free slot spends on the free list,
+/// steps as every lent and region table's (`Core::take_free`, `add_slot`), and given back with no
+/// generation counted (`Core::give_back`). A live slot's link, which a free slot spends on the free list,
 /// names the next row of its chain. No handle names a row of it and no row is pinned: an owner
 /// reaches its rows by its chain.
 ///
@@ -1130,27 +1130,25 @@ impl ChainSlots {
         work(unsafe { &mut *self.base.cast::<ChainHead>().as_ptr() })
     }
 
-    /// A slot for a row of `stride` bytes, held from now on and the last of no chain: off the free
-    /// list, or else a slot added after the last, as every lent table adds one
-    /// (`take_span_slot`); `None`, counted, when the table holds every row it may. The row holds
-    /// no item.
+    /// A slot for a row, held from now on and the last of no chain: off the free list, or else a
+    /// slot added after the last; `None`, counted, when the table holds every row it may. The row
+    /// holds no item, and nothing is written of it. No handle names the slot, so none is made.
     #[inline(never)]
-    pub fn take(self, stride: usize) -> Option<u16> {
+    pub fn take(self) -> Option<u16> {
         self.with(|head| {
-            let column = SetHandle::over(head.column);
-            // A chain's row holds nothing until its owner writes its item.
-            let row = NoneRow {
-                size: stride,
-                write_none: write_nothing,
+            let taken = if head.core.free == NIL {
+                // SAFETY: the head's columns and their first slot (the invariant), reached by
+                // nothing else during the call.
+                unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
+            } else {
+                let (core, meta) = head.slots();
+                core.take_free(meta).map(|(at, _)| at)
             };
-            // SAFETY: the head's columns and where they lie (the invariant), of rows of `stride`
-            // bytes, reached by nothing else during the call; a slot added writes nothing there.
-            let taken = unsafe { take_span_slot(&mut head.core, &mut head.cols, column, &row) };
-            match taken.map(|slot| slot.handle.place() as u16) {
+            match taken {
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 Some(at) => {
                     head.peak = head.peak.max(head.core.held);
-                    Some(at)
+                    Some(at as u16)
                 }
                 None => {
                     head.refused = head.refused.saturating_add(1);
@@ -1251,13 +1249,6 @@ impl ChainSlots {
         })
     }
 }
-
-/// The write of a chain table's row as its slot is added: none, as the row holds nothing until
-/// its owner writes its item there.
-///
-/// # Safety
-/// None: it touches nothing.
-unsafe fn write_nothing(_: NonNull<u8>) {}
 
 /// What a chain table holds, as [`ChainSlots::counts`] reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2596,12 +2587,49 @@ unsafe fn drop_slots(marks: MarksAt, drop_one: unsafe fn(*mut u8)) {
     }
 }
 
-/// Add a slot to a table whose set lends it its rows, when it is under its limit and its span has a
+/// Add a slot to a table whose span starts at `first`, when it is under its limit and its span has a
 /// place for one, taken for a row as it is added: its metadata a held slot's at the table's floor,
-/// where no row of the table's session was taken before, and its cell a free slot's, written by
-/// `write_none`. The slot is put on no free list, as every slot was off it when this one was added.
-/// `None`, nothing changed, when no slot was added. The one body every such table adds a slot by,
-/// whatever its rows' type and bound.
+/// where no row of the table's session was taken before. Its place among the slots and where it
+/// lies, its cell not written; `None`, nothing changed, when no slot was added. The slot is put on
+/// no free list, as every slot was off it when this one was added.
+///
+/// # Safety
+/// `cols` and `first` are `core`'s table's columns and its span's first slot, lent to it and
+/// reached by nothing else during the call.
+#[inline(always)]
+unsafe fn add_slot(
+    core: &mut Core,
+    cols: &mut SpanCols,
+    first: NonNull<u8>,
+) -> Option<(usize, NonNull<u8>)> {
+    if core.held >= core.limit() || cols.slots >= cols.room {
+        return None;
+    }
+    let added = cols.slots.checked_add(1)?;
+    let at = usize::from(cols.slots);
+    // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
+    // their room.
+    #[cfg(feature = "commit-rows")]
+    if !unsafe { cols.row_committed(first, at) } {
+        return None;
+    }
+    cols.slots = added;
+    core.held = core.held.saturating_add(1);
+    // SAFETY: the slot at `at`, now counted, lies below the table's room: its place is the table's
+    // and held nothing (the caller's contract).
+    let slot = unsafe { cols.marks_from(first).place(at) };
+    // SAFETY: as above; a slot starts with its metadata, aligned for it.
+    unsafe {
+        slot.cast::<Meta>()
+            .as_ptr()
+            .write(Meta::taken_at(core.floor));
+    }
+    Some((at, slot))
+}
+
+/// [`add_slot`] to a table whose set lends it its rows from `handle`, its cell a free slot's,
+/// written by `write_none`. `None`, nothing changed, when no slot was added. The one body every
+/// such table adds a slot by, whatever its rows' type and bound.
 ///
 /// # Safety
 /// `cols` and `handle` are a table's columns and what its set lends them; its cells are of the
@@ -2613,39 +2641,19 @@ unsafe fn add_span_slot<'a>(
     handle: SetHandle,
     write_none: unsafe fn(NonNull<u8>),
 ) -> Option<RawVacant<'a>> {
-    if core.held >= core.limit() || cols.slots >= cols.room {
-        return None;
-    }
-    let mut marks = cols.marks(handle)?;
-    // The slot by its link, as a free one is taken by: the room is at most `MAX_SLOTS`, so it has
-    // one, and with it a handle.
-    let added = cols.slots.checked_add(1)?;
-    let at = linked(added)?;
-    // The generation as a handle names it, its low half ([`Meta::named`]). Made in line: the room
-    // read above says it has an index, which the body the free slots' takes share need not ask.
-    let named = RawHandle::in_walk(at, core.floor as u16)?;
-    // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
-    // their room.
-    #[cfg(feature = "commit-rows")]
-    if !unsafe { cols.row_committed(marks.first, at) } {
-        return None;
-    }
-    cols.slots = added;
-    marks.slots = added;
-    core.held = core.held.saturating_add(1);
-    // SAFETY: the slot at `at`, now counted, lies below the table's room: its place is the table's and
-    // held nothing, its metadata and then its cell, of which `write_none` writes a whole one (the
-    // caller's contract); the metadata of every slot made is then written, reached through the
+    let first = cols.first(handle)?;
+    // The generation as a handle names it, its low half ([`Meta::named`]). Made in line: a slot
+    // below the room has an index, which the body the free slots' takes share need not ask.
+    let named = RawHandle::in_walk(usize::from(cols.slots), core.floor as u16)?;
+    // SAFETY: the caller's contract, of the columns and of the slot added, whose cell held nothing
+    // and is written whole; the metadata of every slot made is then written, reached through the
     // table's mutable borrow alone.
     unsafe {
-        let slot = marks.place(at);
-        slot.cast::<Meta>()
-            .as_ptr()
-            .write(Meta::taken_at(core.floor));
+        let (_, slot) = add_slot(core, cols, first)?;
         let place = slot.add(MARK_BYTES);
         write_none(place);
         Some(RawVacant {
-            marks: MarksMut::over(marks),
+            marks: MarksMut::over(cols.marks_from(first)),
             core,
             handle: named,
             place,

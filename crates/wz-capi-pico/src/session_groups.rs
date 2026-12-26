@@ -208,6 +208,10 @@ pub(crate) struct StatedGroups {
 }
 
 impl StatedGroups {
+    /// No row.
+    #[cfg(feature = "config-document")]
+    pub(crate) const NONE: Self = Self { rows: Vec::new() };
+
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.
@@ -401,6 +405,7 @@ fn composed<'c>(
 /// twice, and a batch past the session's multicast batch; `ZEXT_ERR_UNSUPPORTED` for a loopback
 /// stated for a group that rides the program's transport (`rides_program`), whose sockets are the
 /// program's; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy.
+#[inline(never)]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     listened: Option<&str>,

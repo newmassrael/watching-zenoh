@@ -1,0 +1,14 @@
+title = "a dictionary's key judged a word at a time"
+design = "docs/size/steps/key-ids-one-block.md"
+section = "3"
+status = "branch"
+branch = "dictionary-order-1226"
+change = "If2644e8c84ba6d7cdd4585fefc597e79c6b09865"
+families = ["open-close"]
+cases = ["*"]
+owner = "fix-replay-1223"
+# About 100 instructions of each row of the first reading, whose keys are near 24 bytes, ESTIMATED: a byte is 5
+# instructions of the walk that finds the place of a fault, a word of 8 about 15 of the one that answers whether
+# there is one.
+deletes = ["the walk for a fault's place in a dictionary with no fault"]
+after = ["KI-4"]

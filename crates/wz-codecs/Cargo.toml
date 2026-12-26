@@ -262,8 +262,8 @@ sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", d
 # R3009 — the chain is gone. The SCE pin of that round dropped the toolchain
 # from the forge runtime's build script, so this crate no longer pulls
 # `sce-build` (hence libxml2) into the build graph, and the old clause is true
-# for the reason it always gave. The two names now live only in the `xtask`
-# workspace.
+# for the reason it always gave. The two names now live only in SCE's own
+# workspace, where the generator is built.
 
 [dev-dependencies]
 # The files of the checkout the tests read at run time, each named by its tree path.

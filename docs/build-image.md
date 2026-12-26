@@ -40,7 +40,7 @@ The build variant (below) holds build tools only (`scripts/image/build/packages.
 - strace and bubblewrap (Layer C1st), libpcap's headers (Layers C1bs, C1bn), the -dev libraries the
   RocksDB engine and the codegen driver build against, and the locale sources the pico C ABI's time
   tests make a comma-radix locale from (Layer C1bnl);
-- shellcheck and actionlint at the versions `.github/workflows/nightly.yml` pins (Layer 0's job).
+- shellcheck and actionlint at the versions `scripts/lint-binaries.pins` states, which Layer 0's job reads too.
 
 It does not hold the oracles (zenohd, zenoh-c, the zenoh-pico CLI, the Zephyr SDK), the emulators
 (qemu) or the adjudicators (valgrind, protoc, tcpdump). They stay the machines' tools, declared in
@@ -95,7 +95,7 @@ variant's inputs, defined by `image_lock.py --recipe-manifest --variant <name>` 
 its own under `scripts/image/` (its `Containerfile` and `packages.list`) and the files it shares:
 `build.sh`, which builds every variant (it holds the BuildKit pin and the export options), is an
 input of each. The build variant (`noble build`) also takes `rust-toolchain.toml` and the values of
-the two lint pins in `nightly.yml` (the values, not the file, which changes daily). A variant's hash
+the two lint pins of `scripts/lint-binaries.pins` (the values, not the file). A variant's hash
 is taken over its own inputs alone, so a change to one variant's recipe moves that variant's line
 and no other, and a change to a shared file moves every variant that shares it. Every tracked file
 under `scripts/image/` is an input of a variant or the lock; Layer C0 fails an unclassified one, a
@@ -171,7 +171,7 @@ both places at once, and the plan line of every other unit is what it was.
 
 ## 7. Changing the image
 
-1. Change the recipe: `scripts/image/`, `rust-toolchain.toml`, or a lint pin in `nightly.yml`.
+1. Change the recipe: `scripts/image/`, `rust-toolchain.toml`, or `scripts/lint-binaries.pins`.
 2. Build each variant whose recipe moved with the script on a build machine:
    `bash scripts/image/build.sh --variant <name> --twice --print-lock-line`. It fails unless the two
    builds agree.
