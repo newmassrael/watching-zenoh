@@ -1,0 +1,22 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_burst_of_accepted_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_burst_of_dialed_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_burst_of_group_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_steady_state_of_accepted_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_steady_state_of_dialed_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|a_steady_state_of_group_datagrams_allocates_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|accepted_datagrams_held_by_the_session_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|accepted_datagrams_past_the_small_class_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|dialed_datagrams_held_by_the_session_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|dialed_datagrams_past_the_small_class_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|every_path_delivers_what_the_copying_path_reads" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|group_datagrams_held_by_the_session_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|group_datagrams_past_the_small_class_allocate_nothing" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|the_window_counts_an_allocation_on_the_acceptors_worker" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|the_window_counts_an_allocation_on_the_ring_worker" = ""
+"C1br datagram receive allocation :: wz-runtime-tokio|tests/datagram_rx_pool_allocations.rs|the_window_does_not_count_a_thread_that_is_not_the_measurements" = ""
+"C1br uring :: wz-runtime-tokio|src/lib.rs|stream_link::ring_selection::an_expiring_link_keeps_the_framed_body" = ""
