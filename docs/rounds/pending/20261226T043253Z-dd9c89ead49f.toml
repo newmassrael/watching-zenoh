@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three test cases ask where Fragments meet their sequence numbers and the channels beside them. TP-FRAG-12 has a Frame of the priority 2 between the two Fragments of a message of the priority 5: both are to be read. TP-FRAG-13 has a message whose first Fragment has the largest sequence number and whose last has 0. TP-FRAG-14 has the first Fragment of a message twice, with one sequence number: the second is to be discarded and the message read whole. B-SN-2 said the rule of a Frame alone; it says it of a Fragment too, by the line of zenoh's receiver that holds a Fragment to it. zenoh, zenoh-c and wz's library of each pass all three. zenoh-pico and wz's build of it pass TP-FRAG-13 and fail TP-FRAG-14: they drop the message under way with the Fragment that repeats, and zenoh-pico then ends the session.
+'''
+changes = '''
+- TP-FRAG-12, TP-FRAG-13 and TP-FRAG-14: cases, components, configurations, expected verdicts and records.
+- B-SN-2 is of a Frame or a Fragment, with the line of zenoh's receiver; the purposes that ask it quote the new words.
+- expected/TP-FRAG-14.toml: fail for zenoh-pico and wz-pico, with why.
+'''
+verification = '''
+- cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.
+- The live run of every case on six libraries: every answer is the one tabled, those of TP-FRAG-14 on the two pico libraries by the table as it was changed after that run. The two of TP-FRAG-11 on wz's zenoh libraries are the ones tabled before it.
+- clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0.
+'''
+carry = '''
+- The default of stale-sn-chain for wz-pico moves to keep in the repair of the rejoin; the line of wz-pico is pass then.
+- Fragments of two sessions, at once and one after the other, are the next step.
+'''
