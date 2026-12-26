@@ -188,8 +188,13 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-session-core/src/shared_key_ids.rs",
-        "make_room",
+        "block",
         "the most rows a dictionary reserves before its entries are read, so that a text that only seems a list takes no more; a document is read before any session, and a session that holds fewer refuses the dictionary at its open",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/shared_key_ids/block.rs",
+        "PLACE_BYTES",
+        "a constant that sizes the one place a library lays out for a dictionary's block, by the most entries the build lets a session hold; the place is one for the process, and a session that holds fewer refuses a longer dictionary at its open",
     ),
     Site::new(
         "crates/wz-session-core/src/face.rs",
