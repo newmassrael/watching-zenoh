@@ -406,6 +406,7 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
     let pool_rows = PeerPoolRows {
         aliases: each,
         remote_decls: each,
+        shared_decls: 0,
         interests: each,
     };
     let bytes = PeerTables::<Lent>::arena_bytes(rows).expect("within the address space")

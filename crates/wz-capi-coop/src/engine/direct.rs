@@ -95,7 +95,7 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
-use wz_session_core::session_tables::DeclaredRow;
+use wz_session_core::session_tables::told::Owed;
 
 #[cfg(any(wz_plans, wz_transmit_hold))]
 use wz_runtime_coop::faces::hold_written;
@@ -3552,15 +3552,27 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
 ) -> bool {
-    let ask = actions.set_room_ask(ask);
+    let before = actions.set_room_ask(ask);
     let reserve = actions.set_link_reserve(true);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
     actions.send_response_final(rid, qos);
-    let took = !actions.take_room_refused();
+    let took = !still_owed(actions, ask);
     actions.set_link_reserve(reserve);
-    actions.set_room_ask(ask);
+    actions.set_room_ask(before);
     took
+}
+
+/// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
+/// owed still. One sent past its wait (`RoomAsk::Spent`) is not: the session's expiry policy
+/// settled it, and a link that waits for its room in its sends (`wz_links_wait`) tells that expiry
+/// as a refusal too, which kept here would be sent again at every step, all behind it held back.
+#[cfg(wz_owes_answers)]
+fn still_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    ask: RoomAsk,
+) -> bool {
+    actions.take_room_refused() && !(cfg!(wz_links_wait) && ask == RoomAsk::Spent)
 }
 
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over
@@ -3576,7 +3588,7 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
     let sent = actions.send_written_reply(written, bytes);
-    let took = !actions.take_room_refused();
+    let took = !still_owed(actions, ask);
     actions.set_room_ask(before);
     match sent {
         Err(_) if took => super::owed::Sent::Lost,
@@ -7282,7 +7294,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The face is not moved from `at` until it is dropped there.
+    /// without being dropped. The face is not moved from `at` until it is dropped there. The bytes
+    /// of the room of its link's session (`Self::session`) are zero, or as a face made there before
+    /// left them: they are kept as they lie, and the session made there reads which
+    /// (`kernel_params`).
     // Out of line where the rows are made by two callers, the open's and a row made again later
     // (`make_face_row`): one body rather than a copy of the row's fields in each, measured 532 B
     // less in the peer image. A build with neither listen nor group makes the dial role's row
@@ -8027,7 +8042,7 @@ where
     // The join's parameters, written in the kernel's place of the row, which the last join's
     // session left holding nothing.
     // SAFETY: the row's place holds no session (above), and is this join's alone while the look
-    // that makes it holds the place.
+    // that makes it holds the place; its bytes are zero or a session's (`DirectFace::init_at`).
     let params = params.write(&state.engine, unsafe {
         kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
     });
@@ -16623,11 +16638,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read, made due when it was left owing, writes it after. An operation's write, the one that
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
-    /// for (`Self::waits_holder`). Whether the link refused `whole`, the declaration the operation
-    /// fails whole, which is the operation's to take back.
+    /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
+    /// operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<DeclaredRow>) -> bool {
+    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<Owed>) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -16654,7 +16669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell each face whose place is free the rows of `made` an operation declares
-    /// (`Replays::tell_made_faces`), under the take it decided in. A face whose place another send
+    /// on `key` (`Replays::tell_made_faces`), under the take it decided in. A face whose place another send
     /// holds, or whose room another waits for (`Self::passes_over`), is left owing them. Whether a
     /// link refused the declaration the operation fails whole.
     #[cfg(wz_plans)]
@@ -16663,11 +16678,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: &mut EngineState<L, C, Abi>,
         made: &mut super::replay::Made,
+        key: &str,
     ) -> bool {
         core.tell_made_faces(made, |core, at, made| {
             let write = |actions: &LinkHandle<C, SinkOf<L>>| {
                 (!self.passes_over(at, None, || false))
-                    .then(|| core.tell_made(at, made, &super::replay::Reach::Lent(actions)))
+                    .then(|| core.tell_made(at, made, key, &super::replay::Reach::Lent(actions)))
             };
             match self.direct.get(at)?.try_lend_actions(write) {
                 Lend::Lent(wrote) => wrote,
@@ -16691,13 +16707,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
     /// another thread may wait for the session's lock inside one. The faces whose place another
     /// send holds, and those owed a topology list, which are written once the take is let go of, and
-    /// whether a link refused `whole`, the declaration the operation fails whole.
+    /// whether a link refused `whole`, the change whose refusal is the operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_decided(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        whole: Option<DeclaredRow>,
+        whole: Option<Owed>,
     ) -> (super::ToldFaces, bool) {
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
@@ -17868,7 +17884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // there on the way.
         let key = state.engine.link_key()?;
         // SAFETY: the room holds no session (above), and the row's place is this making's alone
-        // while the caller holds it.
+        // while the caller holds it; its bytes are zero or a session's (`DirectFace::init_at`).
         let params = state.engine.link_params(key, unsafe {
             kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
         });
@@ -18482,7 +18498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (core, mut legs) = planning.parts();
             decide(core, &mut legs)
         };
-        self.finish_plan(planning, None, own);
+        self.finish_plan(planning, None, "", own);
         Some(decided)
     }
 
@@ -18493,16 +18509,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(super) fn planned_whole<U>(
         &self,
+        key: &str,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         let mut planning = self.begin_plan()?;
         let mut made = super::replay::Made::NONE;
         let decided = {
-            let (core, mut legs) = planning.parts();
+            let (core, legs) = planning.parts();
+            let mut legs = legs.about(key);
             legs.make_in(&mut made);
             decide(core, &mut legs)
         };
-        let refused = self.finish_plan(planning, Some(&mut made), None);
+        let refused = self.finish_plan(planning, Some(&mut made), key, None);
         Some((decided, refused))
     }
 
@@ -18525,9 +18543,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The decision `planning` made is done: the rows it declares, `made`, told to the faces, then
+    /// The decision `planning` made is done: the rows it declares on `key`, `made`, told to the faces, then
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
-    /// given back: whether a write refused the declaration the operation fails whole
+    /// given back: whether a write refused the change whose refusal is the operation's answer
     /// (`Made::whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -18535,6 +18553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         planning: Planning<'_, L, C, Abi>,
         made: Option<&mut super::replay::Made>,
+        key: &str,
         own: Option<&OwnMsg<'_, L, C, Abi>>,
     ) -> bool {
         let Planning { slot, mut held, .. } = planning;
@@ -18545,11 +18564,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0 .0;
         let mut waits = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
-        let mut refused = made.is_some_and(|made| self.write_made(core, made));
+        let mut refused = made.is_some_and(|made| self.write_made(core, made, key));
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
-            // The operation takes back what a link refused, so what it left owed is not written.
+            // The operation takes back a declaration a link refused, so what it left owed is not
+            // written, and the reader writes what is left after a refused retraction.
             if !refused {
                 (waits, refused) = self.write_told_decided(core, whole);
             }

@@ -1,0 +1,20 @@
+title = "a document is kept once, where its reading puts it"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "open-first-keep-1226"
+change = "I0761ba0ef664feca303b0cc1a04660b3fa6d577d"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# 1,250 instructions and 72 lines of LL of a first session's prepare under a profile, and about 500
+# instructions of a second's, estimated.
+estimate = [-900, 0]
+deletes = [
+  "KeyIds::keeping, of_document, place_in, stated and dictionary_at",
+  "Making::keep_document, text_is_list and written, and live::taken_alone",
+  "the kept rows: Rows, rows_of, state, limit, the row module and ROWS_MOST",
+  "StatedPolicies::placed_of_document, admit_placed and place_of_document",
+  "LimitSet::placed and admit_placed, and PolicyStatements::start_from_document",
+]
+after = ["OD-7"]

@@ -2028,6 +2028,19 @@ where = "local"
 mem_mb = 384
 where = "local"
 
+# The lane it runs is a program, which no budget counts.
+[tool."traced_lane.py"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --probe"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --selftest"]
+mem_mb = 64
+where = "local"
+
 [tool."tree_counts.py"]
 mem_mb = 512
 where = "local"
