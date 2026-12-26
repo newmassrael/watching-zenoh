@@ -115,8 +115,7 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
-/// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
-/// caller's own key when it is already a declaration, which is shared rather than declared again.
+/// none). Answers the row, which its owner retracts on the session's engine.
 #[cfg(any(
     feature = "advanced",
     all(test, feature = "peer", feature = "link-tcp")
@@ -124,20 +123,15 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
     crate::door::declare_part(
         &TOKEN_FACTS,
-        session.engine(),
-        session.handle.ext.entity_keys(),
-        Some(session.mode()),
+        session.parts(),
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
-        core::ptr::null(),
     )
     .map(|(row, _)| row)
 }
@@ -404,14 +398,12 @@ pub(crate) const LIVELINESS_SUBSCRIBER_MOVES: crate::door::Moves =
 /// callback, which drops the closure.
 ///
 /// # Safety
-/// `existing` is the caller's own key when it is already a declaration; `closure` is counted in
-/// no owner (`CClosure::uncounted`).
+/// `closure` is counted in no owner (`CClosure::uncounted`).
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
     keys: crate::session_ext::EntityKeys,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     closure: crate::pubsub::CClosure,
     history: bool,
     session: Option<wz_capi_port::LetGo>,
@@ -421,17 +413,17 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     let sink = liveliness_sink(closure, session);
     crate::door::declare_part(
         &LIVELINESS_SUBSCRIBER_FACTS,
-        engine,
-        keys,
-        None,
+        crate::door::PartsOf {
+            engine,
+            keys,
+            role: None,
+        },
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::liveliness_subscriber(
             history, sink,
         ))),
         wz_session_core::link_restriction::EntityLinks::ANY,
-        crate::keyexpr::row_owner(engine),
     )
     .map(|(row, _)| row)
 }
@@ -772,7 +764,6 @@ mod tests {
         let token = declare_token(
             crate::write_filter::PicoSession::of(handle),
             "demo/tok/*",
-            None,
             wz_session_core::link_restriction::EntityLinks::ANY,
         )
         .expect("declared");

@@ -253,6 +253,9 @@ fn named_zid(
 /// return that skipped the release would leak the caller's context. `z_info.c`
 /// depends on exactly this: it builds a closure, moves it into
 /// `z_info_routers_zid`, and then reuses the variable.
+///
+/// One body for the two doors: inlined, the walk was laid out in each.
+#[inline(never)]
 unsafe fn enumerate_peers(
     zs: *const z_loaned_session_t,
     callback: *mut z_moved_closure_zid_t,

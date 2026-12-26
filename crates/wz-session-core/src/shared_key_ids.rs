@@ -67,6 +67,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "shared-key-ids")]
+use core::cmp::Ordering;
 use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
@@ -84,9 +86,9 @@ use crate::json5_rows::{after_element, read_more_rows, Row};
 use crate::json5_rows::{
     after_member, first, open_object, read_rows, Refused, RowMember, RowValue,
 };
-#[cfg(feature = "shared-key-ids")]
-use crate::keyexpr_canon::validate_keyexpr;
 use crate::keyexpr_canon::KeyexprRefusal;
+#[cfg(feature = "shared-key-ids")]
+use crate::keyexpr_canon::{is_canon, validate_keyexpr};
 #[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_match::is_wild;
 #[cfg(feature = "shared-key-ids")]
@@ -380,8 +382,8 @@ struct Entry {
     /// How many bytes past its key the entry ends in the text, where the text holds a document's
     /// list; 0 where it is the keys alone.
     tail: u16,
-    /// No fact of this entry: the place of the entry whose key is, by its bytes, the one after as
-    /// many keys as there are entries before this one.
+    /// No fact of this entry: the place of the entry whose key is, in the order of [`key_rank`],
+    /// the one after as many keys as there are entries before this one.
     by_key: u16,
 }
 
@@ -450,15 +452,20 @@ impl PartialEq for KeyIds {
 impl Eq for KeyIds {}
 
 /// The rank of the entry whose key is `key` among the entries by key, or the rank it belongs at.
+/// The keys are in the order of their lengths, those of one length in the order of their bytes: an
+/// entry's length lies in its row, so its text is read only where the lengths are one.
 #[cfg(feature = "shared-key-ids")]
 fn key_rank(text: &str, entries: &[Entry], key: &str) -> Result<usize, usize> {
-    // By bytes, the order of the text itself: no place is asked to be a character's.
+    let key = key.as_bytes();
     entries.binary_search_by(|ranked| {
-        entries
-            .get(usize::from(ranked.by_key))
-            .and_then(|entry| text.as_bytes().get(entry.at as usize..entry.key_end()))
-            .unwrap_or_default()
-            .cmp(key.as_bytes())
+        let Some(entry) = entries.get(usize::from(ranked.by_key)) else {
+            return Ordering::Less;
+        };
+        let len = usize::from(entry.len).cmp(&key.len());
+        len.then_with(|| {
+            let held = text.as_bytes().get(entry.at as usize..entry.key_end());
+            held.unwrap_or_default().cmp(key)
+        })
     })
 }
 
@@ -508,22 +515,13 @@ impl<'a> Placing<'a> {
         let text = self.list.unwrap_or(ids.text());
         let key = entry.key(text);
         if entry.id == 0
-            || validate_keyexpr(key).is_err()
+            || !is_canon(key)
             || against_the_build(entry.id, key).iter().any(Option::is_some)
         {
             return None;
         }
-        // A list written in the order of its keys asks one comparison an entry.
-        let past = entries
-            .last()
-            .and_then(|last| entries.get(usize::from(last.by_key)))
-            .is_none_or(|last| last.key(text) < key);
+        let rank = key_rank(text, entries, key).err()?;
         let count = entries.len();
-        let rank = if past {
-            count
-        } else {
-            key_rank(text, entries, key).err()?
-        };
         let at = match entries.last() {
             // A list written in the order of its ids asks one comparison an entry.
             Some(last) if last.id >= entry.id => entries

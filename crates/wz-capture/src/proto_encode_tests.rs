@@ -15,7 +15,8 @@ use alloc::vec::Vec;
 
 use crate::payload::formats::{FormatMap, PayloadFormat, Protobuf};
 use crate::proto_encode::{
-    encode_message, EncodeError, ValueError, MAX_ENCODED_BYTES, MAX_VALUES_DEPTH,
+    encode_message, EncodeError, EncodeSchema, Plan, ValueError, MAX_ENCODED_BYTES,
+    MAX_MESSAGE_BYTES, MAX_VALUES_DEPTH,
 };
 use crate::proto_schema::{declarations_from_proto, ProtoFile};
 
@@ -1294,4 +1295,183 @@ fn map_entries_move_whole_into_key_order() {
             "12017a",
         )
     );
+}
+
+// ---- a schema kept, a message planned, bytes lent ---------------------------
+
+/// The plan of `values` as `root`, with `lent` lent.
+fn planned(root: &str, schema: &str, values: &str, lent: &[&[u8]]) -> Result<Plan, EncodeError> {
+    let lengths: Vec<usize> = lent.iter().map(|bytes| bytes.len()).collect();
+    EncodeSchema::read(&files(&[("a.proto", schema)]), 0)
+        .map_err(EncodeError::Schema)?
+        .plan(root, values, &lengths)
+}
+
+/// The message a plan is, which is as long as it says.
+fn written(plan: &Plan, lent: &[&[u8]]) -> Vec<u8> {
+    let out = plan.pieces(|at| lent[at]).collect::<Vec<_>>().concat();
+    assert_eq!(out.len(), plan.length());
+    out
+}
+
+fn plan_error(schema: &str, values: &str, lent: &[&[u8]]) -> ValueError {
+    match planned("M", schema, values, lent) {
+        Err(EncodeError::Value(v)) => v,
+        Err(other) => panic!("expected a value error, got: {other}"),
+        Ok(plan) => panic!("expected a refusal, got {plan:?}"),
+    }
+}
+
+#[test]
+fn a_kept_schema_builds_and_refuses_what_a_schema_read_for_one_call_does() {
+    let schema = format!(
+        "{P3}enum E {{ Z = 0; A = 1; }} message M {{ int32 n = 1; M m = 2; repeated sint32 r = 3; \
+         map<string, bytes> b = 4; E e = 5; string bad = 6 [json_name = 7]; }} \
+         message N {{ int32 n = 1; repeated string s = 2; }}"
+    );
+    let kept = EncodeSchema::read(&files(&[("a.proto", &schema)]), 0).expect("it reads");
+    for (root, values) in [
+        ("N", r#"{"n": 7, "s": ["a", ""]}"#),
+        ("N", "{}"),
+        ("N", r#"{"n": "x"}"#),
+        ("N", r#"{"n": 1"#),
+        ("N", r#"{"s": [null]}"#),
+        // Its json_name is refused only where the values reach the message.
+        ("M", "{}"),
+        ("E", "{}"),
+        ("Nope", "{"),
+    ] {
+        let once = run(root, &schema, values);
+        let plan = kept.plan(root, values, &[]).map(|p| written(&p, &[]));
+        assert_eq!(plan, once, "{root} {values}");
+    }
+    let broken = files(&[("a.proto", "message")]);
+    assert_eq!(
+        EncodeSchema::read(&broken, 0)
+            .err()
+            .map(EncodeError::Schema),
+        encode_message("M", &broken, 0, "{}").err()
+    );
+}
+
+#[test]
+fn a_schema_and_a_plan_may_be_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<EncodeSchema>();
+    shared::<Plan>();
+}
+
+#[test]
+fn lent_bytes_stand_wherever_a_bytes_value_may() {
+    let schema = format!(
+        "{P3}message M {{ bytes b = 1; repeated bytes r = 2; map<string, bytes> m = 3; M n = 4; \
+         string s = 5; }}"
+    );
+    let given = r#"{"s":"z","b":"QQ==",
+        "r":[{"@lent":2},"QkI=",{"@lent":0}],
+        "m":{"z":{"@lent":1},"a":"Qw=="},
+        "n":{"b":{"@lent":3}}}"#;
+    let lent: [&[u8]; 4] = [b"zero", b"one", b"two", &[0x55; 200]];
+    let plan = planned("M", &schema, given, &lent).expect("it is planned");
+    let long = "VVVV".repeat(66) + "VVU=";
+    let same = format!(
+        r#"{{"s":"z","b":"QQ==","r":["dHdv","QkI=","emVybw=="],
+            "m":{{"z":"b25l","a":"Qw=="}},"n":{{"b":"{long}"}}}}"#
+    );
+    assert_eq!(Ok(written(&plan, &lent)), run("M", &schema, &same));
+}
+
+/// The place decides, not the name: `@lent` is a key like any other where no bytes
+/// value belongs.
+#[test]
+fn a_key_of_the_name_is_a_key_where_no_bytes_value_belongs() {
+    let schema = format!(
+        "{P3}message M {{ map<string, bytes> m = 1; P p = 2; }} \
+         message P {{ int32 n = 1 [json_name = \"@lent\"]; }}"
+    );
+    let given = r#"{"m":{"@lent":{"@lent":0}},"p":{"@lent":0}}"#;
+    let plan = planned("M", &schema, given, &[b"x"]).expect("it is planned");
+    let same = r#"{"m":{"@lent":"eA=="},"p":{"n":0}}"#;
+    assert_eq!(Ok(written(&plan, &[b"x"])), run("M", &schema, same));
+}
+
+#[test]
+fn an_empty_loan_is_an_empty_value_and_counts_as_named() {
+    for (field, want) in [("bytes b = 1;", ""), ("optional bytes b = 1;", "0a00")] {
+        let plan = planned("M", &m(P3, field), r#"{"b":{"@lent":0}}"#, &[b""]);
+        let plan = plan.expect("it is planned");
+        assert_eq!(hex(&written(&plan, &[b""])), want, "{field}");
+    }
+}
+
+#[test]
+fn a_loan_is_named_once_by_a_number_there_is() {
+    let schema = m(P3, "bytes b = 1; repeated bytes r = 2; string s = 3;");
+    for (values, path, reason) in [
+        (
+            r#"{"b":{"@lent":1}}"#,
+            "/b",
+            "`1` is the number of no lent bytes: 1 are lent",
+        ),
+        (
+            r#"{"b":{"@lent":-1}}"#,
+            "/b",
+            "`-1` is the number of no lent bytes",
+        ),
+        (
+            r#"{"b":{"@lent":0.5}}"#,
+            "/b",
+            "`0.5` is the number of no lent bytes",
+        ),
+        (r#"{"b":{"@lent":"0"}}"#, "/b", "and nothing else"),
+        (r#"{"b":{"@lent":0,"x":1}}"#, "/b", "and nothing else"),
+        (r#"{"b":{}}"#, "/b", "and nothing else"),
+        (r#"{"b":{"lent":0}}"#, "/b", "not `lent`"),
+        (
+            r#"{"r":[{"@lent":0},{"@lent":0}]}"#,
+            "/r/1",
+            "named a second time",
+        ),
+        (
+            r#"{"s":{"@lent":0}}"#,
+            "/s",
+            "expected a string, found an object",
+        ),
+        (r#"{"b":"QQ=="}"#, "", "no value names the lent bytes 0"),
+    ] {
+        let e = plan_error(&schema, values, &[b"x"]);
+        assert_eq!(e.path, path, "{values}: {}", e.reason);
+        assert!(e.reason.contains(reason), "{values}: {}", e.reason);
+    }
+    // A caller that lends nothing has no such value: the refusal is the one it had.
+    let e = value_error("M", &schema, r#"{"b":{"@lent":0}}"#);
+    assert_eq!(e.reason, "expected a base64 string, found an object");
+}
+
+/// The bounds count lengths, so no byte is needed to reach them.
+#[test]
+fn a_planned_message_has_a_bound_with_the_lent_bytes_and_one_without() {
+    let schema = m(P3, "bytes b = 1; string s = 2;");
+    let kept = EncodeSchema::read(&files(&[("a.proto", &schema)]), 0).expect("it reads");
+    let all = |lent: usize| kept.plan("M", r#"{"b":{"@lent":0}}"#, &[lent]);
+    // A tag and four bytes of length.
+    let plan = all(MAX_MESSAGE_BYTES - 5).expect("it is at the bound");
+    assert_eq!(plan.length(), MAX_MESSAGE_BYTES);
+    match all(MAX_MESSAGE_BYTES - 4) {
+        Err(EncodeError::Value(e)) => {
+            assert_eq!(e.path, "/b");
+            assert!(e.reason.contains("71303168"), "{}", e.reason);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // The bound of what the values give is the one it was, whatever is lent beside it.
+    let text = "x".repeat(MAX_ENCODED_BYTES);
+    let values = format!(r#"{{"b":{{"@lent":0}},"s":"{text}"}}"#);
+    match kept.plan("M", &values, &[9]) {
+        Err(EncodeError::Value(e)) => {
+            assert_eq!(e.path, "/s");
+            assert!(e.reason.contains("4194304"), "{}", e.reason);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }

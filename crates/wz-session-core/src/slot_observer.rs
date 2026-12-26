@@ -1843,6 +1843,11 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peers.remote.interest_named(interest_id),
             );
         }
+        // A token its caller took is asked nothing by the planes of the other kinds.
+        #[cfg(feature = "liveliness-token")]
+        if taken.tokens && declare.of_token() {
+            return self.token_of_record(peers, requesters, declare, false);
+        }
         self.declarations_of_record(
             cx,
             peers,
@@ -2232,17 +2237,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         taken: Taken,
     ) -> crate::declare::remote::DeclareCame {
         // The planes of the tokens and of the snapshots read a record of any kind.
-        #[cfg(any(
-            feature = "liveliness-subscriber",
-            feature = "liveliness-token",
-            feature = "liveliness-get"
-        ))]
+        #[cfg(any(feature = "liveliness-subscriber", feature = "liveliness-get"))]
         let record = declare.record();
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        ))]
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         use crate::declare::remote::DeclKind;
         #[cfg(feature = "liveliness-subscriber")]
         {
@@ -2290,13 +2287,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 }
             }
         }
+        #[cfg(feature = "liveliness-token")]
+        if declare.of_token() {
+            return self.token_of_record(peers, requesters, declare, taken.replies);
+        }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
         // them: an `M=0` alias names an id WE declared and is answered out of the right table,
         // which is lent for a declaration that names one alone.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
-            feature = "liveliness-token",
             feature = "liveliness-get",
         ))]
         let peer_table = peers.subscribers.mapping_spaces_over(
@@ -2313,75 +2313,48 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
-        // Read once: one plane takes a record.
-        #[cfg(any(
-            all(feature = "declare-subscriber", feature = "declare-queryable"),
-            feature = "liveliness-token"
-        ))]
+        #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
         let named = DeclKind::named_by(&declare.view().body);
-        #[cfg(feature = "liveliness-token")]
-        let of_token = named == Some(DeclKind::Token);
-        #[cfg(not(feature = "liveliness-token"))]
-        let of_token = false;
         // What a Declare says of the peer beside its declaration (an Interest answered, its first
         // declarations ended) is read by the plane that takes it, so one takes every record.
-        let came = if of_token {
-            // A token moves no row of the tables below: its listeners are told, where any are.
-            #[cfg(feature = "liveliness-token")]
-            if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
-                && self.liveliness.is_listened_to()
-            {
-                #[cfg(feature = "liveliness-get")]
-                let claimed = |id: u64| requesters.claims(id);
-                #[cfg(not(feature = "liveliness-get"))]
-                let claimed = |_: u64| false;
-                self.liveliness
-                    .dispatch_record_unclaimed(record, peer_table, &claimed);
-            }
-            let interest_id = declare.view().interest_id.as_option().copied();
-            crate::declare::remote::DeclareCame::moving(peers.remote.interest_named(interest_id))
-        } else {
-            // One place reads the record into the table of the kind its plane is, the subscribers'
-            // and the queryables' being one table's body.
-            #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
-            {
-                #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
-                let (kind, table) = if named == Some(DeclKind::Queryable) {
-                    (DeclKind::Queryable, &mut self.remote_queryables.0)
-                } else {
-                    (DeclKind::Subscriber, &mut self.remote_subscribers.0)
-                };
-                #[cfg(all(feature = "declare-subscriber", not(feature = "declare-queryable")))]
-                let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
-                #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
-                let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
-                let written = taken.ahead.written;
-                let meets = |key: &str, declared: bool| {
-                    own_tables.watches_declared(kind, key, written.filter(|_| declared))
-                };
-                let mut frame = Default::default();
-                table.dispatch_record_of_kind(
-                    kind,
-                    &mut peers.remote,
-                    &peers.keys,
-                    declare,
-                    peer_table,
-                    crate::declare::remote::Reads {
-                        local: crate::declare::remote::LocalMatch::new(&own),
-                        watches: crate::declare::remote::Watches::new(
-                            crate::declare::remote::KeyMeets::new(&meets),
-                            own_tables.filter_moves(),
-                        ),
-                    },
-                    self.room.buffer(&mut frame),
-                )
-            }
-            // A build that keeps no table of a peer's declarations reads none.
-            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-            {
-                crate::declare::remote::DeclareCame::NOTHING
-            }
+        // One place reads the record into the table of the kind its plane is, the subscribers'
+        // and the queryables' being one table's body.
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let came = {
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-queryable"))]
+            let (kind, table) = if named == Some(DeclKind::Queryable) {
+                (DeclKind::Queryable, &mut self.remote_queryables.0)
+            } else {
+                (DeclKind::Subscriber, &mut self.remote_subscribers.0)
+            };
+            #[cfg(all(feature = "declare-subscriber", not(feature = "declare-queryable")))]
+            let (kind, table) = (DeclKind::Subscriber, &mut self.remote_subscribers.0);
+            #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
+            let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
+            let written = taken.ahead.written;
+            let meets = |key: &str, declared: bool| {
+                own_tables.watches_declared(kind, key, written.filter(|_| declared))
+            };
+            let mut frame = Default::default();
+            table.dispatch_record_of_kind(
+                kind,
+                &mut peers.remote,
+                &peers.keys,
+                declare,
+                peer_table,
+                crate::declare::remote::Reads {
+                    local: crate::declare::remote::LocalMatch::new(&own),
+                    watches: crate::declare::remote::Watches::new(
+                        crate::declare::remote::KeyMeets::new(&meets),
+                        own_tables.filter_moves(),
+                    ),
+                },
+                self.room.buffer(&mut frame),
+            )
         };
+        // A build that keeps no table of a peer's declarations reads none.
+        #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
+        let came = crate::declare::remote::DeclareCame::NOTHING;
         #[cfg(feature = "liveliness-get")]
         if !taken.replies {
             requesters.dispatch_record(record, peer_table);
@@ -2389,6 +2362,51 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
         came
+    }
+
+    /// The planes a peer's token is handed to beside the liveliness subscribers, by every dispatch
+    /// that takes one: the listeners on tokens, where any is installed, then the pending snapshots
+    /// unless the caller handed them their answers (`replied`). A token moves no row of a peer's
+    /// subscribers or queryables, so its record moved something where it is the first the peer
+    /// answers an Interest by, and nothing else.
+    #[inline(always)]
+    #[cfg(all(
+        wz_lent_records,
+        feature = "codec-declare",
+        feature = "liveliness-token"
+    ))]
+    fn token_of_record<Q: RequesterTables, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        replied: bool,
+    ) -> crate::declare::remote::DeclareCame {
+        let spaces = || {
+            let own = if declare.names_own_space() {
+                self.tables.own_space()
+            } else {
+                None
+            };
+            peers.subscribers.mapping_spaces_over(&peers.keys, own)
+        };
+        if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
+            && self.liveliness.is_listened_to()
+        {
+            #[cfg(feature = "liveliness-get")]
+            let claimed = |id: u64| requesters.claims(id);
+            #[cfg(not(feature = "liveliness-get"))]
+            let claimed = |_: u64| false;
+            self.liveliness
+                .dispatch_record_unclaimed(declare.record(), spaces(), &claimed);
+        }
+        #[cfg(feature = "liveliness-get")]
+        if !replied {
+            requesters.dispatch_record(declare.record(), spaces());
+        }
+        let _ = (requesters, replied);
+        let interest_id = declare.view().interest_id.as_option().copied();
+        crate::declare::remote::DeclareCame::moving(peers.remote.interest_named(interest_id))
     }
 
     /// The pending gets' plane of a Response or a ResponseFinal lent where its frame lies, unless
@@ -3297,6 +3315,60 @@ mod tests {
         }
         assert_eq!(*told.lock().unwrap(), expected);
         assert!(f.declared.lock().unwrap().is_empty(), "no subscriber");
+    }
+
+    /// A token's record moves something where it is the first the peer answers an Interest by, and
+    /// nothing else of it does: taken ahead by its caller or dispatched to every plane alike. The
+    /// CONTROL is the token that names no Interest, and the initial one's. Turned red by a token's
+    /// exit that reads no Interest of the record (`SlotObserverOf::token_of_record`), or that says
+    /// each token moved something.
+    #[cfg(all(feature = "rx-control", feature = "liveliness-token"))]
+    #[test]
+    fn a_token_moves_something_as_the_first_answer_to_an_interest_alone() {
+        for tokens in [true, false] {
+            let mut f = fixture(false);
+            let mut moved = |declare| {
+                let wire = fx::stamped(declare)
+                    .try_as_borrowed()
+                    .expect("a borrowed view")
+                    .encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                let record = crate::driver_loop::InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Declare(&declare),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                f.observer
+                    .dispatch_declare_record(
+                        &mut (),
+                        &mut f.peers,
+                        &mut f.requesters,
+                        record.lent_declare().expect("a Declare"),
+                        &NoOtherPeers,
+                        TakenAhead {
+                            tokens,
+                            ..Default::default()
+                        },
+                    )
+                    .moved()
+            };
+            let token = |id| fx::declare(fx::decl_token(id, 7, Some("/a")));
+            assert!(!moved(token(1)), "CONTROL");
+            assert!(
+                !moved(fx::answering(
+                    token(2),
+                    crate::extbound::INITIAL_INTEREST_ID
+                )),
+                "CONTROL"
+            );
+            assert!(moved(fx::answering(token(3), 9)), "taken ahead: {tokens}");
+            assert!(!moved(fx::answering(token(4), 9)));
+            assert!(!moved(fx::declare(fx::undecl_token(3))));
+        }
     }
 
     /// Dispatch `record` to `f`'s observer, through every plane.

@@ -213,7 +213,6 @@ LINE_TABLES = {
     "docs/deterministic-tests/python-nondeterministic.tsv": _COLUMNS,
     "docs/deterministic-tests/python-system-layer.tsv": _COLUMNS,
     "docs/z8-examples-expected.tsv": _CELL,
-    "docs/z8-expected-coop.tsv": _CELL,
     "docs/z8-expected.tsv": _CELL,
     "scripts/lib/c1bnl_build_weights.tsv": _WORD,
     "scripts/lib/c1bnl_leg_weights.tsv": _WORD,

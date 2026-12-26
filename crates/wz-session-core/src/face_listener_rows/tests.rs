@@ -243,6 +243,58 @@ fn a_row_whose_gate_another_declare_makes_is_passed_over() {
     assert_eq!(row_of(first), FIRST_LINK_ROW, "CONTROL: free to be made");
 }
 
+/// Two declares that come to one row whose gate is not made each end with a row of its own, whichever
+/// of them the row falls to, and neither waits for the other: the one that read the row as free to
+/// make finds it taken by one beside it and takes the next, and one that comes while the gate is
+/// being made passes it over. The second declare runs inside the first, between its steps, so no
+/// thread decides which comes first. Turned red by a declare that takes the row it read without asking
+/// whether another took it since: both would hold the first row, and the first's listener would be
+/// lost under the second.
+#[test]
+fn two_declares_at_one_unmade_row_each_take_a_row() {
+    if MAX_LINK_EVENTS_LISTENERS < 2 {
+        return;
+    }
+    for (step, outer, inner) in [
+        (UNMADE, FIRST_LINK_ROW + 1, FIRST_LINK_ROW),
+        (MAKING, FIRST_LINK_ROW, FIRST_LINK_ROW + 1),
+    ] {
+        let log = Arc::new(Log::default());
+        let rows = listeners(&SessionLimits::BUILD);
+        let second = core::cell::Cell::new(None);
+        let first = rows
+            .declare_beside(
+                ListenerPlane::Links,
+                heard(0, None, "first", &log),
+                |word| {
+                    if word == step && second.get().is_none() {
+                        second.set(declare(&rows, ListenerPlane::Links, 0, "second", &log));
+                    }
+                },
+            )
+            .ok()
+            .expect("a row");
+        let second = second.get().expect("the other declare's row");
+        assert_eq!(
+            (row_of(first), row_of(second)),
+            (outer, inner),
+            "the second came at the word {step}"
+        );
+        rows.tell(FaceEventKind::Up, &told(0));
+        let mut told_to = log.taken();
+        told_to.sort_unstable();
+        assert_eq!(
+            told_to,
+            [("first", "heard"), ("second", "heard")],
+            "both stand"
+        );
+        rows.undeclare(first);
+        assert_eq!(log.taken(), [("first", "ended")], "each by its own id");
+        rows.close();
+        assert_eq!(log.taken(), [("second", "ended")]);
+    }
+}
+
 /// The listeners of one plane are told a change in the order they were declared in, a departure as
 /// an arrival, while the planes are told a departure in the other order. CONTROL: the arrival, which
 /// a walk back along every row on a departure tells the same. Turned red by that walk, which tells

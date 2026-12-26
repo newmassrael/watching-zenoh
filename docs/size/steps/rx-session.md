@@ -1543,6 +1543,34 @@ encoding, a test and a branch more for each record that has neither: 32 of a str
 no line of the source to them and are not explained. S4 leaves that as it is, and the instructions of a receive were not
 counted on this step.
 
+**S5, a source is what its read judged** (`rxs-S5`). The codec's read of a source, and of a replier's name, now judges the
+body as its document says it and hands its parts, and keeps no run of the whole body. The run of S4 would be a second walk of
+bytes already judged. So the wire's form is one writer's and one reader's, and everything between holds the parts:
+
+| who | S4 | now |
+|---|---|---|
+| `SourceRef` | the body's run | the zid where it lies, and the two numbers in the order the body says them |
+| a view's source | read again, by `said` | `SourceRef::judged`, one question for the 32 bits of both numbers |
+| bytes no view judged (a repeat of a Push, an owned chain) | `said` | `SourceRef::read`, the one reader |
+| a Request, a Response and a Push that state one | lay the run | `Layout::source`, the one writer, by the body a replier's name is written by |
+| who asks for a number | a walk of the bytes | a field |
+| a record of a cache | the run behind its length | the two numbers and the zid's length, and the zid behind them |
+| a reply left past its read (`LentBody`, `ReplyAsk`) | the runs of its source and its replier, read as it was handed | their parts |
+
+It deletes `SourceInfo::laid`, `SourceRef::kept` with its unsafe contract, `bytes`, `eid_and_sn`, `id_and_sn` and `said`.
+A Hello is read by its document as every other message is, where the build has one rule for its chain
+(`ScoutingExtRule::HELD`), so such a build links no walk by a set.
+
+**Owed: instructions.** S4 made a source its bytes for who receives one, sends one on and keeps one. Those are the cells that
+must not lose, each against the commit before S5:
+
+- a receive of a put with one node's source, with two nodes' in turn, with a source here and gone, and of a deletion with a
+  source: one and sixteen in a batch, with threads and in one thread;
+- a kept C sample with a source, and an advanced cache's record of one, kept and replayed;
+- a put, a query and a reply that state a source.
+
+`SourceRef` takes 24 bytes on a target of 64 bits, 16 before, so a query and a reply each hold eight more.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through

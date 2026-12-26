@@ -16,10 +16,6 @@
 //!   advanced publisher, which pico keeps in the session (`_last_timestamp`) so
 //!   that the session's stamps strictly increase whichever clock they were read
 //!   from;
-//! - with `connectivity`, the session's CONNECTIVITY listeners, which pico keeps in
-//!   the session itself (`vendor/zenoh-pico/src/api/connectivity.c` @
-//!   `_z_connectivity_transport_listener_intmap_insert(&session->_connectivity_transport_event_listeners, id,`)
-//!   and which therefore live exactly as long as it does;
 //! - with `admin-space`, the session's ADMIN SPACE, which pico also keeps in the
 //!   session (`_admin_space_queryable_id`) and clears with it.
 
@@ -41,9 +37,6 @@ pub(crate) type EntityKeys =
     Bound<EntityKeyDeclaration, { <EntityKeyDeclaration as PolicyValue>::HELD }>;
 use wz_session_core::WhatAmI;
 
-#[cfg(feature = "connectivity")]
-use crate::session::EngineHold;
-
 /// This session's pico-side state; see the module doc.
 pub(crate) struct PicoSessionExt {
     /// The session's own role — pico's `zn->_mode`.
@@ -60,10 +53,6 @@ pub(crate) struct PicoSessionExt {
     /// publishers and a publisher that timestamps its writes reach it.
     #[cfg(wz_session_value)]
     pub(crate) time: crate::session_value::TimeHold,
-    /// The engine whose face plane holds this session's connectivity listeners, so they are let go
-    /// of with the session, closed or not.
-    #[cfg(feature = "connectivity")]
-    faces: EngineHold,
     /// Whether the admin space runs, and what it reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
@@ -155,8 +144,6 @@ impl LimitsTold {
 pub(crate) struct ExtParts<'a> {
     /// The session's own role.
     pub(crate) mode: WhatAmI,
-    /// The session's id.
-    pub(crate) zid: &'a [u8],
     /// The policies the session runs under, read where the open holds them and copied into the
     /// state only where a door reads them.
     pub(crate) policy: &'a SessionPolicy,
@@ -173,15 +160,14 @@ pub(crate) struct ExtParts<'a> {
     /// reports as the transport's link.
     #[cfg(feature = "admin-space")]
     pub(crate) transport: crate::admin_space::TransportEnd,
-    /// The session's value, made in its place with the session's engine.
+    /// The place of the session's value, which is made there with the session's tables.
     #[cfg(wz_session_value)]
-    pub(crate) value: &'a crate::session_value::SessionValue,
+    pub(crate) value: NonNull<crate::session_value::SessionValue>,
 }
 
 impl PicoSessionExt {
-    /// Make the state of the session `parts` names where it lies, at `at`: over the faces of
-    /// `engine`, the engine that runs it, with the connectivity plane. Each part is written once
-    /// into its field, so the state is never a value on the open's stack.
+    /// Make the state of the session `parts` names where it lies, at `at`. Each part is
+    /// written once into its field, so the state is never a value on the open's stack.
     ///
     /// The session holds a node clock where [`holds_node_clock`] says so, and it
     /// STAMPS whatever the role, which is pico's: a pico session's timestamps come
@@ -195,14 +181,9 @@ impl PicoSessionExt {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
-    pub(crate) unsafe fn make_in(
-        at: NonNull<Self>,
-        parts: ExtParts<'_>,
-        #[cfg(feature = "connectivity")] engine: &EngineHold,
-    ) {
+    pub(crate) unsafe fn make_in(at: NonNull<Self>, parts: ExtParts<'_>) {
         let ExtParts {
             mode,
-            zid,
             policy,
             #[cfg(wz_limits_told)]
             limits,
@@ -219,11 +200,10 @@ impl PicoSessionExt {
         // with it apart from the handle, and in the session's own state otherwise.
         #[cfg(not(wz_session_value))]
         let time = crate::last_timestamp::SessionTime::new();
+        // SAFETY: the caller's: the place is the session's own, which stands while the engine the
+        // handle holds does, and no door reads the handle before the session's tables are made.
         #[cfg(wz_session_value)]
-        let time = crate::session_value::TimeHold::of(value);
-        // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
-        // build; the cooperative engine's open built the session's in its place.
-        let _ = zid;
+        let time = unsafe { crate::session_value::TimeHold::of(value) };
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(policy);
         #[cfg(feature = "advanced")]
@@ -237,8 +217,6 @@ impl PicoSessionExt {
                 #[cfg(feature = "advanced")]
                     clock: _,
                 time: _,
-                #[cfg(feature = "connectivity")]
-                    faces: _,
                 #[cfg(feature = "admin-space")]
                     admin_space: _,
                 #[cfg(any(
@@ -280,8 +258,6 @@ impl PicoSessionExt {
             #[cfg(feature = "advanced")]
             addr_of_mut!((*at).clock).write(NodeClockHold {});
             addr_of_mut!((*at).time).write(time);
-            #[cfg(feature = "connectivity")]
-            addr_of_mut!((*at).faces).write(crate::session::EngineHold::clone(engine));
             #[cfg(feature = "admin-space")]
             addr_of_mut!((*at).admin_space)
                 .write(crate::admin_space::AdminSpaceSlot::new(transport));
@@ -323,14 +299,6 @@ impl PicoSessionExt {
     pub(crate) const fn entity_keys(&self) -> EntityKeys {
         self.entity_keys
     }
-
-    /// The session was closed: let go of its connectivity listeners, which runs their closures'
-    /// `drop(context)` now and not when the session handle is dropped. A closed session
-    /// delivers nothing, and pico clears its listener maps in `z_close`.
-    pub(crate) fn close_listeners(&self) {
-        #[cfg(feature = "connectivity")]
-        EngineHold::as_ref(&self.faces).close_face_watchers();
-    }
 }
 
 /// What a holder of the session keeps to reach the session's node clock. The cooperative engine
@@ -348,15 +316,6 @@ impl NodeClockHold {
         {
             engine.node_clock().view()
         }
-    }
-}
-
-#[cfg(feature = "connectivity")]
-impl Drop for PicoSessionExt {
-    /// Let go of every listener: their C contexts are released no later than the session is,
-    /// which is when pico clears the session's listener maps.
-    fn drop(&mut self) {
-        self.close_listeners();
     }
 }
 
@@ -429,7 +388,6 @@ mod heapless_tests {
                     NonNull::from(&mut place).cast(),
                     ExtParts {
                         mode: WhatAmI::Client,
-                        zid: &[0x2d; 16],
                         policy: &SessionPolicy::defaults(),
                         #[cfg(wz_limits_told)]
                         limits: super::LimitsTold::of(

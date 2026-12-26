@@ -19929,7 +19929,8 @@ mod handshake_axes {
     /// The patch-level entries of the InitSyn chain `actions` hold.
     #[cfg(wz_ext_chains)]
     fn init_syn_patch_entries(actions: &SessionLinkActions<PlainRuntime, StillClock>) -> usize {
-        <PlainRuntime as wz_runtime_core::Runtime>::with_mutex_mut(&actions.init_syn_ext, |chain| {
+        let chain = actions.ext_chain_slot(crate::ext_chain_role::ExtChainRole::InitSyn);
+        <PlainRuntime as wz_runtime_core::Runtime>::with_mutex_mut(chain, |chain| {
             chain
                 .iter()
                 .filter(|staged| {

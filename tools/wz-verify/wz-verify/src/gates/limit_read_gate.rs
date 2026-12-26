@@ -27,7 +27,8 @@ use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
 use crate::gate::{
-    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Reads, Report, Site, SiteKey,
+    list_findings, list_holds, Arg, Cli, Context, Found, Gate, Moved, Origin, Reads, Report, Site,
+    SiteKey,
 };
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
 
@@ -187,8 +188,13 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-session-core/src/shared_key_ids.rs",
-        "make_room",
+        "block",
         "the most rows a dictionary reserves before its entries are read, so that a text that only seems a list takes no more; a document is read before any session, and a session that holds fewer refuses the dictionary at its open",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/shared_key_ids/block.rs",
+        "PLACE_BYTES",
+        "a constant that sizes the one place a library lays out for a dictionary's block, by the most entries the build lets a session hold; the place is one for the process, and a session that holds fewer refuses a longer dictionary at its open",
     ),
     Site::new(
         "crates/wz-session-core/src/face.rs",
@@ -404,6 +410,17 @@ fn is_storage(text: &str, pos: usize) -> bool {
     }
 }
 
+/// Whether `path` under `crates/` may be a production source: neither a definition nor an
+/// integration test.
+fn may_be_production(path: &str) -> bool {
+    !DEFINITIONS.contains(&path) && !is_integration_test(path)
+}
+
+/// Whether a change of `path` may add a read of the build.
+fn is_subject(path: &str) -> bool {
+    path.starts_with("crates/") && path.ends_with(".rs") && may_be_production(path)
+}
+
 /// Every production source: under `crates/`, minus the definitions, the integration tests and
 /// the files only a test build compiles, in the corpus's order.
 fn production(corpus: &Corpus) -> Result<Vec<&SourceFile>, String> {
@@ -411,11 +428,7 @@ fn production(corpus: &Corpus) -> Result<Vec<&SourceFile>, String> {
     Ok(corpus
         .rust_sources("crates")
         .into_iter()
-        .filter(|f| {
-            !DEFINITIONS.contains(&f.path())
-                && !is_integration_test(f.path())
-                && !test_only.contains(f.path())
-        })
+        .filter(|f| may_be_production(f.path()) && !test_only.contains(f.path()))
         .collect())
 }
 
@@ -545,6 +558,83 @@ fn snapshot_reads(
     Ok((found, used))
 }
 
+/// The reads of `found` no site of `allowed` lists, those of a limit of `pending` left out, and
+/// the sites a read was found at.
+fn unlisted(
+    found: &[Read],
+    pending: &BTreeMap<String, String>,
+    allowed: &[Site],
+) -> (Vec<Found>, HashSet<SiteKey>) {
+    let mut findings = Vec::new();
+    let mut used = HashSet::new();
+    for read in found {
+        if pending.contains_key(&read.name) {
+            continue;
+        }
+        match allowed
+            .iter()
+            .find(|site| site.allows(&read.path, &read.item))
+        {
+            None => findings.push(Found {
+                key: format!("{}: {} in {}", read.path, read.name, read.item),
+                text: format!(
+                    "{}:{} reads the build's {} in `{}`; a table reads the snapshot its creator \
+                     hands it (`SessionLimits` / `RuntimeLimits`) and the build only to size \
+                     storage. Take the limit from the creator, or list the site in ALLOWED with \
+                     the reason it may read the build",
+                    read.path, read.line, read.name, read.item
+                ),
+            }),
+            Some(site) => {
+                used.insert(site.key());
+            }
+        }
+    }
+    (findings, used)
+}
+
+/// The finding of a listed site at which nothing is read.
+fn stale(site: &Site) -> String {
+    format!(
+        "the allowed site {} :: {} reads the build no longer; take it off ALLOWED",
+        site.pattern, site.item
+    )
+}
+
+/// What the sources of `files` that `moved` names read of the build, and the listed sites of those
+/// paths at which nothing is read. What only the whole tree says is Layer C0's: a limit no machine
+/// reads from the snapshot, and one that is declared read from the build and is not.
+fn changed(
+    corpus: &Corpus,
+    files: &[&SourceFile],
+    moved: &Moved,
+    pending: impl FnOnce() -> Result<BTreeMap<String, String>, String>,
+    allowed: &[Site],
+) -> Result<Vec<Found>, String> {
+    let mut reading = Vec::new();
+    for file in files {
+        if moved.paths.contains(file.path()) && file.text().map_err(fail)?.contains("caps") {
+            reading.push(*file);
+        }
+    }
+    let (mut findings, used) = if reading.is_empty() {
+        (Vec::new(), HashSet::new())
+    } else {
+        let found = reads_in(corpus, &reading, &limits(corpus)?)?;
+        unlisted(&found, &pending()?, allowed)
+    };
+    for site in allowed {
+        if site.is_exact() && moved.paths.contains(site.pattern) && !used.contains(&site.key()) {
+            let text = stale(site);
+            findings.push(Found {
+                key: text.clone(),
+                text,
+            });
+        }
+    }
+    Ok(findings)
+}
+
 /// The findings over `corpus` against `pending` (the limits declared read from the build, each
 /// with its reason), `allowed` and `own`, and how many reads were found.
 pub fn check(
@@ -570,27 +660,8 @@ pub fn check(
     findings.extend(list_findings("own-snapshot", own));
     let production = production(corpus)?;
     let found = reads_in(corpus, &production, &known)?;
-    let mut used = HashSet::new();
-    for read in &found {
-        if pending.contains_key(&read.name) {
-            continue;
-        }
-        match allowed
-            .iter()
-            .find(|site| site.allows(&read.path, &read.item))
-        {
-            None => findings.push(format!(
-                "{}:{} reads the build's {} in `{}`; a table reads the snapshot its creator \
-                 hands it (`SessionLimits` / `RuntimeLimits`) and the build only to size \
-                 storage. Take the limit from the creator, or list the site in ALLOWED with the \
-                 reason it may read the build",
-                read.path, read.line, read.name, read.item
-            )),
-            Some(site) => {
-                used.insert(site.key());
-            }
-        }
-    }
+    let (outside, used) = unlisted(&found, pending, allowed);
+    findings.extend(outside.into_iter().map(|one| one.text));
     let (moved, own_used) = snapshot_reads(corpus, &production, &known, own)?;
     for (name, reason) in pending {
         if let Some(site) = moved.get(name) {
@@ -613,10 +684,7 @@ pub fn check(
     }
     for site in allowed {
         if site.is_exact() && !used.contains(&site.key()) {
-            findings.push(format!(
-                "the allowed site {} :: {} reads the build no longer; take it off ALLOWED",
-                site.pattern, site.item
-            ));
+            findings.push(stale(site));
         }
     }
     for site in own {
@@ -629,6 +697,11 @@ pub fn check(
         }
     }
     Ok((findings, found.len()))
+}
+
+/// The limits the tree declares read from the build.
+fn tree_pending(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
+    declared_pending(&tree_rows(corpus)?, NOT_MOVED).map_err(|e| fail(format!("{DECL}: {e}")))
 }
 
 /// The declaration's rows, read from the tree.
@@ -683,10 +756,30 @@ impl Gate for LimitRead {
         CLI
     }
 
+    /// A screen: whether a source is compiled by a test build alone takes the modules of every
+    /// crate to say.
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        if !moved.paths.iter().any(|path| is_subject(path)) {
+            return None;
+        }
+        let files: Vec<&SourceFile> = tree
+            .rust_sources("crates")
+            .into_iter()
+            .filter(|file| may_be_production(file.path()))
+            .collect();
+        Some(changed(tree, &files, moved, || tree_pending(tree), ALLOWED))
+    }
+
+    fn change_whole(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        Some(
+            production(tree)
+                .and_then(|files| changed(tree, &files, moved, || tree_pending(tree), ALLOWED)),
+        )
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let result = cx.corpus().map_err(fail).and_then(|corpus| {
-            let pending = declared_pending(&tree_rows(corpus)?, NOT_MOVED)
-                .map_err(|e| fail(format!("{DECL}: {e}")))?;
+            let pending = tree_pending(corpus)?;
             let (findings, count) = check(corpus, &pending, ALLOWED, OWN_SNAPSHOTS)?;
             Ok((findings, count, limits(corpus)?.len(), pending.len()))
         });
@@ -1102,9 +1195,11 @@ fn case_declared_pending() -> Vec<String> {
 mod tests {
     use super::{
         case_declared_pending, case_incomplete, case_moved, case_no_limit, case_pending,
-        case_reads, case_stale, case_stale_own, case_unlisted_own, case_unmoved, check, fixture,
-        is_storage, list_findings, reads, Site, ALLOWED, CASES,
+        case_reads, case_stale, case_stale_own, case_unlisted_own, case_unmoved, changed, check,
+        fixture, is_storage, list_findings, pending, production, reads, Site, ALLOWED, CASES,
+        FIXTURE_ALLOWED, GATE,
     };
+    use crate::gate::Moved;
     use std::collections::BTreeMap;
     use wz_corpus::Corpus;
 
@@ -1116,6 +1211,89 @@ mod tests {
 
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn limit_read_answers_a_change_for_the_sources_it_moves() {
+        let tree = fixture();
+        let files = production(&tree).unwrap();
+        let said = |path: &str, allowed: &[Site]| -> Vec<String> {
+            changed(
+                &tree,
+                &files,
+                &Moved::of(&[path]),
+                || Ok(pending(&[])),
+                allowed,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|found| found.key)
+            .collect()
+        };
+        // Red if a line is part of the key, or the limit declared read from the build is found.
+        assert_eq!(
+            said("crates/a/src/lib.rs", FIXTURE_ALLOWED),
+            ["crates/a/src/lib.rs: MOVED in machine"]
+        );
+        assert_eq!(said("crates/b/src/lib.rs", FIXTURE_ALLOWED), [""; 0]);
+        // Red if a listed site outlives the read a change takes out of it, or its file.
+        let gone = [
+            Site::new("crates/a/src/lib.rs", "machine", "a machine"),
+            Site::new("crates/a/src/lib.rs", "fill", "sizes storage"),
+            Site::new("crates/b/src/lib.rs", "gone", "a file no longer there"),
+        ];
+        let listed: Vec<Site> = FIXTURE_ALLOWED.iter().chain(&gone).copied().collect();
+        let stale = said("crates/a/src/lib.rs", &listed);
+        assert!(
+            stale.len() == 1 && stale[0].contains(":: fill"),
+            "{stale:?}"
+        );
+        assert_eq!(said("crates/b/src/lib.rs", &listed).len(), 1);
+    }
+
+    #[test]
+    fn limit_read_screens_a_change_and_judges_what_the_screen_finds() {
+        let tree = Corpus::in_memory([
+            (
+                super::GENERATED,
+                "impl LimitSpec for A { const LIMIT: &'static str = \"MOVED\"; }\n",
+            ),
+            (
+                super::DECL,
+                "[[limit]]\nid = \"MOVED\"\nstorage = \"limit\"\nread = \"snapshot\"\n",
+            ),
+            ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(test)]\nmod only;\nmod kept;\n",
+            ),
+            (
+                "crates/a/src/only.rs",
+                "fn t() -> usize {\n    caps::MOVED\n}\n",
+            ),
+            (
+                "crates/a/src/kept.rs",
+                "fn k() -> usize {\n    caps::MOVED\n}\n",
+            ),
+        ]);
+        let found = |whole: bool, path: &str| {
+            let moved = Moved::of(&[path]);
+            let said = if whole {
+                GATE.change_whole(&tree, &moved)
+            } else {
+                GATE.change(&tree, &moved)
+            };
+            said.map(|found| found.unwrap().len())
+        };
+        assert_eq!(found(false, "crates/a/src/only.rs"), Some(1));
+        assert_eq!(found(true, "crates/a/src/only.rs"), Some(0));
+        assert_eq!(found(false, "crates/a/src/kept.rs"), Some(1));
+        assert_eq!(found(true, "crates/a/src/kept.rs"), Some(1));
+        // Red if a source that names no constant needs the generated limits to be judged.
+        assert_eq!(found(false, "crates/a/src/lib.rs"), Some(0));
+        for path in [super::GENERATED, "crates/a/tests/it.rs", "docs/a.md"] {
+            assert_eq!(found(false, path), None, "{path}");
+        }
     }
 
     #[test]

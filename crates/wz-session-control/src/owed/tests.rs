@@ -100,6 +100,8 @@ struct Link {
     /// How many frames it took.
     frames: usize,
     room: usize,
+    /// Whether it is told no declaration of a key expression, which it holds with nothing written.
+    untold_keys: bool,
     refuses: bool,
     refused: Option<Owed>,
     written: Vec<&'static str>,
@@ -111,6 +113,7 @@ impl Link {
             holds_two: false,
             frames: 0,
             room,
+            untold_keys: false,
             refuses: false,
             refused: None,
             written: Vec::new(),
@@ -133,6 +136,9 @@ impl Link {
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
+        }
+        if self.untold_keys && matches!(change, Change::Keyexpr(..)) {
+            return Wrote::Untold;
         }
         if self.refuses {
             self.refused = Some(owed);
@@ -159,16 +165,44 @@ impl Link {
     }
 }
 
+/// Hand `link` what `walk` gives, to its end, as the engine's one writer does.
+fn written(mut walk: OwedWalk, tables: &mut Tables, link: &mut Link) -> WriteEnd {
+    loop {
+        let mut change = None;
+        let (owed, beside) = match walk.next(tables, &mut change) {
+            Ok(next) => next,
+            Err(end) => return walk.ends(tables, end),
+        };
+        let wrote = match &change {
+            None | Some(Change::Unnamed) => Wrote::Untold,
+            Some(change) => link.write(owed, change, beside.as_ref()),
+        };
+        if let Some(end) = walk.wrote(tables, wrote) {
+            return end;
+        }
+    }
+}
+
 fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> WriteEnd {
-    write_owed(
+    written(
+        OwedWalk::new(at, FACE, Telling::AsMade, budget),
         tables,
-        at,
-        FACE,
-        Telling::AsMade,
-        budget,
-        None,
-        &mut |_, owed, change, beside| link.write(owed, change, beside),
+        link,
     )
+}
+
+/// Hand `link` the declaration `row` names ahead of what else the face is owed.
+fn write_ahead(
+    tables: &mut Tables,
+    at: usize,
+    telling: Telling,
+    row: DeclaredRow,
+    link: &mut Link,
+) -> WriteEnd {
+    match OwedWalk::ahead(tables, at, FACE, telling, row) {
+        Some(walk) => written(walk, tables, link),
+        None => WriteEnd::Done,
+    }
 }
 
 /// A face with no room for the rest of what it is owed is written up to that, and the rest once
@@ -211,6 +245,21 @@ fn a_walk_stops_at_its_budget_and_at_a_refusal() {
     link.refuses = false;
     assert_eq!(write(&mut tables, 0, 8, &mut link), WriteEnd::Done);
     assert_eq!(link.written, ["keyexpr", "entity"]);
+}
+
+/// What a link holds with nothing written takes no part of a walk's budget: a budget of one writes
+/// the entity past its key expression's declaration, which the link is told nothing of, and the walk
+/// ends with the face owed nothing. The CONTROL is
+/// [`a_walk_stops_at_its_budget_and_at_a_refusal`], whose link takes the declaration and is written no
+/// more by a budget of one. Turned red by a walk that counts [`Wrote::Untold`] in its budget.
+#[test]
+fn a_change_its_link_is_told_nothing_of_spends_no_budget() {
+    let (mut tables, _) = tables();
+    let mut link = Link::with_room(8);
+    link.untold_keys = true;
+    assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Done);
+    assert_eq!(link.written, ["entity"]);
+    assert!(!tables.owes_face(0), "the declaration is settled too");
 }
 
 /// An entity told to a face and undeclared is written to it as its retraction, then nothing more;
@@ -311,15 +360,7 @@ fn a_retraction_and_that_of_its_key_are_handed_as_one() {
 }
 
 fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link) -> WriteEnd {
-    write_owed(
-        tables,
-        at,
-        FACE,
-        Telling::Again,
-        usize::MAX,
-        Some(row),
-        &mut |_, owed, change, beside| link.write(owed, change, beside),
-    )
+    write_ahead(tables, at, Telling::Again, row, link)
 }
 
 /// A second subscriber of `tables`, its key named whole, each face owed it. Declared in the caller's
@@ -418,7 +459,7 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
 /// told it: told again, a subscriber whose row holds the declaration of its own key is named by
 /// that one, which goes first though the subscriber was made naming its key whole; a link with
 /// room for the key expression alone is written the entity once it has room. The CONTROL is the
-/// same subscriber written as made, alone. Turned red by `write_owed` reading the key expression
+/// same subscriber written as made, alone. Turned red by `OwedWalk::ahead` reading the key expression
 /// as the declaration was made where it is told again.
 #[test]
 fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
@@ -433,15 +474,7 @@ fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
     owe(&mut tables, row);
     let mut made = Link::with_room(8);
     assert_eq!(
-        write_owed(
-            &mut tables,
-            1,
-            FACE,
-            Telling::AsMade,
-            usize::MAX,
-            Some(row),
-            &mut |_, owed, change, beside| made.write(owed, change, beside),
-        ),
+        write_ahead(&mut tables, 1, Telling::AsMade, row, &mut made),
         WriteEnd::Done
     );
     assert_eq!(made.written, ["entity"], "CONTROL");

@@ -255,11 +255,6 @@ id = "Z8"
 part_key = "WZ_Z8_PART"
 parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]
 
-[[lane]]
-id = "Z8c"
-part_key = "WZ_Z8C_PART"
-parts = ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]
-
 # The scripts other than scripts/run-ci.sh that source scripts/lib/guarded-test.sh: a lane that runs one runs its
 # tests in the isolated network, a stack made in the sandbox the lane then asks for.
 [guarded]

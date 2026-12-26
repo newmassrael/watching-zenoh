@@ -1,8 +1,16 @@
-// SCE-MAP: wire_expr_ext_body:7 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 1c76387003375012c99d4c036afaa960a5f431292bb67fc8b7a7aaf8ca8a791e
+// source: wire_expr_ext_body.scxml
+// SCE-MAP: wire_expr_ext_body.scxml:7 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x1c76387003375012;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -169,7 +177,7 @@ unsafe impl<S: WireExprExtBodyStated> ::sce_forge_runtime::table::TableType for 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x1c76387003375012,
                 codec: "wire_expr_ext_body",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -504,6 +512,15 @@ impl WireExprExtBodyWire {
         }
         _n
     }
+
+    /// Whether the frame [`Self::encode_form`] writes for `src` ends with a
+    /// read to the end of the frame, which a codec that holds the value
+    /// before another read refuses (docs/adr/0102, amendment of
+    /// 2026-12-22).
+    #[allow(unused_variables)]
+    pub fn reads_to_end<S: WireExprExtBodyForm + ?Sized>(src: &S) -> bool {
+        src.suffix().is_some()
+    }
 }
 
 impl<S: WireExprExtBodyForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for WireExprExtBodyWire {
@@ -569,7 +586,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for WireExprExtBodyParts<'
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x1c76387003375012,
                 codec: "wire_expr_ext_body",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -670,8 +687,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for WireExprExtBodyWalk {
 
 impl<'f, H: WireExprExtBodyHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for WireExprExtBodyWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        WireExprExtBodyView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        WireExprExtBodyView::read_into_with(_r, _out, _h);
     }
 }
 

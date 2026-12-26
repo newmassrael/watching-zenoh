@@ -52,8 +52,7 @@
 #          memory or thread error only a sanitizer sees, and the coverage figure, wait
 #          for the night.
 #   Z8     the e2e lanes against a real zenohd (interop); upstream's own test suite over
-#          the patched graph waits for the night, and so does that suite on the cooperative
-#          engine (Z8c).
+#          the patched graph waits for the night.
 #   C1pl   the pico C library builds on each engine (C1pc, feature-gates); its build by
 #          reference from a pinning repository waits for the night.
 #   C1bn   the analyzer crates' lanes (analyzer-crates); the passive-dissection feature
@@ -1372,93 +1371,6 @@ jobs:
         with:
           name: z8-suite-report-${{ matrix.shard }}
           path: target/z8-suite/report
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Budget margin — this job's own clock
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
-
-      - name: Keep the run-ci logs of a failed lane
-        if: failure()
-        uses: ./.github/actions/keep-run-ci-logs
-        with:
-          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
-
-  # Layer Z8c, in a job of its own: the rows of Layer Z8's tests with the family on the cooperative
-  # engine, held to a table of their own (`docs/z8-expected-coop.tsv`). The rows, the shards and the
-  # clone are Layer Z8's, so are its cache and its limits, and it runs no scenario of the examples
-  # bridge, so its shards leave no part. A row whose graph is not the cooperative engine's alone
-  # fails the shard before anything is compiled.
-  #
-  # PREDICTION, for the first run to judge: Layer Z8's shards, 15 to 25 of the 40 minutes, since the
-  # engine is the one difference; the margin step prints each.
-  #
-  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_Z8C_SHARDS-1] (`shard_matrix_binding`).
-  z8c-upstream:
-    name: upstream's tests on the cooperative engine (Layer Z8c, shard ${{ matrix.shard }})
-    needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'z8c-upstream')) }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-    env:
-      WZ_Z8C_SHARDS: "6"
-      WZ_Z8C_SHARD: ${{ matrix.shard }}
-    steps:
-      - name: Give the tools' pools the runner's CPUs
-        shell: bash
-        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Budget stamp — start this job's own clock
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`); see there.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            . -> target
-            vendor/sce -> target
-
-      - name: Prerequisites ready
-        id: ready
-        run: echo "every prerequisite of this job's lanes passed"
-
-      - name: No verdict, a prerequisite failed
-        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
-        run: |
-          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
-          exit 1
-
-      # The limit is raised for the `shm` file, as Layer Z8's job does and says why.
-      - name: Layer Z8c — upstream's own tests on the cooperative engine
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('z8c-upstream/Z8c/{0}', matrix.shard)) }}
-        run: |
-          sudo prlimit --pid $$ --memlock=unlimited:unlimited
-          ulimit -l
-          bash scripts/run-ci.sh --layer Z8c
-
-      - name: Keep the per-file logs of the suite
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: z8c-suite-report-${{ matrix.shard }}
-          path: target/z8-suite-coop/report
           retention-days: 7
           if-no-files-found: ignore
 
@@ -2907,6 +2819,9 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Read the linters' pins (scripts/lint-binaries.pins)
+        run: grep -E '^(ACTIONLINT|SHELLCHECK)_' scripts/lint-binaries.pins >> "$GITHUB_ENV"
+
       - name: Install shellcheck (pinned + checksum-verified)
         # Same contract as the actionlint step below, and for the same reason:
         # an unpinned linter turns an upstream release — or here, a runner
@@ -2928,9 +2843,6 @@ jobs:
         # findings. Bumping this pin is a deliberate commit — expect new
         # findings, and expect them in BOTH the Layer 0.2 script lane and
         # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
         run: |
           set -euo pipefail
           tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -2959,9 +2871,6 @@ jobs:
         # MNEMOSYNE_REV already make in this repo. The sha256 is the one
         # published in the release's own checksums.txt.
         # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
           tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
@@ -4480,8 +4389,8 @@ jobs:
       # forge runtime's build script. `cargo tree --workspace --all-features
       # --target all -e normal,build,dev -i libxml` over `crates/` now finds no
       # such package, so nothing this job builds links libxml2 on any target. It
-      # survives only in `xtask` (its own workspace), which this job does not
-      # build. The step is removed, not skipped. This leg is where a wrong
+      # survives only in SCE's generator (its own workspace), which this job does
+      # not build. The step is removed, not skipped. This leg is where a wrong
       # derivation would show first: a red here that names libxml2 means the
       # derivation missed a consumer, and the step comes back WITH that
       # consumer named, not as a precaution.

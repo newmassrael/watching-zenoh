@@ -2,11 +2,7 @@
   "about": "The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the workspace members that depend on its two crates, and the features of the three libraries that reach them, read off the manifests; and the presets of the pico C library and the MCU images whose build turns on the router (router_reach, held empty). Held by scripts/lib/tokio_exit_ratchet.py; written with its --fill.",
   "schema": "wz-tokio-exit-ratchet/1",
   "dependents": {
-    "wz-capi-core": {
-      "zenoh": [
-        "normal"
-      ]
-    },
+    "wz-capi-core": {},
     "wz-runtime-tokio": {
       "wz": [
         "normal"
@@ -15,9 +11,6 @@
         "normal"
       ],
       "wz-runtime-tokio-test-support": [
-        "normal"
-      ],
-      "zenoh": [
         "normal"
       ]
     }
@@ -32,21 +25,8 @@
       "forward": []
     },
     "zenoh": {
-      "activate": [
-        "default",
-        "engine-tokio"
-      ],
-      "forward": [
-        "advanced-host",
-        "declaration-watch",
-        "shared-key-ids",
-        "shared-memory",
-        "stats",
-        "tracing-instrument",
-        "transport_serial",
-        "transport_unixpipe",
-        "unstable"
-      ]
+      "activate": [],
+      "forward": []
     }
   },
   "router_reach": []

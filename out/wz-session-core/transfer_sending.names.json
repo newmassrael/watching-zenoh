@@ -1,0 +1,19 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "transfer_sending",
+  "source_hash": "226b8ef948fe374a94df9080f06763b34657158a17eb9ec7237b7e45bb381e73",
+  "states": [
+    "Gathering",
+    "Moving",
+    "Releasing",
+    "Over"
+  ],
+  "events": [
+    "message.over",
+    "pieces.sent",
+    "receivers.ready",
+    "transfer.next",
+    ""
+  ]
+}

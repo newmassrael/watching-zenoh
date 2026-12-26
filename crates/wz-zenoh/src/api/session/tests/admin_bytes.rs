@@ -21,9 +21,7 @@
 //! router holding one client answers its own query with, as (key, encoding, payload), against the
 //! fixed bytes of `admin_bytes.expected`, with the values a feature of the build decides stated
 //! (`expected`). The bytes are the reference, never another engine's
-//! answer: each engine is judged against them alone, the cooperative engine's router here in the
-//! simulated world (`crate::api::sim_world`), and the tokio engine's over the host's loopback
-//! (`admin_bytes_host`), so either half goes with its engine and the reference stays.
+//! answer: the router of the simulated world (`crate::api::sim_world`) is judged against them alone.
 //!
 //! The router asks its own space, so no reply waits on a link. The locators are bytes no engine
 //! chooses, the world's or the host stack's, as is the default count of sending threads, which the
@@ -40,16 +38,6 @@ pub(super) const CLIENT: &str = "f1e2d3c4b5a69788";
 const EXPECTED: &str = include_str!("admin_bytes.expected");
 /// The queryables a router of every build holds here: its runtime's admin space and the client's.
 const QUERYABLES: usize = 2;
-/// The queryables the router's session adds of its own admin space where the build has it
-/// (`api::admin::init`, under `unstable`): its space and the advanced publisher's beside it. Both
-/// are the session's alone (`Locality::SessionLocal`), which the tokio engine's tables count and
-/// the cooperative engine's router is not told.
-const OWN_ADMIN_QUERYABLES: usize = if cfg!(all(feature = "unstable", feature = "engine-tokio")) {
-    2
-} else {
-    0
-};
-
 /// The legs a build with `plugins` answers of the plugins started on the node, as its surface lists
 /// them: each plugin's row, the path it was started from and what it says of itself.
 const PLUGIN_LEGS: &str = concat!(
@@ -72,10 +60,7 @@ fn decided() -> [(&'static str, String); 7] {
         |on: &str, off: &str| String::from(if cfg!(feature = "plugins") { on } else { off });
     [
         ("<shm>", cfg!(feature = "shared-memory").to_string()),
-        (
-            "<queryable rows>",
-            (QUERYABLES + OWN_ADMIN_QUERYABLES).to_string(),
-        ),
+        ("<queryable rows>", QUERYABLES.to_string()),
         ("<plugins>", with_plugins("{}", "null")),
         ("<plugin legs>", with_plugins(PLUGIN_LEGS, "")),
         ("<unspoken>", with_plugins("", r#""plugins""#)),
@@ -248,6 +233,26 @@ pub(super) fn holds_the_declarations(text: &str) -> bool {
     DECLARED.iter().all(|leg| text.contains(leg))
 }
 
+/// `text` with the counters of its transports taken out of the metrics, which only a build with
+/// `stats` says and which the expected bytes, written for one without, do not.
+#[cfg(all(
+    feature = "engine-coop",
+    feature = "app-transport",
+    feature = "program-driver",
+    feature = "time-base",
+    feature = "stats"
+))]
+fn without_the_counters(text: &str) -> String {
+    let (before, counted) = text
+        .split_once("# HELP zenoh_transports_opened ")
+        .expect("a build with `stats` says how many transports are open");
+    let (counters, after) = counted
+        .split_once("# EOF")
+        .expect("the metrics end where OpenMetrics says they do");
+    assert!(counters.contains("zenoh_tx_bytes_total{"), "{counters}");
+    format!("{before}# EOF{after}")
+}
+
 /// A router of the cooperative engine holding one client that declared a subscriber, a queryable
 /// and a token answers the expected bytes: its root with the client's session, its metrics, its
 /// configuration, each entity with its sources, its graph, its tables' limits and its surface.
@@ -255,7 +260,6 @@ pub(super) fn holds_the_declarations(text: &str) -> bool {
 /// Turned red by an answer that adds or drops a document, or another byte of one.
 #[cfg(all(
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"
@@ -298,6 +302,8 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
          replies, then {ended}; {}):\n{text}",
         world.reading()
     );
+    #[cfg(feature = "stats")]
+    let text = without_the_counters(&text);
     let expected = expected();
     if let Some(difference) = differs(&text, &expected) {
         panic!("the router answered other bytes than the expected.\n{difference}");
@@ -316,7 +322,6 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
 /// configuration as it was read.
 #[cfg(all(
     feature = "engine-coop",
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "program-driver",
     feature = "time-base"
@@ -393,7 +398,7 @@ fn the_reference_states_each_value_a_feature_of_the_build_decides() {
     assert!(expected.contains(&shm), "{shm}");
     let rows = format!(
         "/router/zext/limits/queryable\tapplication/json\t{{\"limit\":null,\"rows\":{},",
-        QUERYABLES + OWN_ADMIN_QUERYABLES
+        QUERYABLES
     );
     assert!(expected.contains(&rows), "{rows}");
 }

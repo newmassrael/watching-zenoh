@@ -1,8 +1,16 @@
-// SCE-MAP: transport_oam:30 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: b03e2ba9dcf13a73014d9092f1c619afeac71638bf9f5788fb8b41aa8222238e
+// source: transport_oam.scxml
+// SCE-MAP: transport_oam.scxml:30 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb03e2ba9dcf13a73;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -289,7 +297,7 @@ unsafe impl<S: TransportOamStated> ::sce_forge_runtime::table::TableType for Tra
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xb03e2ba9dcf13a73,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -1142,7 +1150,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportOamParts<'a> 
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xb03e2ba9dcf13a73,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -1286,8 +1294,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportOamWalk {
 
 impl<'f, H: TransportOamHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportOamWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportOamView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportOamView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -1442,9 +1450,9 @@ impl<'a> TransportOamView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_OAM_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1646,7 +1654,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportOamView<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0xb03e2ba9dcf13a73,
                 codec: "transport_oam",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

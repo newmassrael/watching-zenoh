@@ -183,8 +183,7 @@ where
     /// From the open's return the driver alone turns the session: while no turn is made nothing
     /// is read, no callback is called and no keep-alive is sent, so the program starts its driver
     /// as it takes the session. A callback is called inside a turn, and a wait that blocks inside
-    /// one is refused by name. A close of the session waits for the driver to end its run. A build
-    /// that runs the tokio engine refuses the open by name.
+    /// one is refused by name. A close of the session waits for the driver to end its run.
     pub fn for_driver(self) -> DrivenOpenBuilder<TryIntoConfig> {
         DrivenOpenBuilder(self)
     }

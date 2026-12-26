@@ -140,6 +140,10 @@ port's commit against the whole script. It follows five rules, in this order.
    `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
    sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
    reader sees the manifest and the package. The work list below marks the gate `wired`.
+   A gate that reads each file by itself keeps what a file gave it (`Context::of_files`,
+   `Parts::of_asked`), by the file and by the gate's sources, so a landing reads the files it moved.
+   What the reading takes beside the file is the question it is asked with and part of that name;
+   the reading is handed nothing else, and a test holds one told again equal to a fresh one.
 5. A gate whose output a lane captures (`x="$(bash scripts/wz-verify.sh <module>)"`) declares what
    a run of it reads beside the binary's sources: `pub const READS: Reads` in its port, returned by
    `Gate::reads`, in four fields written in this order: `graph` (whether it asks cargo about the
