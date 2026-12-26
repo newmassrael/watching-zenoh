@@ -3924,11 +3924,16 @@ mod tests {
                     .ok()
                     .flatten()
                     .map(|b| b.as_slice().to_vec()),
-                crate::encoding::take_moved_encoding(at.encoding).is_some(),
+                crate::encoding::take_moved_encoding(at.encoding)
+                    .map(|encoding| encoding.view().schema.is_some()),
             )
         };
-        let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), true);
-        let gone = (None, None, false);
+        let taken = (Some(b"v".to_vec()), Some(b"a".to_vec()), Some(true));
+        let gone = (None, None, None);
+        // zenoh-pico's drop, which ends its get, clears the schema alone, so an encoding keeps its id
+        // (`vendor/zenoh-pico/src/api/api.c` @ `z_encoding_drop(opt.encoding);`): one moved in may be a
+        // constant of read-only data, where nothing can be written.
+        let left = (None, None, Some(false));
         assert_eq!(read(MovedAt::NONE), gone, "NULL options move nothing");
 
         // A borrow of a delivered sample's payload is read where its marshal holds it, as a put
@@ -3962,7 +3967,7 @@ mod tests {
             let mut owned = z_owned_encoding_t::null_value();
             // SAFETY: as above.
             assert_eq!(
-                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain;s".as_ptr()) },
                 Z_OK
             );
             owned
@@ -3977,7 +3982,7 @@ mod tests {
             options.attachment = z_bytes_move(&mut attachment);
             options.encoding = z_encoding_move(&mut coding);
             assert_eq!(read(options.moved_at()), taken, "a get's own");
-            assert_eq!(read(options.moved_at()), gone, "taken once");
+            assert_eq!(read(options.moved_at()), left, "taken once");
         }
 
         let (mut value, mut attachment, mut coding) = (bytes(c"v"), bytes(c"a"), encoding());
@@ -3989,7 +3994,7 @@ mod tests {
             options.attachment = z_bytes_move(&mut attachment);
             options.encoding = z_encoding_move(&mut coding).cast();
             assert_eq!(read(options.moved_at()), taken, "a querier's get's");
-            assert_eq!(read(options.moved_at()), gone, "taken once");
+            assert_eq!(read(options.moved_at()), left, "taken once");
         }
     }
 
