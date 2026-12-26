@@ -348,7 +348,7 @@ fn provide_tls(provided: Option<Provided>) -> bool {
             };
             Some(ArenaSource::Region { base, len })
         }
-        Some(Provided::Functions { .. }) => Some(ArenaSource::Asked(&TLS)),
+        Some(Provided::Functions { .. }) => Some(ArenaSource::Asked(AnyMemory::of(&TLS))),
     };
     // The functions before the arena that asks them, and taken away again where it takes none.
     if !TLS.provide(provided) {
