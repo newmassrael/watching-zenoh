@@ -95,7 +95,7 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
-use wz_session_core::session_tables::DeclaredRow;
+use wz_session_core::session_tables::told::Owed;
 
 #[cfg(any(wz_plans, wz_transmit_hold))]
 use wz_runtime_coop::faces::hold_written;
@@ -16397,12 +16397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(
-        &self,
-        at: usize,
-        wait: bool,
-        whole: Option<wz_session_core::session_tables::told::Owed>,
-    ) -> bool {
+    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<Owed>) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -16472,7 +16467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_told_decided(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        whole: Option<wz_session_core::session_tables::told::Owed>,
+        whole: Option<Owed>,
     ) -> (super::ToldFaces, bool) {
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
