@@ -6829,7 +6829,9 @@ mod tests {
             );
             assert!(d.stop().release());
             assert_eq!(d.peers.len(), 1, "the grown row went with the session");
-            assert!(d.member_chains_mut(0).is_some_and(|bufs| !bufs.holds(true)));
+            assert!(d
+                .member_chains_mut(0)
+                .is_some_and(|bufs| !bufs.holds(true, crate::qos::Priority::DEFAULT)));
             chains.let_go_every();
             assert_eq!(claims_left(&chains), 4);
         }

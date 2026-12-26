@@ -1813,11 +1813,11 @@ mod batch_walk_tests {
         (d, OwnChains::new(staging))
     }
 
-    /// Whether row `row` of `d` holds a buffer of its reliable channel.
+    /// Whether row `row` of `d` holds a buffer of the reliable channel of the default priority.
     #[cfg(feature = "reassembly")]
     fn holds_reliable(d: &mut OwnTable, row: usize) -> bool {
         d.member_chains_mut(row)
-            .is_some_and(|bufs| bufs.holds(true))
+            .is_some_and(|bufs| bufs.holds(true, crate::qos::Priority::DEFAULT))
     }
 
     /// How many buffers the members of `chains`'s group may still claim.
