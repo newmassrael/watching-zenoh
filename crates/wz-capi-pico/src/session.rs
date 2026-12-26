@@ -6946,7 +6946,9 @@ pub(crate) mod open_ahead_tests {
 
     /// The session of each kind of open lies in the block taken before its config was read: one that
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
-    /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
+    /// one that looks its node up. A group's first buffer holds one datagram, so where the open holds more
+    /// beside its config than that its member is given no block ahead and reads its config once, apart
+    /// (`Session::take_ahead`). Turned red by a guess that names another kind than the open does, by
     /// rows counted under other limits than the open's, or by a count of the links' queues that is not
     /// the open's: each reads every config twice.
     #[cfg(feature = "link-tcp")]
@@ -6972,7 +6974,21 @@ pub(crate) mod open_ahead_tests {
                 lies(&[PEER, LISTENS, DIALS]);
             }
             #[cfg(feature = "multicast-transport")]
-            lies(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]);
+            {
+                const JOINS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+                #[cfg(feature = "raweth-transport")]
+                let datagram = usize::from(wz_session_core::raweth_link::TAGGED_FRAME_BUDGET);
+                #[cfg(not(feature = "raweth-transport"))]
+                let datagram = wz_session_core::link::UDP_LINK_MTU;
+                let slot = opening_limits().pico_multicast_batch_bytes().min(datagram);
+                let buffer = slot * wz_session_core::caps::LINK_TX_BATCHES;
+                let held = size_of::<OpenRoom>();
+                assert_eq!(
+                    placed(&[PEER, JOINS]),
+                    (None, vec![held <= buffer]),
+                    "an open that holds {held} bytes over a buffer of {buffer}"
+                );
+            }
         }
     }
 
