@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Rust API has one engine. The tokio session engine of the zenoh package, its router node, its feature and every forward of it are deleted, with zenoh-ext's; the default build runs on the cooperative engine, which every program that named no engine now gets. Four capabilities of wz's own that the tokio engine alone had are not carried across, by the owner's word of 2026-12-26, and are filed each as a capability the engine does not have yet, with a write given a time alone beside them; the queries of a session's lifetime move in a step of their own. Upstream's suite, the examples and the shipped set are measured on the one engine. The multicast group's put, the clock a session lends and the credentials of a router's configuration were settled before this step.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session.rs: the module tokio_engine deleted (RouterEngine, RouterKeys, OpenScope, EngineClock, RouterAdminViews, AdminViews), and what it alone was told of a declared publisher.
+- crates/wz-zenoh, crates/wz-zenoh-ext: the feature engine-tokio and its forwards, admin_bytes_host.rs, tests/system/files/stamps.rs and tests link_gates.rs deleted.
+- crates/wz-runtime-tokio extauth_usrpwd_store: the change of a user while a session runs deleted.
+- crates/wz-ap-demo: the choice between two engines deleted.
+- scripts and tools/wz-verify: the engine pair of the suite, the bench tools and the gates deleted; Layers C1, C1cap and C2 take the two packages again and C1zen is gone.
+- docs/rounds/pending/coop-engine-has-not-yet.inventory.toml: five capabilities the cooperative engine does not have yet.
+- Seventy-four tests went with their engine: 26 of their promises are written anew on the simulated world or a host, 30 stood there already, and 18 judged deleted code. Two peers of a router, in six tests, are coop_engine::tests::routers::two_peers_of_a_router_reach_each_other_whichever_of_the_three_opens_first; a router on a group is wz-capi-coop tests::router_group::a_node_routes_between_its_group_and_a_client.
+'''
+verification = '''
+- bx: zenoh --all-features --lib api:: 456 passed, 0 failed, and --test zenoh_system files:: 41 passed, 0 failed, 1 ignored; zenoh-ext --lib advanced_publisher:: 11 passed; wz-capi-coop --lib tests::router_role::becomes 12 passed; after the last merge of main, zenoh --lib coop_engine:: 121 passed. Clippy with every target and warnings denied: zenoh with every feature and with the cooperative engine on tcp and udp, zenoh-ext, wz-capi-coop, wz-ap-demo. A space put before the refused count in the admin tables turned the test of the router's admin bytes red. scripts/size-verdict.sh, the commit before the last merge against its merge base: nostd, pdef, api and ship +0 flash and +0 RAM.
+'''
+carry = '''
+- The queries of a session's lifetime have no host node on the cooperative engine; they move next. The peers' link-state mode, the bound of load, the report of a stalled loop, the change of rules while running and a write given a time alone are filed as not on the engine yet. Five of the router's cells against upstream are unread and stay named debts. wz-runtime-tokio, wz-capi-core and the demo's tokio runs are left for the steps after. Correction to the round of the unread link: its record says no byte moved in the four images; measured, the shipped one grew 32 bytes of text and the other three none.
+'''
