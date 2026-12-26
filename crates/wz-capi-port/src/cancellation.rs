@@ -70,7 +70,7 @@ use core::ptr::{addr_of_mut, NonNull};
     all(not(feature = "std"), not(feature = "os-sys"))
 ))]
 use crate::lodge::StaticPlaces;
-use crate::lodge::{Lent, NoPlace, Strong};
+use crate::lodge::{NoPlace, Strong};
 use wz_platform::os::{Condvar, Mutex, MutexGuard};
 #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
 use wz_session_core::bounded::Profile;
@@ -711,6 +711,7 @@ unsafe fn lodge_token(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    use crate::lodge::Lent;
     use core::sync::atomic::{AtomicU64, Ordering};
     use wz_host_sync::model::{check, scope};
 
