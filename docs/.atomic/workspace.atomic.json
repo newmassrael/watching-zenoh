@@ -14161,6 +14161,29 @@
       "carry_forward_bullets": [
         "Two more sets of features of the core, the token group and the slot group, are asked for before a landing if their measured cost fits the day's."
       ]
+    },
+    "Round 7949": {
+      "decision_summary": "The message an operation sends beside its session's plans is one of a closed list, matched where it is written, and no longer a table of calls made for each kind.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/own_msg.rs: OwnMsg, the list, with a reply's and a Final's own doors to a link and a group",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: every plan write takes the list; replay::Answer and Noted are gone",
+        "docs/size/steps/session2-stack.md: section 9.22",
+        "docs/zenoh-logic-as-sce-kinds: a row of S7 for the new file"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: with the full set of features at f1522f9ff27: 1,836 passed, 2 failed, both red on main 7933103f61e6 too and owned by another lane: keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock and the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once",
+        "the narrow form with neither plans nor a group, at f1522f9ff27: 755 passed",
+        "the one-thread form whose faces have a send place each, at 1f9f2eb6cd2: 1,009 passed, 6 ignored",
+        "clippy of wz-capi-coop with all features and targets at 1f9f2eb6cd2: rc 0",
+        "the tip after it writes documents alone; the static gates 0; land_preflight rc 0",
+        "not run: the images, and the 192 bytes of the library's data are read from the tables the build held before the step and not from a build of the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images of S2V-1 and the library's data are to be read and written in its register row."
+      ]
     }
   },
   "inventory_entries": {
