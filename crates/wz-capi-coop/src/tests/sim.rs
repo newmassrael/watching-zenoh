@@ -510,6 +510,9 @@ struct NetState {
     /// The accepted stream ends that end their stream once their first write left.
     end_after_write: BTreeSet<usize>,
     writes_lost: BTreeSet<SocketAddr>,
+    /// The zids of the keys the hosts' streams prove (`Sim::prove`).
+    #[cfg(feature = "session-close-ingress")]
+    proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
@@ -3165,6 +3168,11 @@ impl StreamSocket for SimStream {
         Ok(!self.net.state().opening.contains(&self.id))
     }
 
+    #[cfg(feature = "session-close-ingress")]
+    fn peer_credential_zid(&self) -> Option<[u8; 16]> {
+        self.net.state().proven.get(&self.peer.ip()).copied()
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
@@ -4905,6 +4913,13 @@ impl Sim {
             .values()
             .filter(|woken| **woken)
             .count()
+    }
+
+    /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
+    /// on, as a secure channel's is; a host none is stated for proves nobody.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
+        self.net.state().proven.insert(host, zid);
     }
 
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its

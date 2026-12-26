@@ -1187,7 +1187,8 @@ fn a_connection_of_a_host_told_to_close_at_expiry_answers_what_is_left_of_its_pe
 fn a_connection_names_the_zid_of_the_key_its_peer_proved() {
     let pki = Pki::new();
     let host = pki.host();
-    let server = pki.server.zid().expect("the server's key");
+    let server: &Identity = (*pki.server).as_ref();
+    let server = server.zid().expect("the server's key");
     for carriage in [
         QuicCarriage::from(QuicStreams::DEFAULT),
         QuicCarriage::Datagrams,

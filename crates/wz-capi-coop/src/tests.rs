@@ -8198,6 +8198,13 @@ mod get_target;
 ))]
 #[cfg(feature = "push")]
 mod link_peer;
+// The session lifecycle queries, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "session-close-ingress",
+    feature = "listen",
+    feature = "query"
+))]
+mod session_lifecycle;
 // A session's judge of the samples it receives, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "sample-verdict",
