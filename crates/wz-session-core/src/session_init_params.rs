@@ -931,6 +931,12 @@ impl TxQueueConf {
         configured_batch_bytes: usize,
         keep_alive_us: u64,
     ) -> crate::link::TxQueueShape {
+        // A write waits again whole at each byte its stream takes, which is what the no-progress
+        // window measures.
+        let write_wait_us = match self.no_progress_us {
+            Some(window_us) => window_us,
+            None => self.wait_before_close_us,
+        };
         crate::link::TxQueueShape {
             sizes: self.sizes,
             qos,
@@ -944,12 +950,8 @@ impl TxQueueConf {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
                 close_wait_us: keep_alive_us,
-                // A write waits again whole at each byte its stream takes, which is what the
-                // no-progress window measures.
-                write_wait_us: match self.no_progress_us {
-                    Some(window_us) => window_us,
-                    None => self.wait_before_close_us,
-                },
+                write_wait_us,
+                begin_wait_us: write_wait_us,
             },
         }
     }

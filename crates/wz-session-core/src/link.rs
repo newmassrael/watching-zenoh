@@ -955,9 +955,15 @@ pub struct TxPipeline {
     /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds: how
     /// long a link that writes each frame whole in the call that sends it waits with its stack
     /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
-    /// found no room for that long is let go of. A session's link waits no longer than its lease
-    /// leaves (`crate::lease::lease_left_us`), as the wait keeps its KeepAlive behind it.
+    /// found no room for that long is let go of.
     pub write_wait_us: u64,
+    /// How long such a link waits before its stream took a byte of the frame, in microseconds, and
+    /// never longer than `write_wait_us`: within what the lease leaves
+    /// (`crate::lease::lease_left_us`), as a blocking send's wait for room. The frame is let go then
+    /// and its link stands. Once a byte of it went the end of the wait is the end of the link, and
+    /// the lease is no reason to end it sooner: a peer that reads again finds that byte, which
+    /// counts its lease anew.
+    pub begin_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -967,6 +973,7 @@ impl TxPipeline {
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
         write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
+        begin_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 

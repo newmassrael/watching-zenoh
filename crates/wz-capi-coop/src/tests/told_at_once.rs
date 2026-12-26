@@ -387,6 +387,56 @@ fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease(
     }
 }
 
+/// A blocking put its link's stream took in part waits for the rest past what the lease leaves a
+/// message to begin, within the session's `wait_before_close`: a peer that reads again four seconds
+/// later has the put whole on the link it had. CONTROL: a lease that leaves less than those four
+/// seconds, which end the wait of a put no byte of which went. Turned red by a frame begun that is
+/// given up on with the lease's share spent (`TxPipeline::write_wait_us`).
+#[cfg(wz_in_place)]
+#[test]
+fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_its_link_stands() {
+    const READS_AGAIN_US: u64 = 4_000_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, config) = dialling(&sim, true);
+        let config = config.with(|base| CoopConfig {
+            lease_ms: 10_000,
+            keep_alive: KeepAliveConf::pico(3),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
+                ..base.tx_queue
+            },
+            ..base
+        });
+        let left_us = config
+            .keep_alive
+            .lease_left_us(config.lease_ms, KeepAlivePace::Tick);
+        assert!(left_us < READS_AGAIN_US, "CONTROL");
+        let client = sim.open_ip(config);
+        sim.rest(&client);
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        let since = sim.clock().now_us();
+        sim.room_again_at(STAND_IN_AT, since + READS_AGAIN_US);
+        assert_eq!(
+            put(&client),
+            Ok(1),
+            "the put is sent whole (seed {seed:#x})"
+        );
+        assert_eq!(
+            sim.clock().now_us() - since,
+            READS_AGAIN_US,
+            "CONTROL: the put waited for its peer (seed {seed:#x})"
+        );
+        assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
+        sim.rest(&client);
+        assert_eq!(client.faces_up(), 1, "the link stands (seed {seed:#x})");
+        assert!(
+            peer.seen(|seen| seen.samples.iter().any(|(_, value)| value == b"blocking")),
+            "the peer has the put (seed {seed:#x})"
+        );
+    });
+}
+
 /// A client of `config` that tells its peer a key it declares at the first declaration of the
 /// peer's that matches it (`declared-key-announce` `at-first-match`), at rest.
 fn telling_at_first_match(sim: &Sim, config: super::Stated) -> EngineHold<IpEngine> {
