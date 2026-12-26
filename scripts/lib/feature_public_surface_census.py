@@ -778,7 +778,6 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "app-transport",
             "atomic-publish",
             "declaration-watch",
-            "govern-multicast",
             "link-restriction",
             "open-policies",
             "program-driver",
