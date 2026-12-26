@@ -467,6 +467,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/scout_answer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/scout_autoconnect.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group/namespace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |

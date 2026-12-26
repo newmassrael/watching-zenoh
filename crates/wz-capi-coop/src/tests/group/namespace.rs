@@ -223,7 +223,7 @@ fn a_get_of_the_group_asks_and_is_answered_under_the_namespace() {
         let members = Members::open(seed, |config| config);
         serve(&members.second, "demo/q/**", b"within");
         serve(&members.outside, "demo/q/**", b"outside");
-        serve(&members.outside, "myns/demo/q/**", b"whole");
+        serve(&members.outside, "myns/demo/whole/**", b"whole");
         members.rest();
 
         let replies = |asker: &EngineHold<WorldMember>, key: &str| {
@@ -232,16 +232,16 @@ fn a_get_of_the_group_asks_and_is_answered_under_the_namespace() {
             members
                 .turns
                 .until("the leg to end", || seen.lock().unwrap().ended);
-            let mut replies = seen.lock().unwrap().replies.clone();
-            replies.sort_by(|a, b| a.2.cmp(&b.2));
+            let replies = seen.lock().unwrap().replies.clone();
             replies
         };
         assert_eq!(
             replies(&members.first, "demo/q/a"),
-            [
-                (ReplyKind::Put, "demo/q/a".to_owned(), b"whole".to_vec()),
-                (ReplyKind::Put, "demo/q/a".to_owned(), b"within".to_vec()),
-            ]
+            [(ReplyKind::Put, "demo/q/a".to_owned(), b"within".to_vec())]
+        );
+        assert_eq!(
+            replies(&members.first, "demo/whole/a"),
+            [(ReplyKind::Put, "demo/whole/a".to_owned(), b"whole".to_vec())]
         );
         assert_eq!(
             replies(&members.outside, "myns/demo/q/a"),
