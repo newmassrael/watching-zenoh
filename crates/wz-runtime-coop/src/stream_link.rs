@@ -5196,11 +5196,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// Whether a thread beside a sender's may tell the link its peer is gone while that sender waits,
+    /// or just before: only where the link's cells are shared. Elsewhere the step that tells it ends
+    /// the session before another send. A test's link is stepped inside the wait instead.
+    const TOLD_BESIDE: bool =
+        <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
+
     /// What a send is answered whose frame the stream took no byte of within the link's wait: no
     /// room, or the writer gone where the link was told its peer is, before the send waited or as it
     /// did, since nothing makes room then.
     fn took_nothing(&self) -> LinkSendOutcome {
-        let gone = self.stream().is_some_and(StreamState::waits_no_more);
+        let gone = Self::TOLD_BESIDE && self.stream().is_some_and(StreamState::waits_no_more);
         LinkSendOutcome::Dropped(if gone {
             LinkDropCause::WriterGone
         } else {

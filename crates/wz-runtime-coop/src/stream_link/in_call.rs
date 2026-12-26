@@ -66,11 +66,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (room, took_us)
     }
 
-    /// Whether a thread beside a sender's may tell the link its peer is gone while that sender waits:
-    /// only where the link's cells are shared. A test's link is stepped inside the wait instead.
-    const TOLD_BESIDE: bool =
-        <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
-
     /// End the wait for room a sender is in, the link's peer gone and its waits told to be none
     /// ([`StreamState::wait_no_more`]). The read that says so waits behind that sender for the
     /// session's sends, so the wait would else run to its bound for a peer that reads nothing more.
