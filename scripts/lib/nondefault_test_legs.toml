@@ -1577,6 +1577,7 @@
 "wz-capi-coop:open_plan::tests:::0b8d3072 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8" = "wz-capi-coop|hook|open_plan::tests::|"
 "wz-capi-coop:open_plan::tests:::2a1042a8 listen" = ""
+"wz-capi-coop:open_plan::tests:::2a1042a8 listen-in-background" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 open-plan" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 region-name" = ""
 "wz-capi-coop:open_plan::tests:::2a1042a8 routing-namespace" = ""
@@ -3933,6 +3934,15 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
+# (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
+# resolver answers late, retried in the open and behind it.
+"wz-capi-coop:tests::retry_budget:::6f03227c" = "wz-capi-coop|hook|tests::retry_budget::|"
+"wz-capi-coop:tests::retry_budget:::6f03227c link-times" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-host-names" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c listen-in-background" = ""
+"wz-capi-coop:tests::retry_budget:::6f03227c retry-schedule" = ""
+
 # A node's group as a face of its router (`tests::router_group::`): a node that listens for a
 # client and joins a group routes a put each way between them over the program's transport, and
 # one that joins a second group is refused by its row; a member's query reaches a client's
@@ -4030,11 +4040,13 @@
 "wz-capi-coop:tests::router_role::an_interest_asked_before_the_router_is_made_is_answered_by_the_router:67e841dc router" = ""
 
 # What the peers of a session are told as it becomes a node, one that told its clients as their
-# Interests ask among them (`interest-answer` with `router`).
+# Interests ask among them (`interest-answer` with `router`), and what its publishers' gates on
+# each link hold back once it is one (`link-history-gate`).
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee" = "wz-capi-coop|hook|tests::router_role::becomes::|"
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee connectivity" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee get-to-peer" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee interest-answer" = ""
+"wz-capi-coop:tests::router_role::becomes:::8fd766ee link-history-gate" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee liveliness-get" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee local-queryable" = ""
@@ -4200,6 +4212,16 @@
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
+
+# The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
+# `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
+# a peer that only claims that zid closes none, and a node's router names who asked (`router`). The
+# verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
+"wz-capi-coop:tests::session_lifecycle:::0e7207fe" = "wz-capi-coop|hook|tests::session_lifecycle::|"
+"wz-capi-coop:tests::session_lifecycle:::0e7207fe query" = ""
+"wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
+"wz-capi-coop:tests::session_lifecycle:::0e7207fe session-close-ingress" = ""
+"wz-capi-coop:tests::session_lifecycle:::0e7207fe tls-rustls" = ""
 
 # A shared dictionary's keys where a link is told any other key at its first use
 # (`keyexpr-declare-on-use`): a face that comes up after a put was kept is told the key before the
@@ -7673,7 +7695,8 @@
 
 # The configuration reader's crate at every feature it has: the reader's tests that a capability
 # gates (the access-control compile, the interceptor and QoS sections, the link keys, the
-# session defaults, the gossip and scouting plans, the usrpwd dictionary file) are built by
+# session defaults, the gossip and scouting plans, the usrpwd dictionary file, a node's
+# declaration and the verifier of the commands sealed to it) are built by
 # those features alone, and no other crate's leg runs a dependency's tests. `open-plan` gates
 # modules with no test of their own (the plan an open runs, the facilities it asks for); it is
 # named so the leg is the crate at every feature, its test build compiling those modules too.
@@ -7691,6 +7714,7 @@
 "wz-open-plan:*:ed6c05ae plugin-dynamic-loading" = ""
 "wz-open-plan:*:ed6c05ae routing-router-hat" = ""
 "wz-open-plan:*:ed6c05ae runtime-zero-copy" = ""
+"wz-open-plan:*:ed6c05ae session-close-ingress" = ""
 "wz-open-plan:*:ed6c05ae session-defaults" = ""
 "wz-open-plan:*:ed6c05ae shared-key-ids" = ""
 "wz-open-plan:*:ed6c05ae transport-link-quic" = ""
@@ -8845,14 +8869,6 @@
 "wz-runtime-tokio:face_pump::tests:::02dad6f1" = "wz-runtime-tokio|hook|face_pump::tests::|"
 "wz-runtime-tokio:face_pump::tests:::02dad6f1 session-unicast-accept" = ""
 
-# The heap node's grants, read from its declaration when it starts (`node_declaration::`), and
-# the verifier of the sealed commands it is sent (`lifecycle_seal::`): both modules are
-# `session-close-ingress`'s, and `transport-link-tls` rides along for the rule stated above the
-# first row of this feature. One build for the two rows.
-"wz-runtime-tokio:lifecycle_seal:::feee384c" = "wz-runtime-tokio|hook|lifecycle_seal::|"
-"wz-runtime-tokio:lifecycle_seal:::feee384c session-close-ingress" = ""
-"wz-runtime-tokio:lifecycle_seal:::feee384c transport-link-tls" = ""
-
 # Decision D5 (Round 3557) — the node an `open` names, held by its connection
 # machine: the reconcile's hand-back of a node (named by its full path, the
 # census's rule for one test in a large module), and the two-loop witness. The
@@ -8904,9 +8920,6 @@
 "wz-runtime-tokio:multicast_glue:4c31cf14" = "wz-runtime-tokio|hook|multicast_glue|"
 "wz-runtime-tokio:multicast_glue:4c31cf14 reassembly" = ""
 "wz-runtime-tokio:multicast_glue:4c31cf14 transport-multicast" = ""
-"wz-runtime-tokio:node_declaration:::feee384c" = "wz-runtime-tokio|hook|node_declaration::|"
-"wz-runtime-tokio:node_declaration:::feee384c session-close-ingress" = ""
-"wz-runtime-tokio:node_declaration:::feee384c transport-link-tls" = ""
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf" = "wz-runtime-tokio|hook|runtime_pool::span_tests::|"
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf routing-router-hat" = ""
 "wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf tracing-instrument" = ""
@@ -12260,3 +12273,15 @@
 "zenoh:links:::cb9002a0 transport_tls" = ""
 "zenoh:links:::cb9002a0 transport_udp" = ""
 "zenoh:links:::cb9002a0 unstable" = ""
+
+# The lifecycle queries a node hosts (`session-lifecycle`), in the simulated world: the policy of a
+# declaration, and what a node answers a peer that proved no key. The door builds beside a link that
+# proves one (`transport_tls`). The filter names the policy's module and the engine's test module.
+"zenoh:session_lifecycle:::2a0ca16a" = "zenoh|hook|session_lifecycle::|"
+"zenoh:session_lifecycle:::2a0ca16a app-transport" = ""
+"zenoh:session_lifecycle:::2a0ca16a internal" = ""
+"zenoh:session_lifecycle:::2a0ca16a program-driver" = ""
+"zenoh:session_lifecycle:::2a0ca16a session-lifecycle" = ""
+"zenoh:session_lifecycle:::2a0ca16a time-base" = ""
+"zenoh:session_lifecycle:::2a0ca16a transport_tls" = ""
+"zenoh:session_lifecycle:::2a0ca16a unstable" = ""

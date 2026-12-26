@@ -88,7 +88,7 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
   the library that ships, where what it is built by moved, and the packages that
   changed, each `cargo check` in its default form, and the session core's
-  library with every feature off, in the fleet (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  library with every feature on, in the fleet (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
   and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
   left and says for how many seconds. A build that fails returns the item. No
   test, lint or other form is asked before a landing.
@@ -123,13 +123,15 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
-  whether the C interface compiles with every feature a host holds at once, and again what stands
-  red of its builds. `[checks.postsubmit-gates]` judges every
+  whether the C interface compiles with every feature a host holds at once and the
+  session core with none, and again what stands red of its builds. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
-  round the other lanes that the hosted night does not run, the longest unjudged first
+  round the other lanes that the hosted night does not run, half of a turn's places to the answered
+  ones that moved since and half to the longest unjudged, and `[checks.postsubmit-long]` round their
+  units of over an hour, each a day after its last answer
   (`docs/verdicts-in-the-fleet.md` § 8). bx keeps the answers with
   the queue's record, and `scripts/land.sh` prints what is red there after
   each submission, as `--status` does: each red unit of either set with the
@@ -671,7 +673,10 @@ untracked note.
   pin moves one SCE landing at a time (SCE ADR 0078 section 4):
   `python3 scripts/lib/sce_autoroll.py plan --sce <SCE clone at origin/main>`
   names the next landing, the branch, the regeneration commands and the
-  checks, and changes nothing.
+  checks, and changes nothing. Whether the candidate may move is read by
+  `python3 scripts/lib/pin_door.py`: `made --out FILE` in a clean checkout of
+  it, then `judge --made FILE`, with `--pairs` where it builds other code
+  than its base. It exits 0 (it may), 1 (this blocks it) or 2 (unknown).
 - **Zenoh (Rust) core crates** (`zenoh`, `zenoh-protocol`, `zenoh-codec`,
   `zenoh-buffers`, `zenoh-keyexpr`, `zenoh-config`, `zenoh-link-*`) at the
   pinned version, `UPSTREAM_VERSION` in `scripts/lib/upstream_feature_census.py`.

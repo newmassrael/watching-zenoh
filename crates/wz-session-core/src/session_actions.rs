@@ -13254,6 +13254,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The link begins to owe its stack the rest of a write, which its next step carries on: its due
+    /// is read anew, so a driver that reads the dues alone steps it.
+    pub fn begins_to_owe(&self) {
+        self.link.rearm();
+    }
+
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
@@ -17359,7 +17365,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return told.then_some(crate::shared_key_ids::KeyWire::Declared);
             }
             let to_router = facts.handshake.peer_whatami == Some(0);
-            let named = key.wire().id();
+            // An id with a rest names a prefix of the key, which a longer entry may name instead.
+            let whole = key.wire().suffix().is_none();
+            let named = if whole { key.wire().id() } else { 0 };
             Some(facts.link_keys.key_wire_under(text, named, to_router))
         })?;
         Some(match wire {

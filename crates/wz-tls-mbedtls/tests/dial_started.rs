@@ -109,8 +109,8 @@ fn a_begun_dial_waits_for_nothing_while_the_peer_says_nothing() {
 }
 
 /// A peer that answers: the handshake completes over more than one ask, as the peer's records
-/// arrive, and the stream once made names the server by its key, offers no credential zid (a
-/// chain peer), stays made, and carries bytes both ways.
+/// arrive, and the stream once made names the server by its key, stays made, and carries bytes
+/// both ways.
 #[test]
 fn a_begun_dial_completes_its_handshake_one_step_for_each_ask() {
     let _library = library();
@@ -130,7 +130,7 @@ fn a_begun_dial_completes_its_handshake_one_step_for_each_ask() {
     );
     assert_eq!(network.waits(), 0, "an ask waited for the peer");
     assert_eq!(stream.peer_zid(), Some(server.zid()));
-    assert_eq!(stream.peer_credential_zid(), None);
+    assert_eq!(stream.peer_credential_zid(), Some(server.zid()));
     assert!(
         matches!(stream.connected(), Ok(true)),
         "a made stream stays made"
