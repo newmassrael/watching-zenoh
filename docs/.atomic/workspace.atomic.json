@@ -14513,6 +14513,129 @@
         "The official cells token-get, fan-token-get, stream-token-get and token-cancel are to be read again on this commit; no instruction count of them was taken here.",
         "write_row carries most of the bytes (165 of pdef's 192) for one add; why the compiler lays it out so was not found."
       ]
+    },
+    "Round 7964": {
+      "decision_summary": "A tap of the conformance executor is told how the implementation ended a link, so that a record of a run says whether octets were thrown away by a reset or were never written.",
+      "changes_bullets": [
+        "crates/wz-conformance-lt/src/tap.rs: Tap::ended is told the link, the instant of the last read and Closed::Eof or Closed::Reset. It does nothing unless a tap implements it.",
+        "crates/wz-conformance-lt/src/stream_link.rs: the reader of a link tells it once, after the last octets it read. An end the lower tester made, by a cancel or by the drop of the link, is told to no tap. An error from the tap is heard as a refusal of octets is.",
+        "The live run of the test cases prints the end and what the kernel holds then, beside the octets of a case that did not pass."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-lt --test wz_conformance_lt_system links: 12 tests passed, 3 of them new (an orderly end and a reset are told apart, an end of our own is not told, a refusal is heard).",
+        "cargo test -p wz-conformance-lt --lib tests: 48 tests passed.",
+        "The live run of the test cases on six libraries: every verdict as tabled; it states 24 ends of a link, each of them orderly."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The log of a run has no line for the end of a link whose configuration has no adapter control port: the runtime writes that log and is not told of the end."
+      ]
+    },
+    "Round 7965": {
+      "decision_summary": "The runner of zenoh-pico's own programs no longer declares that a Windows host cannot carry zenoh-pico's multicast peer test, and it takes no verdict from a play in which zenoh-pico's own session did not open. zenoh-pico passes the test on the hosted Windows runners on both widths in the four nights read since 2026-12-13, once the runner names the adapter the host sends by. Where it failed it on one x64 host, six plays in a row, no program came to the test: each of the four sessions printed that it could not be opened. Such a play says nothing of the scenario, so it is a sample of no rate.",
+      "changes_bullets": [
+        "scripts/lib/pico_upstream_programs.py: the row of HOST_CANNOT_CARRY for the multicast peer test on Windows is gone; the library is judged on it there as on any other scenario",
+        "a play of zenoh-pico alone that fails with a session of its own unopened measured nothing; a play with the library in it is still judged, whichever side's session did not open",
+        "in a scenario judged on pairs, a control that measured nothing leaves its pair out of every test and the library unplayed, and counts to the cap; before, it was counted as a failure of the host",
+        "in a scenario no row declares, the library's own play is read alone beside such a control: PASS where it passes, NOT-MEASURED where it fails"
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs.py --selftest: 499 of 499 arms pass, the new ones among them",
+        "land_preflight.py --tip: rc 0",
+        "no play was made of zenoh-pico's programs on a Windows host for this change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Why the six opens failed is read from the source and not measured: zenoh-pico reads the host's adapter table once into 15,000 bytes and ends where the table is larger (vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c @ `unsigned long outBufLen = 15000;`), where the library asks again for the size the host names.",
+        "The row of the test in docs/pico-windows-proof.md still reads unproven on the package's DLL; whoever reads the package's runs for that document moves it."
+      ]
+    },
+    "Round 7966": {
+      "decision_summary": "Five gates stood red on main on 2026-12-26, each over a landing that broke no rule or broke one by its spelling. Two of them are the gate's own reading and are taught one shape each, with cases of what they still refuse. The hook-boundary gate knew the pushed range as a span and not as its two ends handed on as two arguments, which is how the hook hands it to the check of what a landing compiles. The accept-deadline gate knew a deadline, a stop flag and a single ask, and not the tests' one wait, which says what it waits for and is asked of a listener that does not block. The third is the reader of forms: a build script that takes a file in as text was compiled here without that file, so the session core's cfgs were read in no form. The other two are the text's: a comment named a variable the tree no longer has, and a test bound a pair beside a bind, the shape of a socket and its number read as one.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: a file a build script takes in by include_str! or include_bytes! stands beside it where it is compiled",
+        "hook_gate_boundary_gate of tools/wz-verify: the range by its two ends counts as read, one end does not",
+        "accept_deadline_lint of tools/wz-verify: an accept inside stall::until passes on a listener the file makes non-blocking",
+        "scripts/verify-codegen.sh and one interop test: the comment and the binding the gates refused"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest: rc 0, with a script that takes a file in by include_str!",
+        "cargo test of wz-verify: 13 cases of the accept-deadline gate and 6 of the hook-boundary gate passed, the new positive and refused cases among them",
+        "clippy of wz-verify and of wz-integration-tests, all targets: rc 0",
+        "the fourteen static gates a lane runs: rc 0",
+        "land_preflight.py --tip: rc 2, five gates not judged for want of the wz-verify binary of these sources, none refused",
+        "not run: the five gates themselves over the tree, and the interop test whose binding was split, which was compiled only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7967": {
+      "decision_summary": "A build whose environment states a name that begins with WZ_LIMIT_ and that no limit is stated by now fails and says the name, as one of WZ_POLICY_ does. Such a name, misspelt or invented, was read by nothing: the build took the default and said so nowhere. A retired limit's name keeps the refusal that says why it went.",
+      "changes_bullets": [
+        "the session core's build script asks one door for both kinds of names, against the three generated declarations",
+        "the limits a crate below the session core sizes its tables by, and the domain rule, are among the names declared"
+      ],
+      "verification_bullets": [
+        "3 named tests of wz-session-core; clippy: 1 form (default); forms not run: the others of this crate",
+        "two builds: a misspelt limit and a misspelt policy refused together and named, a declared limit built"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "cargo has no word for any name, so a build already made is not judged again when an undeclared name alone is added"
+      ]
+    },
+    "Round 7968": {
+      "decision_summary": "A program that names a symbol a pico header declares links only where the library exports it, and the test that holds the exports of the default library read those under one prefix alone. So 53 encoding constants and one empty id, which zenoh-pico exports as data, were missing from the library with every gate green. The test now takes the declared set from the headers themselves and the exported set from the library, and holds them equal both ways: nothing declared is missing, nothing exported is undeclared. No name is listed. A name is let pass only where zenoh-pico's own library departs from its own headers in the same way, which is read from that library. One name of the Rust runtime, which the standard library's own link line exports, is the test's one constant.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs: the default library's exports held equal to what its headers declare, against zenoh-pico's own library",
+        "docs/design/ext-feature-census.md: the row says what the test holds"
+      ],
+      "verification_bullets": [
+        "the test before the exports were added: red, naming 54 names, the 53 encodings and the empty id",
+        "the same test with the exports merged: 1 passed",
+        "clippy of wz-integration-tests, all targets: rc 0",
+        "the fourteen static gates a lane runs, and the four of tools/wz-verify: rc 0",
+        "land_preflight.py --tip: rc 0",
+        "not run: the other builds of the library, and the Windows package's own check, which still reads by prefix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows package check (scripts/lib/pico_windows_package.py) still reads the exports by prefix and functions alone."
+      ]
+    },
+    "Round 7969": {
+      "decision_summary": "A step that takes a link's units under the session's one lock let go of that lock at the step's end without telling. Where a peer's declaration in the take moved a write filter's verdict, its matching listener was left owed, and the session's own entry ran at the end of the same pass to tell it. The end of the take now looks at the hold: where the filters are judged by what moved, or a listener is owed, the lock is let go of with its listeners told and taken again; any other take keeps its hold as before. Builds of more than one lock were right already and are not changed.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/direct.rs: `DirectSink::tell_moved` ends a take of units under the session's lock, built in the one-lock form alone",
+        "crates/wz-capi-coop/src/tests/listen.rs: the test that found it names the new body among what turns it red"
+      ],
+      "verification_bullets": [
+        "On c2f22c0be03, before the change: cargo test -p wz-capi-coop --lib of the one failing test, WZ_COOP_VALUE_LOCKS=off with app-transport,group,listen,liveliness,local-subscriber,query,queryable,ws-link-tests: 1 ran, failed at the session's own entry",
+        "On 4be1fe396f8, the same form: the listener, filter, replay, group, liveliness and shared-key tests, 470 ran, none failed, that test among them",
+        "On 4be1fe396f8: the same tests under WZ_COOP_VALUE_LOCKS=off with default features, 149 ran, none failed; with default features and locks, 153 ran, none failed",
+        "On 4be1fe396f8: clippy --all-targets of wz-capi-coop with warnings denied, exit 0: default features, and the same under WZ_COOP_VALUE_LOCKS=off",
+        "On 4be1fe396f8: the static gates and the landing preflight, exit 0",
+        "Not run: the whole suites, the instructions of a take"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cost of the look at the end of a take in the one-lock form is not measured",
+        "The four images were still being sized when this landed; the numbers go into the next round of this lane"
+      ]
     }
   },
   "inventory_entries": {
