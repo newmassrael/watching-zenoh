@@ -40,26 +40,31 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
 /// of its link holds one batch, as a link of the arena does whatever its queue says, so the fills
 /// find no room where a link has lanes of its own (`link-pipeline`) too.
 fn opened_keeping(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
-    let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let config = sim.config();
-    let client = sim.open_ip(
-        config
-            .with(|base| CoopConfig {
-                zid: config_zid(0xbe),
-                tx_queue: TxQueueConf {
-                    wait_before_close_us: WAIT_US,
-                    no_progress_us: None,
-                    expiry_keeps_session: keeps,
-                    batching: false,
-                    sizes: [1; wz_session_core::qos::Priority::NUM],
-                    ..base.tx_queue
-                },
-                ..base
-            })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
-    );
+    let (peer, config) = dialling(sim, keeps);
+    let client = sim.open_ip(config);
     sim.rest(&client);
     (peer, client)
+}
+
+/// The stand-in of [`opened_keeping`] and the configuration of its client.
+fn dialling(sim: &Sim, keeps: bool) -> (StandIn, super::Stated) {
+    let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let config = sim.config();
+    let config = config
+        .with(|base| CoopConfig {
+            zid: config_zid(0xbe),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: keeps,
+                batching: false,
+                sizes: [1; wz_session_core::qos::Priority::NUM],
+                ..base.tx_queue
+            },
+            ..base
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    (peer, config)
 }
 
 /// Have the link of `client` take nothing more, and fill it with blocking publishes until one
@@ -215,6 +220,65 @@ fn a_declaration_whose_link_makes_no_room_is_refused_and_its_link_stands() {
             told(&peer) - before,
             1,
             "the link carries the next declaration (seed {seed:#x})"
+        );
+    });
+}
+
+/// A key held back for a peer's match (`declared-key-announce` `at-first-match`) whose link makes no
+/// room for its telling is held back again and its link stands: a put names it whole, and the peer's
+/// next declaration that reaches it has it told, once. CONTROL: the telling took its whole wait.
+/// Turned red by a refused key left told, whose puts name an id the peer was never told
+/// (`Declarations::tell_matched_keys`).
+#[test]
+fn a_matched_key_whose_link_makes_no_room_is_told_for_the_next_match() {
+    use super::Command;
+    use wz_capi_port::SessionApi as _;
+    use wz_session_core::policy::{DeclaredKeyAnnounce, SessionPolicy};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, config) = dialling(&sim, true);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+            .expect("a host build allows every value of the policy");
+        let client = sim.open_ip_under(config, policy);
+        sim.rest(&client);
+        let hold = client.acquire_keyexpr("demo/k").expect("room for a key");
+        let id = super::held_mapping(&hold);
+        let put = || {
+            client
+                .publish_on_wire_all(
+                    "demo/k",
+                    &WireKey::aliased(id, None).at_row(hold.row()),
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the link carries");
+            sim.rest(&client);
+            peer.seen(|seen| {
+                assert_eq!(seen.undeclared_pushes, [], "seed {seed:#x}");
+                (seen.keyexprs.clone(), seen.push_keys.last().cloned())
+            })
+        };
+        fill(&sim, &client);
+        let since = sim.clock().now_us();
+        peer.send(Command::DeclareSubscriber(1, "demo/k"));
+        sim.reads_until(&client, "the telling to spend its wait", || {
+            sim.clock().now_us() - since >= WAIT_US
+        });
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&client);
+        assert_eq!(
+            put(),
+            (vec![], Some((0, Some("demo/k".to_owned())))),
+            "held back again (seed {seed:#x})"
+        );
+        peer.send(Command::DeclareSubscriber(2, "demo/**"));
+        sim.rest(&client);
+        assert_eq!(
+            put(),
+            (vec![u64::from(id)], Some((id, None))),
+            "told for the next match (seed {seed:#x})"
         );
     });
 }

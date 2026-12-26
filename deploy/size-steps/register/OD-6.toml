@@ -1,0 +1,17 @@
+title = "a config read under no frame of its session's assembly"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.10"
+status = "branch"
+branch = "open-composed-config-1226"
+change = "I612ff60b0b371f6baa0629c8372c839eef58037a"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The open's deepest stack in one thread, 3,904 B at 2505b20893b, is 3,176 B at 65c63f53d6f by its
+# assembly's path and 2,976 B by its reading's. The images, OD-5 among them, are measured at
+# 202de344c97 on 95dc1f7990d: `assemble_read` is a body of its own beside `place_in`, and RAM is
+# the same. OD-9 repays all of it: nostd 356, pdef 272, api 240 and ship 328 at least.
+estimate = [-100, 200]
+measured = ["nostd=+356", "pdef=+272", "api=+240", "ship=+328"]
+deletes = ["the assembly's frame under the config's reading"]
+adds = ["assemble_read"]

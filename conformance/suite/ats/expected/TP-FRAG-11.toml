@@ -1,0 +1,32 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "excluded"
+wz-pico = "excluded"
+zenoh = "pass"
+wz-zenoh = "fail"
+zenoh-c = "pass"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["wz-zenoh", "wz-zenoh-c"]
+text = '''
+zenoh rejoins the Fragments of each priority apart. wz's library holds one message under way for
+each reliability, whatever its priority, so a first Fragment of the one priority drops what had
+come of the other.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `&self.priority_rx[qos.priority() as usize]`',
+]
+
+[faults]
+JoinsPriorities = "fail"
+SharesPriorities = "fail"
+CutsFragments = "fail"
+DropsFragments = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

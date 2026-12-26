@@ -49,12 +49,12 @@ impl RowCallbacks for NotKept {
 
 type Tables = SessionTables<Kept, Built>;
 
-const LINK: FaceLink = FaceLink::UNNAMED;
+const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
 
-/// Whether a row whose links are `links` is told to the face whose link is [`LINK`].
+/// Whether a row told on `on` is told to [`FACE`].
 #[cfg(feature = "declare-subscriber")]
-fn reach(links: RowLinks) -> bool {
-    links.admits(LINK)
+fn reach(on: ToldOn) -> bool {
+    FACE.hears(on)
 }
 
 /// The faces the tests tell: the places below this one.
@@ -202,13 +202,13 @@ impl<'t> OwedAs<'t> for Said<'t> {
 
 /// What the face at `at` is owed next.
 fn owed_to<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>, at: usize) -> Option<Owed> {
-    tables.next_owed::<Said<'_>>(at, LINK, Telling::AsMade, &mut 0, &mut None)
+    tables.next_owed::<Said<'_>>(at, FACE, Telling::AsMade, &mut 0, &mut None)
 }
 
 /// What the face at `at` is told of what it is owed next.
 fn said_to(tables: &Tables, at: usize) -> Option<Said<'_>> {
     let mut said = None;
-    tables.next_owed(at, LINK, Telling::AsMade, &mut 0, &mut said);
+    tables.next_owed(at, FACE, Telling::AsMade, &mut 0, &mut said);
     said
 }
 
@@ -273,6 +273,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables.next_declared::<Said<'_>>(
             from,
+            ToldPasses::EVERY,
             reach,
             Telling::AsMade,
             |table, _| wanted(table),
@@ -337,6 +338,79 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
     );
 }
 
+/// A key declared under the id the dictionary every node holds names it by is told to a face whose
+/// link names keys by those ids by no walk and no question of the row, so its undeclaration owes
+/// that face nothing; a second declaration of the key apart, under another id, and a key outside
+/// the dictionary are told to it as any is. The CONTROL is the face beside it, whose link names
+/// keys by what its peer is told: it is told all three and owed the first's retraction. Turned red
+/// by a row that does not keep that its id is the dictionary's (`SessionTables::mint_expr`), by a
+/// walk or a row's own question that does not ask it (`ToldFace::hears`), or by one that asks it
+/// of a face that names keys otherwise.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
+    use crate::session_tables::OwnIds;
+    let ids = crate::shared_key_ids::KeyIds::new([(7, "demo/in")]).expect("valid");
+    let mut tables = faces_up();
+    let [inside, apart, outside] = [("demo/in", false), ("demo/in", true), ("demo/out", false)]
+        .map(|(key, apart)| {
+            let declared = tables
+                .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
+                .expect("a key");
+            owe(&mut tables, DeclaredRow::of(declared.handle));
+            declared
+        });
+    assert_eq!(inside.id, 7, "CONTROL: the dictionary's own id");
+    let row = DeclaredRow::of(inside.handle);
+    let by_ids = FACE.naming(true);
+    assert!(tables.told_on(row).is_some_and(ToldOn::held_by_all));
+    for other in [apart.handle, outside.handle] {
+        let on = tables.told_on(DeclaredRow::of(other)).expect("a key's row");
+        assert!(!on.held_by_all() && by_ids.hears(on));
+    }
+    assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
+    assert_eq!(
+        tables.told_as::<Said<'_>>(row, by_ids, Telling::AsMade),
+        None
+    );
+    assert!(
+        tables.tells(row, FACE) && tables.owes_row(1, FACE, row),
+        "CONTROL"
+    );
+
+    let mut told = |at: usize, face: ToldFace| {
+        let mut told = std::vec::Vec::new();
+        while let Some(owed) =
+            tables.next_owed::<Said<'_>>(at, face, Telling::AsMade, &mut 0, &mut None)
+        {
+            tables.settle_owed(at, owed);
+            told.push(owed);
+            assert!(told.len() < 64, "a walk that does not end");
+        }
+        told
+    };
+    let declared = |handle| Owed::Declared(DeclaredRow::of(handle));
+    assert_eq!(
+        told(0, by_ids),
+        [declared(apart.handle), declared(outside.handle)]
+    );
+    assert_eq!(
+        told(1, FACE),
+        [
+            declared(inside.handle),
+            declared(apart.handle),
+            declared(outside.handle)
+        ],
+        "CONTROL"
+    );
+    let gone = tables
+        .let_go_of_keyexpr(inside.handle, KeyGoes::WithRow)
+        .expect("its last hold");
+    assert!(gone.on.held_by_all(), "its going says whom it was told to");
+    assert_eq!(owed_to(&tables, 0), None, "nothing it was told went");
+    assert_eq!(owed_to(&tables, 1), Some(Owed::Retraction(row)), "CONTROL");
+}
+
 /// An entity that takes the session's own traffic alone is told to no face, and its undeclaration
 /// owes none a retraction. The CONTROL is the one beside it that takes a peer's, which the face is
 /// told. Turned red by `told_entity` reading no origin.
@@ -357,8 +431,8 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
         [Owed::Declared(sub_row(&peers))],
         "CONTROL: the one that takes a peer's alone is told"
     );
-    assert!(tables.tells(sub_row(&peers), LINK), "CONTROL");
-    assert!(!tables.tells(sub_row(&own), LINK));
+    assert!(tables.tells(sub_row(&peers), FACE), "CONTROL");
+    assert!(!tables.tells(sub_row(&own), FACE));
     retract(&mut tables, &own);
     assert_eq!(owed_to(&tables, 0), None, "nothing it was told went");
 }
@@ -1148,12 +1222,14 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         plain: false,
     };
     let quiet = tables
-        .put_entity_filter(
-            quiet,
+        .put_filter(
+            &quiet,
             FilterNumber::Names,
             KeyForm::default(),
+            crate::session_tables::FilterOwner::Entity,
             RowLinks::ANY,
         )
+        .map(Declared::entity)
         .expect("a filter that asks the groups alone")
         .row;
     {
@@ -1162,6 +1238,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         let mut said = None;
         while let Some(row) = tables.next_declared::<Said<'_>>(
             &mut from,
+            ToldPasses::EVERY,
             reach,
             Telling::AsMade,
             |_, _| true,
@@ -1191,7 +1268,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
             let handed = walked.iter().find(|(walked, _)| *walked == row);
             assert_eq!(
-                tables.told_as::<Said<'_>>(row, LINK, Telling::AsMade),
+                tables.told_as::<Said<'_>>(row, FACE, Telling::AsMade),
                 handed.and_then(|(_, said)| *said),
                 "{row:?} told as it is made and by the walk"
             );
@@ -1290,14 +1367,14 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let stale = Said::Keyexpr(7, "demo/stale");
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
+        tables.next_owed(0, FACE, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Declared(DeclaredRow::of(key.handle)))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")), "CONTROL");
     tables.settle_owed(0, Owed::Declared(DeclaredRow::of(key.handle)));
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
+        tables.next_owed(0, FACE, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Declared(sub_row(&sub)))
     );
     assert_eq!(
@@ -1312,14 +1389,14 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     tables.settle_owed(0, Owed::Declared(sub_row(&sub)));
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
+        tables.next_owed(0, FACE, Telling::AsMade, &mut 0, &mut said),
         None
     );
     assert_eq!(said, None, "a face owed nothing is told nothing");
     retract(&mut tables, &sub);
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_owed(0, LINK, Telling::AsMade, &mut 0, &mut said),
+        tables.next_owed(0, FACE, Telling::AsMade, &mut 0, &mut said),
         Some(Owed::Retraction(sub_row(&sub)))
     );
     assert_eq!(
@@ -1329,12 +1406,26 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let mut from = 0;
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_declared(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared(
+            &mut from,
+            ToldPasses::EVERY,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut said
+        ),
         Some(DeclaredRow::of(key.handle))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")));
     assert_eq!(
-        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared::<Said<'_>>(
+            &mut from,
+            ToldPasses::EVERY,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut said
+        ),
         None,
         "the entity went"
     );
@@ -1857,7 +1948,7 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     let second = subscribe(&mut tables, "demo/on/b");
     let mut from = 0;
     let next = |tables: &Tables, from: &mut usize| {
-        tables.next_owed::<Said<'_>>(0, LINK, Telling::AsMade, from, &mut None)
+        tables.next_owed::<Said<'_>>(0, FACE, Telling::AsMade, from, &mut None)
     };
     assert_eq!(
         next(&tables, &mut from),
@@ -1890,7 +1981,7 @@ mod entity_change;
 /// subscriber, then every queryable, then every token, as zenoh-pico pushes them to a new peer, and
 /// a walk stopped past a kind's last row goes on at the next kind's first, each row handed once.
 /// The CONTROL is the slot order the kinds were declared in, which mixes them. Turned red by a step
-/// of `next_declared` that reads no `entity_pass` (the slot order), by a `told_place` other than
+/// of `next_declared` that reads no `told_pass` (the slot order), by a `told_place` other than
 /// the place the walk moves past, or by an `owe_row` span that leaves a later kind's row out.
 #[cfg(all(
     feature = "declare-subscriber",
@@ -1938,9 +2029,14 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
     ];
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
-    while let Some(row) =
-        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut None)
-    {
+    while let Some(row) = tables.next_declared::<Said<'_>>(
+        &mut from,
+        ToldPasses::EVERY,
+        reach,
+        Telling::AsMade,
+        |_, _| true,
+        &mut None,
+    ) {
         assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
         walked.push(row);
         assert!(walked.len() < 64, "a walk that does not end");
@@ -1951,6 +2047,7 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         assert_eq!(
             tables.next_declared::<Said<'_>>(
                 &mut from,
+                ToldPasses::EVERY,
                 reach,
                 Telling::AsMade,
                 |_, _| true,
@@ -1964,6 +2061,99 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         tell_all(&mut tables, 0),
         told.map(Owed::Declared),
         "a face that came up is owed them in the same order"
+    );
+}
+
+/// A walk of some of the tables hands the rows of those alone, in the order of the whole walk, and
+/// reads no row in the pass of any other: over the one table of entities it takes the steps of the
+/// kinds it is to read. One that stopped goes on from its place, and one of no table ends at once.
+/// The CONTROL is the walk of every table. Turned red by a walk that reads a table it was not to
+/// and passes its rows over (`ToldPasses::reads` answering every pass), or by a
+/// table read in another's pass (`told_pass`).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+#[test]
+fn a_walk_of_some_tables_reads_no_row_of_another() {
+    use DeclaredTable::{Interests, Keyexprs, Queryables, Subscribers, Tokens};
+
+    let mut tables = faces_up();
+    let key = DeclaredRow::of(declare_key(&mut tables, "demo/some").handle);
+    let sub = sub_row(&subscribe(&mut tables, "demo/some/s"));
+    let queryable = tables
+        .declare_queryable("demo/some/q", Locality::Any, false, KeyForm::default(), 0)
+        .expect("a queryable");
+    let queryable = DeclaredRow::of(queryable.handle);
+    let token = tables
+        .declare_token("demo/some/t", KeyForm::default())
+        .expect("a token");
+    let token = DeclaredRow::of(token.handle);
+    let filter = DeclaredRow::of(declare_filter(&mut tables, "demo/some/f").handle);
+    let walked = || crate::session_tables::plans::WALKED.with(core::cell::Cell::get);
+    let rows = |read: ToldPasses| {
+        let (mut from, before) = (0, walked());
+        let mut rows = std::vec::Vec::new();
+        while let Some(row) = tables.next_declared::<Said<'_>>(
+            &mut from,
+            read,
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut None,
+        ) {
+            assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+            rows.push(row);
+            assert!(rows.len() < 64, "a walk that does not end");
+        }
+        (rows, walked() - before)
+    };
+    let (every, steps) = rows(ToldPasses::EVERY);
+    assert_eq!(every, [key, sub, queryable, token, filter], "CONTROL");
+    // Three rows and the end of the table, once for each of the four kinds.
+    assert_eq!(steps, 16, "CONTROL: every kind's pass reads the table");
+    let some = |tables: &[DeclaredTable]| {
+        tables
+            .iter()
+            .fold(ToldPasses::NONE, |read, table| read.with(*table, true))
+    };
+    for (read, handed, steps) in [
+        (some(&[]), std::vec![], 0),
+        (some(&[Keyexprs]), std::vec![key], 0),
+        (some(&[Interests]), std::vec![filter], 0),
+        (some(&[Tokens]), std::vec![token], 4),
+        (
+            some(&[Queryables, Subscribers]),
+            std::vec![sub, queryable],
+            8,
+        ),
+        (some(&[Tokens, Keyexprs]), std::vec![key, token], 4),
+    ] {
+        assert_eq!(rows(read), (handed, steps), "{read:?}");
+    }
+    assert_eq!(
+        some(&[Tokens]).with(Subscribers, false),
+        some(&[Tokens]),
+        "a table not to be read is not added"
+    );
+    assert_eq!(
+        ToldPasses::NONE.with(DeclaredTable::MatchingListeners, true),
+        ToldPasses::NONE,
+        "no row of a matching listener is told"
+    );
+    let mut past = Tables::told_place(sub).expect("a place") + 1;
+    assert_eq!(
+        tables.next_declared::<Said<'_>>(
+            &mut past,
+            some(&[Subscribers, Tokens]),
+            reach,
+            Telling::AsMade,
+            |_, _| true,
+            &mut None
+        ),
+        Some(token),
+        "a walk goes on past the kind it is not to read"
     );
 }
 
@@ -1987,6 +2177,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let mut tables: Tables = of_build();
         tables.rule(&ruled(announce));

@@ -7,7 +7,7 @@
 # a lane adds a row there as it always did. Any other edit reds retired_script_gate until it
 # is carried into the port and the digest written here in the same commit.
 script	data	digest
-scripts/lib/armed_oracle_census.py	-	c28ecf0bf827d09e4e02103d39ffdb935a47253527771995f0921b277e51d4c3
+scripts/lib/armed_oracle_census.py	-	e5508c22cae745076640c96bf3d8a8c4d6cdac75e928c022a06b536c200fb839
 scripts/lib/artifact_root.py	-	a99722cd20d19464ec4efe504848cbfb33c4bfd490eca08e07c9db89833a3971
 scripts/lib/atom_test_graph.py	-	da13cec7b7144fb0f87c4d23731457ccd8cf95cc1a7c697b2f965fc6ab93d5e4
 scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
@@ -15,7 +15,7 @@ scripts/lib/capi_abi_pin.py	EXPECTED_VERSION,EXPECTED_SYMBOLS	f169789ac637c238fc
 scripts/lib/capi_c_wz_door_header.py	-	891c21565f8fa546fd404863deb77f7a7c9f444ba9dba9279cfc6bcb9cc592ba
 scripts/lib/census_shard_plan.py	-	dfaa5bf19c743ed7cf29f799d1974f7d16b312aaa081163df85092f62b4dbfd4
 scripts/lib/completeness_gate.py	-	3b5c9bdb03e721bce9f3936f5ee21db24b5d3c23fdbb89ea9b12b72a4c628252
-scripts/lib/crossimpl_corpus.py	-	299a1d879812a804b94d2c9b2d17868571a85fe89ff66ee279be2185b62e943b
+scripts/lib/crossimpl_corpus.py	-	8725931dd2f37ed8131863e27e5920050251a6e87290f8a6c2603f8df9fc8b0e
 scripts/lib/depth_axis_census.py	-	cfe9c67cc5519b4e8195e68f478f7bd8543a29d63fdb1ec7e9ebd44124d6a072
 scripts/lib/doc_feature_sets.py	-	f449d51ed3c02177ba473770890f2011d9b843f4a9df33d890224dabbd80710d
 scripts/lib/fuzz_seeds.py	LITERAL	088b119ec6afa581456479872918cda0ac4915a37e8f64a6b584abc4d4c78639

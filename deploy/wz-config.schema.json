@@ -1251,7 +1251,8 @@
               "description": "When a key the program declares goes on the wire.",
               "enum": [
                 "at-declare",
-                "at-first-entity"
+                "at-first-entity",
+                "at-first-match"
               ],
               "default": "at-declare",
               "x-zext-scope": "session",

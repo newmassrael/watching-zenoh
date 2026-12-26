@@ -35,7 +35,9 @@ use wz_session_core::publish_options::{PublishError, PublishOptions};
 use zenoh::{
     bytes::{Encoding, OptionZBytes, ZBytes},
     internal::{
-        advanced_host::{encoding_hint, stamps_of, timestamp_hint, EngineHold, SessionHost},
+        advanced_host::{
+            declare_stamping, encoding_hint, stamps_of, timestamp_hint, EngineHold, SessionHost,
+        },
         traits::{
             EncodingBuilderTrait, QoSBuilderTrait, SampleBuilderTrait, TimestampBuilderTrait,
             TimestampInstrumentationBuilderTrait,
@@ -485,16 +487,16 @@ impl<'a> AdvancedPublisher<'a> {
             host.clock().is_stamping(),
         )
         .map_err(|error| declaration_error(&key_expr, error))?;
-        let publisher = conf
-            .session
-            .declare_publisher(key_expr.clone())
-            .encoding(conf.encoding)
-            .allowed_destination(conf.destination)
-            .reliability(conf.reliability)
-            .congestion_control(conf.congestion_control)
-            .priority(conf.priority)
-            .express(conf.is_express)
-            .wait()?;
+        let publisher = declare_stamping(
+            conf.session
+                .declare_publisher(key_expr.clone())
+                .encoding(conf.encoding)
+                .allowed_destination(conf.destination)
+                .reliability(conf.reliability)
+                .congestion_control(conf.congestion_control)
+                .priority(conf.priority)
+                .express(conf.is_express),
+        )?;
         // A refusal retracts what the host declared, and the plain publisher with it. The plain
         // publisher's id is its write filter's on each engine that keeps a filter for it; a
         // router's engine keeps none and gates no link, so it refuses a gate whatever it is named.

@@ -1912,13 +1912,18 @@ pub(super) fn unbound_streams() {
 /// End the stream whose end is bound at `at` both ways on this thread's world, as
 /// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
-/// sender waits for room on another.
+/// sender waits for room on another, or on that one.
 #[cfg(all(
-    feature = "publish-targets",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
+    feature = "threads",
+    any(
+        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable"
+        )
+    )
 ))]
 pub(super) fn end_stream_beside(at: SocketAddr) {
     let net = WORLD.with(World::net);
@@ -5440,13 +5445,18 @@ impl Sim {
     /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
     /// retry waits to offer the put again, as a peer that starts reading meanwhile.
     #[cfg(all(
-        debug_assertions,
         feature = "admission-retry",
         feature = "listen",
-        feature = "query",
-        feature = "queryable",
         feature = "threads",
-        wz_face_places
+        any(
+            all(feature = "push", feature = "model", not(wz_in_place)),
+            all(
+                debug_assertions,
+                feature = "query",
+                feature = "queryable",
+                wz_face_places
+            )
+        )
     ))]
     pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_retry_pause.borrow_mut() = Some(Box::new(beside)));
