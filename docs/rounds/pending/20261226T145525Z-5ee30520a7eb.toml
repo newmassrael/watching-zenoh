@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An encoding made of a text is written where the program holds it, with no call on the way. z_encoding_from_substr finds the end of the name, looks the name up at its one place in the table, and writes the handle word and a schema of up to 32 bytes itself; a name the table does not hold whole, or a longer schema, is one body out of line that the door ends in. An encoding is read as its parts in one reading of its handle word, and a program's shorter struct is a body of its own. A name's length lies in the six bits its start leaves free in the table's entry, so a name is found by one entry and the table is no byte longer. The counts at e9f28af64ac were 278 against 262 for encoding-text and 164 against 154 for encoding-parts; the instructions of this tip are not measured yet.
+'''
+changes = '''
+- wz-capi-pico: z_encoding_from_substr keeps a text in place; store_text is the way of any other
+- wz-capi-pico: the parts of an encoding are read by one reading of its handle word
+- wz-codecs: id_of_name and id_begun_by part the look-up of a whole name from that of a name's start; the names' table holds each length in its start's spare bits
+- Deleted: the null written before every encoding made of a text, the first reading of the handle in split_of
+- docs/size/steps/encoding-in-place.md section 8 and the register's row ET-4
+'''
+verification = '''
+- wz-codecs, encoding_ids and packed_names: 5 passed; wz-capi-pico with encoding-parts, publisher-metadata and publication-options, encoding, owned_rows and sized: 70 passed
+- wz-session-core, encoding_hint, all features: 12 passed, on the tip before main was merged in and the names' table changed
+- clippy with -D warnings: wz-codecs all features, wz-capi-pico default and with encoding-parts, all targets
+- The static gates and the landing preflight pass
+- size of the image nostd: +96 bytes, all of them text, RAM +0; the other three images were not read when this was written
+- not measured: the instructions of encoding-text and encoding-parts at this tip
+'''
+carry = '''
+- the measuring lane reads encoding-text (at most 261) and encoding-parts (at most 153), the drop of the encoding among them
+'''
