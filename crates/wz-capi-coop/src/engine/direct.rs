@@ -18924,8 +18924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// set the last take kept (`handed::FacesUp`) until a change of a link moves the generation it
     /// is kept at. A reach that takes every face up (`Reach::takes_every_face`) is that set and
     /// reads no face; one that states a set, a filter, a node or a gate judges the faces the set
-    /// names alone. The one walk below does both: over the kept set's places, or over every place
-    /// of the table where the set is to be read again.
+    /// names alone. Where the set is to be read again, `Self::read_faces_up` reads it.
     #[cfg(wz_reached_faces)]
     pub(super) fn faces_reached(
         &self,
@@ -18933,13 +18932,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: Reach<'_>,
     ) -> DroppedOn {
         let take = self.next_put();
-        let every = reach.takes_every_face();
         let generation = core.engine.transport.links.generation();
         let kept = core.engine.faces_up.kept(generation);
-        #[cfg(test)]
-        if kept.is_none() {
-            self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
-        }
         // Every change of a face's link moves the generation: a test build reads the faces anew
         // at every take, and finds them as the kept set holds them.
         #[cfg(all(test, feature = "std"))]
@@ -18953,35 +18947,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "the faces up moved under a generation that stands"
             );
         }
-        if let (true, Some(up)) = (every, kept) {
+        let up = match kept {
+            Some(up) => up,
+            None => self.read_faces_up(core, generation),
+        };
+        if reach.takes_every_face() {
             return up.stamped(take);
         }
-        let mut up = DroppedOn::none(generation);
         let mut reached = DroppedOn::none(take);
-        let places = core.faces.places();
         let mut from = 0;
-        while let Some(at) = match &kept {
-            Some(kept) => kept.next_from(from),
-            None => (from < places).then_some(from),
-        } {
+        while let Some(at) = up.next_from(from) {
             from = at.saturating_add(1);
-            let Some(face) = core.faces.face(at) else {
-                continue;
-            };
-            if kept.is_none() {
-                if FaceRec::up(face).is_none() {
-                    continue;
-                }
-                up.insert(at);
-            }
-            if every || core.reaches_face(&reach, face) {
+            if core
+                .faces
+                .face(at)
+                .is_some_and(|face| core.reaches_face(&reach, face))
+            {
                 reached.insert(at);
             }
         }
-        if kept.is_none() {
-            core.engine.faces_up.keep(up);
-        }
         reached
+    }
+
+    /// The faces of the table whose link is up, read and kept at `generation` for the takes after
+    /// this one (`Self::faces_reached`).
+    // Apart from the walk of the kept set, which every take makes: this one follows a change of a
+    // link alone.
+    #[cfg(wz_reached_faces)]
+    #[cold]
+    #[inline(never)]
+    fn read_faces_up(&self, core: &EngineState<L, C, Abi>, generation: u64) -> DroppedOn {
+        #[cfg(test)]
+        self.takes.faces_up_reads.fetch_add(1, Ordering::Relaxed);
+        let mut up = DroppedOn::none(generation);
+        for at in 0..core.faces.places() {
+            if core
+                .faces
+                .face(at)
+                .is_some_and(|face| FaceRec::up(face).is_some())
+            {
+                up.insert(at);
+            }
+        }
+        core.engine.faces_up.keep(up);
+        up
     }
 
     /// Narrow `reached`, the faces a take kept a put for, to those the nodes `asked` names are at,
