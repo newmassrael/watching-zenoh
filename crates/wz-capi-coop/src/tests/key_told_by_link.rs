@@ -39,6 +39,15 @@ fn host(last: u8) -> IpAddr {
 
 /// A peer that listens, under `policy`, and where.
 fn listening(sim: &Sim, policy: SessionPolicy) -> (EngineHold<IpEngine>, SocketAddr) {
+    listening_with(sim, policy, crate::OpenKeyIds::none())
+}
+
+/// [`listening`], the session handed the dictionary `key_ids` states.
+fn listening_with(
+    sim: &Sim,
+    policy: SessionPolicy,
+    key_ids: crate::OpenKeyIds,
+) -> (EngineHold<IpEngine>, SocketAddr) {
     let at = host(2);
     let listener = sim
         .open_ip_keyed(
@@ -51,7 +60,7 @@ fn listening(sim: &Sim, policy: SessionPolicy) -> (EngineHold<IpEngine>, SocketA
                 })
                 .listen(vec![format!("tcp/{at}:0")]),
             policy,
-            crate::OpenKeyIds::none(),
+            key_ids,
         )
         .expect("the session opens");
     let to = crate::tests::listened(&listener)
@@ -364,27 +373,60 @@ fn a_publishers_declaration_asks_its_peer_once() {
     });
 }
 
-/// A publisher declared while a subscriber that meets its key stands tells its peer the key inside
-/// the declaration, before the session reads anything more, and its puts name the key by its id
-/// once the peer's answer opens the filter: as `at-declare` does, with the same ids in the same
-/// order, each time the publisher is let go of and declared again, whatever the key's retraction and
-/// its telling again say, on a subscriber of the key itself and one of a key around it, and whether
-/// or not another publisher holds the key told meanwhile, where `once` tells nothing more. The id a
-/// put names is the session's own in either case, never the peer's subscription's. Turned red by a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or
-/// one held again that the peer is told nothing of where `at-declare` tells it.
+/// What stands of the key a publisher is declared on before it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Before {
+    /// Nothing: its declaration is the key's first.
+    Nothing,
+    /// Another publisher of the session holds it, told.
+    Held,
+    /// The dictionary each node was opened with names it.
+    #[cfg(feature = "shared-key-ids")]
+    InDictionary,
+}
+
+/// The id the dictionary names `lab/x` by.
+#[cfg(feature = "shared-key-ids")]
+const DICTIONARY_ID: u16 = 40;
+
+/// The dictionary `before` states, `policy` naming the keys by it.
+fn key_ids(before: Before, policy: &mut SessionPolicy) -> crate::OpenKeyIds {
+    #[cfg(feature = "shared-key-ids")]
+    if before == Before::InDictionary {
+        policy
+            .select_key_wire_form(wz_session_core::policy::KeyWireForm::Shared)
+            .expect(EVERY);
+        let ids = wz_session_core::shared_key_ids::KeyIds::new([(DICTIONARY_ID, "lab/x")]);
+        return crate::OpenKeyIds::shared(ids.expect("a valid dictionary"));
+    }
+    let _ = (before, policy);
+    crate::OpenKeyIds::none()
+}
+
+/// Once a publisher is declared while a subscriber that meets its key stands, its peer holds the
+/// key: told inside the declaration, before the session reads anything more, where it was not
+/// told before; told nothing more by a session of `once` where another publisher holds it; and
+/// told nothing at all where the dictionary both nodes hold names it, under either value of the
+/// policy. Its puts name the key by its id in the session's own space, with no text, once the peer's
+/// answer opens the filter, for a subscriber of the key itself and one of a key around it alike. All
+/// of it as `at-declare` does, with the same ids in the same order, each time the publisher is let
+/// go of and declared again, whatever the key's retraction and its telling again say. Turned red by
+/// a key that waits for the answer its filter's Interest asks (`SessionTables::peers_meet`), or one
+/// held again that the peer is told nothing of where `at-declare` tells it.
 #[test]
 fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
     const CYCLES: usize = 3;
-    let ran = |seed, announce, scope, retire, again, subscribes, held: bool| {
+    let ran = |seed, announce, scope, retire, again, subscribes, before| {
         let sim = Sim::new(seed);
         let mut policy = policy_of(announce);
         policy.select_write_filter_scope(scope).expect(EVERY);
         policy.select_declared_key_retire(retire).expect(EVERY);
         policy.select_redeclared_key_announce(again).expect(EVERY);
-        let (listener, to) = listening(&sim, policy);
+        let ids = key_ids(before, &mut policy);
+        let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         declares(&sim, &listener, &peer, 1, subscribes);
-        if held {
+        if before == Before::Held {
             publishes(&listener, "lab/x");
             sim.rest(&listener);
         }
@@ -406,39 +448,50 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
                 listener.undeclare_write_filter(filter);
                 peer.send(Command::PushThenUndeclareSubscriber(9, "quiet/x", b"v"));
                 sim.rest(&listener);
-                (inside, named(&peer), told(&peer))
+                (inside, peer.seen(|s| s.push_keys.clone()), told(&peer))
             })
             .collect::<Vec<_>>()
+    };
+    let befores = [
+        Before::Nothing,
+        Before::Held,
+        #[cfg(feature = "shared-key-ids")]
+        Before::InDictionary,
+    ];
+    let check = |seed, scope, retire, again, subscribes, before| {
+        let under = |announce| ran(seed, announce, scope, retire, again, subscribes, before);
+        let here = under(DeclaredKeyAnnounce::AtFirstMatch);
+        let case = format!("{scope:?}, {retire:?}, {again:?}, {subscribes}, {before:?}");
+        assert_eq!(here, under(DeclaredKeyAnnounce::AtDeclare), "{case}");
+        for (cycle, (inside, puts, _)) in here.iter().enumerate() {
+            let id = match before {
+                #[cfg(feature = "shared-key-ids")]
+                Before::InDictionary => {
+                    assert!(inside.is_empty(), "{case}: told {inside:?}");
+                    u64::from(DICTIONARY_ID)
+                }
+                _ => *inside.last().expect("told inside the declaration"),
+            };
+            assert_eq!(puts.len(), 2 * (cycle + 1), "{case}");
+            assert!(
+                puts[2 * cycle..]
+                    .iter()
+                    .all(|(put, rest)| u64::from(*put) == id && rest.is_none()),
+                "{case}: a put named {puts:?}, told {inside:?}"
+            );
+        }
+        if before == Before::Held && again == RedeclaredKeyAnnounce::Once {
+            let told = here[CYCLES - 1].0.len();
+            assert_eq!(told, 1, "{case}: the key held is told once");
+        }
     };
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
             for retire in [DeclaredKeyRetire::AtUndeclare, DeclaredKeyRetire::AtClose] {
                 for again in [RedeclaredKeyAnnounce::Once, RedeclaredKeyAnnounce::Again] {
-                    for (subscribes, held) in [
-                        ("lab/x", false),
-                        ("lab/**", false),
-                        ("lab/x", true),
-                        ("lab/**", true),
-                    ] {
-                        let under =
-                            |announce| ran(seed, announce, scope, retire, again, subscribes, held);
-                        let here = under(DeclaredKeyAnnounce::AtFirstMatch);
-                        let case =
-                            format!("{scope:?}, {retire:?}, {again:?}, {subscribes}, held {held}");
-                        assert_eq!(here, under(DeclaredKeyAnnounce::AtDeclare), "{case}");
-                        for (cycle, (inside, puts, _)) in here.iter().enumerate() {
-                            let ids = inside.last().expect("told inside the declaration");
-                            assert_eq!(puts.len(), 2 * (cycle + 1), "{case}");
-                            assert!(
-                                puts[2 * cycle..]
-                                    .iter()
-                                    .all(|(id, rest)| u64::from(*id) == *ids && rest.is_none()),
-                                "{case}: a put named {puts:?}, told {inside:?}"
-                            );
-                        }
-                        let told = here[CYCLES - 1].0.len();
-                        if held && again == RedeclaredKeyAnnounce::Once {
-                            assert_eq!(told, 1, "{case}: the key held is told once");
+                    for subscribes in ["lab/x", "lab/**"] {
+                        for before in befores {
+                            check(seed, scope, retire, again, subscribes, before);
                         }
                     }
                 }
