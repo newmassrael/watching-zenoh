@@ -4850,10 +4850,14 @@ mod alive {
 
     use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, WireKey};
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core_test_support as fx;
 
     use super::{
         each_seed, member_config, members_know_each_other, open_member, Network, Turns, GROUP,
     };
+    use crate::tests::group_said::{beacon, hand_in};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -5030,6 +5034,51 @@ mod alive {
         member.undeclare_entity(subscriber);
         assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
         SessionDrive::close(&*member);
+    }
+
+    /// Two members each declare a token under the one id 4, and leave one after the other: the
+    /// leaving member's token is told dropped once, and the other's stays until its own member
+    /// leaves. The CONTROL is both told alive. Turned red by a departure that hands the session
+    /// nothing of what the member declared (`DirectSink::retract_member`), or that retracts the
+    /// other member's token of one id. Run under each seed of `SEEDS`, every member stepped by the
+    /// test's turns.
+    #[test]
+    fn a_member_that_leaves_takes_its_tokens_and_the_other_keeps_its_own() {
+        const TOKENS: [(u8, &str); 2] = [(9, "demo/alive/one"), (8, "demo/alive/two")];
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            for (member, key) in TOKENS {
+                let token = fx::stamped(fx::declare(fx::decl_token(4, 0, Some(key))));
+                let mut datagram = beacon(member);
+                datagram.extend_from_slice(&encode_frame_with_declare(0, token, true));
+                hand_in(&network, 1, member, &datagram);
+            }
+            turns.until("CONTROL: each member's token to be told alive", || {
+                heard.lock().unwrap().len() == 2
+            });
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            let mut told = Vec::new();
+            for (leaving, key) in TOKENS {
+                heard.lock().unwrap().clear();
+                hand_in(&network, 1, leaving, &close[..len]);
+                turns.until("the leaving member's token to go with it", || {
+                    !heard.lock().unwrap().is_empty()
+                });
+                told.append(&mut heard.lock().unwrap());
+                assert_eq!(
+                    told.pop(),
+                    Some((LivelinessSampleKind::Delete, key.to_owned()))
+                );
+                assert!(told.is_empty(), "and no other token, nor the one twice");
+            }
+            SessionDrive::close(&*session);
+        });
     }
 
     /// A group joined again after its link was lost is asked again for the tokens the session's

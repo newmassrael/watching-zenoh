@@ -388,10 +388,10 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
+        let collected = take_state(writer.cast()).map(WriterState::finish);
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_state(writer.cast()).map(WriterState::finish);
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -432,10 +432,10 @@ pub unsafe extern "C" fn ze_serializer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
+        let collected = take_state(serializer.cast()).map(WriterState::finish);
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_state(serializer.cast()).map(WriterState::finish);
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -2189,6 +2189,23 @@ mod tests {
                 assert!(z_internal_bytes_writer_check(&writer), "a writer is made");
                 z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
             });
+        }
+    }
+
+    /// A finish with nowhere to write its payload lets go of the writer and the serializer moved to
+    /// it. Turned red by a null output answered before the moved value is taken.
+    #[test]
+    fn a_finish_with_no_output_consumes_what_is_moved_to_it() {
+        // SAFETY: each struct is this frame's own, made, written and finished once.
+        unsafe {
+            let mut writer = z_owned_bytes_writer_t::null_value();
+            assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
+            z_bytes_writer_finish(z_bytes_writer_move(&mut writer), core::ptr::null_mut());
+            assert!(!z_internal_bytes_writer_check(&writer), "the writer");
+            let mut serializer = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
+            ze_serializer_finish(ze_serializer_move(&mut serializer), core::ptr::null_mut());
+            assert!(writer_mut((&mut serializer as *mut ze_owned_serializer_t).cast()).is_none());
         }
     }
 }

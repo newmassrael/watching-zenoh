@@ -51,8 +51,6 @@ use core::ffi::{c_char, CStr};
 
 #[cfg(feature = "config-document")]
 use wz_session_core::caps;
-#[cfg(feature = "config-document")]
-use wz_session_core::json5::number_as_u64;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_lex::Json5Keyword;
 #[cfg(all(
@@ -65,7 +63,7 @@ use wz_session_core::json5_lex::Lexer;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
 #[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
@@ -595,10 +593,11 @@ const IPV4_TEXT_MAX: usize = 15;
 /// ([`DOCUMENT_VERSION`]); any other is refused, as the document's resolution refuses it.
 #[cfg(feature = "config-document")]
 fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    if !lex.at_number() || number_as_u64(lex.number()?) != Some(DOCUMENT_VERSION) {
-        return Err(Refused);
+    if read_whole(lex)? == DOCUMENT_VERSION {
+        Ok(())
+    } else {
+        Err(Refused)
     }
-    Ok(())
 }
 
 /// Whether the value next is a keyword (`true`, `false`, `null`) rather than a string, a number,
@@ -1253,12 +1252,11 @@ impl DocumentRows {
         while let Some(limit) = lex.next_member()? {
             let mut room = KnownRoom::new();
             let limit = limit.text_in(&mut room).ok_or(Refused)?;
-            let value = if lex.at_number() {
-                number_as_u64(lex.number()?)
-                    .and_then(|number| usize::try_from(number).ok())
+            let value = if !lex.at_string() {
+                usize::try_from(read_whole(lex)?)
                     .map(LimitValue::Integer)
-                    .ok_or(Refused)?
-            } else if lex.at_string() && lex.string()?.eq_str(UNBOUNDED) {
+                    .map_err(|_| Refused)?
+            } else if lex.string()?.eq_str(UNBOUNDED) {
                 LimitValue::Unbounded
             } else {
                 return Err(Refused);
@@ -2648,25 +2646,27 @@ mod tests {
         }
     }
 
-    /// The retired `outbound-key-canon`, `congestion-control-check` and `dial-in-flight` are names no
-    /// policy has: the policy door refuses each with the code it gives any unknown policy and records nothing. The
-    /// CONTROL is the same of a name no policy ever had. Turned red by a policy brought back under
-    /// one of the names.
+    /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight` and
+    /// `reply-ext-chain` are names no policy has: the policy door refuses each with the code it gives
+    /// any unknown policy and records nothing. The CONTROL is the same of a name no policy ever had.
+    /// Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
             "outbound-key-canon",
             "congestion-control-check",
             "dial-in-flight",
+            "reply-ext-chain",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
             "outbound-key-canon",
             "congestion-control-check",
             "dial-in-flight",
+            "reply-ext-chain",
             "no-such-policy",
         ] {
-            for value in ["on", "off"] {
+            for value in ["on", "off", "read-past", "refuse"] {
                 let mut config = Config::new();
                 assert_eq!(
                     config.policy(name, value),

@@ -16,6 +16,23 @@ use core::cell::Cell;
 use core::ptr::NonNull;
 use std::vec::Vec;
 
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The next write filter at or after `cursor` whose status moved for its listeners, with the
+    /// status it moved to: the filters asked one after another, as a hold that judges them does.
+    fn next_matching_change(
+        &self,
+        cursor: &mut usize,
+        peers: &impl PeerDeclarations,
+    ) -> Option<(WriteFilterHandle, bool)> {
+        while let Some((handle, row)) = self.next_kept_write_filter(cursor) {
+            if self.matching_moved(row, peers) {
+                return Some((handle, row.matching()));
+            }
+        }
+        None
+    }
+}
+
 /// A test's callback the tables call only while they are held.
 macro_rules! called_while_held {
     ($($ty:ty),*) => {$(
@@ -158,9 +175,56 @@ impl RowCallbacks for Latched {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Told<Row>;
+}
+
+/// The callbacks of [`Latched`], of tables that keep what each face was told.
+#[cfg(feature = "told-rows")]
+enum LatchedTold {}
+
+#[cfg(feature = "told-rows")]
+impl RowCallbacks for LatchedTold {
+    type Subscriber = CClosure<u32>;
+    type Queryable = CClosure<u32>;
+    type LivelinessSubscriber = CClosure<u32>;
+    type Matching = CClosure<u32>;
+    type Reply = CClosure<u32>;
+    type Latch = crate::row_callback::CallLatch;
+    type QueryablePresence = Present;
+    type LivelinessPresence = Present;
+    type FilterPresence = Present;
+    type GetPresence = Present;
+    type Told = crate::session_tables::told::ToldRows<1>;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+    type Published<Row> = Unpublished;
+}
+
+/// Tables of [`LatchedTold`] and, for each number of `calls`, a queryable of it told to the face at
+/// place 0.
+#[cfg(feature = "told-rows")]
+fn told_queryables<const ROWS: usize>(
+    calls: [u32; ROWS],
+) -> (SessionTables<LatchedTold, Region>, [DeclaredRow; ROWS]) {
+    let mut tables = placed::<LatchedTold>(&rows(), PLACED_KEY_BYTES).0;
+    let rows = calls.map(|call| {
+        let row = DeclaredRow::of(
+            tables
+                .declare_queryable(
+                    &std::format!("told/{call}"),
+                    Locality::Any,
+                    false,
+                    KeyForm::default(),
+                    latched(call),
+                )
+                .expect("under the queryables' bound")
+                .handle,
+        );
+        tables.settle_owed(0, told::Owed::Declared(row));
+        row
+    });
+    (tables, rows)
 }
 
 /// Where latched tables publish their subscribers' rows in these tests: nowhere until a test names
@@ -329,7 +393,7 @@ impl RowCallbacks for Calls {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -4016,6 +4080,36 @@ fn a_matching_listener_is_told_each_change_once() {
     );
 }
 
+/// The status of the one filter a listener is declared on is read by the listener's own handle, the
+/// new one recorded as owed; another filter's change is left for its own reading, and a listener
+/// undeclared reads none. Turned red by a reading that walks to another filter's row, or that
+/// records nothing.
+#[test]
+fn a_listeners_own_filter_is_read_by_its_handle() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = || {
+        tables
+            .declare_write_filter(Plane::Subscribers, "k", false)
+            .unwrap()
+            .handle
+    };
+    let (one, other) = (filter(), filter());
+    let listener = tables.declare_matching_listener(one, 3).unwrap();
+    tables.declare_matching_listener(other, 4).unwrap();
+    let peers = Peers::default();
+    assert!(!tables.read_listened(listener, &peers), "nothing declared");
+    peers.declares.set(true);
+    peers.written.set(1);
+    assert!(tables.read_listened(listener, &peers));
+    assert!(!tables.read_listened(listener, &peers), "read once");
+    let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
+    assert_eq!((matching(one), matching(other)), (true, false));
+    let _ = tables.undeclare_matching_listener(listener);
+    peers.declares.set(false);
+    peers.written.set(2);
+    assert!(!tables.read_listened(listener, &peers), "undeclared");
+}
+
 /// A listener's verdict is read and recorded through a shared borrow of the tables, so an engine
 /// reads it beside what its peers declared, both borrowed from one owner. Turned red by a read that
 /// needs the tables to write, or that records no verdict.
@@ -7057,7 +7151,7 @@ impl RowCallbacks for NoQueryables {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -7113,7 +7207,7 @@ impl RowCallbacks for NoneKept {
     type LivelinessPresence = Absent;
     type FilterPresence = Absent;
     type GetPresence = Absent;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<0, 0>;
     type Published<Row> = Unpublished;
 }
@@ -8309,7 +8403,7 @@ impl RowCallbacks for Sinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -8970,7 +9064,7 @@ impl RowCallbacks for FrameSinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
 }
@@ -15168,7 +15262,7 @@ impl RowCallbacks for FinalsCounted {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
-    type Told<K> = crate::session_tables::told::Untold<K>;
+    type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::FinalCount;
     type Published<Row> = Unpublished;
 }
@@ -17865,6 +17959,92 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         "the row's own callback, never taken by the close"
     );
     assert!(!tables.holds_row(row, None), "the row went whole");
+}
+
+/// A row that went owing its retraction while a call of it ran hands its callback to that call's end,
+/// whichever of the two ends first: the undeclaring caller waits for the call and not for the peer,
+/// and the slot goes with the later of them. The CONTROL is the call running as the row goes.
+///
+/// Turned red by a callback taken under its call ("a call of it runs"), by one the debt keeps past
+/// the call ("its last call ended"), by a wait for the peer ("nothing runs"), or by a slot let go of
+/// with the first of the two pins given back.
+#[cfg(feature = "told-rows")]
+#[test]
+fn a_row_owing_its_retraction_gives_its_callback_as_its_last_call_ends() {
+    let (mut tables, rows) = told_queryables([5, 7]);
+    for (row, number, peer_first) in [(rows[0], 5, false), (rows[1], 7, true)] {
+        let owed = told::Owed::Retraction(row);
+        let slots = tables.slots_of(DeclaredTable::Queryables).len();
+        let call = tables.begin_entity(row).expect("a standing row's call");
+        let at = call.place();
+        let Some(Undone::Gone(gone)) = tables.undeclare(row, None, Going::Told, false) else {
+            panic!("the row stood");
+        };
+        assert!(gone.taken.is_none(), "a call of it runs");
+        assert!(tables.owed_retraction(row).is_some());
+        if peer_first {
+            tables.settle_owed(0, owed);
+            assert!(tables.owed_retraction(row).is_none(), "the peer took it");
+        }
+        assert!(tables.holds_row(row, None), "CONTROL: the call keeps it");
+        assert!(ended(call));
+        let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
+            panic!("its last call ended");
+        };
+        assert_eq!(callback.call(), number, "the row's own callback");
+        assert!(!tables.holds_row(row, None), "nothing runs");
+        if !peer_first {
+            assert_eq!(
+                tables.slots_of(DeclaredTable::Queryables).len(),
+                slots,
+                "held for the peer"
+            );
+            assert_eq!(
+                tables.owed_retraction(row).map(|gone| gone.table),
+                Some(DeclaredTable::Queryables),
+                "of the kind its callback was"
+            );
+            tables.settle_owed(0, owed);
+        }
+        assert_eq!(tables.slots_of(DeclaredTable::Queryables).len(), slots - 1);
+    }
+}
+
+/// The close's keep of a row for its key and the hold of its retraction part: the key is lent until
+/// the handle lets the row go and not until the peer took the retraction, the handle gives back its
+/// own hold alone, once, and the row leaves with the later of the two. The CONTROL is the row the
+/// close kept, its key lent. Turned red by a debt's hold read as the close's ("held for the peer
+/// alone"), or by a second letting go that gives back the debt's.
+#[cfg(all(feature = "told-rows", feature = "carries-zenoh-session-rules"))]
+#[test]
+fn a_row_the_close_keeps_and_its_retraction_are_let_go_of_apart() {
+    let (mut tables, rows) = told_queryables([5, 7]);
+    for (row, peer_first) in [(rows[0], false), (rows[1], true)] {
+        let owed = told::Owed::Retraction(row);
+        let slots = tables.slots_of(DeclaredTable::Queryables).len();
+        let word = tables.entity_word(row).expect("a standing entity's word");
+        assert!(tables.undeclare(row, None, Going::Closed, false).is_some());
+        assert!(tables.closed_entity_key_loan(word).is_some(), "CONTROL");
+        assert!(tables.owed_retraction(row).is_some());
+        if peer_first {
+            tables.settle_owed(0, owed);
+            assert!(tables.closed_entity_key_loan(word).is_some(), "lent still");
+            assert!(tables.holds_row(row, Some(word)));
+        }
+        let _ = tables.release_closed(row, word);
+        assert!(tables.closed_entity_key_loan(word).is_none());
+        assert!(!tables.holds_row(row, Some(word)));
+        if !peer_first {
+            assert!(tables.release_closed(row, word).is_none());
+            assert_eq!(
+                tables.slots_of(DeclaredTable::Queryables).len(),
+                slots,
+                "held for the peer alone"
+            );
+            tables.settle_owed(0, owed);
+        }
+        assert_eq!(tables.slots_of(DeclaredTable::Queryables).len(), slots - 1);
+    }
 }
 
 /// A querier's facts give back what every get of it asks, each field from its own bits, the

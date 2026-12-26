@@ -8760,12 +8760,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The rules this session judges its peers' extension chains by: as its link states them
-    /// (`LinkRxConf::chain_rules`), a Reply's chain read as its `reply-ext-chain` policy says.
+    /// (`LinkRxConf::chain_rules`).
     pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
-        self.params
-            .link_rx
-            .chain_rules
-            .reading_replies_by(self.params.policy.reply_ext_chain())
+        self.params.link_rx.chain_rules
     }
 
     /// This node's region identity, `None` when it has none: the one the session was opened with
@@ -20672,21 +20669,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = now_ms;
             true
-        }
-    }
-
-    /// How many times the set of declarations this session holds has changed
-    /// (`DeclarationCache::generation`): a wait for the declarations to be stable reads it before
-    /// and after, and a change meanwhile restarts the wait. R311g1 — signature-stability: always `0`
-    /// without `session-reconnect`.
-    pub fn declaration_generation(&self) -> u64 {
-        #[cfg(feature = "session-reconnect")]
-        {
-            R::with_own_lock(&self.declaration_cache, |cache| cache.generation())
-        }
-        #[cfg(not(feature = "session-reconnect"))]
-        {
-            0
         }
     }
 

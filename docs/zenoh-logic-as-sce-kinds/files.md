@@ -429,6 +429,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/arena_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena_supply.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/closure_drops.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_beside.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_tells.rs` | excluded: test | Test-only file by its name. |
@@ -617,6 +618,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/closures.rs` | S7 | |
 | `crates/wz-capi-pico/src/codec.rs` | S7 | |
 | `crates/wz-capi-pico/src/config.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_beside.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_limits.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_members.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_plan.rs` | S7 | |
@@ -1653,6 +1655,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pubsub/alias_absorb.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/kept_names.rs` | S7 | |
+| `crates/wz-session-core/src/pubsub/listed_names.rs` | S7 | |
 | `crates/wz-session-core/src/pubsub/repeated_push.rs` | S2 | |
 | `crates/wz-session-core/src/push_build.rs` | S2 | |
 | `crates/wz-session-core/src/push_routing_context.rs` | S2 | |

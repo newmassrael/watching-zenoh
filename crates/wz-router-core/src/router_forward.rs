@@ -5429,12 +5429,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
                 self.reply_bounds(),
                 |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                    self.on_tables().send_queryable_reply(
-                        wz_session_core::query::QueryReply::from_parts(parts),
-                        inbound,
-                        reliable,
-                        namespaced,
-                    );
+                    self.on_tables()
+                        .send_queryable_reply(parts, inbound, reliable, namespaced)
                 },
             );
             let mut responder = QueryResponder::new(
@@ -10018,7 +10014,9 @@ impl<
     fn send_own_interest(&self, face: FaceId, id: u64, keyexpr: &str, plane: OwnInterestPlane) {
         use wz_session_core::interest_build::{build_interest_propagated, InterestKinds};
         // A publisher's or a querier's interest the node sends on, stamped as upstream's hat
-        // stamps the ones it propagates; a liveliness subscriber's as its session sends it.
+        // stamps the ones it propagates; a liveliness subscriber's as its session sends it, in the
+        // form the node's policies state (`liveliness-interest-keyexprs`,
+        // `liveliness-interest-qos`).
         let built = match plane {
             OwnInterestPlane::Subscribers => build_interest_propagated(
                 id,
@@ -10036,9 +10034,10 @@ impl<
             ),
             #[cfg(feature = "routing-token-tables")]
             OwnInterestPlane::Tokens { history } => {
-                wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                wz_session_core::interest_build::build_interest_asked(
                     id,
-                    history,
+                    wz_session_core::interest_build::InterestAsk::tokens(history, true),
+                    wz_session_core::policy::InterestForm::of(&self.policy),
                     0,
                     Some(keyexpr),
                 )
@@ -14527,12 +14526,7 @@ impl<
         let mut replies = wz_session_core::reply_pass::ReplyPass::new(
             self.fwd.reply_bounds(),
             |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                self.send_queryable_reply(
-                    wz_session_core::query::QueryReply::from_parts(parts),
-                    to.face,
-                    record.reliable,
-                    record.namespaced,
-                );
+                self.send_queryable_reply(parts, to.face, record.reliable, record.namespaced)
             },
         );
         let mut responder = QueryResponder::new(
@@ -15996,30 +15990,65 @@ impl<
     /// ([`Self::publish_shm_with`]): the faces are sent its descriptor with a reference of their
     /// own or its bytes, through the pass that holds it, and a get of the session itself is
     /// handed the buffer.
+    ///
+    /// An Err goes to another node in the form the node's policies state (`reply-err-key`,
+    /// `reply-err-qos`), and a reply whose own bytes cannot be written is answered as its
+    /// `unwritable-reply` says, by an Err in its place or refused to its queryable, as a session
+    /// that is no node writes and answers them (`SessionLinkActions::send_reply_or_err`). A get of the
+    /// session itself crosses no wire, so it is handed an Err as its queryable made it.
     fn send_queryable_reply(
+        &self,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+        target: FaceId,
+        reliable: bool,
+        namespaced: bool,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        let form = wz_session_core::policy::ErrForm::of(&self.policy);
+        let send = |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
+            let parts = if target == LOCAL_FACE {
+                *parts
+            } else {
+                parts.with_err_form(form)
+            };
+            // An Err that names no key is the query's by its id, under a namespace too.
+            let namespaced = namespaced && !parts.keyexpr.is_empty();
+            let reply = wz_session_core::query::QueryReply::from_parts(&parts);
+            self.send_hosted_response(reply, target, reliable, namespaced)
+        };
+        if send(parts).is_ok() {
+            return Ok(());
+        }
+        wz_session_core::diag_warn!("a reply to request {} could not be written", parts.rid);
+        parts
+            .err_in_place(form)
+            .and_then(|err| send(&err).ok())
+            .ok_or(wz_session_core::query_sink::ReplyError::Unwritable)
+    }
+
+    /// [`Self::send_queryable_reply`] for the one reply `reply`, as it is; refused where its bytes
+    /// cannot be written.
+    fn send_hosted_response(
         &self,
         reply: wz_session_core::query::QueryReply,
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         #[cfg(feature = "transport-shm")]
         if let Some(handle) = reply.shared_payload().cloned() {
-            self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
-            return;
+            return self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
         }
-        let Ok(mut resp) = reply.into_response() else {
-            return;
-        };
+        let mut resp = reply.into_response()?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_hosted_reply(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
-    /// [`Self::send_queryable_reply`] for one reply whose payload is the buffer `handle`.
+    /// [`Self::send_hosted_response`] for one reply whose payload is the buffer `handle`.
     #[cfg(feature = "transport-shm")]
     fn send_hosted_shm_reply(
         &self,
@@ -16028,14 +16057,12 @@ impl<
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         // The session's own get is answered without a router between the two: its face reads
         // no descriptor, so it is told the reply with the buffer as the value, and with the bytes
         // where the buffer cannot be viewed.
         if target == LOCAL_FACE {
-            let Ok(mut resp) = reply.into_response() else {
-                return;
-            };
+            let mut resp = reply.into_response()?;
             if namespaced {
                 self.fwd.put_under_namespace(&mut resp);
             }
@@ -16045,21 +16072,20 @@ impl<
                     self.tell_local_face(NetworkMessage::Response(Box::new(resp)), false);
                 }
             }
-            return;
+            return Ok(());
         }
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and the face is sent a reference of its own by the pass.
         let descriptor = handle.reserve_for_receiver().descriptor();
         let _pass = self.shm_relay.adopt(descriptor, handle);
-        let Ok(mut resp) = reply.into_response_naming(descriptor) else {
-            return;
-        };
+        let mut resp = reply.into_response_naming(descriptor)?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_to_face(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
     /// [`send_to_face`](Self::send_to_face) for a message that names no key although it is about
@@ -19747,6 +19773,62 @@ mod tests {
             vec![asked[1]],
             "the end of a subscriber is a Final under the id it asked under"
         );
+    }
+
+    /// The interest of a node's liveliness subscriber goes to its router in the form the node's
+    /// policies state: asking for key expressions or not (`liveliness-interest-keyexprs`), and
+    /// with the QoS extension or not (`liveliness-interest-qos`). Turned red by a router that
+    /// writes it in one form whatever they say (`OnTables::send_own_interest`).
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_nodes_liveliness_subscriber_asks_in_the_form_its_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_interest_qos, QOS_DECLARE};
+        use wz_session_core::policy::{
+            LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy,
+        };
+        let mut read = 0usize;
+        for keyexprs in [
+            LivelinessInterestKeyexprs::Ask,
+            LivelinessInterestKeyexprs::Omit,
+        ] {
+            for qos in [LivelinessInterestQos::Omit, LivelinessInterestQos::Carry] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_liveliness_interest_keyexprs(keyexprs)
+                    .is_err()
+                    || policy.select_liveliness_interest_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Peer,
+                    zid(0x05),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (router, sink) = face(zid(0xAA), WIRE_ROUTER);
+                fwd.register(FaceId(0), &router);
+                sink.reset();
+                fwd.ask_local_tokens(1, "live/**", true, true);
+                let asked = forwarded_interest(&sink.frame_bytes(0));
+                let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
+                    .expect("an interest that asks has a body");
+                assert!(body.to(), "it asks for tokens");
+                assert_eq!(
+                    body.ke(),
+                    keyexprs == LivelinessInterestKeyexprs::Ask,
+                    "{keyexprs:?}"
+                );
+                assert_eq!(
+                    read_interest_qos(&asked) == QOS_DECLARE,
+                    qos == LivelinessInterestQos::Carry,
+                    "{qos:?}"
+                );
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
     }
 
     /// A router has no router to ask: the publisher of its own session keeps its interest for
@@ -33802,6 +33884,102 @@ mod tests {
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
         assert_eq!(responses_sent(&sink_querier), ["Reply 41", "Final 41"]);
         assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
+    }
+
+    /// An Err of a queryable the node hosts goes to a querier in the form the node's policies
+    /// state: under the query's key or none (`reply-err-key`), and at the query's QoS or
+    /// zenoh-pico's own (`reply-err-qos`). The CONTROL is a reply that is no Err, which goes under
+    /// its key at the query's QoS whatever they say. Turned red by a router that writes every reply
+    /// as its queryable made it (`OnTables::send_queryable_reply`).
+    #[test]
+    fn a_hosted_queryables_err_goes_in_the_form_the_nodes_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_response_qos, set_request_qos};
+        use wz_session_core::policy::{ReplyErrKey, ReplyErrQos, SessionPolicy};
+        use wz_session_core::reply_stage::ReplyParts;
+        let asked = wz_session_core::sample::QosLevel::from_parts(
+            wz_session_core::qos::Priority::RealTime,
+            wz_session_core::qos::CongestionControl::Drop,
+            true,
+        );
+        let mut read = 0usize;
+        for key in [ReplyErrKey::QueryKey, ReplyErrKey::Empty] {
+            for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+                let mut policy = SessionPolicy::defaults();
+                if policy.select_reply_err_key(key).is_err()
+                    || policy.select_reply_err_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (querier, sink) = face(zid(0xAA), WIRE_CLIENT);
+                fwd.register(FaceId(0), &querier);
+                fwd.tick();
+                fwd.host_queryable(
+                    test_entity_id(),
+                    "demo/h",
+                    true,
+                    Box::new(
+                        |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                            let _ = out.send(AnswerParts::put(b"now"));
+                            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+                                None, None, b"no",
+                            ));
+                        },
+                    ),
+                );
+                sink.reset();
+                let NetworkMessage::Request(mut request) = request_best(41, "demo/h") else {
+                    panic!("a query is a Request");
+                };
+                set_request_qos(&mut request, asked).expect("the request carries a QoS");
+                forward_one(&fwd, FaceId(0), NetworkMessage::Request(request));
+                let sent: Vec<_> = responses_in(&sink)
+                    .iter()
+                    .map(|response| {
+                        (
+                            wireexpr_is_empty(&response.keyexpr.body),
+                            read_response_qos(response),
+                        )
+                    })
+                    .collect();
+                let err = (
+                    key == ReplyErrKey::Empty,
+                    match qos {
+                        ReplyErrQos::DataBlock => ReplyParts::DATA_BLOCK_ERR_QOS,
+                        ReplyErrQos::Query => asked,
+                    },
+                );
+                assert_eq!(sent, [(false, asked), err], "{key:?} at {qos:?}");
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
+    }
+
+    /// The Responses a recorded sink was sent, in their order.
+    fn responses_in(sink: &RecordingLinkDriver) -> Vec<ResponseOwned> {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        (0..sink.frame_count())
+            .flat_map(|index| {
+                let InboundFrame::Frame { payload, .. } =
+                    parse_inbound(&sink.frame_bytes(index)).expect("parse frame")
+                else {
+                    panic!("not a Frame");
+                };
+                parse_frame_payload(&payload).expect("parse payload")
+            })
+            .filter_map(|message| match message {
+                NetworkMessage::Response(response) => Some(*response),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A hosted queryable that keeps its query keeps the branch open: the final waits for the
