@@ -58,6 +58,9 @@ more. A retraction is told to a face that was told its row, the entity's and its
 | told the row, its link without room, or owed something already | marked: the writer of what a face is owed tells it, in the order the rows went |
 | never told the row | nothing |
 
+The operation of an undeclaration keeps the list, as a declaration's does (DRX-22b). Until that step it kept none, so
+each going it handed was marked and walked for, on a link with room as on one without.
+
 A test build asks after each operation that no face marked as owed nothing was told a row that went, so a going no one
 hands is found by every test that undeclares.
 
