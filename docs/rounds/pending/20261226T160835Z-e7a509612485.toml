@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that keeps no write filter judges none when a subscriber or a queryable of its own comes or goes. The hold that ends such an operation leaves once it has noted what the verdicts stand at and looked at the keys held back for a match; it no longer forgets prepared puts and plans or clears words that no filter has. An operation that moved no listener's status no longer calls the body that tells the listeners. A session that keeps a filter asks nothing it did not ask before, and a filter declared later still counts a subscriber that came while none stood. The step before it in this lane, DRX-31, was measured, made no case cheaper, and is recorded as withdrawn.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: `write_verdicts_at` leaves early where no filter stands and no word is written; `tell_matching` is called only where a status moved
+- crates/wz-session-core/src/filter_verdicts.rs: `FilterVerdicts::names_none`
+- crates/wz-capi-coop/src/tests/let_go.rs: a filter counts the own subscriber that came while none stood
+- docs/size/steps/decl-receive.md, deploy/size-steps: sections 29 and 30, the row of DRX-33 and the withdrawn row of DRX-31
+'''
+verification = '''
+- On e7a50961248: the named tests of the area, cargo test -p wz-capi-coop --lib, all features, 1150 ran, none failed; the default form, 253 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 309 ran, none failed; the one-thread form, 384 ran, none failed; with WZ_COOP_VALUE_LOCKS=off, 249 ran, none failed
+- On e7a50961248: the named tests of the area, cargo test -p wz-session-core --lib, all features, 1167 ran, none failed; with tx-lend-only, 1125 ran, none failed
+- On e7a50961248: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form, all features and the one-thread form; wz-session-core in its default form and all features
+- On e7a50961248: the static gates and the landing preflight, exit 0
+- Image size of the steps before it, 29c3206c03b against da8726c649a: nostd, pdef, api and ship +0 flash and +0 RAM each; 4be1fe396f8 against ecc3d701020: the same; no image compiles what either changed
+- Not run: the image size of e7a50961248 itself; the instructions and the cache misses of the step; the whole suites
+'''
+carry = '''
+- The instructions and the cache misses of the step are not measured; the nine to eleven lines section 30 names are an estimate
+- The four images of this step were still being sized when this was written; the numbers go into the next round of this lane
+- Correction of the size line of this lane's last round: the +0 of the four images says nothing about DRX-30, DRX-32 or 4be1fe396f8, as no image of the verdict compiles what they changed. DRX-30 is of the shared key ids, which no image has; DRX-32 of the form that writes what a face is owed after the change, where the images tell each change at once; 4be1fe396f8 of the one-lock form. The size of those three steps in the forms they are for is not measured
+'''
