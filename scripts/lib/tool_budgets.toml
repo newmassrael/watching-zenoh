@@ -1008,6 +1008,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."lane_forms.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lane_graph.py"]
 mem_mb = 512
 where = "local"

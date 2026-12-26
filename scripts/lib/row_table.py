@@ -1413,35 +1413,6 @@ def selftest() -> int:
     expect("a derived row that the build contradicts names the derivation, not the row",
            regenerated is not None and "(d.toml:4)" in regenerated and "write the table again" in regenerated,
            regenerated)
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    import lane_forms
-    with tempfile.TemporaryDirectory(prefix="wz-row-table-forms-") as held:
-        first, second = pathlib.Path(held) / "a.toml", pathlib.Path(held) / "b.toml"
-        first.write_text(render(lane), encoding="utf-8")
-        second.write_text(render(derived), encoding="utf-8")
-
-        def ran(*words: str) -> tuple[int, str, str]:
-            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-                code = lane_forms.main([words[0], str(first), str(second), *words[1:]] if words else [])
-            return code, out.getvalue(), err.getvalue()
-        # Red if the program a lane runs answers other than the reader, or drops a table it is given.
-        for what, words, answer in (
-                ("a set on its base", ("--forms", "s", "b"), "m\tx,y,z\nn\tx,y\n"),
-                ("a set of the second table", ("--forms", "d"), "x\tp,q\n"),
-                ("one form", ("--form", "s", "m"), "z\n"),
-                ("a row the build agrees with", ("--hold", "d", "x", "p,q", "the header"), "")):
-            expect(f"lane_forms.py answers {what}", ran(*words) == (0, answer, ""), ran(*words))
-        # Red if a lane that got no answer goes on to build the defaults: each refusal is a rc that is
-        # not 0, with nothing on the output a lane reads the features from.
-        for what, words, code, word in (
-                ("a set no table has", ("--forms", "t"), 1, "no set"),
-                ("a form the set lacks", ("--form", "s", "o"), 1, "no form 'o'"),
-                ("a member that is not given", ("--form", "s"), 1, "takes PATH... SET MEMBER"),
-                ("a row the build contradicts", ("--hold", "d", "x", "p", "the header"), 1, "is 'p'"),
-                ("a mode it does not have", ("--other", "s"), 2, "usage"),
-                ("no words", (), 2, "usage")):
-            got = ran(*words)
-            expect(f"lane_forms.py refuses {what}", got[:2] == (code, "") and word in got[2], got)
     replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
     for line in replayed.mismatches:
         print(f"row_table selftest: replay {line}")
