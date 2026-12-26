@@ -318,6 +318,19 @@ impl<P: FaceListener> ListenerRows<P> {
     /// are held, for the caller to let go of past the engine's span; a listener undeclared from
     /// inside its own call holds its row until that call returns.
     pub fn declare(&self, plane: ListenerPlane, listener: P) -> Result<usize, P> {
+        self.declare_beside(plane, listener, |_| {})
+    }
+
+    /// [`Self::declare`], `beside` run where another declare may come between this one's steps on a
+    /// row whose gate is not made: once its word was read as [`UNMADE`], and once this declare turned
+    /// it to [`MAKING`], the word it is handed.
+    #[inline(always)]
+    fn declare_beside(
+        &self,
+        plane: ListenerPlane,
+        listener: P,
+        beside: impl Fn(usize),
+    ) -> Result<usize, P> {
         let [transports, links] = self.quotas;
         let quota = match plane {
             ListenerPlane::Transports => transports,
@@ -339,11 +352,13 @@ impl<P: FaceListener> ListenerRows<P> {
                 // One declare makes the gate, and holds the row it made it for; another beside it
                 // finds the row held.
                 UNMADE => {
+                    beside(UNMADE);
                     let first =
                         id.compare_exchange(UNMADE, MAKING, Ordering::Relaxed, Ordering::Relaxed);
                     if first.is_err() {
                         continue;
                     }
+                    beside(MAKING);
                     // SAFETY: the word is this declare's, turned from unmade to making, so no gate
                     // was made here and none reads the place until the word is stored below; the
                     // listeners stay where they are until they drop (`FaceListeners::init_at`).
