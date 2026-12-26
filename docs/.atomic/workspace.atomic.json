@@ -15216,6 +15216,48 @@
       "carry_forward_bullets": [
         "zenoh-pico loses its other members and its declarations for a while at any Join of other sizes on its group: the suite does not ask of it, as no statement of the base forbids it"
       ]
+    },
+    "Round 7999": {
+      "decision_summary": "An encoding made of a text is written where the program holds it, with no call on the way. z_encoding_from_substr finds the end of the name, looks the name up at its one place in the table, and writes the handle word and a schema of up to 32 bytes itself; a name the table does not hold whole, or a longer schema, is one body out of line that the door ends in. An encoding is read as its parts in one reading of its handle word, and a program's shorter struct is a body of its own. A name's length lies in the six bits its start leaves free in the table's entry, so a name is found by one entry and the table is no byte longer. The counts at e9f28af64ac were 278 against 262 for encoding-text and 164 against 154 for encoding-parts; the instructions of this tip are not measured yet.",
+      "changes_bullets": [
+        "wz-capi-pico: z_encoding_from_substr keeps a text in place; store_text is the way of any other",
+        "wz-capi-pico: the parts of an encoding are read by one reading of its handle word",
+        "wz-codecs: id_of_name and id_begun_by part the look-up of a whole name from that of a name's start; the names' table holds each length in its start's spare bits",
+        "Deleted: the null written before every encoding made of a text, the first reading of the handle in split_of",
+        "docs/size/steps/encoding-in-place.md section 8 and the register's row ET-4"
+      ],
+      "verification_bullets": [
+        "wz-codecs, encoding_ids and packed_names: 5 passed; wz-capi-pico with encoding-parts, publisher-metadata and publication-options, encoding, owned_rows and sized: 70 passed",
+        "wz-session-core, encoding_hint, all features: 12 passed, on the tip before main was merged in and the names' table changed",
+        "clippy with -D warnings: wz-codecs all features, wz-capi-pico default and with encoding-parts, all targets",
+        "The static gates and the landing preflight pass",
+        "size of the image nostd: +96 bytes, all of them text, RAM +0; the other three images were not read when this was written",
+        "not measured: the instructions of encoding-text and encoding-parts at this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the measuring lane reads encoding-text (at most 261) and encoding-parts (at most 153), the drop of the encoding among them"
+      ]
+    },
+    "Round 8000": {
+      "decision_summary": "One row of the conformance suite's table of verdicts expected wz's zenoh and zenoh-c libraries to fail on a defect they no longer have.\nThe table states what each library does now, so the row follows the fix.",
+      "changes_bullets": [
+        "TP-FRAG-11, whose Fragments are of two priorities and stand between each other, is expected to pass on wz-zenoh and wz-zenoh-c. The reason that named them is gone.",
+        "Its record on wz-zenoh-c is of a run that passed. The one on zenoh-c, kept while neither recorded library passed, is deleted."
+      ],
+      "verification_bullets": [
+        "The live run of every case on the six libraries passed TP-FRAG-11 on the four that select it.",
+        "The records replay to the table: 4 passed. The suite's own tests: 165 passed.",
+        "No Rust source changed. Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-FRAG-18 on wz-pico and TP-REQ-6 and TP-REQ-7 on wz-zenoh-c stay inconclusive. None of the three is a defect of the library."
+      ]
     }
   },
   "inventory_entries": {
