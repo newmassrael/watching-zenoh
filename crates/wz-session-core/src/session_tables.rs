@@ -3816,8 +3816,9 @@ pub struct HistoryQueryables {
 }
 
 impl HistoryQueryables {
-    /// Whether the build lays out rows for them at all: no open of one that does not keeps any.
-    pub const LAID_OUT: bool = TableRows::BUILD.history_queryables != 0;
+    /// Whether the build lays out rows for them at all: no open of one that does not keeps any. This
+    /// crate's own tests place tables of more rows than their build's, so they read what those keep.
+    pub const LAID_OUT: bool = TableRows::BUILD.history_queryables != 0 || cfg!(test);
 }
 
 /// A share of the rows kept for history caches past those the session's open kept, or any share
