@@ -95,7 +95,7 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-use wz_capi_coop::arena::{AnyMemory, ArenaMemory};
+use wz_capi_coop::arena::AnyMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
@@ -2392,7 +2392,7 @@ fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 }
 
 /// [`arena_memory`], the block's pages left to its owner to commit where `memory` commits them in
-/// parts ([`ArenaMemory::reserve_late`]); whole where it does not.
+/// parts ([`AnyMemory::reserve_late`]); whole where it does not.
 #[cfg(feature = "commit-rows")]
 fn late_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
@@ -3053,6 +3053,7 @@ mod lock_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_capi_coop::arena::ArenaMemory;
 
     /// A block is its bytes rounded up to a slot's alignment, at least one alignment, and a size the
     /// address space cannot round is held at the largest multiple. Turned red by a block one
@@ -4325,7 +4326,7 @@ mod tests {
         }
 
         fn kept(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Kept, bytes)
+            arena_memory(AnyMemory::of(&Kept), bytes)
         }
 
         assert!(HEAD >= size_of::<Context>() && HEAD.is_multiple_of(SLOT_ALIGN));
@@ -4396,7 +4397,8 @@ mod tests {
 
         let plan = first_plan().expect("the test binary's counts make pools");
         let (places, end) = region_end(plan, Tail::taken()).expect("a region");
-        let mut reserved = Reserved::apart_from(|bytes| arena_memory(&Zeroed, bytes));
+        let mut reserved =
+            Reserved::apart_from(|bytes| arena_memory(AnyMemory::of(&Zeroed), bytes));
         assert!(
             reserved.region().is_some(),
             "the test's heap has the memory"
@@ -4536,7 +4538,7 @@ mod tests {
         }
 
         fn watched(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Watched, bytes)
+            arena_memory(AnyMemory::of(&Watched), bytes)
         }
 
         /// A step of the release's wait: the writer lets go at the third.
@@ -4992,7 +4994,7 @@ mod tests {
         }
 
         fn doored(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            late_memory(&Doored, bytes)
+            late_memory(AnyMemory::of(&Doored), bytes)
         }
 
         /// A region that guarantees one slot of each pool.
@@ -5130,7 +5132,7 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let pools = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .bytes();
@@ -5215,14 +5217,15 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let held = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .base();
         let plan = first_plan().expect("pools");
         let tail = Tail::taken();
         let bytes = region_bytes(plan, tail).expect("a region");
-        let (base, origin) = arena_memory(&COUNTED, bytes).expect("the test's heap has the memory");
+        let (base, origin) =
+            arena_memory(AnyMemory::of(&COUNTED), bytes).expect("the test's heap has the memory");
         // SAFETY: `base` and `origin` are a block of the region's bytes from `arena_memory`; the
         // slot holds a region, the case under test, so the block is left alone.
         unsafe { reserved.lay(base, plan, tail, origin) };

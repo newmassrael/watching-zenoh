@@ -431,7 +431,7 @@ mod tests {
     fn area() -> (Area, &'static Own) {
         let own: &'static Own =
             alloc::boxed::Box::leak(alloc::boxed::Box::new(Own(AtomicUsize::new(0))));
-        (Area::over(own), own)
+        (Area::over(AnyMemory::of(own)), own)
     }
 
     fn layout(bytes: usize, align: usize) -> Layout {
