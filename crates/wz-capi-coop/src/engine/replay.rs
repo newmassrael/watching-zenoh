@@ -1205,7 +1205,8 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
     /// The one rule a message reads before it names a declaration on a link: a get's request on
-    /// each face, and a put on every face at once (`Self::names_everywhere`). A session that keeps
+    /// each face, asked of every face at once where the request is written after its take, and a
+    /// put on every face at once (`Self::names_everywhere`). A session that keeps
     /// nothing of what its peers were told (`wz_told_at_once`) holds it only while no face's
     /// replay is under way (`Self::told_every_link`).
     #[cfg(any(all(feature = "push", not(wz_told_at_once)), feature = "query"))]
@@ -1219,7 +1220,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
     /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Its answer for `0`, which
     /// names no declaration, is not read: such a key goes whole either way.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", wz_request_after_take))]
     fn names_everywhere(&self, id: ExprId) -> bool;
 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
@@ -2270,7 +2271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
     // only ones asked (`Self::owing_changes`).
-    #[cfg(all(feature = "push", not(wz_told_at_once)))]
+    #[cfg(all(any(feature = "push", wz_request_after_take), not(wz_told_at_once)))]
     fn names_everywhere(&self, id: ExprId) -> bool {
         if id == 0 {
             return true;
@@ -2346,7 +2347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // The id is not asked: a key named by no declaration goes whole either way.
-    #[cfg(all(wz_told_at_once, feature = "push"))]
+    #[cfg(all(wz_told_at_once, any(feature = "push", wz_request_after_take)))]
     fn names_everywhere(&self, _id: ExprId) -> bool {
         self.told_every_link()
     }
