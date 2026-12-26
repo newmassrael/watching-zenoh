@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A blocking put on a full group now has a test that it ends at the no-progress window its session states, and a liveliness token and a queryable limited to one group slot have a test that they are announced on that group alone. Both facts were held only by tests of the tokio engine's session crate, which is to be deleted. The tests of the group slots now wait through the stall guard, with no deadline of their own.
+'''
+changes = '''
+- group_congested.rs: the window a session states bounds a blocking put on a full group, and the close wait bounds it where none is stated
+- group.rs: a token and a queryable on the first group slot are announced on that group and not on the next
+- group.rs: the three waits of link_slots go through wz_host_test_support::stall::until in place of a five second deadline
+- nondefault_test_legs.toml: the lane's one build of the group slots turns liveliness on, so a leg runs the new test
+'''
+verification = '''
+- cargo test -p wz-capi-coop --lib --all-features, the two new tests by name: 3 passed
+- cargo test -p wz-capi-coop --lib with the seven features of the leg, link_s: 47 passed
+- cargo clippy -p wz-capi-coop --all-features --all-targets with -D warnings: clean
+- row_table.py --check and nondefault_feature_legs_gate.py --check: exit 0
+- land_preflight.py --tip: rc 0 onto main
+'''
+carry = '''
+- The tokio engine's session crate is still in the workspace; its deletion follows, each of its tests read against the one that holds its fact
+'''
