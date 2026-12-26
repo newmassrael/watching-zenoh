@@ -30,7 +30,7 @@ tools/wz-verify/
     yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
     xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
     text.rs             lookbehind, fnmatch and repr as the Python gates use them
-    report.rs           what a gate prints, and its exit code
+    gate_report.rs      what a gate prints, and its exit code
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
     tables.rs           top-level const and static items, the strings they hold, and the names
