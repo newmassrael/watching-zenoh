@@ -101,7 +101,7 @@ APART: dict[str, tuple[str, ...]] = {
     "land_preflight.selftest": ("scripts/**", ".githooks/pre-push", "bx.toml", "deploy/capi-reference*.json"),
     "reason_citation_gate.selftest": ("crates/wz-zenoh*/**/*.rs", "scripts/lib/debt_plane_census.py"),
     "lane_digest.selftest": ("scripts/lib/*",),
-    "merge_keeps_parents_gate.selftest": ("scripts/lib/*", ".githooks/pre-commit", "bx.toml"),
+    "merge_keeps_parents_gate.selftest": ("scripts/lib/*", ".githooks/pre-commit", "bx.toml", ".gitattributes", ".gitignore"),
     "dll_lanes.selftest": ("scripts/lib/**", "tools/wz-verify/wz-plan/lane_units.toml", "README.md"),
     "tool_memory_gate": ("scripts/**",),
 }
