@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+On the zenoh-pico ABI a session tells its own liveliness tokens to its own liveliness subscribers, finds them with its own liveliness get, and tells its own advanced publishers to its own advanced subscribers' detection, as the headers of those functions state. zenoh-pico asks and tells its peers alone. One switch of the engine meant two things, whether a session's own tokens are told to it and whether a key or each token on it is told; it is two now, so the pico ABI is told of each token and the zenoh and zenoh-c APIs of each key, as before.
+'''
+changes = '''
+- crates/wz-capi-coop: LivelinessToSelf::EachToken (feature liveliness-to-self) and ::EachKey (feature liveliness-by-key); a session none of whose subscribers could hear an own token does no walk for it
+- a get answers its session's own tokens before it asks, token by token; key by key the order stays after the request, as it was
+- a program's callback told of an own token is called with no lock held, and may call its session
+- crates/wz-capi-pico turns the first on; crates/wz-capi-c and crates/wz-zenoh name the second
+- three cells of the differential table say where zenoh-pico does less than its header, each with the test that reads both libraries
+'''
+verification = '''
+- pico ABI: liveliness_ 16 passed (5 unit, 11 integration), six of them the new file's; the engine with every feature: token 67 passed, snapshot 35 passed; the model checker's searches 5 passed; the session core's tables 381 passed with every feature
+- the C ABI's token tests 8 passed and the zenoh crate's 12 passed, unchanged by this work, read before the two walks became one
+- the scene over both libraries passed: wz tells the session, zenoh-pico does not
+- clippy, all targets, warnings denied: exit 0 for wz-session-core and wz-capi-coop by default and with every feature, and for wz-capi-pico by default
+- land_preflight.py --tip: rc 0
+- instructions, one run counted by single steps on this work's own harness and not by the official cells, before the two walks became one: declare a token +10 on many threads and +24 on one, declare it on a declared key +10 and +18, undeclare it +18 and +24
+- images against merge base 87b0284dad2, bytes of flash: nostd +0, pdef +2252, api +2568, ship +2440; RAM +0 in each. The pico preset now turns the switch on; before the two walks became one it was pdef +3212, api +3368, ship +3508
+'''
+carry = '''
+- The official cells decl/tok and decl/wtk were not measured.
+- Upstream states no order between a get's own tokens and the request: `zenoh/src/api/session.rs` @ `pub(crate) fn liveliness_query(` says none, nor does the liveliness documentation.
+'''
