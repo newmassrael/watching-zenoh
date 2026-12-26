@@ -1279,7 +1279,7 @@ impl<'a> QueryOptionsOf<'a> {
     /// dispatch beside it (`QueryEnvelope`), the consolidation is applied at the requester's sink
     /// on both origins, and the timeout arms the pending entry's deadline.
     ///
-    /// Only the body is built ([`crate::request_build::QueryBuilder`]): the loopback's request id
+    /// Only the body is built ([`crate::request_build::build_query`]): the loopback's request id
     /// and key ride the dispatch's arguments. Its caller-error asserts are the wire's too, so a
     /// selector longer than the wire's bound panics here as it would on the link: a selector that
     /// no wire queryable could receive is not one a local queryable should. A part the codec
@@ -1300,7 +1300,7 @@ impl<'a> QueryOptionsOf<'a> {
             consolidation: None,
             ..self.query_parts()
         };
-        crate::request_build::QueryBuilder::from_parts(&parts).build()
+        crate::request_build::build_query(&parts)
     }
 }
 
