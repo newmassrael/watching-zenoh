@@ -274,14 +274,6 @@ impl<P: Storage> LocalTokenRegistry<P> {
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
     }
-
-    /// The literal keyexpr of held token `token_id`, `None` for one not held.
-    pub fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
-        self.tokens
-            .iter()
-            .find(|t| t.token_id == token_id)
-            .map(|t| &*t.keyexpr)
-    }
 }
 
 /// For the already-resolved Interest `pattern` (`None` = match-all, the `ke`-bit-clear tokens

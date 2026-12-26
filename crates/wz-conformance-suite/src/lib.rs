@@ -341,14 +341,17 @@ pub struct PixitItem {
     /// A text item's bound, in bytes: the suite reads the answer as a module parameter, whose
     /// type is bounded.
     pub max_bytes: Option<u32>,
+    /// An integer item's largest answer, which the type of its module parameter is taken from.
+    /// Without it the type is of 64 bits, which no duration of a test case can be reckoned with.
+    pub max: Option<u64>,
     /// Another item whose answer this one's must differ from.
     pub distinct_from: Option<String>,
 }
 
 impl PixitItem {
     /// Refuses an answer the item does not take, saying why: a text that is empty, holds a
-    /// control character or is past `max_bytes`, an integer not written in digits, and a word
-    /// that is none of a choice's `values`.
+    /// control character or is past `max_bytes`, an integer not written in digits or past `max`,
+    /// and a word that is none of a choice's `values`.
     pub fn takes(&self, answer: &str) -> Result<(), String> {
         match self.answer {
             PixitKind::Text => {
@@ -368,10 +371,11 @@ impl PixitItem {
             }
             PixitKind::Integer => {
                 let digits = !answer.is_empty() && answer.bytes().all(|b| b.is_ascii_digit());
-                if digits && answer.parse::<u64>().is_ok() {
-                    Ok(())
-                } else {
-                    Err(format!("{answer:?} is no unsigned integer in digits"))
+                let max = self.max.unwrap_or(u64::MAX);
+                match answer.parse::<u64>() {
+                    Ok(number) if digits && number <= max => Ok(()),
+                    Ok(number) if digits => Err(format!("{number} is past the item's {max}")),
+                    _ => Err(format!("{answer:?} is no unsigned integer in digits")),
                 }
             }
             PixitKind::Choice if self.values.iter().any(|value| value == answer) => Ok(()),
@@ -577,11 +581,33 @@ mod tests {
         assert!(!batch.admits("0"));
         assert!(!batch.admits("65536"));
         assert!(!batch.admits("a lot"));
-        let lease = suite.pics_item("T-LEASE").unwrap();
+        let rejoined = suite.pics_item("T-FRAG-MAX").unwrap();
         assert!(
-            lease.admits("18446744073709551615"),
+            rejoined.admits("18446744073709551615"),
             "no max is no upper bound"
         );
+    }
+
+    #[test]
+    fn an_integer_of_the_environment_is_taken_up_to_the_item_s_max() {
+        let suite = Suite::committed().unwrap();
+        let item = |id: &str| {
+            let mut items = suite.pixit.items.iter();
+            items.find(|item| item.id == id).unwrap().clone()
+        };
+        let tolerance = item("X-TIMER-TOLERANCE-MS");
+        assert_eq!(tolerance.takes("1000"), Ok(()));
+        let refused = tolerance.takes("1001").unwrap_err();
+        assert!(
+            refused.contains("1001 is past the item's 1000"),
+            "{refused}"
+        );
+        for answer in ["", "+5", "ten", "18446744073709551616"] {
+            let refused = tolerance.takes(answer).unwrap_err();
+            assert!(refused.contains("no unsigned integer"), "{refused}");
+        }
+        let unbounded = item("X-IUT-FRAG-MAX");
+        assert_eq!(unbounded.takes("18446744073709551615"), Ok(()));
     }
 
     #[test]

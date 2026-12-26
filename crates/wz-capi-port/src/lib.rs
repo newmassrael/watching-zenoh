@@ -75,7 +75,6 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(feature = "shared-sinks")]
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
@@ -645,9 +644,8 @@ pub type TickerId = u64;
 ///
 /// It runs outside the engine's locks, so it may call back into the session (publish, declare).
 /// The engine holds it while the job stands and lets it go once, when the job has ended (stopped,
-/// answered `false`, or its session gone) and no run of it is under way: one an engine runs where
-/// its table holds it moves it out for the run and back after, and one that runs in a task of its
-/// own shares it ([`Self::into_shared`]).
+/// answered `false`, or its session gone) and no run of it is under way: an engine runs it where
+/// its table holds it, moved out for the run and back after.
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
@@ -661,8 +659,8 @@ pub enum Tick {
     Shared(Arc<SharedTickFn>),
 }
 
-/// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
-/// ([`Tick::into_shared`]).
+/// A Rust program's periodic job ([`Tick::Shared`]).
+#[cfg(feature = "shared-sinks")]
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
 
 // A job's run as the session core's holder of a periodic job asks for it.
@@ -779,16 +777,6 @@ impl Tick {
             Self::Shared(call) => call(),
         }
     }
-
-    /// The job as a shared closure, for an engine that runs it in a task of its own: a raw job is
-    /// let go of with the last count of the closure.
-    pub fn into_shared(self) -> Arc<SharedTickFn> {
-        #[cfg(feature = "shared-sinks")]
-        if let Self::Shared(call) = &self {
-            return Arc::clone(call);
-        }
-        Arc::new(move || self.call())
-    }
 }
 
 impl Drop for Tick {
@@ -810,26 +798,17 @@ impl Drop for Tick {
 /// It holds the engine, so the engine lives as long as the job can be asked to stop; a job whose
 /// owner is gone does not outlive it. It names the engine by its periodic jobs alone
 /// ([`Tickers`]), so a build that reaches its engine as its own type makes no table of every
-/// operation of the session for it. `H` is what holds the engine: the port's object by count by
-/// default, or a holder of an engine's own type, which a holder generic over its engine keeps,
-/// since an engine it names only as `?Sized` cannot be turned into the object, and an engine
-/// placed in its session's memory is held by no `Arc`.
-pub struct Ticker<H: Deref<Target: Tickers> = Arc<dyn Tickers>> {
+/// operation of the session for it. `H` is what holds the engine, by the
+/// engine's own type: one placed in its session's memory is held by no `Arc`.
+pub struct Ticker<H: Deref<Target: Tickers>> {
     /// `None` once [`Self::detach`] let the job go on without this handle.
     engine: Option<H>,
     id: TickerId,
 }
 
-impl Ticker {
+impl<H: Deref<Target: Tickers>> Ticker<H> {
     /// Start `tick` on `engine` every `period_ms` ([`Tickers::start_ticker`]), refused as the
     /// engine refuses it. The handle keeps `engine`.
-    pub fn start(engine: Arc<dyn Tickers>, period_ms: u64, tick: Tick) -> Result<Self, Refusal> {
-        Self::start_on(engine, period_ms, tick)
-    }
-}
-
-impl<H: Deref<Target: Tickers>> Ticker<H> {
-    /// [`Ticker::start`] on an engine held by `H`.
     pub fn start_on(engine: H, period_ms: u64, tick: Tick) -> Result<Self, Refusal> {
         let id = engine.start_ticker(period_ms, tick)?;
         Ok(Self {
@@ -860,11 +839,11 @@ pub enum LivelinessSink {
     /// A closure given as plain functions over one context, with no heap, as a subscriber's
     /// ([`SubscriberSink::Plain`]).
     Plain(ManuallyDrop<PlainCallback<LivelinessMarshal>>),
-    /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
-    /// ([`Self::per_leg`]). A C library hands none, so a build without `shared-sinks` has no such
-    /// form, as a subscriber's sink has none ([`SubscriberSink::Shared`]).
+    /// A Rust program's closure, shared ([`Self::shared`]). A C library hands none, so a build
+    /// without `shared-sinks` has no such form, as a subscriber's sink has none
+    /// ([`SubscriberSink::Shared`]).
     #[cfg(feature = "shared-sinks")]
-    Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
+    Shared(ManuallyDrop<Arc<SharedLivelinessFn>>),
     /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
     /// through the column of the row as a token (`column::Entry::Token`), by the route its
     /// engine's form has, and no callback is called.
@@ -872,207 +851,9 @@ pub enum LivelinessSink {
     Column(EntityRow),
 }
 
-/// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it and as
-/// [`LivelinessSink::per_leg`] mints one for each leg.
+/// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it.
 #[cfg(feature = "shared-sinks")]
 pub type SharedLivelinessFn = dyn for<'a> Fn(LivelinessSample<'a>) + Send + Sync;
-
-/// A Rust program's liveliness callback, as [`LivelinessSink::Shared`] shares it: called for
-/// each change, and, for one made per leg, minted again for each leg an engine tells the
-/// subscription through.
-#[cfg(feature = "shared-sinks")]
-pub trait SharedLiveliness: Send + Sync {
-    /// Hand `sample` to the callback.
-    fn call(&self, sample: LivelinessSample<'_>);
-
-    /// The callback of one more leg: one for a callback made per leg ([`LivelinessSink::per_leg`]),
-    /// none for one called the same way through every leg.
-    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>>;
-
-    /// Hand `sample`, a change its engine judged already, to the callback with nothing counted
-    /// of it: what [`Self::call`] does for a callback that counts nothing.
-    fn call_judged(&self, sample: LivelinessSample<'_>) {
-        self.call(sample);
-    }
-}
-
-/// A callback called the same way through every leg ([`LivelinessSink::shared`]).
-#[cfg(feature = "shared-sinks")]
-struct EveryLeg<F>(F);
-
-#[cfg(feature = "shared-sinks")]
-impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for EveryLeg<F> {
-    fn call(&self, sample: LivelinessSample<'_>) {
-        (self.0)(sample);
-    }
-
-    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
-        None
-    }
-}
-
-/// A callback minted for each leg ([`LivelinessSink::per_leg`]), with the leg minted when it was
-/// made, through which a call made through no leg of its own is told.
-#[cfg(feature = "shared-sinks")]
-struct PerLeg<M> {
-    mint: M,
-    first: Box<SharedLivelinessFn>,
-}
-
-#[cfg(feature = "shared-sinks")]
-impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerLeg<M> {
-    fn call(&self, sample: LivelinessSample<'_>) {
-        (self.first)(sample);
-    }
-
-    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
-        Some((self.mint)())
-    }
-}
-
-/// A callback told of a key ([`LivelinessSink::per_key`]): counted leg by leg for an engine that
-/// tells each token, called as it is by one that tells the key.
-#[cfg(feature = "shared-sinks")]
-struct PerKey<F> {
-    call: Arc<F>,
-    presence: Arc<KeyPresence>,
-    /// The leg a call made through none of its own is counted at.
-    first: KeyPresenceLeg,
-}
-
-#[cfg(feature = "shared-sinks")]
-impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static> SharedLiveliness for PerKey<F> {
-    fn call(&self, sample: LivelinessSample<'_>) {
-        if self.first.tells(&sample) {
-            (self.call)(sample);
-        }
-    }
-
-    fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
-        let (call, leg) = (Arc::clone(&self.call), self.presence.leg());
-        Some(Box::new(move |change: LivelinessSample<'_>| {
-            if leg.tells(&change) {
-                (*call)(change);
-            }
-        }))
-    }
-
-    fn call_judged(&self, sample: LivelinessSample<'_>) {
-        (self.call)(sample);
-    }
-}
-
-/// Which tokens a liveliness subscription has been told of, by key: a key is alive while any
-/// source holds a token on it, and the subscription hears of the key when its first source comes
-/// and of its going when its last is retracted. A source is a leg an engine tells the subscription
-/// through (a face, or the session itself) and the id its token has there: a token id is numbered
-/// by the session that declares it, so two legs may name two tokens alike. Upstream's routing
-/// tables keep a key this way between a node's faces and its session; a preset whose contract is
-/// a key's keeps it here, for an engine that tells its session of each face's tokens directly
-/// ([`LivelinessSink::per_key`]).
-#[cfg(feature = "shared-sinks")]
-pub struct KeyPresence {
-    table: wz_platform::sync::Lock<PresenceTable>,
-}
-
-#[cfg(feature = "shared-sinks")]
-struct PresenceTable {
-    next_leg: u64,
-    alive: alloc::collections::BTreeMap<
-        alloc::string::String,
-        alloc::collections::BTreeSet<(u64, u64)>,
-    >,
-}
-
-#[cfg(feature = "shared-sinks")]
-impl KeyPresence {
-    /// A presence no leg has told anything yet, shared by the legs it mints.
-    pub fn shared() -> Arc<Self> {
-        Arc::new(Self {
-            table: wz_platform::sync::Lock::new(PresenceTable {
-                next_leg: 0,
-                alive: alloc::collections::BTreeMap::new(),
-            }),
-        })
-    }
-
-    /// One more leg of the subscription, a source apart from every other leg's.
-    pub fn leg(self: &Arc<Self>) -> KeyPresenceLeg {
-        let leg = self.table.with(|table| {
-            let leg = table.next_leg;
-            // A subscription mints a leg for each face it is told through, which no process
-            // lives long enough to number past a u64.
-            table.next_leg = leg.wrapping_add(1);
-            leg
-        });
-        KeyPresenceLeg {
-            presence: Arc::clone(self),
-            leg,
-        }
-    }
-}
-
-/// One leg's view of the [`KeyPresence`] its subscription shares.
-#[cfg(feature = "shared-sinks")]
-pub struct KeyPresenceLeg {
-    presence: Arc<KeyPresence>,
-    leg: u64,
-}
-
-#[cfg(feature = "shared-sinks")]
-impl KeyPresenceLeg {
-    /// Whether `change`, told through this leg, is told to the subscription: a `Put` that is the
-    /// key's first source, a `Delete` that leaves the key with none.
-    pub fn tells(&self, change: &LivelinessSample<'_>) -> bool {
-        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
-        match change.kind {
-            LivelinessSampleKind::Put => self.arrives(change.keyexpr, change.token_id),
-            LivelinessSampleKind::Delete => self.leaves(change.keyexpr, change.token_id),
-        }
-    }
-
-    /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
-    fn arrives(&self, key: &str, id: u64) -> bool {
-        self.presence.table.with(|table| {
-            let sources = table.alive.entry(key.into()).or_default();
-            let first = sources.is_empty();
-            sources.insert((self.leg, id));
-            first
-        })
-    }
-
-    /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
-    /// retraction of a token no leg told of (one a peer names by its key) is told when nothing
-    /// else keeps the key alive.
-    fn leaves(&self, key: &str, id: u64) -> bool {
-        self.presence.table.with(|table| {
-            let Some(sources) = table.alive.get_mut(key) else {
-                return true;
-            };
-            sources.remove(&(self.leg, id));
-            if sources.is_empty() {
-                table.alive.remove(key);
-                true
-            } else {
-                false
-            }
-        })
-    }
-}
-
-#[cfg(feature = "shared-sinks")]
-impl Drop for KeyPresenceLeg {
-    /// A leg that goes holds no token alive any longer.
-    fn drop(&mut self) {
-        let leg = self.leg;
-        self.presence.table.with(|table| {
-            table.alive.retain(|_, sources| {
-                sources.retain(|(source, _)| *source != leg);
-                !sources.is_empty()
-            });
-        });
-    }
-}
 
 /// How a plain liveliness callback is called ([`PlainCallback`]), as a subscriber's
 /// ([`SampleMarshal`]).
@@ -1159,56 +940,16 @@ impl LivelinessSink {
     /// A Rust program's closure, shared.
     #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        Self::Shared(ManuallyDrop::new(Arc::new(EveryLeg(call))))
+        Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
-    /// A Rust program's closure minted by `mint` for each leg an engine tells the subscription
-    /// through: a face it holds toward a peer, or the session itself. A subscription told of one
-    /// key by several legs tells them apart by their callbacks, as upstream's routing tables tell
-    /// a session of a key once however many faces hold it; a leg's callback is let go of when the
-    /// leg goes. One leg is minted here, which a call made through no leg of its own is told
-    /// through ([`Self::call`]).
-    #[cfg(feature = "shared-sinks")]
-    pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
-        let first = mint();
-        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
-    }
-
-    /// A Rust program's closure told of a key, not of each token on it: the key's `Put` when its
-    /// first token comes, and its `Delete` when the last of them is retracted. An engine that
-    /// tells each token through the leg of the face that holds it ([`Self::mint_leg`]) has them
-    /// counted here ([`KeyPresence`]); one that tells the key itself judges it from its tables,
-    /// and hands it on ([`wz_session_core::callbacks::LivelinessCallback::hand`]).
-    #[cfg(feature = "shared-sinks")]
-    pub fn per_key(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        let presence = KeyPresence::shared();
-        Self::Shared(ManuallyDrop::new(Arc::new(PerKey {
-            call: Arc::new(call),
-            first: presence.leg(),
-            presence,
-        })))
-    }
-
-    /// The callback of one more leg of the subscription, for an engine that tells it through
-    /// several: one for a callback minted per leg ([`Self::per_leg`]), none for one that is
-    /// called the same way through every leg ([`Self::call`]).
-    #[cfg(feature = "shared-sinks")]
-    pub fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
-        match self {
-            Self::Plain(_) => None,
-            #[cfg(feature = "column-sides")]
-            Self::Column(_) => None,
-            Self::Shared(shared) => shared.mint_leg(),
-        }
-    }
-
-    /// Hand `sample` to the callback: one minted per leg is told through the leg it was made with.
+    /// Hand `sample` to the callback.
     pub fn call(&self, sample: LivelinessSample<'_>) {
         match self {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, sample) },
             #[cfg(feature = "shared-sinks")]
-            Self::Shared(shared) => shared.call(sample),
+            Self::Shared(shared) => (**shared)(sample),
             // As a subscriber's side row's ([`SubscriberSink::Column`]).
             #[cfg(feature = "column-sides")]
             Self::Column(_) => {}
@@ -1235,11 +976,6 @@ impl LivelinessSink {
 impl wz_session_core::callbacks::LivelinessCallback for LivelinessSink {
     #[inline]
     fn hand(&self, sample: LivelinessSample<'_>) {
-        #[cfg(feature = "shared-sinks")]
-        if let Self::Shared(shared) = self {
-            shared.call_judged(sample);
-            return;
-        }
         self.call(sample);
     }
 }
@@ -1554,24 +1290,6 @@ impl StatementNotHonoured {
             Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
             #[cfg(feature = "publish-targets")]
             Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
-        }
-    }
-
-    /// The answer of an engine that sends a publish addressed to one node on that node's link
-    /// alone and tells its caller nothing of a link apart: a fallback to the node's groups where
-    /// no link reaches it is refused as the address it widens ([`Self::TargetPeer`]), as a query's
-    /// is where no group is joined, and a report of the sends by its own name; a publish that
-    /// states neither passes. A build of the session core without those statements holds neither,
-    /// and every publish passes.
-    pub fn of_fallback_or_report(
-        opts: &wz_session_core::publish_options::PublishOptions,
-    ) -> Result<(), Self> {
-        if opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing {
-            Err(Self::TargetPeer)
-        } else if opts.states_link_report() {
-            Err(Self::LinkReport)
-        } else {
-            Ok(())
         }
     }
 
@@ -2154,96 +1872,13 @@ pub fn names_on_link<'k>(
     }
 }
 
-/// `form`, an Interest that asks about `keyexpr`, as one link names that key, by what the link's
-/// key-wire form answered for it ([`names_on_link`]): `None` for the declared form, which keeps
-/// `form` as the ABI made it; the whole key under id 0 for the literal; an id of the dictionary
-/// every node of the deployment shares, with the rest of the key, otherwise. What the Interest
-/// asks (`aggregate`) is the ABI's either way.
-///
-/// An Interest names its key as a put, a query and a declaration on the same link do, so a peer
-/// that reads keys only whole or by the dictionary reads the Interest too: a declaration of this
-/// session's own, which such a peer never resolves, is not named under any form but `declared`.
-#[cfg(feature = "key-wire-forms")]
-pub fn interest_on_link(
-    link: wz_session_core::shared_key_ids::KeyWire<'_>,
-    keyexpr: &str,
-    form: &wz_session_core::declare_form::InterestForm,
-) -> Option<wz_session_core::declare_form::InterestForm> {
-    if matches!(link, wz_session_core::shared_key_ids::KeyWire::Declared) {
-        return None;
-    }
-    let (mapping_id, suffix) = names_on_link(link, keyexpr, (0, Some(keyexpr)));
-    Some(wz_session_core::declare_form::InterestForm {
-        mapping_id,
-        suffix: suffix.map(alloc::string::String::from),
-        aggregate: form.aggregate,
-    })
-}
-
-/// How an Interest names its key on a link of each key-wire form (`key-wire-forms`).
+/// How a key is named on a link of each key-wire form (`key-wire-forms`).
 #[cfg(all(test, feature = "key-wire-forms"))]
 mod link_form_tests {
     use super::*;
-    use alloc::string::String;
-    use wz_session_core::declare_form::InterestForm;
     use wz_session_core::shared_key_ids::KeyWire;
 
     const KEY: &str = "lab/rig/alpha";
-
-    /// How the ABI asks: by the session's own declaration 7 and the rest after it, aggregated.
-    fn by_declaration() -> InterestForm {
-        InterestForm {
-            mapping_id: 7,
-            suffix: Some(String::from("/alpha")),
-            aggregate: true,
-        }
-    }
-
-    #[test]
-    fn an_interest_on_a_literal_link_names_its_key_whole() {
-        assert_eq!(
-            interest_on_link(KeyWire::Literal, KEY, &by_declaration()),
-            Some(InterestForm {
-                mapping_id: 0,
-                suffix: Some(String::from(KEY)),
-                aggregate: true,
-            })
-        );
-    }
-
-    #[test]
-    fn an_interest_on_a_shared_link_names_the_dictionary_id_and_the_rest() {
-        assert_eq!(
-            interest_on_link(
-                KeyWire::Shared {
-                    id: 40,
-                    suffix: Some("/alpha"),
-                },
-                KEY,
-                &by_declaration(),
-            ),
-            Some(InterestForm {
-                mapping_id: 40,
-                suffix: Some(String::from("/alpha")),
-                aggregate: true,
-            })
-        );
-        assert_eq!(
-            interest_on_link(
-                KeyWire::Shared {
-                    id: 41,
-                    suffix: None,
-                },
-                KEY,
-                &by_declaration(),
-            ),
-            Some(InterestForm {
-                mapping_id: 41,
-                suffix: None,
-                aggregate: true,
-            })
-        );
-    }
 
     /// A key on a link of the shared form names the dictionary's id and the rest of the key, read
     /// where the key lies; the declared form names it as the session does, and the literal form
@@ -2290,14 +1925,6 @@ mod link_form_tests {
         assert_eq!(names_on_link(KeyWire::Literal, KEY, own), (0, Some(KEY)));
         assert_eq!(names_on_link(KeyWire::Declared, KEY, own), own);
     }
-
-    #[test]
-    fn an_interest_on_a_declared_link_is_left_as_the_abi_made_it() {
-        assert_eq!(
-            interest_on_link(KeyWire::Declared, KEY, &by_declaration()),
-            None
-        );
-    }
 }
 
 /// The shared form of a subscriber's and a matching listener's sinks (`shared-sinks`).
@@ -2309,8 +1936,7 @@ mod shared_sink_tests {
     use wz_session_core::sample::SampleKind;
 
     /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
-    /// one and the one minted per leg let their closures go, and the plain one runs its drop
-    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
+    /// one lets its closure go, and the plain one runs its drop once. Turned red by a drop that keeps a shared form's count (the closure never let go
     /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
     #[test]
     fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
@@ -2319,16 +1945,9 @@ mod shared_sink_tests {
         let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
             let _ = &kept;
         });
-        let kept = Arc::clone(&held);
-        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
-            let _ = &kept;
-            Box::new(|_sample: LivelinessSample<'_>| {})
-        });
-        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        assert_eq!(Arc::strong_count(&held), 2, "the closure holds its copy");
         drop(shared);
-        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
-        drop(per_leg);
-        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
+        assert_eq!(Arc::strong_count(&held), 1, "the shared closure let go");
 
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
@@ -2340,173 +1959,6 @@ mod shared_sink_tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
         drop(plain);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
-    }
-
-    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
-    /// made through no leg of its own is told through the leg minted when the sink was made; one
-    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
-    /// back the first leg, or a `call` that mints a leg of its own.
-    #[test]
-    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
-        static MINTED: AtomicUsize = AtomicUsize::new(0);
-        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
-            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
-            Box::new(move |_sample: LivelinessSample<'_>| {
-                if let Some(told) = TOLD.get(leg) {
-                    told.fetch_add(1, Ordering::SeqCst);
-                }
-            })
-        });
-        let sample = LivelinessSample {
-            kind: LivelinessSampleKind::Put,
-            keyexpr: "demo/legs",
-            token_id: 1,
-        };
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            1,
-            "one leg minted with the sink"
-        );
-        sink.call(sample);
-        let second = sink.mint_leg().expect("a callback minted per leg mints");
-        second(sample);
-        second(sample);
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            2,
-            "one more for the leg asked for"
-        );
-        assert_eq!(
-            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
-            [1, 2],
-            "each leg told what came through it"
-        );
-        assert!(
-            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
-                .mint_leg()
-                .is_none(),
-            "a shared callback is one for every leg"
-        );
-    }
-
-    fn presence_legs(n: usize) -> alloc::vec::Vec<KeyPresenceLeg> {
-        let presence = KeyPresence::shared();
-        (0..n).map(|_| presence.leg()).collect()
-    }
-
-    fn change(
-        kind: wz_session_core::declare::liveliness_sample::LivelinessSampleKind,
-        keyexpr: &str,
-        token_id: u64,
-    ) -> LivelinessSample<'_> {
-        LivelinessSample {
-            kind,
-            keyexpr,
-            token_id,
-        }
-    }
-
-    fn put(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
-        change(
-            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Put,
-            keyexpr,
-            token_id,
-        )
-    }
-
-    fn delete(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
-        change(
-            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Delete,
-            keyexpr,
-            token_id,
-        )
-    }
-
-    /// Turned red by a presence that tells every token, or forgets a key while a token holds it.
-    #[test]
-    fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
-        let leg = presence_legs(1).remove(0);
-        assert!(leg.tells(&put("a/b", 1)));
-        assert!(!leg.tells(&put("a/b", 2)), "a second token on the key");
-        assert!(!leg.tells(&delete("a/b", 1)), "one of two is retracted");
-        assert!(leg.tells(&delete("a/b", 2)), "the last one");
-        assert!(leg.tells(&put("a/b", 3)), "the key is alive again");
-    }
-
-    /// Turned red by a presence that keeps a source by its id alone.
-    #[test]
-    fn tokens_of_two_legs_under_one_id_keep_a_key_alive_together() {
-        let mut all = presence_legs(2);
-        let (first, second) = (all.remove(0), all.remove(0));
-        assert!(first.tells(&put("k", 7)));
-        assert!(!second.tells(&put("k", 7)));
-        assert!(!first.tells(&delete("k", 7)));
-        assert!(second.tells(&delete("k", 7)));
-    }
-
-    /// Turned red by a retraction of an unknown key that is dropped.
-    #[test]
-    fn a_retraction_of_a_key_nobody_told_of_is_told() {
-        let leg = presence_legs(1).remove(0);
-        assert!(leg.tells(&delete("sourced/key", 0)));
-    }
-
-    /// Turned red by a leg whose drop leaves its tokens behind.
-    #[test]
-    fn a_leg_that_goes_keeps_nothing_alive() {
-        let mut all = presence_legs(2);
-        let (first, second) = (all.remove(0), all.remove(0));
-        assert!(first.tells(&put("k", 1)));
-        assert!(!second.tells(&put("k", 1)));
-        drop(first);
-        assert!(
-            second.tells(&delete("k", 1)),
-            "the other leg's token was the last"
-        );
-    }
-
-    /// A sink told of a key hears one `Put` for two legs' tokens under one id and one `Delete`
-    /// when the last goes, and every change an engine that judged it hands on, the `Delete` of a
-    /// key never told among them. Turned red by a sink that tells each token (`per_key` built on
-    /// `shared`), mints one leg for two, or counts what is handed on.
-    #[test]
-    fn a_sink_told_of_a_key_hears_its_first_token_and_its_last_retraction() {
-        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
-        let told = Arc::new(wz_platform::sync::Lock::new(alloc::vec::Vec::new()));
-        let heard = Arc::clone(&told);
-        let sink = LivelinessSink::per_key(move |sample: LivelinessSample<'_>| {
-            heard.with(|heard| heard.push((sample.kind, sample.token_id)));
-        });
-        let legs = [sink.mint_leg(), sink.mint_leg()].map(|leg| leg.expect("a leg is minted"));
-        legs[0](put("k", 0));
-        legs[1](put("k", 0));
-        legs[0](delete("k", 0));
-        let after_first = told.with(|told| told.clone());
-        legs[1](delete("k", 0));
-        let after_last = told.with(core::mem::take);
-        for change in [put("k", 1), put("k", 2), delete("k", 3)] {
-            wz_session_core::callbacks::LivelinessCallback::hand(&sink, change);
-        }
-        let handed_on = told.with(|told| told.clone());
-        assert_eq!(after_first, [(LivelinessSampleKind::Put, 0)]);
-        assert_eq!(
-            after_last,
-            [
-                (LivelinessSampleKind::Put, 0),
-                (LivelinessSampleKind::Delete, 0)
-            ]
-        );
-        assert_eq!(
-            handed_on,
-            [
-                (LivelinessSampleKind::Put, 1),
-                (LivelinessSampleKind::Put, 2),
-                (LivelinessSampleKind::Delete, 3)
-            ]
-        );
     }
 
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to
@@ -2583,6 +2035,7 @@ mod shared_sink_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::sync::Arc;
     // Every test that makes a rest of its own is built with the rests.
     #[cfg(feature = "owned-key-rests")]
     use alloc::string::String;
@@ -3248,11 +2701,9 @@ mod tests {
     }
 
     /// A fallback of a publish's node to its groups and a report of its sends are refused by an
-    /// engine that honours no statement, the fallback under the address it widens, and by one that
-    /// addresses a node but sends to its link alone, the report by its own name; a publish
-    /// addressed to one node with no fallback passes the second. Turned red by `of_publish`
-    /// passing a publish whose only statement is its report, or by `of_fallback_or_report`
-    /// passing a fallback.
+    /// engine that honours no statement, the fallback under the address it widens and the report by
+    /// its own name. Turned red by `of_publish` passing a publish whose only statement is its
+    /// report.
     #[test]
     fn a_publishs_fallback_and_report_are_refused_by_an_engine_that_sends_neither() {
         use alloc::string::ToString;
@@ -3279,21 +2730,9 @@ mod tests {
         let fallback = addressed.clone().with_node_fallback(NodeFallback::Groups);
         let reported = PublishOptions::put().with_link_report(&report);
         assert_eq!(
-            StatementNotHonoured::of_fallback_or_report(&PublishOptions::put()),
+            StatementNotHonoured::of_publish(&PublishOptions::put()),
             Ok(()),
             "CONTROL"
-        );
-        assert_eq!(
-            StatementNotHonoured::of_fallback_or_report(&addressed),
-            Ok(())
-        );
-        assert_eq!(
-            StatementNotHonoured::of_fallback_or_report(&fallback),
-            Err(StatementNotHonoured::TargetPeer)
-        );
-        assert_eq!(
-            StatementNotHonoured::of_fallback_or_report(&reported),
-            Err(StatementNotHonoured::LinkReport)
         );
         assert_eq!(
             StatementNotHonoured::of_publish(&fallback),
@@ -3571,10 +3010,6 @@ mod tests {
             "a detached job is not stopped"
         );
 
-        let object: Arc<dyn Tickers> = jobs.clone();
-        drop(Ticker::start(object, 5, job()).expect("started"));
-        assert_eq!(jobs.stopped.load(Ordering::SeqCst), 2);
-
         let refusing = Arc::new(CountedJobs {
             refuses: true,
             ..CountedJobs::default()
@@ -3613,9 +3048,7 @@ mod tests {
     }
 
     /// A raw job runs its function with its context each time it is called and is let go of once,
-    /// when the job is dropped; shared for a task of its own, it is let go of with the last count
-    /// of the closure and not before. Turned red by a drop that runs on each call, or by
-    /// `into_shared` letting the raw job go when it wraps it.
+    /// when the job is dropped. Turned red by a drop that runs on each call.
     #[test]
     fn a_raw_job_runs_its_function_and_is_let_go_of_once() {
         use core::sync::atomic::Ordering;
@@ -3632,24 +3065,6 @@ mod tests {
         assert_eq!(counted.drops.load(Ordering::SeqCst), 0, "no run lets it go");
         drop(tick);
         assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
-
-        let counted = RawRuns::default();
-        let context = core::ptr::from_ref(&counted)
-            .cast_mut()
-            .cast::<core::ffi::c_void>();
-        // SAFETY: as above.
-        let shared = unsafe { Tick::raw(counted_run, context, Some(counted_drop)) }.into_shared();
-        let second = Arc::clone(&shared);
-        assert!(shared(), "the shared closure runs the raw job");
-        drop(shared);
-        assert_eq!(
-            counted.drops.load(Ordering::SeqCst),
-            0,
-            "a count of the closure still holds the job"
-        );
-        drop(second);
-        assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
-        assert_eq!(counted.runs.load(Ordering::SeqCst), 1);
     }
 
     /// A word job's run: counts its runs into the context and goes on while the word is odd.

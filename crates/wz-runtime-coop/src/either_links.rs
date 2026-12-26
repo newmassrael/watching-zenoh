@@ -34,8 +34,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    begin_in_place, BodyPlace, KeepDial, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits,
-    LinksShape, Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    begin_in_place, BodyPlace, KeepDial, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape,
+    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -578,17 +578,6 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
     const TELLS: bool = V::TELLS || W::TELLS;
 
     // Each link by the stack it is a link of, as its room is waited on.
-    fn holds(&self, on: WaitOn) -> LinkHolds {
-        match (&self.0, on) {
-            (Sides::System(system), _) => system.holds(on),
-            (Sides::Program(program), _) => program.holds(on),
-            #[cfg(feature = "link-settings")]
-            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.holds(on),
-            #[cfg(feature = "link-settings")]
-            (Sides::Both(system, _), _) => system.holds(on),
-        }
-    }
-
     fn mark_of(&self, on: WaitOn) -> Option<u32> {
         match (&self.0, on) {
             (Sides::System(system), _) => system.mark_of(on),
@@ -1682,8 +1671,11 @@ mod tests {
         }
     }
 
-    /// Waits that tell every entry holds nothing.
+    /// Waits that mark every entry by the bit of [`Tells::MARK`].
     struct Tells;
+    impl Tells {
+        const MARK: u32 = 4;
+    }
     impl LinkWaits for Tells {
         type Wake = crate::session_drive::StackWake;
 
@@ -1692,34 +1684,34 @@ mod tests {
             true
         }
         const TELLS: bool = true;
-        fn holds(&self, _on: WaitOn) -> LinkHolds {
-            LinkHolds::Nothing
+        fn mark_of(&self, _on: WaitOn) -> Option<u32> {
+            Some(Self::MARK)
         }
     }
 
-    /// What an entry holds is its own stack's to tell, and a session over two stacks may ask where
-    /// either of them tells it. The CONTROL is a session over stacks that tell nothing. Turned red by an entry asked of the other stack, which answers for a socket it
-    /// does not hold.
+    /// An entry is marked by its own stack's bit, and a session over two stacks may ask where either of
+    /// them marks one. The CONTROL is a session over stacks that mark nothing. Turned red by an entry
+    /// asked of the other stack, which names a bit for a socket it does not hold.
     #[test]
-    fn what_an_entry_holds_is_told_by_the_stack_of_the_entry() {
+    fn an_entry_is_marked_by_the_stack_of_the_entry() {
         type Mute = Room<true>;
         let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
         let mute: JoinedWaits<Mute, Mute> = JoinedWaits::program(Room);
-        assert_eq!(mute.holds(link), LinkHolds::Untold, "CONTROL");
+        assert_eq!(mute.mark_of(link), None, "CONTROL");
         const {
             assert!(!<JoinedWaits<Mute, Mute> as LinkWaits>::TELLS);
             assert!(<JoinedWaits<Mute, Tells> as LinkWaits>::TELLS);
             assert!(<JoinedWaits<Tells, Mute> as LinkWaits>::TELLS);
         }
         let system: JoinedWaits<Mute, Tells> = JoinedWaits::system(Room);
-        assert_eq!(system.holds(socket), LinkHolds::Untold, "the system's");
+        assert_eq!(system.mark_of(socket), None, "the system's");
         let program: JoinedWaits<Mute, Tells> = JoinedWaits::program(Tells);
-        assert_eq!(program.holds(link), LinkHolds::Nothing, "the program's");
+        assert_eq!(program.mark_of(link), Some(Tells::MARK), "the program's");
         #[cfg(feature = "link-settings")]
         {
             let joined: JoinedWaits<Mute, Tells> = JoinedWaits::joined(Room, Tells);
-            assert_eq!(joined.holds(link), LinkHolds::Nothing, "a program's link");
-            assert_eq!(joined.holds(socket), LinkHolds::Untold, "a socket");
+            assert_eq!(joined.mark_of(link), Some(Tells::MARK), "a program's link");
+            assert_eq!(joined.mark_of(socket), None, "a socket");
         }
     }
 

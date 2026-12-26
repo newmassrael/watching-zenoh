@@ -14,14 +14,10 @@
 //! No statement is held that the build refuses (`admitted_place`), so an open refuses none.
 
 use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT};
-use crate::policy_binding::PolicyEntry;
 use crate::policy_document::{admitted_place, PolicySet};
 
 /// How many bytes keep a bit for each policy.
 const BYTES: usize = POLICY_COUNT.div_ceil(u8::BITS as usize);
-
-// A policy's place is a byte, as the one of a value among a policy's is ([`StatedPolicies::placed_of_document`]).
-const _: () = assert!(POLICY_COUNT <= u8::MAX as usize);
 
 /// A bit for each policy of [`POLICIES`], by its place there: the policies one layer states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,11 +43,26 @@ impl Layered {
         }
     }
 
-    /// Each place this or `other` states, in the order of the table.
-    fn with<'l>(&'l self, other: &'l Self) -> impl Iterator<Item = usize> + 'l {
-        let bytes = self.0.iter().zip(&other.0).enumerate();
-        bytes.flat_map(|(byte, (one, two))| {
-            let mut left = one | two;
+    /// The places this or `other` states.
+    fn with(self, other: Self) -> Self {
+        self.each(other, |one, two| one | two)
+    }
+
+    /// The places this states and `other` does not.
+    fn without(self, other: Self) -> Self {
+        self.each(other, |one, two| one & !two)
+    }
+
+    fn each(mut self, other: Self, of: impl Fn(u8, u8) -> u8) -> Self {
+        for (one, two) in self.0.iter_mut().zip(other.0) {
+            *one = of(*one, two);
+        }
+        self
+    }
+
+    /// Each place this states, in the order of the table.
+    fn places(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(byte, mut left)| {
             core::iter::from_fn(move || {
                 let bit = left.trailing_zeros();
                 left &= left.checked_sub(1)?;
@@ -59,6 +70,17 @@ impl Layered {
             })
         })
     }
+}
+
+/// `base` with the value `held` holds of each policy of `places` in place of its own.
+fn carried(held: &SessionPolicy, base: &SessionPolicy, places: Layered) -> SessionPolicy {
+    let mut composed = *base;
+    for place in places.places() {
+        if let Some(entry) = POLICIES.get(place) {
+            entry.carry(held, &mut composed);
+        }
+    }
+    composed
 }
 
 /// The policies a config states, composed: see the module. Nothing stated is no snapshot, so a
@@ -97,15 +119,8 @@ impl StatedPolicies {
     /// `base`, the profile now in force over the ABI's opening policy, in place of the one the
     /// statements were made over: each stays over it.
     pub fn start_from(&mut self, base: &SessionPolicy) {
-        let mut composed = *base;
-        if let Some(held) = &self.composed {
-            for place in self.document.with(&self.doors) {
-                if let Some(entry) = POLICIES.get(place) {
-                    entry.carry(held, &mut composed);
-                }
-            }
-        }
-        self.composed = Some(composed);
+        let held = self.composed.as_ref().unwrap_or(base);
+        self.composed = Some(carried(held, base, self.document.with(self.doors)));
     }
 
     /// The statements of the document let go, and `base` in place of what they were made over: what
@@ -132,18 +147,6 @@ impl StatedPolicies {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
-        self.place_of_document(base, place, entry, at)
-    }
-
-    /// The value at `at` of the policy at `place`, whose row is `entry`, stated of the document over
-    /// `base`, where it does not state the policy already.
-    fn place_of_document(
-        &mut self,
-        base: &SessionPolicy,
-        place: usize,
-        entry: &PolicyEntry,
-        at: usize,
-    ) -> bool {
         if self.document.states(place) {
             return false;
         }
@@ -151,30 +154,38 @@ impl StatedPolicies {
         self.doors.states(place) || entry.select_place(self.composed.get_or_insert(*base), at)
     }
 
-    /// Each policy the document states, as the place of the policy in the build's table and the
-    /// place of the value among the policy's: what [`Self::admit_placed`] states of another config
-    /// handed the same document. `None` where a door of the caller states one of them too, whose
-    /// value the snapshot holds in place of the document's.
-    pub fn placed_of_document(&self) -> Option<impl Iterator<Item = [u8; 2]> + '_> {
-        let mut both = self.document.0.iter().zip(&self.doors.0);
-        if both.any(|(document, doors)| document & doors != 0) {
+    /// What the document states with nothing of the caller's doors, for [`Self::state_document`] to
+    /// state again: `None` where a door states one of its policies too, whose value the snapshot
+    /// holds in place of the document's. `base` is the document's own profile over the ABI's opening
+    /// policy, and `profiled` whether a door named another, which the snapshot starts from.
+    pub fn document_alone(&self, base: &SessionPolicy, profiled: bool) -> Option<Self> {
+        if self.doors == Layered::NONE && !profiled {
+            return Some(*self);
+        }
+        if self.document.without(self.doors) != self.document {
             return None;
         }
-        let places = self.document.with(&Layered::NONE);
-        Some(places.filter_map(|place| {
-            let at = POLICIES.get(place)?.place_in(self.composed.as_ref()?);
-            // Each is a byte: a policy has fewer values than a word has bits.
-            Some([u8::try_from(place).ok()?, u8::try_from(at).ok()?])
-        }))
+        let held = self.composed.as_ref().unwrap_or(base);
+        Some(Self {
+            composed: Some(carried(held, base, self.document)),
+            document: self.document,
+            doors: Layered::NONE,
+        })
     }
 
-    /// [`Self::admit_of_document`] of a policy and its value by their places, as
-    /// [`Self::placed_of_document`] answered them.
-    pub fn admit_placed(&mut self, base: &SessionPolicy, [place, at]: [u8; 2]) -> bool {
-        let place = usize::from(place);
-        POLICIES
-            .get(place)
-            .is_some_and(|entry| self.place_of_document(base, place, entry, usize::from(at)))
+    /// The document `kept` states alone ([`Self::document_alone`]) stated of a config that holds
+    /// none, as reading it would: what the caller's doors state stays over it, and so does the
+    /// profile the snapshot starts from where `profiled` says a door named it.
+    pub fn state_document(&mut self, kept: &Self, profiled: bool) {
+        self.composed = match (&self.composed, &kept.composed) {
+            (Some(held), Some(kept_in)) if profiled => {
+                let stated = kept.document.without(self.doors);
+                Some(carried(kept_in, held, stated))
+            }
+            (Some(held), Some(kept_in)) => Some(carried(held, kept_in, self.doors)),
+            (held, kept_in) => kept_in.or(*held),
+        };
+        self.document = kept.document;
     }
 
     /// Whether the document states a policy.
@@ -297,6 +308,76 @@ mod tests {
             tried += 1;
         }
         assert!(tried > 0, "CONTROL: a profile an open composes");
+    }
+
+    /// A document stated again of what it states alone leaves a config as reading it does, whatever
+    /// the config it is kept of and the one it is stated of had of their doors: a policy beside the
+    /// document's, one over it, a profile, and none. Turned red by a door's value kept with the
+    /// document or written over by it, and by a profile taken from the wrong one of the two.
+    #[test]
+    fn a_document_stated_again_leaves_a_config_as_its_reading_does() {
+        let movable = movable();
+        let [(both, low, high), (alone, _, own), (beside, _, told), ..] = movable.as_slice() else {
+            panic!("CONTROL: the build lets a config state three policies");
+        };
+        let unstated = SessionPolicy::defaults();
+        let named: Vec<SessionPolicy> = PROFILES
+            .iter()
+            .filter(|profile| profile.composes())
+            .map(|profile| profile.over(unstated))
+            .collect();
+        // What a door named and stated before the document: a profile, and policies.
+        let doors = |profile: Option<&SessionPolicy>, stated: &[(&PolicyEntry, &str)]| {
+            let mut config = StatedPolicies::new();
+            if let Some(profile) = profile {
+                config.start_from(profile);
+            }
+            let base = profile.unwrap_or(&unstated);
+            for (entry, value) in stated {
+                assert!(config.admit(base, entry.id().as_bytes(), value.as_bytes()));
+            }
+            config
+        };
+        // The document read of a config: its profile where no door named one, and its policies.
+        let read = |mut config: StatedPolicies, profile: Option<&SessionPolicy>, profiled: bool| {
+            if let Some(profile) = profile.filter(|_| !profiled) {
+                config.start_from(profile);
+            }
+            for (entry, value) in [(both, low), (alone, own)] {
+                let (id, value) = (entry.id().as_bytes(), value.as_bytes());
+                assert!(config.admit_of_document(&unstated, id, value));
+            }
+            config
+        };
+        let of_doors: [&[(&PolicyEntry, &str)]; 3] = [&[], &[(beside, told)], &[(both, high)]];
+        for document in [None, named.first()] {
+            let base = document.unwrap_or(&unstated);
+            for profile in [None, named.last()] {
+                for stated in of_doors {
+                    let first = read(doors(profile, stated), document, profile.is_some());
+                    let kept = first.document_alone(base, profile.is_some());
+                    let over = stated.iter().any(|(entry, _)| entry.id() == both.id());
+                    assert_eq!(kept.is_none(), over, "a door over the document's");
+                    let Some(kept) = kept else {
+                        continue;
+                    };
+                    assert_eq!(
+                        kept.over(&unstated),
+                        read(doors(None, &[]), document, false).over(&unstated)
+                    );
+                    for next in [None, named.first(), named.last()] {
+                        for told in of_doors {
+                            let expected = read(doors(next, told), document, next.is_some());
+                            let mut again = doors(next, told);
+                            again.state_document(&kept, next.is_some());
+                            assert_eq!(again.over(&unstated), expected.over(&unstated));
+                            assert_eq!(again.document, expected.document);
+                            assert_eq!(again.doors, expected.doors);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A config that states nothing opens under what it is handed, and one whose document is let go

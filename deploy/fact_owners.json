@@ -704,14 +704,6 @@
       ]
     },
     {
-      "module": "wz-capi-port",
-      "fact": "entities",
-      "to": "docs/c-abi-architecture.md section 4",
-      "sites": [
-        "PresenceTable.alive"
-      ]
-    },
-    {
       "module": "wz-capi-port::cancellation",
       "fact": "abi-places",
       "to": "docs/c-abi-architecture.md section 4",
@@ -821,6 +813,7 @@
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
     "wz-capi-port::PerLeg.named",
+    "wz-capi-port::PresenceTable.alive",
     "wz-runtime-coop::link_region::RxBytes::Pool.pool",
     "wz-runtime-coop::link_storage::LinkTables.rx",
     "wz-runtime-coop::link_storage::LinkTables.tx"

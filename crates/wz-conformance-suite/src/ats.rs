@@ -164,7 +164,8 @@ fn unsigned_type(max: u64) -> &'static str {
 /// The module parameters of the suite: each PICS value item, then each PIXIT item, in proforma
 /// order. The default is a placeholder the test system replaces with the implementation's answer
 /// and the environment's: a value item's first admitted value, an integer PIXIT item's 0, a text
-/// item's empty text and a choice item's first value.
+/// item's empty text and a choice item's first value. The type of an integer is the smallest that
+/// holds what the item admits.
 pub fn module_parameters(suite: &Suite) -> Result<Vec<ModuleParameter>, Vec<String>> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -206,7 +207,10 @@ pub fn module_parameters(suite: &Suite) -> Result<Vec<ModuleParameter>, Vec<Stri
     for item in &suite.pixit.items {
         let at = format!("pixit.toml: {}", item.id);
         let typed = match item.answer {
-            PixitKind::Integer => Ok(("uint64".to_string(), "0".to_string())),
+            PixitKind::Integer => {
+                let of = unsigned_type(item.max.unwrap_or(u64::MAX));
+                Ok((of.to_string(), "0".to_string()))
+            }
             PixitKind::Text => item
                 .max_bytes
                 .map(|bound| (format!("string[{bound}]"), String::new()))
@@ -972,7 +976,7 @@ guard = "60s"
             case_needs("TP-INIT-1").unwrap().parameters,
             ["X_LT_LOCATORS"]
         );
-        let refused = case_needs("TP-KA-1").unwrap_err();
+        let refused = case_needs("TP-KA-9").unwrap_err();
         assert!(refused.contains("holds no test case"), "{refused}");
     }
 
@@ -1284,8 +1288,11 @@ guard = "60s"
         assert_eq!(get("T_FSN_RES").value, "8");
         assert_eq!(get("T_BATCH_UNICAST").ty, "uint16");
         assert_eq!(get("T_BATCH_UNICAST").value, "1");
-        assert_eq!(get("T_LEASE").ty, "uint64", "no max is no upper bound");
-        assert_eq!(get("X_IUT_LEASE").ty, "uint64");
+        assert_eq!(get("T_LEASE").ty, "uint32");
+        assert_eq!(get("X_IUT_LEASE").ty, "uint32");
+        assert_eq!(get("X_TIMER_TOLERANCE_MS").ty, "uint16");
+        assert_eq!(get("T_FRAG_MAX").ty, "uint64", "no max is no upper bound");
+        assert_eq!(get("X_IUT_FRAG_MAX").ty, "uint64");
         assert_eq!(get("X_IUT_LOCATORS").ty, "string[255]");
         assert_eq!(get("X_IUT_LOCATORS").value, "");
         assert_eq!(get("X_TEST_METHOD").ty, "string[11]");

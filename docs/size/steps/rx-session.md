@@ -271,12 +271,11 @@ With no link holding anything, nothing owed and the earliest due later than now,
 wait is gathered, no row turned, no lock taken, and the walk hands its due to the report
 (`StepRead::left_us`). No copy is kept of either answer.
 
-**The stack answers in three ways** (`LinkHolds`): nothing, something, or that it keeps no word of
-the entry. A link of the program's transport has its mark, one bit of the transport's ready word. A
-socket of the system has none, and only a wait finds out. The third answer is not the second: a
-socket read as holding input had every step turn every row and make every receive call. So an entry
-its stack keeps no word of has the step gather its wait as before; and as the answer stands as long
-as the entry does, the reader keeps it (`ReaderOwn::untold`) and asks no more until the links move.
+**The stack marks an entry or names no bit for it** (`LinkWaits::mark_of`). A link of the program's
+transport has its mark, one bit of the transport's ready word. A socket of the system has none, and
+only a wait finds out. An entry with no bit is not one that holds input: a socket read so had every step
+turn every row and make every receive call. So a look over an entry with no bit is left to no step
+(`Session::look_stands`), and each step gathers its wait.
 
 **What a step does with the answer.**
 

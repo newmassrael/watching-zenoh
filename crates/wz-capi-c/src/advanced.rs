@@ -2129,7 +2129,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
         // are spent, which this ABI answers as it answers every declaration it cannot number.
         // Told of the key, as the liveliness door's subscriber is.
-        let sink = LivelinessSink::per_key(crate::liveliness::make_liveliness_callback(Arc::new(
+        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
             cclosure,
         )));
         let row = match state.engine.declare_entity_on_wire(

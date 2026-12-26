@@ -12,9 +12,9 @@ wz-zenoh-c = "inconc"
 [[why]]
 libraries = ["wz-zenoh-c"]
 text = '''
-wz's library writes the key expressions of its declarations whole, which says the same as an id it
-declared before them, and does so for an Interest in them too, so there is no id of its own to ask
-with.
+wz's library names the key expression of the queryable whole, and that of the put after it too,
+though the client asked for the key expressions that match it: it named none by an id, so there is
+no id of its own to ask with. A key expression written whole says the same as one named by an id.
 '''
 sources = [
     '`commons/zenoh-protocol/src/core/wire_expr.rs` @ `pub const EMPTY_EXPR_ID: ExprId = 0;`',
@@ -22,6 +22,7 @@ sources = [
 
 [faults]
 DeclaresWhole = "pass"
+NamesAtUse = "pass"
 LosesNamed = "fail"
 GivesNothing = "fail"
 NamesWhole = "inconc"

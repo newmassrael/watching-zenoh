@@ -115,6 +115,10 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the link before the lease its peer stated has passed.
+    EndsLeaseEarly,
+    /// It ends the link with a message it gives up, as one that took a batch in part must end.
+    EndsLinkAtCut,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -172,6 +176,8 @@ faults! {
     KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
+    /// It sends one KeepAlive in each lease it stated.
+    KeepsLate,
     /// It takes a Close of the link alone for none.
     KeepsLinkAlone,
     /// It sends no KeepAlive.
@@ -232,6 +238,9 @@ faults! {
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
     MatchesNotNone,
+    /// It declares a key expression just before what it puts by it, and names those of its other
+    /// declarations whole.
+    NamesAtUse,
     /// It names a key expression after one it declared before its last.
     NamesOneOfSeveral,
     /// It names another key expression than the user's.
@@ -268,6 +277,8 @@ faults! {
     OtherSizes,
     /// Its InitSyn is of another version.
     OtherVersion,
+    /// It goes on with a link its peer said nothing on for the lease the peer stated.
+    OutlivesLease,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
@@ -374,6 +385,8 @@ faults! {
     TakesRepeated,
     /// It answers an InitSyn of the reserved role.
     TakesReservedRole,
+    /// It takes a lease its peer states in seconds for one in milliseconds.
+    TakesSecondsForLess,
     /// It takes a Frame that says no priority for one of the priority 0.
     TakesUnsaidApart,
     /// It opens over an InitAck wider than its InitSyn.
@@ -463,7 +476,24 @@ struct Implementation {
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
+    /// What it holds of the time on the link of a session it dialled, while the session is open.
+    idle: Option<Idle>,
 }
+
+/// The time on a link, as one end of it reckons.
+struct Idle {
+    /// The lease its peer stated.
+    lease: Instant,
+    /// When it last took a batch of its peer.
+    heard: Instant,
+    /// When it last sent one.
+    spoke: Instant,
+}
+
+/// The lease the made implementation states, and how often it keeps an idle link in one, which is
+/// what a pico-family build answers the PICS.
+const LEASE: Instant = 10_000_000;
+const KEEPS_PER_LEASE: Instant = 3;
 
 /// A subscriber, a queryable or a token of the made implementation.
 struct Entity {
@@ -526,7 +556,50 @@ impl Implementation {
         // Nothing arrives at the instant of what it answers, and no two things at one instant.
         let last = self.sent.iter().map(|(at, ..)| *at).max();
         let at = last.unwrap_or(now).max(now) + 1000;
+        if let (Some(idle), true) = (&mut self.idle, port == self.link) {
+            idle.spoke = at;
+        }
         self.sent.push((at, port, octets));
+    }
+
+    /// When the lease its peer stated ends, and when its link is to be kept, where nothing comes and
+    /// nothing goes before. Neither while its peer reads nothing, or once the session is over.
+    fn due(&self) -> Option<(Instant, Instant)> {
+        /// So many leases as no test case lasts.
+        const NEVER: Instant = 100;
+        let is_idle = self.room.is_none() && !self.closed;
+        let idle = self.idle.as_ref().filter(|_| is_idle)?;
+        let lease = match self.fault {
+            Fault::EndsLeaseEarly => idle.lease * 3 / 4,
+            Fault::OutlivesLease => idle.lease * NEVER,
+            _ => idle.lease,
+        };
+        let kept = match self.fault {
+            Fault::KeepsLate => LEASE,
+            Fault::KeepsNothing => LEASE * NEVER,
+            _ => LEASE / KEEPS_PER_LEASE,
+        };
+        Some((idle.heard + lease, idle.spoke + kept))
+    }
+
+    /// Ends the link whose lease has passed by `now`, or keeps it where it was idle.
+    fn idles(&mut self, now: Instant) {
+        match self.due() {
+            Some((ends, _)) if ends <= now => self.ends_link(now),
+            Some((_, keeps)) if keeps <= now => self.keeps(now),
+            _ => {}
+        }
+    }
+
+    /// Sends what keeps its link.
+    fn keeps(&mut self, now: Instant) {
+        match self.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsReserved => self.puts(now, &[0x24]),
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.frames(now, &[0x19, 1]),
+            _ => self.puts(now, &[0x04]),
+        }
     }
 
     fn puts(&mut self, now: Instant, message: &[u8]) {
@@ -552,6 +625,9 @@ impl Implementation {
         self.room = None;
         for batch in std::mem::take(&mut self.line) {
             self.says(self.link, now, batch);
+        }
+        if self.fault == Fault::EndsLinkAtCut && self.closed {
+            self.says("ac", now, Vec::new());
         }
         if let Some(number) = self.owed.take() {
             self.confirms(now, number, 0);
@@ -671,6 +747,7 @@ impl Implementation {
                         let number = self.number(priority);
                         self.puts(now, &[&[0x26], &number[..]].concat());
                     }
+                    Fault::EndsLinkAtCut => self.closed = true,
                     // The number of the Fragment that did not leave.
                     _ => drop(self.number(priority)),
                 };
@@ -701,10 +778,6 @@ impl Implementation {
 
     /// The flags N and M and the wire expression of `key`, which it first declares a part of.
     fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
-        let of_text = |scope: u8, text: &str| {
-            let length = u8::try_from(text.len()).unwrap();
-            [&[scope, length], text.as_bytes()].concat()
-        };
         let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
         let key = match self.fault {
             Fault::NamesOther => "a/c",
@@ -1256,12 +1329,16 @@ impl Implementation {
                 self.frames(now, &[0x79, 1, 0x32, 0, 3, b'a', b'/', b'b']);
             }
         } else if holds("SESSION_PUT") {
+            if self.fault == Fault::EndsLinkAtCut && self.closed {
+                return self.confirms(now, number, 5);
+            }
             if self.fault == Fault::WaitsForRoom && self.room == Some(0) {
                 self.owed = Some(number);
                 return;
             }
             // Told once it is seen how much of the put left.
-            let told_after = self.fault == Fault::RefusesCutMessage && self.room.is_some();
+            let refuses = matches!(self.fault, Fault::EndsLinkAtCut | Fault::RefusesCutMessage);
+            let told_after = refuses && self.room.is_some();
             if !told_after {
                 self.confirms(now, number, 0);
             }
@@ -1291,6 +1368,7 @@ impl Implementation {
                 self.confirms(now, number, failed);
             }
         } else if holds("SESSION_CLOSE") {
+            self.idle = None;
             if self.fault != Fault::ClosesUnsaid {
                 let reason = u8::from(self.fault == Fault::ClosesOtherReason);
                 self.puts(now, &[0x23, reason]);
@@ -1452,7 +1530,10 @@ impl Implementation {
 
     /// The declaration of an entity, with the queryable info where it is complete.
     fn declaration(&mut self, now: Instant, of: Declared, id: u8, keyexpr: &str) -> Vec<u8> {
-        let (flags, key) = self.names(now, keyexpr);
+        let (flags, key) = match self.fault {
+            Fault::NamesAtUse => (0x20, of_text(0, keyexpr)),
+            _ => self.names(now, keyexpr),
+        };
         let (extended, info): (u8, &[u8]) = match of {
             (_, true) => (EXTENDED, &[0x21, 1]),
             _ => (0, &[]),
@@ -1932,6 +2013,9 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
+        if let Some(idle) = &mut self.idle {
+            idle.heard = now;
+        }
         let mut rest = batch;
         while !rest.is_empty() {
             let (message, after) = rest.split_at(Self::length_of_message(rest));
@@ -1980,16 +2064,24 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
+                const IN_SECONDS: u8 = 0x40;
                 self.handle = 1;
-                // The lease is of one byte, and the first number is the one after `taken`.
-                let (first, _) = read_number(&message[2..]);
+                let (lease, rest) = read_number(&message[1..]);
+                let of_one = match message[0] & IN_SECONDS {
+                    0 => 1000,
+                    _ if self.fault == Fault::TakesSecondsForLess => 1000,
+                    _ => 1_000_000,
+                };
+                self.idle = Some(Idle {
+                    lease: Instant::try_from(lease).unwrap() * of_one,
+                    heard: now,
+                    spoke: now,
+                });
+                // The first number is the one after `taken`.
+                let (first, _) = read_number(rest);
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
-                return match self.fault {
-                    Fault::KeepsNothing => {}
-                    Fault::KeepsReserved => self.puts(now, &[0x24]),
-                    _ => self.puts(now, &[0x04]),
-                };
+                return self.keeps(now);
             }
             of @ (FRAME | FRAGMENT) => {
                 let channel = match message[0] & RELIABLE {
@@ -2120,6 +2212,12 @@ fn past_extensions(octets: &[u8]) -> &[u8] {
         0 => rest,
         _ => past_extensions(rest),
     }
+}
+
+/// The wire expression of the scope `scope` and the suffix `text`.
+fn of_text(scope: u8, text: &str) -> Vec<u8> {
+    let length = u8::try_from(text.len()).unwrap();
+    [&[scope, length], text.as_bytes()].concat()
 }
 
 /// The extension of the header `BESIDE`, the last of its chain, that holds `bytes`.
@@ -2380,10 +2478,13 @@ impl SystemAdapter for Implementation {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        self.sent.iter().map(|(at, ..)| *at).min()
+        let sent = self.sent.iter().map(|(at, ..)| *at);
+        let due = self.due().map(|(ends, keeps)| ends.min(keeps));
+        sent.chain(due).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        self.idles(now);
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
             if *at <= now && port.starts_with("ac") {
@@ -2464,6 +2565,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         told_qos: None,
         first_write: None,
         closed: false,
+        idle: None,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -2683,6 +2785,23 @@ fn a_lease_longer_than_the_case_watches_a_link_is_judged_in_no_way() {
     };
     for (lease, expected) in [("11000", Verdict::Fail), ("11001", Verdict::Inconclusive)] {
         let result = verdict(lease);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+#[test]
+fn three_leases_longer_than_the_case_are_judged_in_no_way() {
+    let mut pics = pics("pico");
+    for (lease, expected) in [
+        ("15000", Verdict::Pass),
+        ("15001", Verdict::Inconclusive),
+        // One in which the made implementation keeps its link too seldom.
+        ("9000", Verdict::Fail),
+    ] {
+        let of = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), of);
+        let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
+        let (result, _) = recorded_of(&prepared, Fault::None);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
     }
 }

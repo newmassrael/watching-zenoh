@@ -1596,7 +1596,6 @@ fn declare_advanced_publisher(
 }
 
 /// A line of the run's log.
-#[cfg(feature = "advanced")]
 fn log_line(line: &str) {
     log::info!("{line}");
 }
@@ -1689,12 +1688,6 @@ fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
 /// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
 /// `answers` says.
 async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerSpec) {
-    let QueryEmitSpec {
-        keyexpr,
-        parameters,
-        attachment,
-        after_ms,
-    } = spec;
     if !reached(&session).await {
         log::warn!(
             "wz-ap-demo: query_task gave up waiting for the session to reach a node after {}ms",
@@ -1702,10 +1695,26 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
         );
         return;
     }
-    if let Some(ms) = after_ms {
+    if let Some(ms) = spec.after_ms {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         log::info!("wz-ap-demo: query_task hold elapsed after {ms}ms");
     }
+    emit_query(&session, spec, &answers, log_line);
+}
+
+/// Emit the get of `spec`. A line for each reply goes to `say` where `answers` asks for them.
+fn emit_query(
+    session: &Session,
+    spec: QueryEmitSpec,
+    answers: &ReplyConsumerSpec,
+    say: impl Fn(&str) + Send + Sync + 'static,
+) {
+    let QueryEmitSpec {
+        keyexpr,
+        parameters,
+        attachment,
+        after_ms: _,
+    } = spec;
     let selector = match &parameters {
         Some(parameters) => format!("{keyexpr}?{parameters}"),
         None => keyexpr.clone(),
@@ -1717,10 +1726,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
     );
     let replies = answers.on_query_reply;
     let attachment_pairs = attachment.as_ref().map_or(0, Vec::len);
-    let asked = session
+    let get = session
         .get(selector.as_str())
-        .attachment(query_attachment(attachment.as_deref()))
-        .timeout(Duration::from_millis(u64::from(answers.query_timeout_ms)))
+        .attachment(query_attachment(attachment.as_deref()));
+    // 0 is the session's own timeout here, and to the zenoh API it is a get already out of time.
+    let get = match answers.query_timeout_ms {
+        0 => get,
+        ms => get.timeout(Duration::from_millis(u64::from(ms))),
+    };
+    let asked = get
         .callback(move |reply: zenoh::query::Reply| {
             // The callback holds the log of the end, so the end is logged when it is let go.
             let _ = &final_log;
@@ -1728,15 +1742,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
                 return;
             }
             match reply.result() {
-                Ok(sample) => log::info!(
+                Ok(sample) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED keyexpr='{}' body=Put payload={:?}",
                     sample.key_expr(),
                     String::from_utf8_lossy(&sample.payload().to_bytes()),
-                ),
-                Err(error) => log::info!(
+                )),
+                Err(error) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED body=Err payload={:?}",
                     String::from_utf8_lossy(&error.payload().to_bytes()),
-                ),
+                )),
             }
         })
         .wait();
@@ -2876,6 +2890,64 @@ mod tests {
                 ];
                 expected.extend((2..5).map(sample));
                 assert_eq!(*heard.lock().expect("no line was half said"), expected);
+            });
+        }
+
+        /// The lines of the replies the dialler's get of `demo/test` is given, asked with
+        /// `query_timeout_ms` of a listener whose queryable answers it, or of one that has none.
+        fn replies(world: &Arc<World>, query_timeout_ms: u32, answered: bool) -> Vec<String> {
+            use std::sync::Mutex;
+
+            let [listener, dialler] = listener_and_dialler(world);
+            let _queryable = answered.then(|| {
+                let spec = QueryableSpec {
+                    keyexpr: "demo/**".to_owned(),
+                    reply: QueryableReply::Ok {
+                        text: "hi".to_owned(),
+                        keyexprs: Vec::new(),
+                    },
+                    complete: false,
+                };
+                declare_queryable(&listener, spec).expect("declares")
+            });
+            world.turns_to_rest();
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let hears = Arc::clone(&heard);
+            let asked = QueryEmitSpec {
+                keyexpr: "demo/test".to_owned(),
+                parameters: None,
+                attachment: None,
+                after_ms: None,
+            };
+            let answers = ReplyConsumerSpec {
+                on_query_reply: true,
+                on_query_final: false,
+                query_timeout_ms,
+                sweep_cadence_ms: 100,
+            };
+            emit_query(&dialler, asked, &answers, move |line| {
+                hears
+                    .lock()
+                    .expect("no line was half said")
+                    .push(line.to_owned());
+            });
+            world.turns_to_rest();
+            let heard = heard.lock().expect("no line was half said").clone();
+            heard
+        }
+
+        /// A get asked without `--query-timeout-ms` waits the session's own timeout, so its
+        /// answer reaches it, as it does a get with a timeout stated. Turned red by the absent
+        /// flag's 0 handed to the session as the get's timeout.
+        #[test]
+        fn a_get_without_a_stated_timeout_waits_for_its_answer() {
+            let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+            each_seed(|seed| {
+                for query_timeout_ms in [0, 2_000] {
+                    let world = World::seeded(seed);
+                    assert_eq!(replies(&world, query_timeout_ms, true), [put]);
+                    assert!(replies(&World::seeded(seed), query_timeout_ms, false).is_empty());
+                }
             });
         }
 
