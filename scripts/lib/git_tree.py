@@ -2106,7 +2106,7 @@ def selftest() -> int:
     # two readings that asked alike keep two documents or two names, a probes document holds a
     # question or a path, a guard is asked a name it heard, or the questions stay in memory.
     with tempfile.TemporaryDirectory(prefix="wz-git-tree-questions-") as kept_dir:
-        globals()["PROBES_STORE"] = Path(kept_dir)
+        globals()["PROBES_STORE"] = _store().bounded(Path(kept_dir) / "probes", "probes")
         held_in_memory = (dict(_QUESTIONS), dict(_ASKED))
         try:
             twice = []

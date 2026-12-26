@@ -256,18 +256,20 @@ def _now(root: pathlib.Path) -> float | None:
 
 
 def _root_of(path: pathlib.Path) -> pathlib.Path | None:
-    """The store `path` is in; None for a file no store bounds."""
+    """The store `path` is in; None for a file of no store this process named."""
     return next((p for p in path.parents if p in _LIMITS), None)
 
 
 def mark_used(path: pathlib.Path) -> None:
-    """Marks the record at `path` used now, where its time is more than `USED_FRESH` old;
-    FileNotFoundError where the store has none or let it go. What no store bounds no trim lets go
-    of, and its time says nothing."""
+    """Marks the record at `path` used now, where its time is more than `USED_FRESH` old, or its
+    store is none this process named, which another may bound; FileNotFoundError where the store
+    has none or let it go."""
     used, root = os.stat(path).st_mtime, _root_of(path)
-    now = None if root is None else _now(root)
-    if now is not None and now - used > USED_FRESH:
-        os.utime(path)
+    if root is not None:
+        now = _now(root)
+        if now is None or now - used <= USED_FRESH:
+            return
+    os.utime(path)
 
 
 def read_text(path: pathlib.Path) -> str:
@@ -574,6 +576,13 @@ def _elsewhere_selftest(base: pathlib.Path, expect) -> None:
     read_text(fresh)
     expect(fresh.stat().st_mtime_ns == within, "a use within the day moves the record's time")
     os.utime(fresh, ns=(aged, aged))
+    # Red if a record read by its path alone, in a process that did not name its store, is not marked:
+    # the process that bounds the store would let it go before one nobody read.
+    stray = base / "elsewhere" / "stray"
+    stray.write_text("x", encoding="utf-8")
+    os.utime(stray, ns=(within, within))
+    read_text(stray)
+    expect(stray.stat().st_mtime_ns != within, "a record of a store not named here is not marked used")
     try:
         mark_used(root / "none")
         expect(False, "a record that is not there is marked used")
