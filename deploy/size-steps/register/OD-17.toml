@@ -1,0 +1,13 @@
+title = "a config writes no number of a limit it does not state"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "open-stated-once-1226"
+change = "I27d803689429c1a2952eff61b02e096c2bbb37c0"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# 114 instructions and about 12 data lines of a prepare, estimated.
+estimate = [-200, 100]
+deletes = ["the zeroing of LimitSet's numbers, twice for each config"]
+after = ["OD-14"]

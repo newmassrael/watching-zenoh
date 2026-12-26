@@ -1,0 +1,11 @@
+title = "an endpoint is read in one pass"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 35 of the code lines a prepare touches, estimated.
+estimate = [-800, 0]
+deletes = ["endpoint::checked's, read_endpoint's and address_parts' passes over one text"]
+after = ["OD-14"]

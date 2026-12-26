@@ -1,0 +1,31 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "fail"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+zenoh writes monotonic as 2, which is what the base says. zenoh-pico writes the number its own
+interface gives the mode, which is one less than the base's: 1 for monotonic, which a receiver reads
+as none. wz's library for it writes what zenoh-pico does.
+'''
+sources = [
+    '`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Monotonic => 2,`',
+    '`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONSOLIDATION_MODE_MONOTONIC = 1,`',
+    '`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`',
+]
+
+[faults]
+LeavesParameters = "fail"
+LeavesConsolidation = "fail"
+SendsNothing = "fail"
+MakesNoEntity = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"
