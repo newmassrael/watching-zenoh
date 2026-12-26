@@ -14317,6 +14317,29 @@
       "carry_forward_bullets": [
         "Debt D1: the section the runtime's cells are guarded by becomes a type each runtime is made with, named by its owner, through the tasks' cells, the timers, the held gates and the links, and single-context is removed; the six rows of D1 go with it. It is taken up once the tokio engine is gone."
       ]
+    },
+    "Round 7956": {
+      "decision_summary": "Vcov on a build machine ended while it installed llvm-tools into the pinned nightly, whose place a run can only read (\"Cross-device link\"). The lane's own function installed the nightly and its components at each run, in a place that is the machine's. The nightly is a tool of bx.toml now, rust-nightly for linux, with llvm-tools, miri and rust-src, asked for by Vcov, Vtsan, Vasan, Vmiri and Fz and by a run of their scripts; the four hosted jobs install it by a step of their own. toolchain() of scripts/lib/verify-units.sh installs nothing: it asks rustup what the machine holds, names a toolchain or component that is missing, says NOT MEASURED and ends with 2, which no caller counts a pass. scripts/fuzz.sh and the rustdoc leg of Z install the nightly only where it is absent. rust-pinned and rust-upstream-zenoh are the same versions, built again once on each machine because their installer, which now takes a dated nightly and components, is an input of their install.",
+      "changes_bullets": [
+        "bx.toml: [platform.linux.tools.rust-nightly]",
+        "scripts/install-rust-toolchain.sh: nightly-YYYY-MM-DD, and --component <name>...",
+        "scripts/lib/verify-units.sh: toolchain() asks the machine and installs nothing",
+        "scripts/lib/verify_plan.py: its selftest runs toolchain() against a made machine and holds the declarations to the lanes",
+        ".github/workflows/nightly.yml: a step of verify-coverage, verify-tsan, verify-asan and verify-miri",
+        "scripts/fuzz.sh, scripts/run-ci.sh: the nightly is installed only where it is absent",
+        "scripts/verify.sh, docs/verification.md, docs/design/own-kernel.md, tools/wz-verify/wz-plan/lane_units.toml: who installs it"
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/verify_plan.py --selftest: exit 0, 45 cases",
+        "the 14 static gates: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Vcov, Vtsan, Vasan, Vmiri and Fz were not run, and the installer was not: the tools' preparation is its first run",
+        "no install of rustdoc's nightly for Z is declared: its pin is a file of its own, equal today"
+      ]
     }
   },
   "inventory_entries": {
