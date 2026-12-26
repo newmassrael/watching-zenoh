@@ -155,8 +155,6 @@ impl<S: UndeclTokenStorage> Default for UndeclTokenIn<S> {
 // `UndeclToken` is not a table of its value's layout (docs/adr/0180, D1):
 // the chain `extensions` keeps the body of the identity `0x4F` as its view (keep="wire_expr"), which no table's walker reads, so every build reads and writes it by its printed body.
 
-// `UndeclToken` by the size model (docs/adr/0203): printed: no table states it, since the chain `extensions` keeps the body of the identity `0x4F` as its view (keep="wire_expr"), which no table's walker reads.
-
 /// How the chain `extensions` is read (docs/adr/0136): where it ends, and
 /// how each entry is read, what it carries to the next and the kinds the
 /// gates ask of it, each a part of this type, so the runtime's read of the
@@ -802,7 +800,10 @@ impl<'f, H: ?Sized + super::shared_bodies::SetBodiesHook<'f>> ::sce_forge_runtim
 /// its entries are shown to a hook at, and the places of its scan, of what
 /// it admits and of the slot and the kind its view keeps and notes the
 /// entry of each rank by, which the view's read hands the walk of its hook.
-const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, UndeclTokenExtensionsBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110));
+/// The build names this chain to be walked in place (`--inline-chain`): each
+/// function that reads the view by the document's own set holds the walk's
+/// loop, where every other chain is walked by the one walk its set shares.
+const UNDECL_TOKEN_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::Straight<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, UndeclTokenExtensionsBodies>>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&UNDECL_TOKEN_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::Straight::of(::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_FDA2BA25135BC110)));
 
 #[allow(dead_code)]
 #[repr(C)]
