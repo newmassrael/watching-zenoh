@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_consolidation_is_put_on_the_wire_only_where_the_build_carries_the_slot" = ""
-"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_pinned_target_is_read_only_where_the_build_carries_the_slot" = ""
-"C1bk slots off :: wz-session-core|src/lib.rs|query_options::tests::a_timeout_is_resolved_and_carried_only_where_the_build_carries_the_slot" = ""
