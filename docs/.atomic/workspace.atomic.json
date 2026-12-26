@@ -13903,6 +13903,86 @@
       "carry_forward_bullets": [
         "The exact comparison of the names the library exports with the names recorded waits for the filing that rewrites the baselines."
       ]
+    },
+    "Round 7936": {
+      "decision_summary": "A plain get no longer runs the arms it never takes: its kind's room is told by the table's length, its request's envelope is written straight, and the refusals and filters of its issue lie past the hot run.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs: a get's kind is counted only where the table holds as many rows as its bound",
+        "crates/wz-session-core/src/lent_request.rs: the envelope's extensions are written in the one body that writes it",
+        "crates/wz-capi-coop/src/engine.rs: the arms a plain get never takes are told cold",
+        "docs/size/steps/session2-stack.md: section 9.21"
+      ],
+      "verification_bullets": [
+        "the tip is d70eed3516d, da42e0317f7 with the SCE pin merged; on it the session core named tests passed again, 332 and rc 0 in the lend-only form, clippy of the session core and a check of the engine with all features rc 0",
+        "read by the measuring lane at da42e0317f7: 9,848 instructions fewer a batch of stream-query-to in the one-thread profile, 9,224 in the threaded one",
+        "wz-session-core lent_request and session_tables tests, all features: 328 passed; the lend-only form: 300 passed",
+        "wz-capi-coop tests:: with the full set of features: rc 0; the one-thread form whose faces have a send place each: 1,002 passed, 6 ignored",
+        "a table that counts its rows at every get was seen red by a_get_under_its_kinds_bound_walks_no_row_of_another_get",
+        "clippy rc 0 with all features: wz-session-core, wz-capi-coop; wz-capture checked with no default features",
+        "the static gates 0; land_preflight rc 0",
+        "not run: the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images of S2W-1 and of S2W-6 are to be read and written in their register rows."
+      ]
+    },
+    "Round 7937": {
+      "decision_summary": "Defect fix. A field of a test socket in the send place's tests is read only in a build with transport-fragmentation, so clippy with warnings denied stops at dead code in every wz-session-core form without it. The field carries the feature of its one reader. No product line changes.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: the test socket's reads_no_markers is there only with transport-fragmentation"
+      ],
+      "verification_bullets": [
+        "Clippy with warnings denied on bde92186a53: wz-session-core in the router form with every target, which stopped on this field before",
+        "The land preflight passes over main f29ba67c8b3",
+        "Images: not measured, the change is in a test module",
+        "Not run: tests, since no test's body changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7938": {
+      "decision_summary": "The leg wz-session-core:*:826f33e4 (alloc, codec-request, declare-subscriber, interest-answer) did not compile: ViewedParts::lies_whole and resolve_whole were built for any request codec, and their readers, the lent dispatch of a query and the ask a walk leaves of it, only with request-query and storage-profile. The two, and the test that holds them, now take the readers' gate. Behind the compile error the leg held a second red: a_key_deeper_than_the_bound_pins_no_row declares a subscriber on **, which the leg's build, without keyexpr-wildcard-double, matches with no key, so its growable backing pinned no row and the test read that as a depth refused. The test is asked of a build that reads **.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/wireexpr_resolve.rs: lies_whole, resolve_whole and their test under request-query and storage-profile",
+        "crates/wz-session-core/src/session_tables/tests.rs: a_key_deeper_than_the_bound_pins_no_row under keyexpr-wildcard-double"
+      ],
+      "verification_bullets": [
+        "cargo clippy -p wz-session-core in the leg's form, all targets, warnings denied: exit 0",
+        "cargo clippy -p wz-session-core --features storage-profile, all targets, warnings denied: exit 0",
+        "cargo test -p wz-session-core in the leg's form, --lib a_key: 73 passed",
+        "the 14 static gates and land_preflight.py --tip: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the whole leg was not run: a third red behind these two is the postsubmit tier's to say"
+      ]
+    },
+    "Round 7939": {
+      "decision_summary": "A test asks for its fixture under a cargo that names a jobserver by two descriptors, and the fixture program starts the recipe with those descriptors closed. The recipe's cargo then warned that it could not reach the pool. It is now started without the variables that name one, so it takes a pool of its own without being told of another.",
+      "changes_bullets": [
+        "scripts/lib/jobserver.py: the one rule, taken from verdict_leg_mutation.py",
+        "scripts/lib/fixtures.py: child_env, for every program the store starts"
+      ],
+      "verification_bullets": [
+        "fixtures.py --selftest and --check, verdict_leg_mutation.py --selftest: rc 0",
+        "the fourteen static gates and the four of tools/wz-verify a lane runs, and land_preflight.py --tip: rc 0",
+        "not run: a fixture's build under a cargo that names a jobserver"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

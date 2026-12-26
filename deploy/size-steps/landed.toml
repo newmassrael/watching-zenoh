@@ -3062,3 +3062,7 @@ change = "Ic601aeb76af57b06002e55e98b750ca44f24c6ab"
 [[landed]]
 step = "RT"
 change = "Ifa5ddecb64f262b68cf10acb7347a74d49b442ac"
+
+[[landed]]
+step = "S2W-6"
+change = "Idb9f5e05691e93daf72ed0fbe3caf9b70b8bf33f"
