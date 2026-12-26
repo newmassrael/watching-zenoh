@@ -8,8 +8,8 @@
 //! pico program compiled once against the real zenoh-pico and once against `wz-capi-pico`, and a
 //! zenoh-c program compiled once against the real zenoh-c and once against `wz-capi-c`; each wz
 //! arm is held to what its original did, but where what zenoh-pico did is judged a defect
-//! (the cells `z_declare_subscriber 0 scene-first-fragment-after-a-gap` and
-//! `z_declare_subscriber 0 scene-stale-head-amid-fragments` of
+//! (the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap` and the
+//! cell `z_declare_subscriber 0 scene-stale-head-amid-fragments` of
 //! `deploy/capi-pico-differential/cells.toml`), where both are held to what zenoh-c did and
 //! zenoh-pico to the outcome that is its own. A run where the two originals print alike grades
 //! nothing. No other outcome is written here; an original's is the expected value.
