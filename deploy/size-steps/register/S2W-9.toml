@@ -11,6 +11,7 @@ owner = "s2stack-1222"
 deletes = [
     "the second look-up of a get's row, for the legs it owes",
     "the read of a get's faces after its row is begun",
+    "the column of the faces a get names its key whole to, and the walks that filled it",
 ]
 adds = ["the links argument of GetSlot::fill"]
 after = ["S2W-8"]

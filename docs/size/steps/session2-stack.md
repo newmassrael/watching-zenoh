@@ -1531,13 +1531,17 @@ Where every link takes the request the six say one thing.
 |---|---|---|
 | a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
 | the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
-| a key named by a declaration | asked of each face in that walk (`names_on`) | asked once of every face (`names_everywhere`), as a put asks it |
+| a key named by a declaration | asked of each face in that walk, a bit set for each face not told it | asked once (`names_everywhere`), as a put asks it, and named one way on every link |
 | the fold after the write | made of every get | made where a face was noted |
 
 A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
 a session closed while the request waited. It is noted lost before the try that may be its last. A
 build that sends the request under its take, or under the session's send lock, notes every face
 lost before the first is asked, and each link that takes the request clears its own.
+
+A key some face was not told the declaration of goes whole to every face, as a put's does: the
+other faces are sent the longer name until that face's replay has told it. The column of faces a
+get named its key whole to, and the flag of the face it went to next, are gone.
 
 ### 9.25 S2W-9: a get's row is written once
 
