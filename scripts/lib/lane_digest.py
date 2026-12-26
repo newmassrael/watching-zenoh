@@ -14903,11 +14903,15 @@ def check(root: Path) -> int:
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
     step("digesting the lanes")
-    failed += _guard_selection(root, ctx)
+    # The guards are given what they change here and by no default of theirs: a default is read by
+    # whoever imports this module, and each such lane would read the records and programs named.
+    failed += _guard_selection(root, ctx, tests_dir=_GUARD_TESTS, unmoved=_GUARD_UNMOVED)
     step("the selection guard")
-    failed += _guard_records(root, ctx, opaque=tuple(opaque))
+    failed += _guard_records(root, ctx, paths=_GUARD_RECORDS, readers=_GUARD_RECORD_READERS, any_path=_GUARD_ANY,
+                             opaque=tuple(opaque))
     step("the record guard")
-    failed += _guard_programs(root, ctx, env_reader=fixed)
+    failed += _guard_programs(root, ctx, programs=_GUARD_PROGRAMS, source=_GUARD_SOURCE, keyed=_GUARD_KEYED,
+                              unkeyed=_GUARD_UNKEYED, env_reader=fixed)
     step("the program guard")
     print(f"lane_digest: the check took {time.monotonic() - began:.1f} s: "
           + ", ".join(f"{what} {seconds:.1f}" for what, seconds in steps), file=sys.stderr)
@@ -14960,8 +14964,7 @@ _GUARD_ANY = ".lane-digest-guard-any-change"
 
 
 @_scratch_scoped
-def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECORDS,
-                   readers: tuple[str, ...] = _GUARD_RECORD_READERS, any_path: str = _GUARD_ANY,
+def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...], readers: tuple[str, ...], any_path: str,
                    opaque: tuple[str, ...] = (), tables: dict | None = None) -> int:
     """Plans a change of `paths` at ctx's commit; the number of findings: a unit it moves that is
     not one of `readers`, is not an opaque lane, and is not moved by adding `any_path` alone (a
@@ -14999,9 +15002,8 @@ def _guard_argv(command: str) -> tuple[str, list[str]]:
 
 
 @_scratch_scoped
-def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
-                    source: str = _GUARD_SOURCE, keyed: tuple[str, ...] = _GUARD_KEYED,
-                    unkeyed: tuple[str, ...] = _GUARD_UNKEYED, env_reader: EnvReader | None = None) -> int:
+def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...], source: str, keyed: tuple[str, ...],
+                    unkeyed: tuple[str, ...], env_reader: EnvReader | None = None) -> int:
     """Keys a run of each of `programs` (a path and the words it is given) at ctx's commit and at
     that commit with a line added to `source`, and each of `keyed` and `unkeyed` at ctx's
     commit; the number of findings: a program of `programs` with no key or one the line moves,
@@ -15057,8 +15059,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
 
 
 @_scratch_scoped
-def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS,
-                     unmoved: tuple[str, ...] = _GUARD_UNMOVED, tables: dict | None = None) -> int:
+def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str, unmoved: tuple[str, ...], tables: dict | None = None) -> int:
     """Plans a line added to each Rust source under `tests_dir` at ctx's commit and prints what it
     moves and how long the plan took; the number of findings: no source to change, nothing moved,
     or a unit of `unmoved` moved, which it explains (`explain`)."""
