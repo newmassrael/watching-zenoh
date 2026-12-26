@@ -226,19 +226,47 @@ def books(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 # was last used, to a day: a write sets it, and a use moves one more than a day old
 # (`mark_used`); the access time is not read, as a filesystem mounted noatime or relatime does not
 # keep it. A use within the day writes nothing, so a plan whose records are laid under it to be
-# read alone (an overlay copies a file whole to move its time) reads them where they lie. A trim's
-# ages are read against the file system's own time, the modification time it just gave a write or a
-# trim's lock, so the times it compares are of one clock, the one that dated the records.
+# read alone (an overlay copies a file whole to move its time) reads them where they lie. Every
+# age is read against the file system's own time, the modification time it just gave a write or a
+# store's lock, so the times compared are of one clock, the one that dated the records.
 
-#: How old the time of a record grows before a use moves it, in seconds. Against a day the skew of
-#: this process's clock from the file system's says nothing.
+#: How old the time of a record grows before a use moves it, in seconds.
 USED_FRESH = 86400
+#: The file system's time as this process first asked it at a store (`mark_used`): a process ends
+#: long before a day does. None where the store's lock cannot be touched.
+_NOW: dict[pathlib.Path, float | None] = {}
+
+
+def _touched(held: pathlib.Path) -> float:
+    """The file system's time, which it gives the lock `held` of a store."""
+    os.utime(held)
+    return os.stat(held).st_mtime
+
+
+def _now(root: pathlib.Path) -> float | None:
+    if root not in _NOW:
+        held = books(root)[0]
+        try:
+            held.parent.mkdir(parents=True, exist_ok=True)
+            held.touch()
+            _NOW[root] = _touched(held)
+        except OSError:
+            _NOW[root] = None
+    return _NOW[root]
+
+
+def _root_of(path: pathlib.Path) -> pathlib.Path | None:
+    """The store `path` is in; None for a file no store bounds."""
+    return next((p for p in path.parents if p in _LIMITS), None)
 
 
 def mark_used(path: pathlib.Path) -> None:
     """Marks the record at `path` used now, where its time is more than `USED_FRESH` old;
-    FileNotFoundError where the store has none or let it go."""
-    if time.time() - os.stat(path).st_mtime > USED_FRESH:
+    FileNotFoundError where the store has none or let it go. What no store bounds no trim lets go
+    of, and its time says nothing."""
+    used, root = os.stat(path).st_mtime, _root_of(path)
+    now = None if root is None else _now(root)
+    if now is not None and now - used > USED_FRESH:
         os.utime(path)
 
 
@@ -285,7 +313,7 @@ def write_text(path: pathlib.Path, text: str) -> None:
             pass
         raise
     _USED.add(path)
-    root = next((p for p in path.parents if p in _LIMITS), None)
+    root = _root_of(path)
     if root is not None:
         try:
             st = os.stat(path)
@@ -346,8 +374,7 @@ def trim(root: pathlib.Path, limit: int, spare: Iterable[pathlib.Path] | None = 
             except OSError:
                 return None
         try:
-            os.utime(held)
-            now = os.stat(held).st_mtime
+            now = _touched(held)
         except OSError:
             return None
         records: list[tuple[int, int, str]] = []
