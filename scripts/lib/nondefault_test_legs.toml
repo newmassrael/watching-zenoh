@@ -3915,6 +3915,15 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
+# (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
+# resolver answers late, retried in the open and behind it.
+"wz-capi-coop:tests::retry_budget:::5980f128" = "wz-capi-coop|hook|tests::retry_budget::|"
+"wz-capi-coop:tests::retry_budget:::5980f128 link-times" = ""
+"wz-capi-coop:tests::retry_budget:::5980f128 listen-host-names" = ""
+"wz-capi-coop:tests::retry_budget:::5980f128 listen-in-background" = ""
+"wz-capi-coop:tests::retry_budget:::5980f128 retry-schedule" = ""
+
 # A node's group as a face of its router (`tests::router_group::`): a node that listens for a
 # client and joins a group routes a put each way between them over the program's transport, and
 # one that joins a second group is refused by its row; a member's query reaches a client's

@@ -2398,6 +2398,10 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
         "LISTEN_RETRY",
         "{period_init_ms:200,period_max_ms:2000,period_increase_factor:2}",
     );
+    const NEXT_DAY: (&str, &str) = (
+        "LISTEN_RETRY",
+        "{period_init_ms:86400000,period_max_ms:86400000,period_increase_factor:2}",
+    );
     let rows = [
         BudgetRow {
             what: "a port let go at the first refusal, a budget of a day, the default schedule",
@@ -2419,6 +2423,14 @@ fn a_bind_that_fails_is_tried_again_inside_its_budget_identically_on_wz_and_libz
             what: "a port that stays taken, a budget of 0.6 s",
             let_go: LetGo::Never,
             extra: &[SHORT],
+            open_at_least_ms: 600,
+            hub: "open=-4",
+            leaf: None,
+        },
+        BudgetRow {
+            what: "a port let go at the first refusal, a budget of 0.6 s, a retry the next day",
+            let_go: LetGo::AtRefusal(1),
+            extra: &[SHORT, NEXT_DAY],
             open_at_least_ms: 600,
             hub: "open=-4",
             leaf: None,
