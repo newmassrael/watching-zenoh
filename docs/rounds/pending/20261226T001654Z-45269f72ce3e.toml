@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three tests meet the program's calls with the read that drops a lost link, the peer having closed the session. zenoh-pico's read task clears the transport under a lock its sends do not take, so an undeclaration there writes on a transport half freed (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_send_n_msg(ztc, z_msg, reliability, cong_ctrl, NULL);`). wz does not have that race: the look that loses a link drops its parts under the session's lock and inside the link's send place, and an undeclaration and a put on a key wait for the session's lock, a publisher's put sent from what its last put left for the place. The call and the read are threads of the model checker's run in the simulated world: the link's stream lets the call go from inside its drop and gives way to it there, so the gap is opened in every schedule searched, with no sleep and no repeat, and in none does the call return before the drop has ended. A put its publisher's filter holds back takes neither lock and does return inside the drop.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: new, an undeclaration, a put and a publisher's put beside the read that drops a lost link
+- crates/wz-capi-coop/src/tests/sim.rs: a test may run beside the drop of the session's stream
+- scripts/lib/nondefault_test_legs.toml: a leg of these tests in the pico C library's form with the model checker
+- no line of the engine changes
+'''
+verification = '''
+- the three tests pass in the pico C library's form, in the default form and in the form of one lock
+- a mutant that lets go of the send place before it drops the link turns the publisher's put red in the pico form, returned inside the drop in 215 of the 241 schedules it began there; the other two tests stay green, as the session's lock still holds them
+- no mutant that drops the link without the session's lock was run
+- clippy with all targets of wz-capi-coop in the pico form and the default form with the model checker, and in the default form, no warning
+'''
+carry = '''
+- a publisher's blocking put that waited for the drop answers sent where the build sends it from what its last put left, though it left on no link and the session refuses such a write (send-without-link = refuse); a put decided after the loss is refused. The test holds the wait alone and not that answer
+- the race of zenoh-pico itself was read in its code and not reproduced
+'''
