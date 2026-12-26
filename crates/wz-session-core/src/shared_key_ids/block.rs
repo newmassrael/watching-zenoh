@@ -137,9 +137,9 @@ unsafe fn let_go(count: NonNull<DynCount>) {
 
 /// A holder of a dictionary's block, which it reads.
 #[derive(Clone)]
-pub(super) struct Block(Owed<Head>);
+pub(super) struct IdsBlock(Owed<Head>);
 
-impl Block {
+impl IdsBlock {
     fn head(&self) -> &Head {
         // SAFETY: the head of a held block is written, and changed only by its one holder
         // ([`Making`]), which borrows itself for it.
@@ -217,9 +217,9 @@ impl Block {
     }
 }
 
-impl fmt::Debug for Block {
+impl fmt::Debug for IdsBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Block")
+        f.debug_struct("IdsBlock")
             .field("rows", &self.rows())
             .field("text", &self.text())
             .finish()
@@ -227,7 +227,7 @@ impl fmt::Debug for Block {
 }
 
 /// A block being written, by its one holder.
-pub(super) struct Making(Block);
+pub(super) struct Making(IdsBlock);
 
 impl Making {
     /// A block with room for `rows` rows and `text` bytes of text at least, of `door`.
@@ -258,14 +258,14 @@ impl Making {
                 stated: 0,
                 placed: bytes != asked,
             });
-            Block(Owed::from_raw(head))
+            IdsBlock(Owed::from_raw(head))
         };
         Some(Self(block))
     }
 
     /// The block of `block`, to be written again by its one holder; `block` where it has more.
     #[cfg(feature = "process-runtime")]
-    pub(super) fn again(block: Block) -> Result<Self, Block> {
+    pub(super) fn again(block: IdsBlock) -> Result<Self, IdsBlock> {
         if live::taken_alone(&block) {
             Ok(Self(block))
         } else {
@@ -387,7 +387,7 @@ impl Making {
 
     /// The block as it was written, to be shared.
     #[cfg(feature = "process-runtime")]
-    pub(super) fn written(self) -> Block {
+    pub(super) fn written(self) -> IdsBlock {
         self.0
     }
 
@@ -430,7 +430,7 @@ impl Making {
 
     /// The block to be shared. One much wider than what it holds is given up for one that fits,
     /// where the door has one.
-    pub(super) fn fitted(mut self) -> Block {
+    pub(super) fn fitted(mut self) -> IdsBlock {
         let (rows, text) = (self.rows().len(), self.text().len());
         let used = size_of::<Head>()
             .saturating_add(rows.saturating_mul(size_of::<Entry>()))
@@ -466,34 +466,34 @@ impl fmt::Write for Making {
 pub(super) mod live {
     use core::sync::atomic::{fence, Ordering};
 
-    use super::{Block, Head, NonNull, Owed};
+    use super::{Head, IdsBlock, NonNull, Owed};
     use wz_platform::sync::Lock;
 
     /// The place of a block its holders give back only once it is named here no more.
     struct Named(NonNull<Head>);
 
-    // SAFETY: the block at the place is read by any thread ([`Block`]).
+    // SAFETY: the block at the place is read by any thread ([`IdsBlock`]).
     unsafe impl Send for Named {}
 
     static LIVE: Lock<Option<Named>> = Lock::new(None);
 
     /// Another holder of the live dictionary's block.
-    pub(crate) fn held() -> Option<Block> {
+    pub(crate) fn held() -> Option<IdsBlock> {
         LIVE.with(|live| {
             let named = live.as_ref()?;
             // SAFETY: a block named here is not given back before its last holder has taken the
             // name out, under this lock, so its count stands.
-            unsafe { Owed::retain_live(named.0) }.map(Block)
+            unsafe { Owed::retain_live(named.0) }.map(IdsBlock)
         })
     }
 
     /// Name the block `block` holds.
-    pub(crate) fn name(block: &Block) {
+    pub(crate) fn name(block: &IdsBlock) {
         LIVE.with(|live| *live = Some(Named(block.0.at())));
     }
 
     /// Whether `block` is the block's one holder; its name is then taken out, so it stays the one.
-    pub(super) fn taken_alone(block: &Block) -> bool {
+    pub(super) fn taken_alone(block: &IdsBlock) -> bool {
         LIVE.with(|live| {
             if block.0.holders() != 1 {
                 return false;

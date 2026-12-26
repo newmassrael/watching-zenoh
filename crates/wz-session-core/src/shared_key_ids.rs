@@ -105,7 +105,7 @@ use block::live;
 #[cfg(feature = "shared-key-ids")]
 pub use block::{give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
 #[cfg(feature = "shared-key-ids")]
-use block::{Block, Making};
+use block::{IdsBlock, Making};
 
 /// Where the block of a dictionary is taken: nowhere, in a build that reads none.
 #[cfg(not(feature = "shared-key-ids"))]
@@ -423,7 +423,7 @@ const BESIDE_A_KEY: usize =
 pub struct KeyIds(
     /// The entries, ascending by id, and the text: the document's list from its `[` to its `]`, the
     /// whole document around it ([`Self::keeping`]), or the keys alone, one after another.
-    Block,
+    IdsBlock,
 );
 
 /// How wide a text that holds more than the keys of `entries` may be and still be kept
