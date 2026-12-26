@@ -456,7 +456,15 @@ Built, OC-3b, OC-5b and OC-6 in one: nostd +176, pdef +176, api +16, ship +20, s
 
 **To be paid back by the end of OC**: what the two landings above added, nostd +352, pdef +400, api
 +320, ship +284. OC is finished only with each image at or
-below where it was before OC-1. The bodies that pay it are not named yet.
+below where it was before OC-1.
+
+Paid, OC-P1: `Session::write_lane` reads its one face or walks its faces over one write of a face,
+where it held three copies of that write. What is sent, to which face and in which order does not
+move. nostd +0, pdef -528, api -560, ship -356, static RAM 0 **M** (c2fc190dd87 on 191c265b6c1). The
+instructions, the first-level misses and the mispredictions of a put to one face and to several, of an
+express and a gathered put, of a publisher's and of a query are what they were **M** (one link order).
+Left to pay: nostd +352; pdef, api and ship are below where OC began by 128, 240 and 72. The bodies that
+pay nostd are not named yet.
 
 ## 8. The steps
 
@@ -603,7 +611,62 @@ provided `listen_in` makes it in a frame of its own. What is opened, refused and
 order, does not move. `refuse_unplaced`, 576, stays: it is the place of a link the session has no face
 for, and lies on the stack only while one is taken and closed.
 
-Built; neither the frames after it, nor the peaks of the two sessions, nor its images are measured.
+Built. The frames after it **M** (780385d6d56 to 191c265b6c1, single-threaded): `listen_row` 704,
+`look` 384, `open_links` 224, `begin_links` 160, and `session_turn` 704 still. The peak of the start
+fell from 4,224 to 3,712 for s2 and from 3,840 to 3,328 for s1; the prepare's was not touched. Images:
+nostd +64, pdef -80, api -48, ship +164 (its text +0), static RAM 0 **M**.
+
+### 8.7 OE-5b: what a look does under the session's lock has returned before its replay
+
+The peak of both sessions is now the first turn of a new link's replay, which a look makes at its end
+over everything the look held to judge the link's life **M** (single-threaded, 191c265b6c1): `look` 384
+of the 3,712.
+
+| what | how |
+|---|---|
+| the look (`Session::look`) | `look_held` takes the places and the session's lock, tells the life what the link brings, lets go of both, and returns what is left to carry out; the look carries it out after |
+| the settings of a new link (`TransportState::life_times`) and the face of one taken off a port (`take_face`) | a frame of their own, which no accepted link's turn is over |
+| what does not move | what is taken, in which order, and what is told before the replay: the lost tokens, the ended gets, the faces |
+
+About 290 of the look's 384 and of `session_turn`'s 704 are to leave the deepest call **E**.
+
+Built: nostd +144, pdef +224, api +176, ship +284 (text +272), static RAM 0 **M** (b3f90f8fcee on
+dbbe7bbae9b): the calls and the value handed back. The peaks are not measured.
+
+### 8.8 RT: a paced turn counts what its link was sent
+
+A replay of a new link's declarations is paced, so many messages a turn, with a wait between two
+turns (`ReplayPacing`). A key expression under `on-use` is told only before the first message that
+names a key by it, and what is a group's alone is told to no link; each answered as taken, so each
+spent a place of the turn's burst with nothing sent. An open with many keys waited turns for them.
+
+| what | how |
+|---|---|
+| what a link is told nothing of | one question, `replay::tells_nothing`, asked before the send, in place of an answer inside each send |
+| the turn | counts `Wrote::Took` alone; `Wrote::Untold` holds the row told and spends nothing |
+| `engine::tell_keyexpr` | deleted: its one case is the question above |
+
+Built: nostd -16, pdef +64, api +64, ship +64 (all text), static RAM 0 **M** (d2e6a29321c on
+e950dc6c692). It is `engine::lend_on`, +77 in pdef and +87 in ship, which the compiler lays inline otherwise; no body
+was added in it. The two sends it takes inline, `ControlMsg` and `OwedSend`, each ask the question;
+the step SO, one send of a change in place of the two, asks it once and is to repay the 64.
+
+### 8.9 PL: the walk of a face's debts hands each change back
+
+The first turn of a link's replay and the telling of a declaration both wrote what a face is owed
+from inside the walk that finds it: `write_owed` held a sink and called it over its own frame, so the
+link's send lay below the walk. The walk now answers and does not send.
+
+| what | how |
+|---|---|
+| the walk (`wz_session_control::owed::OwedWalk`) | `next` answers the next change, a frame that has returned before it is sent; `wrote` takes what came of it; `ends` says what the face is still owed |
+| the send | one loop of the engine, which a row told ahead of the debts goes through too |
+| deleted | `OwedSink`, `write_owed`, and `write_face` in both its forms |
+| what does not move | the order of a face's changes, what a refusal and a link with no room leave owed, a key told in the frame of the change made on it |
+
+About 350 of the 3,512 of the chain of a declaration are to leave the deepest call **E**. No image
+moves **M** (dadea128d06 on d2e6a29321c): each of the four is built `wz_told_at_once`, which keeps no
+debts, so the walk is in the C library's form alone. The peaks are not measured.
 
 ## 9. Completion
 

@@ -538,7 +538,7 @@ pub struct SocketOps {
     #[cfg(feature = "placed-reads")]
     hold_input: HoldInput,
     #[cfg(feature = "placed-reads")]
-    let_go_input: unsafe fn(&SocketPlace, usize),
+    let_go_input: unsafe fn(&SocketPlace, usize) -> bool,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     #[cfg(feature = "dtls")]
     sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
@@ -1549,7 +1549,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Let go of the input held, its first `read` bytes read (`StreamSocket::let_go_input`).
     #[cfg(feature = "placed-reads")]
-    pub fn let_go_input(&self, read: usize) {
+    pub fn let_go_input(&self, read: usize) -> bool {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.let_go_input)(self.place(), read) })
     }
@@ -2073,9 +2073,9 @@ unsafe fn stream_hold_input<S: StreamSocket>(
 }
 
 #[cfg(feature = "placed-reads")]
-unsafe fn stream_let_go_input<S: StreamSocket>(place: &SocketPlace, read: usize) {
+unsafe fn stream_let_go_input<S: StreamSocket>(place: &SocketPlace, read: usize) -> bool {
     // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.let_go_input(read);
+    unsafe { socket::<S>(place) }.let_go_input(read)
 }
 
 #[cfg(feature = "placed-reads")]
@@ -2084,7 +2084,9 @@ unsafe fn no_input(_: &SocketPlace, _: ReadRight<'_>) -> Result<Option<HeldInput
 }
 
 #[cfg(feature = "placed-reads")]
-unsafe fn no_input_to_let_go(_: &SocketPlace, _: usize) {}
+unsafe fn no_input_to_let_go(_: &SocketPlace, _: usize) -> bool {
+    false
+}
 
 unsafe fn stream_connected<S: StreamSocket>(place: &mut SocketPlace) -> Result<bool, SocketFault> {
     // SAFETY: the caller's contract.

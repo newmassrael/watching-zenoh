@@ -26,7 +26,7 @@ fn a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictio
     use wz_session_core::shared_key_ids::{KeyIds, KeyWire};
 
     const KEY: &str = "lab/rig/alpha";
-    let ids = Arc::new(KeyIds::new([(40, "lab/rig"), (41, KEY)]).expect("a valid dictionary"));
+    let ids = KeyIds::new([(40, "lab/rig"), (41, KEY)]).expect("a valid dictionary");
     assert_eq!(
         ids.shared_wire(KEY),
         KeyWire::Shared {

@@ -1642,10 +1642,9 @@ impl SessionDatagramLink for SimEnd {
     }
 
     // A datagram is a receive of its own: what a session answers is counted alone.
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
-        self.unit_over(unit, AfterUnit::Passed);
-        None
+        Err(self.unit_over(unit, AfterUnit::Passed))
     }
 
     // A kept datagram is input the end took from the network already: no wait finds it, and the
@@ -1912,13 +1911,18 @@ pub(super) fn unbound_streams() {
 /// End the stream whose end is bound at `at` both ways on this thread's world, as
 /// [`Sim::end_stream_at`] ends it, where no borrow of the simulation reaches: inside what a test set
 /// beside a wait (`Sim::beside_withheld_room`), as a network that drops one connection while a
-/// sender waits for room on another.
+/// sender waits for room on another, or on that one.
 #[cfg(all(
-    feature = "publish-targets",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads"
+    feature = "threads",
+    any(
+        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(
+            feature = "publish-targets",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable"
+        )
+    )
 ))]
 pub(super) fn end_stream_beside(at: SocketAddr) {
     let net = WORLD.with(World::net);
@@ -3980,7 +3984,7 @@ impl Sim {
     }
 
     /// The session `config` makes on the simulated network with none of its links opened, as the
-    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    /// ABI makes one it holds back to the program's start (`Prepared::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_under(config, policy)
@@ -5440,13 +5444,18 @@ impl Sim {
     /// retry makes between two of its passes (`Session::retry_pause`): what a test runs while the
     /// retry waits to offer the put again, as a peer that starts reading meanwhile.
     #[cfg(all(
-        debug_assertions,
         feature = "admission-retry",
         feature = "listen",
-        feature = "query",
-        feature = "queryable",
         feature = "threads",
-        wz_face_places
+        any(
+            all(feature = "push", feature = "model", not(wz_in_place)),
+            all(
+                debug_assertions,
+                feature = "query",
+                feature = "queryable",
+                wz_face_places
+            )
+        )
     ))]
     pub(super) fn beside_a_retry_pause(&self, beside: impl FnOnce() + 'static) {
         WORLD.with(|world| *world.beside_retry_pause.borrow_mut() = Some(Box::new(beside)));

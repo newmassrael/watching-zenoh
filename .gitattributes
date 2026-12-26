@@ -76,7 +76,6 @@ deploy/c11/footprint.tsv merge=wz-row-table
 deploy/c11/refusals.tsv merge=wz-row-table
 docs/config-key-effect-witnesses.tsv merge=wz-row-table
 docs/z8-examples-expected.tsv merge=wz-row-table
-docs/z8-expected-coop.tsv merge=wz-row-table
 docs/z8-expected.tsv merge=wz-row-table
 scripts/lib/c1bnl_build_weights.tsv merge=wz-row-table
 scripts/lib/c1bnl_leg_weights.tsv merge=wz-row-table
@@ -84,13 +83,13 @@ scripts/lib/c1bzr_crate_weights.tsv merge=wz-row-table
 scripts/lib/c1cf_member_weights.tsv merge=wz-row-table
 scripts/lib/c1cn_census_weights.tsv merge=wz-row-table
 scripts/lib/c1cs_case_weights.tsv merge=wz-row-table
+scripts/lib/retired-scripts.tsv merge=wz-row-table
 scripts/lib/verdict_leg_killers.tsv merge=wz-row-table
 scripts/lib/z8_row_weights.tsv merge=wz-row-table
 docs/deterministic-tests/python-nondeterministic.tsv merge=wz-row-table
 docs/deterministic-tests/python-system-layer.tsv merge=wz-row-table
 # A pending file of test names is named by its rows, so the copies two items carry differ in no row.
 deploy/test-sets/pending/** merge=wz-row-table
-tools/wz-verify/retired-scripts.tsv merge=wz-row-table
 
 # A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
 # file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a

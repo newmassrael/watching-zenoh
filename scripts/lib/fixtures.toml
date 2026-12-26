@@ -600,6 +600,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -634,6 +635,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -653,6 +655,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -672,6 +675,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -691,6 +695,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -710,6 +715,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -729,6 +735,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
@@ -777,6 +784,11 @@ name = "multicast-loopback"
 # the loopback.
 [[network]]
 name = "device-beside-loopback"
+
+# The stack of `multicast-loopback` with a second multicast device that holds no IPv4 address, and
+# an IPv6 address stated for the first: what a test that names the interface to scout by reads.
+[[network]]
+name = "scouting-interfaces"
 
 # `lo` alone: the stack a lane runs every test in, which a test leaves for the network its door
 # names (NETNS_BASE_NETWORK of scripts/lib/netns-topology.sh).

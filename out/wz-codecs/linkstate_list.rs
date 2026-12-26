@@ -1,8 +1,16 @@
-// SCE-MAP: linkstate_list:36 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 32959c14145d5b9233fc80bad21eae99e3fafab5bb7729b9b1521def4875de32
+// source: linkstate_list.scxml
+// SCE-MAP: linkstate_list.scxml:36 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x32959c14145d5b92;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -528,8 +536,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for LinkstateListWalk {
 
 impl<'f, H: LinkstateListHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for LinkstateListWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        LinkstateListView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        LinkstateListView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -634,7 +642,7 @@ impl<'a> LinkstateListView<'a> {
                 LinkstateView::read_with(cursor, _hook);
                 _count += u32::from(!cursor.failed());
             }
-            link_states = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements));
+            link_states = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements).unwrap_or_default();
         }
         Self {
             num_link_states,

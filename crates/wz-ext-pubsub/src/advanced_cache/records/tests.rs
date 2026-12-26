@@ -9,7 +9,13 @@ use super::*;
 
 /// The block a sample of one byte under [`stamps`] is admitted to: the head past the arena's word,
 /// the stamps a put may come to have, the time's id and the byte.
-const BLOCK: usize = (TAIL + OWN_STAMPS + 2 + 1).next_multiple_of(GRANULE);
+const BLOCK: usize = block_of(2 + 1);
+
+/// The block a sample is admitted to whose parts, the time's id of another than its source among
+/// them, are `parts` bytes: the stamps a put may come to have are counted whole.
+pub(crate) const fn block_of(parts: usize) -> usize {
+    (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE)
+}
 
 /// Memory on a granule, for an arena of `blocks` bytes past its control.
 pub(crate) struct Span(Vec<u128>);
@@ -45,8 +51,14 @@ pub(crate) fn bytes_of_blocks(blocks: usize) -> usize {
 /// `sample` and not one more.
 #[cfg(all(feature = "advanced-recovery", feature = "engine-host"))]
 pub(crate) fn bytes_of_records(count: usize, sample: &SampleRef<'_>) -> usize {
+    bytes_of_blocks(count * block_holding(sample)) + GRANULE - SPAN_ALIGN
+}
+
+/// The block a record of `sample` alone takes, no stamp counted it does not have.
+#[cfg(feature = "advanced-recovery")]
+pub(crate) fn block_holding(sample: &SampleRef<'_>) -> usize {
     let record = Record::bytes(sample, 0).expect("a short sample");
-    bytes_of_blocks(count * record.next_multiple_of(GRANULE)) + GRANULE - SPAN_ALIGN
+    record.next_multiple_of(GRANULE).max(LEAST_BLOCK)
 }
 
 /// A Put of `payload` with nothing beside it.
@@ -192,7 +204,7 @@ fn a_sample_takes_the_bytes_it_has() {
         let reserved = queue
             .admit(&mut table, &body, Overflow::RefuseNew)
             .expect("room");
-        let bytes = (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE);
+        let bytes = block_of(parts);
         assert_eq!(free - table.free_bytes(), bytes, "{parts} bytes of parts");
         queue.keep(&mut table, reserved, &body, Some(source.view()), &own);
         assert_eq!(free - table.free_bytes(), bytes, "kept in its admission");
@@ -205,7 +217,7 @@ fn a_sample_takes_the_bytes_it_has() {
 #[test]
 fn the_room_an_admission_took_is_held_for_its_put() {
     let payload = [5; 200];
-    let long = (TAIL + OWN_STAMPS + 2 + payload.len()).next_multiple_of(GRANULE);
+    let long = block_of(2 + payload.len());
     let mut span = Span::of_blocks(2 * LEAST_BLOCK + long);
     let mut table = span.table();
     let first = RecordQueue::declare(&mut table, 10).expect("a free block");
@@ -562,6 +574,51 @@ fn a_record_is_read_back_as_its_sample() {
         }
     }
     assert_eq!(written, 2 * 2 * 3 * 4 * 4 * 3 * 2, "every case");
+}
+
+/// A record says every source it is written of, on both sides of each number that takes a byte
+/// more, and lays it in fewer bytes than the source's body behind a byte of its length is, so a
+/// record of its sample's own bytes is no longer for a short number than the wire is. Turned red by
+/// a number laid whole, or by one read in the bytes of the other.
+#[test]
+fn a_record_lays_a_source_in_the_bytes_its_numbers_need() {
+    const NUMBERS: [u32; 9] = [
+        0,
+        0x7F,
+        0xFF,
+        0x100,
+        0xFFFF,
+        0x1_0000,
+        0xFF_FFFF,
+        0x100_0000,
+        u32::MAX,
+    ];
+    let vle = |number: u32| (u32::BITS - number.leading_zeros()).max(1).div_ceil(7) as usize;
+    let bare = SampleRef::new("", &[], SampleKind::Put, Reliability::Reliable);
+    let head = Record::bytes(&bare, 0).expect("a short sample");
+    for zid in [&[1][..], &[7; ZID_BYTES][..]] {
+        for eid in NUMBERS {
+            for sn in NUMBERS {
+                let source = SourceInfo::new(zid, eid, sn);
+                let sample = SampleRef {
+                    source_info: Some(source.view()),
+                    ..SampleRef::new("", &[], SampleKind::Put, Reliability::Reliable)
+                };
+                let bytes = Record::bytes(&sample, 0).expect("a short sample");
+                assert!(bytes - head <= SOURCE_BYTES);
+                assert!(bytes - head < 1 + 1 + zid.len() + vle(eid) + vle(sn));
+                let mut at = vec![0u64; bytes.div_ceil(8)];
+                let record =
+                    NonNull::new(at.as_mut_ptr().cast::<Record>()).expect("a vector's buffer");
+                // SAFETY: the vector is as long as the record and on its alignment.
+                let read = unsafe {
+                    assert!(Record::write(record, bytes, &sample, 0));
+                    Record::view(record).source_info.map(SourceRef::to_info)
+                };
+                assert_eq!(read, Some(source));
+            }
+        }
+    }
 }
 
 /// A queue is declared only in a block of its own, which its retraction gives back. Turned red by a

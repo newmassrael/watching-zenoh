@@ -89,8 +89,8 @@ use crate::api::{
     query::{ConsolidationMode, QueryConsolidation, Reply, ReplyKeyExpr},
     queryable::Query,
     sample::{
-        admit_atomic, admit_links, admit_retry, admit_target, Atomic, Links, Locality, Policy, QoS,
-        Retry, Sample, SampleKind, TargetPeer, ANY_LINKS, NOT_ATOMIC, NO_PEER, NO_RETRY,
+        admit_links, admit_target, Atomic, LinkTerms, Links, Locality, Policy, QoS, Retry, Sample,
+        SampleKind, TargetPeer, TimedWrites, ANY_LINKS, NO_PEER,
     },
     selector::Selector,
     subscriber::SubscriberKind,
@@ -114,7 +114,7 @@ struct Delivery<T> {
 /// names it, the payload and the settings of the publication. It is the one value the engines are
 /// handed, so what they convert to their own types is the whole of their part of a publication.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct Publication<'a> {
     /// The key expression the data is for.
     pub(crate) key: &'a str,
@@ -163,7 +163,7 @@ pub(crate) struct Publication<'a> {
 /// What a subscription asks of the engine, in the types of this crate: the key as the wire names
 /// it, who it takes samples from, and what a sample is handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct Subscription<'a> {
     /// The key expression the samples are wanted for.
     pub(crate) key: &'a str,
@@ -185,7 +185,7 @@ pub(crate) struct Subscription<'a> {
 /// What the declaration of a publisher asks of the engine, in the types of this crate: the key as
 /// the wire names it and who the publisher writes to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct PublisherDeclaration<'a> {
     /// The key expression the publisher writes to.
     pub(crate) key: &'a str,
@@ -197,18 +197,12 @@ pub(crate) struct PublisherDeclaration<'a> {
     /// The links the publisher's data may be sent on, which only an engine that reads a set of
     /// links takes a declaration to refuse.
     pub(crate) links: Links,
-    /// The retry the publisher's data states for the case where no link had room, which only an
-    /// engine that reads one takes a declaration to refuse.
-    pub(crate) retry: Retry,
-    /// Whether the publisher's data states that it reaches every link it may use or none, which
-    /// only an engine that reads the statement takes a declaration to accept.
-    pub(crate) atomic: Atomic,
 }
 
 /// What the declaration of a queryable asks of the engine, in the types of this crate: the key as
 /// the wire names it, who it answers, and what a query is handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct QueryableDeclaration<'a> {
     /// The key expression the queryable answers on.
     pub(crate) key: &'a str,
@@ -237,7 +231,7 @@ pub(crate) struct QueryableDeclaration<'a> {
 /// What a get asks of the engine, in the types of this crate: the key as the wire names it, the
 /// settings of the query and what the replies are handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct QueryRequest<'a> {
     /// The key expression the query is for.
     pub(crate) key: &'a str,
@@ -357,7 +351,7 @@ impl GetsOwner {
 /// What the declaration of a querier asks of the engine, in the types of this crate: the key as
 /// the wire names it and who the querier asks.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct QuerierDeclaration<'a> {
     /// The key expression the querier asks on.
     pub(crate) key: &'a str,
@@ -369,16 +363,13 @@ pub(crate) struct QuerierDeclaration<'a> {
     /// The links the querier's queries may be sent on, which only an engine that reads a set of
     /// links takes a declaration to refuse.
     pub(crate) links: Links,
-    /// The one node the querier's queries are addressed to, which only an engine that reads one
-    /// takes a declaration to refuse.
-    pub(crate) peer: TargetPeer,
 }
 
 /// Who reads a session once its open returns.
 #[cfg(feature = "program-driver")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnedBy {
-    /// The library: the tasks the cooperative engine's open starts, the tokio engine's faces.
+    /// The library: the tasks the engine's open starts.
     Library,
     /// A driver of the program's, which the open hands the session to as it returns.
     Driver,
@@ -397,11 +388,7 @@ pub(crate) enum TurnedBy {
 /// session closed and the driver ends it, or when the last clone of this goes.
 #[cfg(feature = "program-driver")]
 #[derive(Clone)]
-pub struct SessionDriver(
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))] Arc<coop_engine::Driver>,
-    #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-    std::convert::Infallible,
-);
+pub struct SessionDriver(Arc<coop_engine::Driver>);
 
 #[cfg(feature = "program-driver")]
 impl std::fmt::Debug for SessionDriver {
@@ -414,15 +401,7 @@ impl std::fmt::Debug for SessionDriver {
 impl SessionDriver {
     /// The run the driver's turns name ([`DrivenSession::turn`](wz_capi_port::DrivenSession::turn)).
     pub fn run(&self) -> wz_capi_port::DrivenRun {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.run()
-        }
-        // No open of a build that runs the tokio engine makes one.
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            match self.0 {}
-        }
+        self.0.run()
     }
 
     /// Turn the session on the tokio runtime that polls the future: its read's turns, each waiting
@@ -431,18 +410,11 @@ impl SessionDriver {
     /// completes or is dropped.
     #[cfg(unix)]
     pub fn drive(self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            let run = self.0.run();
-            let lease = wz_driver_tokio::lease_turns(self.clone());
-            let read = wz_driver_tokio::read_turns(self, run, coop_engine::READ_WAIT_MS);
-            async move {
-                let ((), ()) = tokio::join!(read, lease);
-            }
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            async move { match self.0 {} }
+        let run = self.0.run();
+        let lease = wz_driver_tokio::lease_turns(self.clone());
+        let read = wz_driver_tokio::read_turns(self, run, coop_engine::READ_WAIT_MS);
+        async move {
+            let ((), ()) = tokio::join!(read, lease);
         }
     }
 }
@@ -455,1714 +427,44 @@ impl wz_capi_port::DrivenSession for SessionDriver {
         most_ms: u32,
         waits: &mut Vec<wz_capi_port::DriveHandle>,
     ) -> wz_capi_port::DrivenTurn {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.turn(run, most_ms, waits)
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            let _ = (run, most_ms, waits);
-            match self.0 {}
-        }
+        self.0.turn(run, most_ms, waits)
     }
 
     fn lease_turn(&self) -> Option<u64> {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.lease_turn()
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            match self.0 {}
-        }
+        self.0.lease_turn()
     }
 
     fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.pace_batches(wake)
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            let _ = wake;
-            match self.0 {}
-        }
+        self.0.pace_batches(wake)
     }
 
     fn batch_turn(&self) -> bool {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.batch_turn()
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            match self.0 {}
-        }
+        self.0.batch_turn()
     }
 
     fn end_paced_batches(&self) {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.end_paced_batches();
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            match self.0 {}
-        }
+        self.0.end_paced_batches();
     }
 
     fn watch_lease(&self, lease: std::task::Waker) {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.watch_lease(lease);
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            let _ = lease;
-            match self.0 {}
-        }
+        self.0.watch_lease(lease);
     }
 
     fn end(&self, run: wz_capi_port::DrivenRun) {
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-        {
-            self.0.end(run);
-        }
-        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
-        {
-            let _ = run;
-            match self.0 {}
-        }
-    }
-}
-
-/// The refusal of a session for a driver of the program's in a build that runs the tokio engine,
-/// whose faces are read by tasks of its own and which hands out no run.
-#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
-fn no_driver_on_the_tokio_engine() -> zenoh_result::Error {
-    zerror!(
-        "a session for a driver of the program's is the cooperative engine's, and this build \
-         runs the tokio engine, whose own tasks read its faces: build with `program-driver` \
-         and without `engine-tokio`"
-    )
-    .into()
-}
-
-#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
-impl Engine {
-    /// No session of this engine is opened for a driver (`no_driver_on_the_tokio_engine`).
-    fn hand_to_driver(&self) -> ZResult<SessionDriver> {
-        Err(no_driver_on_the_tokio_engine())
-    }
-}
-
-/// The test doors of the cooperative engine's links, in a build that carries the tokio engine
-/// beside it and so runs the tokio one: each refused by name, as no session of the tokio engine
-/// holds the set of peer keys or the settled axes they read.
-#[cfg(all(
-    feature = "internal",
-    feature = "engine-coop",
-    feature = "engine-tokio"
-))]
-impl Engine {
-    fn add_pubkey(&self, _public_key_pem: &str) -> ZResult<()> {
-        bail!(
-            "`Session::add_pubkey`: the set of peer keys is the cooperative engine's, and this \
-             build runs the tokio engine"
-        )
-    }
-
-    fn negotiated_axes(
-        &self,
-    ) -> ZResult<Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)>> {
-        bail!(
-            "`Session::negotiated_axes`: the settled axes are the cooperative engine's, and \
-             this build runs the tokio engine"
-        )
+        self.0.end(run);
     }
 }
 
 /// What a session is run by: the engine that holds its faces, its declarations and its clock.
 ///
-/// One engine is selected by a feature of the build (decision D5): the tokio engine, or the
-/// cooperative one where it is selected alone. A build that selects none has no engine to open a
-/// session on, and its [`Session::open`] says so; the type is then empty.
+/// The engine is selected by a feature of the build (decision D5): the cooperative one. A build
+/// that selects none has no engine to open a session on, and its [`Session::open`] says so; the
+/// type is then empty.
 enum Engine {
-    /// Boxed, as the router is: the engine is one pointer whatever the session's state grows to
-    /// hold.
-    #[cfg(feature = "engine-tokio")]
-    Tokio(Box<wz_capi_core::drive::SessionState>),
-    /// A router node, which forwards between the sessions that dial it. What a program does
-    /// through it is owed (the router session of `docs/zenoh-api-on-the-engine.md`), and each
-    /// operation that is not carried says so by name.
-    ///
-    /// Boxed because a node is several times the size of a session's state (352 bytes against
-    /// 104 when the node took an ABI extension and its own engine state), and the enum is as
-    /// large as its largest variant: every peer and client session would carry the node's size
-    /// for a variant it never holds. A node is opened once, so the one allocation is its whole
-    /// cost.
-    #[cfg(feature = "engine-tokio")]
-    Router(Box<RouterEngine>),
-    /// A session on the cooperative engine, in a build that selects it alone (`build.rs`). Boxed
-    /// for the reason the router is: the enum is one pointer whatever the session holds.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    /// A session on the cooperative engine. Boxed: the enum is one pointer whatever the session
+    /// holds.
+    #[cfg(feature = "engine-coop")]
     Coop(Box<coop_engine::CoopSession>),
-}
-
-/// The router node and the counter of the entity ids it hands out.
-#[cfg(feature = "engine-tokio")]
-struct RouterEngine {
-    /// Counted, so that a query a queryable of the node keeps is answered through the node as the
-    /// port's engine, which it holds weakly.
-    node: Arc<wz_capi_core::drive::RouterState>,
-    /// The liveliness subscribers of the session, by the entity id each was declared under, each
-    /// with the id the node's own face subscribes it under.
-    liveliness: std::sync::Mutex<std::collections::HashMap<Id, u64>>,
-    /// The key expressions declared on the session, by the id each was given and the number of
-    /// holders. A node names every key whole on the wire, so a declaration costs it nothing and
-    /// is kept only so that `Session::undeclare` finds what `Session::declare_keyexpr` made, as
-    /// upstream's does.
-    keys: std::sync::Mutex<RouterKeys>,
-}
-
-/// The key expressions a node holds as declared: [`RouterEngine::keys`].
-#[cfg(feature = "engine-tokio")]
-#[derive(Default)]
-struct RouterKeys {
-    /// The last id given: ids start at 1, and 0 is the scope of a key that is not declared.
-    last: ExprId,
-    /// `id -> (key, holders)`.
-    held: std::collections::HashMap<ExprId, (String, usize)>,
-}
-
-#[cfg(feature = "engine-tokio")]
-impl RouterKeys {
-    /// Hold `keyexpr` as declared: the id it already has, with one holder more, or a new one.
-    /// `None` when the wire's id space (an `ExprId`) is spent.
-    fn acquire(&mut self, keyexpr: &str) -> Option<ExprId> {
-        if let Some((id, held)) = self
-            .held
-            .iter_mut()
-            .find(|(_, (key, _))| key == keyexpr)
-            .map(|(id, (_, held))| (*id, held))
-        {
-            *held += 1;
-            return Some(id);
-        }
-        let id = self.last.checked_add(1)?;
-        self.last = id;
-        self.held.insert(id, (keyexpr.to_owned(), 1));
-        Some(id)
-    }
-
-    /// Let go of one holder of `id`; the declaration ends with the last.
-    fn release(&mut self, id: ExprId) {
-        if let Some((_, held)) = self.held.get_mut(&id) {
-            *held -= 1;
-            if *held == 0 {
-                self.held.remove(&id);
-            }
-        }
-    }
-}
-
-/// The handler the admin space of a session runs for each query it is asked. Shared, because a
-/// registry of faces answers on each face it holds and every face is handed the same one.
-#[cfg(feature = "engine-tokio")]
-pub(crate) type AdminQueryHandler = Arc<
-    dyn Fn(
-            &wz_session_core::query_sink::QueryRef<'_>,
-            &mut dyn wz_session_core::query_sink::ReplyOut,
-        ) + Send
-        + Sync,
->;
-
-/// What the admin space of a session answers from, by the engine it runs on: a node holds the
-/// router's tables, and a registry of faces holds a session for each node it is linked to.
-#[cfg(feature = "engine-tokio")]
-pub(crate) enum AdminViews {
-    /// A node, router, peer or client: the views of its tables.
-    Node(RouterAdminViews),
-    /// A registry of faces: a client, or a peer that fits no node. Its transports are its faces,
-    /// and it holds no router graph.
-    Faces {
-        /// The faces and the groups the registry publishes, read when a query asks, so a face
-        /// that came up a moment ago is listed. The cell and not the registry: a GET of the
-        /// session's own key is answered inside the dispatch of its local plane, where taking
-        /// the registry lock would invert the order a declaration takes the two in. Weak,
-        /// because the registry holds the admin queryable whose handler holds this.
-        transports: std::sync::Weak<wz_capi_core::faces::TransportsCell>,
-        /// Where the session's listeners can be reached: none for a client, which binds nothing.
-        locators: Vec<String>,
-    },
-}
-
-#[cfg(feature = "engine-tokio")]
-impl AdminViews {
-    /// Where the session's listeners can be reached.
-    pub(crate) fn locators(&self) -> &[String] {
-        match self {
-            AdminViews::Node(views) => &views.locators,
-            AdminViews::Faces { locators, .. } => locators,
-        }
-    }
-
-    /// The `sessions[]` rows of the root document of a registry of faces: one for each transport
-    /// the session holds. A face is filed under the peer its handshake named, as the Session host
-    /// files its one (`SessionAdminRow::admin_session_of_peer`). A node lists none here: its rows
-    /// are its router's (`RouterAdminViews::admin`).
-    pub(crate) fn registry_sessions(&self) -> Vec<wz_runtime_tokio::adminspace::AdminSession> {
-        use wz_runtime_tokio::adminspace::SessionAdminRow;
-
-        match self {
-            AdminViews::Node(_) => Vec::new(),
-            AdminViews::Faces { transports, .. } => transports
-                .upgrade()
-                .map(|cell| {
-                    cell.read()
-                        .faces
-                        .iter()
-                        .filter_map(|face| face.actions().admin_session_of_peer())
-                        .collect()
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    /// The `sessions[]` rows of the members of every multicast group the session joined, which
-    /// upstream lists after the unicast transports, one per member
-    /// (`zenoh/src/net/runtime/adminspace.rs` @ `let transport_multicast_peer_to_json =`). Each
-    /// group's member table writes them (`McastGroupMembership::admin_peers`). A node lists none
-    /// here: the group a router node joins is held by its driver task, not by these views.
-    pub(crate) fn admin_multicast_peers(
-        &self,
-    ) -> Vec<wz_runtime_tokio::adminspace::AdminMulticastPeer> {
-        match self {
-            AdminViews::Node(_) => Vec::new(),
-            AdminViews::Faces { transports, .. } => transports
-                .upgrade()
-                .map(|cell| {
-                    cell.read()
-                        .groups
-                        .iter()
-                        .flat_map(|membership| membership.admin_peers())
-                        .collect()
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    /// The router-tier views, `None` for a registry of faces, which holds no router graph and
-    /// lists no declarations of its own.
-    pub(crate) fn node(&self) -> Option<&RouterAdminViews> {
-        match self {
-            AdminViews::Node(views) => Some(views),
-            AdminViews::Faces { .. } => None,
-        }
-    }
-}
-
-/// What the admin space of a router node answers from: views of the router's tables, which show
-/// them as they are when a query asks, and the locators its listeners got.
-#[cfg(feature = "engine-tokio")]
-pub(crate) struct RouterAdminViews {
-    /// The sessions, the declarations, the routes, the limits and the graphs the router holds.
-    pub(crate) admin: wz_runtime_tokio::router_forward::RouterAdmin,
-    /// Where the router's listeners can be reached.
-    pub(crate) locators: Vec<String>,
-}
-
-#[cfg(feature = "engine-tokio")]
-impl RouterEngine {
-    /// The entity id of a declaration of the session: the node's one count, which the node's data
-    /// plane holds what it hosts under too, as upstream's runtime numbers every entity from one
-    /// counter (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`).
-    fn entity_id(&self) -> ZResult<Id> {
-        wz_capi_port::SessionApi::next_entity_id(&*self.node)
-            .ok_or_else(|| zerror!("the router has no entity id left").into())
-    }
-
-    /// Refuse an entity that is limited to some links: the router forwards by the tables it
-    /// holds and reads no restriction, so taking the entity as it is would make it unrestricted
-    /// without saying so.
-    fn refuse_links(links: Links) -> ZResult<()> {
-        if links.is_restricted() {
-            bail!("the router engine does not read link restrictions");
-        }
-        Ok(())
-    }
-
-    /// Refuse a publish that states a retry for a link with no room: the router writes to the
-    /// faces by its own tables and has no retry to offer, so taking the publish as it is would
-    /// drop the retry without saying so.
-    fn refuse_retry(retry: Retry) -> ZResult<()> {
-        if retry.is_some() {
-            bail!("the router engine does not read an admission retry");
-        }
-        Ok(())
-    }
-
-    /// Refuse a publish that states all of its links or none: the router writes to the faces
-    /// by its own tables and reserves room on none of them, so taking the publish as it is
-    /// would send it to each on its own terms without saying so.
-    fn refuse_atomic(atomic: Atomic) -> ZResult<()> {
-        if atomic {
-            bail!("the router engine does not read an all-or-none publish");
-        }
-        Ok(())
-    }
-
-    /// Refuse a query that names one node: the router forwards by the tables it holds and has
-    /// no link of a node to send on, so taking the query as it is would widen it to the others
-    /// without saying so.
-    fn refuse_peer(peer: TargetPeer) -> ZResult<()> {
-        if peer.is_some() {
-            bail!("the router engine does not read a query target");
-        }
-        Ok(())
-    }
-}
-
-/// Whether a peer that fits the node may be opened as one: always, outside the tests of this
-/// crate, which were written for the registry of faces (they read the engine of a session
-/// directly) and open a node only where they say so ([`with_the_node`]).
-#[cfg(all(feature = "engine-tokio", not(test)))]
-fn node_engine_allowed() -> bool {
-    true
-}
-
-#[cfg(all(feature = "engine-tokio", test))]
-thread_local! {
-    static NODE_WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(all(feature = "engine-tokio", test))]
-fn node_engine_allowed() -> bool {
-    NODE_WANTED.with(std::cell::Cell::get)
-}
-
-/// Run `open` with a peer that fits the node opened as one.
-#[cfg(all(feature = "engine-tokio", test))]
-fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
-    NODE_WANTED.with(|wanted| wanted.set(true));
-    let opened = open();
-    NODE_WANTED.with(|wanted| wanted.set(false));
-    opened
-}
-
-/// The cooperative engine opens every peer as the one session it routes for, which is the node
-/// others route through, so a peer that fits the node is opened as any other.
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio"), test))]
-fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
-    open()
-}
-
-#[cfg(feature = "engine-tokio")]
-impl Engine {
-    /// Open a session on this engine, from the document the configuration is, and the id the
-    /// session stands on, under `snapshot`, the policies and the limits the open resolved
-    /// (`Config::resolve_policies`).
-    fn open(
-        config: &Config,
-        snapshot: wz_session_core::policy_document::Resolved,
-        #[cfg(feature = "shared-memory")] shm_clients: Option<
-            Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
-        >,
-        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
-    ) -> ZResult<(Engine, ZenohId)> {
-        use wz_capi_core::open_plan::{
-            AbiChoices, IntoArguments, OpenPlan, StatedEndpoints, TokioEngine,
-        };
-
-        // Refused before anything is opened: a session of this engine that nobody was to read
-        // would be one whose tasks read it all the same.
-        #[cfg(feature = "program-driver")]
-        if turned_by == TurnedBy::Driver {
-            return Err(no_driver_on_the_tokio_engine());
-        }
-        // Refused for the same reason: its links would be the system's sockets all the same.
-        #[cfg(feature = "app-transport")]
-        if config.transport().is_some() {
-            bail!(
-                "`Config::set_transport`: the program's transport is the cooperative engine's, \
-                 and this build runs the tokio engine"
-            );
-        }
-        // Refused for the same reason: its timers would read the system's clock all the same.
-        #[cfg(feature = "time-base")]
-        if config.time_base().is_some() {
-            bail!(
-                "`Config::set_time_base`: the program's time is the cooperative engine's, and \
-                 this build runs the tokio engine"
-            );
-        }
-        // Refused for the same reason: its links would announce the session's own levels.
-        #[cfg(all(feature = "internal", feature = "engine-coop"))]
-        if config.handshake_offer() != wz_session_core::handshake_axes::HandshakeOffer::new() {
-            bail!(
-                "`Config::state_handshake_offer`: the offer is the cooperative engine's, and \
-                 this build runs the tokio engine"
-            );
-        }
-
-        let expanded = config.0.clone().expanded();
-        let zid = expanded.id();
-        let role = open_document::role_of(expanded.mode());
-        // What to listen on is read from the document, which states `listen/endpoints` for the
-        // mode: the plan resolves it there. What to dial is stated here, because the plan reads it
-        // from the caller and an entry that names a strategy has to be refused by its key.
-        let stated = StatedEndpoints {
-            connect: open_document::connect_endpoints(&expanded, expanded.mode())?.into(),
-            listen: Default::default(),
-        };
-        let document = open_document::document_of(&expanded, role, &zid)?;
-        open_document::refuse_repeated_ids(&document)?;
-        // The document is zenoh's configuration alone: the `zext` member was resolved with the
-        // open's own layer before this, and the plan runs under those snapshots.
-        let plan = OpenPlan::resolve_under::<TokioEngine>(
-            role,
-            stated,
-            Some(&document.to_string()),
-            |_| snapshot,
-        )
-        .map_err(open_document::refusal_error)?;
-        // The key ids the member's `zext/key-ids` states reach the session through the plan, as
-        // a document that states them hands them: the document above is zenoh's alone.
-        #[cfg(feature = "shared-key-ids")]
-        let plan = {
-            let mut plan = plan;
-            plan.session.key_ids = config.resolve_key_ids()?;
-            plan
-        };
-        // Subregions of `gateway/south` are placed by a node alone: a shape that fits none is
-        // refused by the key's name and not opened as the registry of faces, which has no south.
-        plan.refuse_uncarried_south(role, true)
-            .map_err(open_document::refusal_error)?;
-        // The one rule every surface refuses a router by: this engine's build carries the node
-        // (`wz-capi-core/router-node`), so it passes here as long as the manifest names it.
-        wz_open_plan::open_plan::refuse_unrouted_router(
-            role,
-            <TokioEngine as wz_open_plan::open_plan::EngineBuild>::CARRIES.router_node,
-        )
-        .map_err(open_document::refusal_error)?;
-        // A router is the router data plane run as a node (`RouterEngine`), not the registry of
-        // faces a peer or a client is: announcing the role over that registry would be the
-        // silent fallback the other refusals of this function exist against.
-        let router = expanded.mode() == zenoh_protocol::core::WhatAmI::Router;
-        // A peer that accepts sessions is the same data plane at node mode Peer: others route
-        // through it, as they do through upstream's. A peer that fits no node (it joins a
-        // multicast group, or scouts to dial what it finds) is the registry of faces, which
-        // does not forward between the sessions it holds.
-        let node_role = if router {
-            Some(tokio_engine::NodeRole::Router)
-        } else if expanded.mode() == zenoh_protocol::core::WhatAmI::Peer
-            && plan.peer_fits_node()
-            && node_engine_allowed()
-        {
-            Some(tokio_engine::NodeRole::Peer)
-        } else if expanded.mode() == zenoh_protocol::core::WhatAmI::Client
-            && plan.client_fits_node()
-            && node_engine_allowed()
-        {
-            // A client that keeps a south apart is the gateway of the nodes that find it.
-            Some(tokio_engine::NodeRole::Client)
-        } else {
-            None
-        };
-        // Decision D6: a key the configuration states with a value other than its default, that
-        // upstream acts on and this engine does not, is refused by its name, and not left to do
-        // nothing.
-        open_document::refuse_unmapped::<TokioEngine>(
-            &plan.ignored,
-            &document,
-            tokio_engine::SESSION_REACH,
-        )?;
-        // The engine says that a link did not open and not which one. When the session was only
-        // to dial, the one that did not is among the endpoints it was told of, and upstream says
-        // so in these words; when it was to listen as well, the engine does not say which of the
-        // two failed and neither does the error.
-        let dialled =
-            (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
-                .then(|| open_document::peers_text(&expanded, expanded.mode()));
-        // And when it was only to listen, on one endpoint, that is the one that could not be bound.
-        let listened =
-            (plan.connect.is_empty() && plan.groups.is_empty() && plan.listen.len() == 1)
-                .then(|| plan.listen[0].clone());
-        let scope = tokio_engine::OpenScope {
-            dialled,
-            listened,
-            listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
-        };
-        // Upstream's bounded queue and waits, with the two policies the queue carries and the
-        // window of one of them taken from the snapshots the plan resolved for the session.
-        let tx_queue = wz_runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-            &plan.session_policy,
-            &plan.session_limits,
-        );
-        let arguments = plan.into_arguments(AbiChoices {
-            tx_queue,
-            start_read_task: true,
-            // Upstream runs the callbacks of a delivery a session makes to itself inside the
-            // call that causes it, on the calling thread.
-            local_delivery: tokio_engine::LocalDeliveryDrain::Caller,
-            // Upstream tells the liveliness subscribers of a session of the tokens of that
-            // session, and its liveliness get finds them.
-            liveliness_to_self: true,
-            initial_interest: true,
-            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
-            // Each face of the session has a thread of its own, so a callback that blocks
-            // holds up its link and no other.
-            face_drive: tokio_engine::FaceDrive::PerFace,
-            // Every session, a router and a peer that forwards included, reads a received
-            // descriptor with this crate's reader and offers shared memory as its configuration
-            // says (`transport/shared_memory/enabled`): upstream's transport manager makes its
-            // shared-memory context from that section whatever the mode
-            // (`io/zenoh-transport/src/manager.rs` @
-            // `let shm_context = ShmContext::new(self.shm, self.shm_reader)?;`).
-            #[cfg(feature = "shared-memory")]
-            shm_clients: Some(wz_capi_core::faces::ShmReader::Host(
-                crate::api::shm::transport::resolver_factory(shm_clients),
-            )),
-            #[cfg(not(feature = "shared-memory"))]
-            shm_clients: tokio_engine::no_shm_clients(),
-            offer_shm: cfg!(feature = "shared-memory"),
-            // The multicast groups of a session that holds a shared-memory context are
-            // shared-memory ones, a node's as well, and what a member of one sends it reads
-            // through that reader (`io/zenoh-transport/src/multicast/rx.rs` @
-            // `if let Some(shm_context) = &self.shm_context {`).
-            groups_report_shm: cfg!(feature = "shared-memory"),
-        });
-        if let Some(role) = node_role {
-            if let Some(ask) = arguments.router_refusal() {
-                bail!("`mode` = \"router\": the router session does not carry {ask} yet");
-            }
-            let node = arguments
-                .run_node(role)
-                .map_err(|error| tokio_engine::open_error(error, scope))?;
-            let engine = Engine::Router(Box::new(RouterEngine {
-                node: Arc::new(node),
-                liveliness: std::sync::Mutex::default(),
-                keys: std::sync::Mutex::new(RouterKeys::default()),
-            }));
-            return Ok((engine, zid));
-        }
-        let state = arguments
-            .run()
-            .map_err(|error| tokio_engine::open_error(error, scope))?;
-        Ok((Engine::Tokio(Box::new(state)), zid))
-    }
-
-    fn is_closed(&self) -> bool {
-        match self {
-            Engine::Tokio(state) => state.is_closed(),
-            Engine::Router(router) => router.node.is_closed(),
-        }
-    }
-
-    /// What the session applies itself above its links, as the open compiled it from the
-    /// configuration: the one value the C ABI reads as well.
-    fn session_defaults(&self) -> &wz_capi_core::session_defaults::SessionDefaults {
-        match self {
-            Engine::Tokio(state) => state.session_defaults(),
-            Engine::Router(router) => router.node.session_defaults(),
-        }
-    }
-
-    /// The policies the session runs under: the snapshot the open resolved and handed the node,
-    /// which decides what an entity declared on it may state.
-    fn session_policy(&self) -> &Policy {
-        match self {
-            Engine::Tokio(state) => state.shared.session_policy(),
-            Engine::Router(router) => router.node.session_policy(),
-        }
-    }
-
-    /// The quality of service `qos/publication` sets for a publication on `key_expr`
-    /// ([`port_glue::publisher_qos_overwrite`]).
-    fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
-        port_glue::publisher_qos_overwrite(&self.session_defaults().publication_qos, key_expr)
-    }
-
-    /// Which large payloads the session copies into its provider, as the open compiled it.
-    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-    fn shm_promotion(&self) -> wz_capi_core::session_defaults::ShmPromotion {
-        self.session_defaults().shm_promotion
-    }
-
-    /// Close the session and wait for its drive to stop: every callback has returned when this
-    /// does. Closing a closed session does nothing.
-    fn close(&self) {
-        match self {
-            Engine::Tokio(state) => state.close(),
-            Engine::Router(router) => router.node.close(),
-        }
-    }
-
-    /// Hold a declaration of `keyexpr`: the hold, or `None` once the engine's id space, the
-    /// wire's `ExprId`, is spent, when the key is used whole as one not worth a declaration is.
-    /// Any other refusal of the engine is an error.
-    fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
-        match self {
-            Engine::Tokio(state) => match state.shared.as_engine().acquire_keyexpr_id(keyexpr) {
-                Ok((hold, expr_id)) => Ok(Some(PrefixHold {
-                    expr_id,
-                    row: hold.row().map(|row| row.to_bits()),
-                })),
-                Err(wz_capi_port::Refusal::NoEntityId) => Ok(None),
-                Err(refused) => Err(zerror!(
-                    "the engine refused a key expression declaration: {refused}"
-                )
-                .into()),
-            },
-            // A node declares no key expression to its peers and names none by an id on the wire,
-            // but it holds the declaration, so that the key is undeclared as it was declared.
-            Engine::Router(router) => Ok(router
-                .keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .acquire(keyexpr)
-                .map(|expr_id| PrefixHold { expr_id, row: None })),
-        }
-    }
-
-    /// Let go of `hold`: by its row on the engine, which counts a declaration's holders in it, and
-    /// by its id on a node, which counts them by the id.
-    fn release_keyexpr(&self, hold: PrefixHold) {
-        match self {
-            Engine::Tokio(state) => {
-                if let Some(row) = hold
-                    .row
-                    .and_then(wz_session_core::session_tables::KeyexprHandle::from_bits)
-                {
-                    state.shared.release_keyexpr(row);
-                }
-            }
-            Engine::Router(router) => router
-                .keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .release(hold.expr_id),
-        }
-    }
-
-    /// The next entity id, or `None` once the engine has handed out every `u32` one.
-    fn next_entity_id(&self) -> Option<Id> {
-        match self {
-            Engine::Tokio(state) => state.shared.as_engine().next_entity_id(),
-            Engine::Router(router) => router.entity_id().ok(),
-        }
-    }
-
-    /// The id and the announced role of every established peer, the role in its 2-bit wire form
-    /// (0 router, 1 peer, 2 client).
-    fn peer_identities(&self) -> Vec<(Vec<u8>, u8)> {
-        match self {
-            Engine::Tokio(state) => state.shared.peer_identities(),
-            Engine::Router(router) => router
-                .node
-                .forwarder()
-                .face_snapshots()
-                .into_iter()
-                .map(|face| (face.zid.to_vec(), face.whatami))
-                .collect(),
-        }
-    }
-
-    /// The transport of every established peer with the links under it, the unicast ones before
-    /// the members of the groups the session has joined, as upstream lists them.
-    #[cfg(feature = "unstable")]
-    fn faces(&self) -> Vec<Face> {
-        match self {
-            Engine::Router(router) => router
-                .node
-                .forwarder()
-                .face_snapshots()
-                .iter()
-                .filter_map(port_glue::face_of)
-                .collect(),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .face_snapshots()
-                .iter()
-                .filter_map(port_glue::face_of)
-                .collect(),
-        }
-    }
-
-    /// Whether the engine records the routing of a message on its timestamp stack itself: a node
-    /// does, for each face it hands the message to, where the engine of a single session leaves
-    /// it to the session.
-    #[cfg(feature = "unstable")]
-    fn records_routing(&self) -> bool {
-        matches!(self, Engine::Router(_))
-    }
-
-    /// Hand a node the callback the session takes its timestamps with, so that the routing it
-    /// records on a stack carries the application's own clock, as upstream's runtime records
-    /// with the one the session was opened with. A session with no callback is recorded with the
-    /// clock of the node, which is the node's already.
-    #[cfg(feature = "unstable")]
-    fn install_interception_source(&self, timestamps: &Arc<TimestampSource>) {
-        let Engine::Router(router) = self else {
-            return;
-        };
-        if !timestamps.has_callback() {
-            return;
-        }
-        let source = Arc::clone(timestamps);
-        router
-            .node
-            .forwarder()
-            .set_interception_source(Arc::new(move || source.callback_stamp()));
-    }
-
-    /// The clock of the node as a function: the next timestamp, or `None` for a node that holds
-    /// none. The function lets go of the engine's session with the last of its holders.
-    #[cfg(feature = "unstable")]
-    fn node_clock(&self) -> Box<dyn Fn() -> Option<uhlc::Timestamp> + Send + Sync> {
-        match self {
-            Engine::Router(router) => {
-                let hlc = router.node.node_hlc();
-                Box::new(move || {
-                    hlc.clock_stamp()
-                        .as_ref()
-                        .and_then(port_glue::timestamp_from)
-                })
-            }
-            Engine::Tokio(state) => {
-                let shared = state.shared.clone();
-                Box::new(move || {
-                    shared
-                        .as_engine()
-                        .node_timestamp()
-                        .as_ref()
-                        .and_then(port_glue::timestamp_from)
-                })
-            }
-        }
-    }
-
-    /// The node's clock, as a session lends it ([`Session::hlc`]), or `None` for a node that
-    /// holds none.
-    #[cfg(feature = "internal")]
-    fn node_hlc(&self) -> Option<NodeHlc> {
-        match self {
-            Engine::Router(router) => NodeHlc::over(router.node.node_hlc()),
-            Engine::Tokio(state) => NodeHlc::over(state.shared.node_hlc().clone()),
-        }
-    }
-
-    /// The next timestamp off the node's clock, or `None` for a node that holds none: a read of the
-    /// clock, to which no stamping policy applies (upstream's `Session::new_timestamp` reads its
-    /// runtime's clock whatever it is).
-    fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
-        match self {
-            Engine::Router(router) => router
-                .node
-                .node_hlc()
-                .clock_stamp()
-                .as_ref()
-                .and_then(port_glue::timestamp_from),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .node_timestamp()
-                .as_ref()
-                .and_then(port_glue::timestamp_from),
-        }
-    }
-
-    /// The wall clock's time the session's own clock tells: none, as this engine's is the host's.
-    fn wall_time(&self) -> Option<uhlc::NTP64> {
-        None
-    }
-
-    /// The locators the session's listeners got, without the loopback ones, as words.
-    #[cfg(any(feature = "unstable", feature = "internal"))]
-    fn listen_locators(&self) -> Vec<String> {
-        match self {
-            Engine::Tokio(state) => state.shared.as_engine().listen_locators(),
-            Engine::Router(router) => router.node.listen_locators().to_vec(),
-        }
-    }
-
-    /// The graph of each region the session's admin space answers a `linkstate` query for, as
-    /// text, by the region's name: a router node holds the graph of its routers, the north
-    /// region, and the one of its peers, the south region they are in.
-    fn linkstate_regions(&self) -> Vec<(String, String)> {
-        match self {
-            Engine::Tokio(state) => state.shared.as_engine().linkstate_regions(),
-            Engine::Router(router) => router.node.forwarder().linkstate_regions_text(),
-        }
-    }
-
-    /// The views the admin space of the session answers from, whatever its mode.
-    fn admin_views(&self) -> AdminViews {
-        match self {
-            Engine::Router(router) => {
-                let forwarder = router.node.forwarder();
-                AdminViews::Node(RouterAdminViews {
-                    admin: forwarder.admin_views(),
-                    locators: router.node.listen_locators().to_vec(),
-                })
-            }
-            Engine::Tokio(state) => AdminViews::Faces {
-                transports: Arc::downgrade(&state.shared.transports_cell()),
-                locators: state.shared.as_engine().listen_locators(),
-            },
-        }
-    }
-
-    /// Host `handler` as the queryable of the session's admin space on `key`, routed: it is
-    /// declared to every node the session is linked to, as upstream's runtime declares it through
-    /// a face of its routing tables in every mode
-    /// (`zenoh/src/net/runtime/adminspace.rs` @ `let primitives = runtime.state.router.new_session(admin.clone());`).
-    /// A node answers from the router's own thread and a registry of faces on the face the query
-    /// came in on; both declare it as upstream does, not complete
-    /// (`ADMIN_QUERYABLE_COMPLETE`, after `zenoh/src/net/runtime/adminspace.rs` @
-    /// `ext_info: QueryableInfoType::DEFAULT,`).
-    fn host_admin_queryable(&self, key: &str, handler: AdminQueryHandler) {
-        use wz_capi_port::{QueryRow, QueryableSink};
-        use wz_runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE;
-        use wz_session_core::query_sink::{QueryRef, ReplyOut};
-
-        match self {
-            Engine::Router(router) => {
-                let Ok(id) = router.entity_id() else {
-                    tracing::error!("Unable to serve the admin space: no entity id is left");
-                    return;
-                };
-                router.node.forwarder().register_local_queryable(
-                    id,
-                    key,
-                    ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _: Id| {
-                        handler(view, out)
-                    }),
-                );
-            }
-            Engine::Tokio(state) => {
-                // One callback, answering through the handler by the row of the call: the answer
-                // is made inside the call, so the face's own query is never kept. The session is
-                // held weakly, as the queryable lives in it.
-                let engine = state.shared.as_engine();
-                let answering = Arc::downgrade(&engine);
-                let sink =
-                    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, _queryable| {
-                        if let Some(engine) = answering.upgrade() {
-                            let _ = wz_capi_port::answer_query(
-                                &*engine,
-                                row,
-                                view.keyexpr,
-                                &mut |out| {
-                                    handler(view, out);
-                                },
-                            );
-                        }
-                    });
-                let _ = engine.declare_entity_on_wire(
-                    key,
-                    port_glue::wire_key_of(0, None),
-                    None,
-                    wz_capi_port::ListenerAsk::queryable(
-                        port_glue::engine_locality(Locality::Any),
-                        ADMIN_QUERYABLE_COMPLETE,
-                        false,
-                        sink,
-                    ),
-                );
-            }
-        }
-    }
-
-    /// Tell `sink` each time a face comes up or goes down, from now on, until
-    /// [`Engine::unwatch_faces`] is called with the id returned.
-    #[cfg(feature = "unstable")]
-    fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
-        match self {
-            Engine::Router(router) => Ok(router
-                .node
-                .forwarder()
-                .watch_faces(port_glue::face_sink(sink))),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .watch_faces(port_glue::face_sink(sink))
-                .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into()),
-        }
-    }
-
-    /// Stop the watch `id` and let go of its sink.
-    #[cfg(feature = "unstable")]
-    fn unwatch_faces(&self, id: u64) {
-        match self {
-            Engine::Router(router) => {
-                router.node.forwarder().unwatch_faces(id);
-            }
-            Engine::Tokio(state) => {
-                state.shared.as_engine().unwatch_faces(id);
-            }
-        }
-    }
-
-    /// The key expression declarations the engine holds, `(id, key)` in declaration order.
-    #[cfg(test)]
-    fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
-        match self {
-            Engine::Tokio(state) => state.shared.keyexpr_declarations(),
-            Engine::Router(_) => Vec::new(),
-        }
-    }
-
-    /// Whether the engine holds the write filter `id`, through the port.
-    #[cfg(test)]
-    fn write_filter_active(&self, id: Id) -> bool {
-        match self {
-            Engine::Tokio(state) => state.shared.as_engine().write_filter_active(id),
-            // A node holds no write filter of a session's, as its port answers.
-            Engine::Router(_) => false,
-        }
-    }
-
-    /// Ask the get `order` names of the engine through the port, with `callback` for its
-    /// replies, as every get of a session is asked: the number of legs issued.
-    #[cfg(test)]
-    fn port_get(
-        &self,
-        order: &wz_capi_port::GetOrder<'_>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, wz_capi_port::Refusal> {
-        match self {
-            Engine::Tokio(state) => state.shared.as_engine().issue_get(order, None, callback),
-            // A node asks its gets through its own door, which reads the node's tables.
-            Engine::Router(_) => Err(wz_capi_port::Refusal::NotBuilt),
-        }
-    }
-
-    /// Publish what `publication` says: to the matching subscribers of the session itself and to
-    /// every peer, as its destination allows.
-    fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
-        match self {
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(publication.links)?;
-                RouterEngine::refuse_retry(publication.retry)?;
-                RouterEngine::refuse_atomic(publication.atomic)?;
-                tokio_engine::router_publish(&router.node, publication)
-            }
-            Engine::Tokio(state) => {
-                let attachment = port_glue::attachment_bytes(publication);
-                let options = port_glue::publish_options(publication, attachment.as_deref());
-                let wire = port_glue::wire_key(publication);
-                // A put whose payload is a buffer of shared memory is sent as the buffer: its
-                // descriptor to a peer that negotiated shared memory, its bytes to any other.
-                #[cfg(feature = "shared-memory")]
-                if publication.kind == SampleKind::Put {
-                    let engine = state.shared.as_engine();
-                    let shared = port_glue::put_buffer(publication, || engine.has_shm_peer());
-                    if let Some(handle) = shared {
-                        let answer = engine.publish_shm_on_wire_all(
-                            publication.key,
-                            &wire,
-                            handle,
-                            &options,
-                        );
-                        return port_glue::publish_answer(answer, publication);
-                    }
-                }
-                let payload = publication.payload.to_bytes();
-                let answer = state.shared.as_engine().publish_on_wire_all(
-                    publication.key,
-                    &wire,
-                    &payload,
-                    &options,
-                );
-                port_glue::publish_answer(answer, publication)
-            }
-        }
-    }
-
-    /// Take samples for what `subscription` says, until [`Engine::undeclare_subscriber`] is called
-    /// with the id returned. The samples are those of the session's own publications and those of
-    /// every peer, as its origin allows.
-    fn declare_subscriber(&self, subscription: Subscription<'_>) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                let Subscription {
-                    key,
-                    origin,
-                    links,
-                    callback,
-                    notifier,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                    ..
-                } = subscription;
-                RouterEngine::refuse_links(links)?;
-                let sink = port_glue::subscriber_sink(
-                    callback,
-                    notifier,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                );
-                let id = router.entity_id()?;
-                router.node.forwarder().host_subscriber_from(
-                    id,
-                    key,
-                    port_glue::engine_locality(origin),
-                    Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
-                );
-                Ok(id)
-            }
-            Engine::Tokio(state) => {
-                let Subscription {
-                    key,
-                    scope,
-                    suffix,
-                    origin,
-                    links,
-                    callback,
-                    notifier,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                } = subscription;
-                let wire = port_glue::wire_key_of(scope, suffix);
-                // Through the port's one entry, as every preset declares a subscriber.
-                let declared = state
-                    .shared
-                    .as_engine()
-                    .declare_entity_on_link_set(
-                        key,
-                        wire,
-                        links,
-                        None,
-                        wz_capi_port::ListenerAsk::subscriber(
-                            port_glue::engine_locality(origin),
-                            port_glue::subscriber_sink(
-                                callback,
-                                notifier,
-                                #[cfg(feature = "unstable")]
-                                timestamps,
-                            ),
-                        ),
-                    )
-                    .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
-                tokio_engine::id_of(declared.id, "subscriber")
-            }
-        }
-    }
-
-    /// Stop the delivery to the subscription `id` and let go of what it keeps.
-    fn undeclare_subscriber(&self, id: Id) {
-        match self {
-            // Returns at once, as upstream's undeclare does: one that is asked to wait for the
-            // callbacks waits on the subscriber's own group of them.
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
-            Engine::Router(router) => {
-                let face = router
-                    .liveliness
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
-                match face {
-                    Some(face) => {
-                        router.node.liveliness().unsubscribe(face);
-                    }
-                    None => {
-                        router.node.forwarder().unhost_subscriber(id);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Declare the publisher `publisher` says: the engine keeps the interest in the subscribers
-    /// matching its key, and asks every peer for them as upstream's declaration does, unless the
-    /// publisher writes to the session itself. The id is released by
-    /// [`Engine::undeclare_publisher`].
-    fn declare_publisher(&self, publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
-        match self {
-            // A router holds the declarations of every face it serves, so a publisher has no
-            // interest to send for: its matching is worked out from the tables the router holds.
-            // The admin space lists it, as it lists the publisher of a client, from the interest
-            // the node's own face keeps.
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(publisher.links)?;
-                RouterEngine::refuse_retry(publisher.retry)?;
-                RouterEngine::refuse_atomic(publisher.atomic)?;
-                let id = router.entity_id()?;
-                router
-                    .node
-                    .forwarder()
-                    .declare_local_interest(u64::from(id), publisher.key, false);
-                Ok(id)
-            }
-            // The interest the declaration sends is for the matching of the key and is asked of
-            // every link: the links a publisher writes to are those of each put it makes.
-            Engine::Tokio(state) => {
-                let PublisherDeclaration {
-                    key,
-                    scope,
-                    suffix,
-                    destination,
-                    links: _,
-                    retry: _,
-                    atomic: _,
-                } = publisher;
-                let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
-                let id = state
-                    .shared
-                    .as_engine()
-                    .declare_write_filter(
-                        wz_capi_core::faces::FilterPlane::Subscribers,
-                        key,
-                        &wire,
-                        ask,
-                        port_glue::engine_locality(destination),
-                        None,
-                    )
-                    .map_err(|refused| zerror!("the engine refused a publisher: {refused}"))?
-                    .id;
-                // A filter's id is the 32 bits an `Id` holds.
-                Ok(id)
-            }
-        }
-    }
-
-    /// Let go of the publisher `id`: the engine retracts its interest once no other publisher on
-    /// the key holds it.
-    fn undeclare_publisher(&self, id: Id) {
-        match self {
-            Engine::Router(router) => router
-                .node
-                .forwarder()
-                .undeclare_local_interest(u64::from(id), false),
-            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
-        }
-    }
-
-    /// Answer the queries for what `queryable` says, until [`Engine::undeclare_queryable`] is
-    /// called with the id returned. The queries are those of the session itself and of every
-    /// peer, as the origin allows.
-    fn declare_queryable(&self, queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                let QueryableDeclaration {
-                    key,
-                    complete,
-                    origin,
-                    links,
-                    callback,
-                    notifier,
-                    zid,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                    shm_promoter,
-                    ..
-                } = queryable;
-                RouterEngine::refuse_links(links)?;
-                let id = router.entity_id()?;
-                // The node is held weakly: the queryable lives in it.
-                #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                let promotion = shm_promoter.map(|promoter| {
-                    let forwarder = router.node.forwarder().downgrade();
-                    query_glue::ReplyPromotion::new(promoter, move || {
-                        forwarder
-                            .upgrade()
-                            .is_some_and(|forwarder| forwarder.has_shm_peer())
-                    })
-                });
-                let sink = query_glue::queryable_sink(
-                    &router.node.as_engine(),
-                    callback,
-                    notifier,
-                    zid,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                    promotion,
-                );
-                // The node hands each query to the one sink with the row of its call, which the
-                // sink keeps the query by.
-                let handler = router.node.query_handler(sink);
-                router.node.forwarder().host_queryable_from(
-                    id,
-                    key,
-                    complete,
-                    port_glue::engine_locality(origin),
-                    handler,
-                );
-                Ok(id)
-            }
-            Engine::Tokio(state) => {
-                let QueryableDeclaration {
-                    key,
-                    scope,
-                    suffix,
-                    complete,
-                    origin,
-                    links,
-                    callback,
-                    notifier,
-                    zid,
-                    #[cfg(feature = "unstable")]
-                    timestamps,
-                    #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                    shm_promoter,
-                } = queryable;
-                let wire = port_glue::wire_key_of(scope, suffix);
-                // The registry is held weakly: the queryable lives in it.
-                #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                let promotion = shm_promoter.map(|promoter| {
-                    let engine = Arc::downgrade(&state.shared.as_engine());
-                    query_glue::ReplyPromotion::new(promoter, move || {
-                        engine.upgrade().is_some_and(|engine| engine.has_shm_peer())
-                    })
-                });
-                // Through the port's one entry, as every preset declares a queryable.
-                let engine = state.shared.as_engine();
-                let declared = engine
-                    .declare_entity_on_link_set(
-                        key,
-                        wire,
-                        links,
-                        None,
-                        wz_capi_port::ListenerAsk::queryable(
-                            port_glue::engine_locality(origin),
-                            complete,
-                            false,
-                            query_glue::queryable_sink(
-                                &engine,
-                                callback,
-                                notifier,
-                                zid,
-                                #[cfg(feature = "unstable")]
-                                timestamps,
-                                #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-                                promotion,
-                            ),
-                        ),
-                    )
-                    .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
-                tokio_engine::id_of(declared.id, "queryable")
-            }
-        }
-    }
-
-    /// Stop the queries to the queryable `id` and let go of what it keeps.
-    fn undeclare_queryable(&self, id: Id) {
-        match self {
-            // Returns at once, as upstream's undeclare does unless it is asked to wait.
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
-            Engine::Router(router) => {
-                router.node.forwarder().unhost_queryable(id);
-            }
-        }
-    }
-
-    /// Ask the query `request` says: to the queryables of the session itself and to every peer, as
-    /// its destination allows. The replies are handed to its callback, which is dropped once the
-    /// last of them has been, whether the query was answered, timed out or was cancelled.
-    fn query(&self, request: QueryRequest<'_>) -> ZResult<()> {
-        match self {
-            Engine::Tokio(state) => query_glue::ask(state.shared.engine_ref(), request),
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(request.links)?;
-                RouterEngine::refuse_peer(request.peer)?;
-                tokio_engine::router_ask(&router.node, request)
-            }
-        }
-    }
-
-    /// End every get `owner` asked that is still under way: each callback is let go of as its
-    /// legs end, and the channel of each ends. It does not wait for that: the waits of a close and
-    /// of a querier's undeclaration are their sync groups'.
-    fn cancel_gets_of(&self, owner: GetsOwner) {
-        match self {
-            Engine::Router(router) => {
-                wz_capi_port::SessionApi::cancel_gets_of(&*router.node, owner, false)
-            }
-            Engine::Tokio(state) => state.shared.as_engine().cancel_gets_of(owner, false),
-        }
-    }
-
-    /// Declare the querier `querier` says: the engine keeps the interest in the queryables
-    /// matching its key, and asks every peer for them as upstream's declaration does, unless the
-    /// querier asks the session itself. The id is released by [`Engine::undeclare_querier`].
-    fn declare_querier(&self, querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(querier.links)?;
-                RouterEngine::refuse_peer(querier.peer)?;
-                let id = router.entity_id()?;
-                router
-                    .node
-                    .forwarder()
-                    .declare_local_interest(u64::from(id), querier.key, true);
-                Ok(id)
-            }
-            // As for a publisher, the interest is asked of every link and each query carries the
-            // links it goes out on.
-            Engine::Tokio(state) => {
-                let QuerierDeclaration {
-                    key,
-                    scope,
-                    suffix,
-                    destination,
-                    links: _,
-                    peer: _,
-                } = querier;
-                let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
-                // Which queryables count for the matching of the querier depends on the target
-                // of each query, which the matching slice reads when it asks (slice Z4).
-                let id = state
-                    .shared
-                    .as_engine()
-                    .declare_write_filter(
-                        wz_capi_core::faces::FilterPlane::Queryables {
-                            complete_required: false,
-                        },
-                        key,
-                        &wire,
-                        ask,
-                        port_glue::engine_locality(destination),
-                        None,
-                    )
-                    .map_err(|refused| zerror!("the engine refused a querier: {refused}"))?
-                    .id;
-                // A filter's id is the 32 bits an `Id` holds.
-                Ok(id)
-            }
-        }
-    }
-
-    /// Let go of the querier `id`: the engine retracts its interest once no other querier on the
-    /// key holds it.
-    fn undeclare_querier(&self, id: Id) {
-        match self {
-            Engine::Router(router) => router
-                .node
-                .forwarder()
-                .undeclare_local_interest(u64::from(id), true),
-            Engine::Tokio(state) => state.shared.as_engine().undeclare_write_filter(id),
-        }
-    }
-
-    /// Tell `callback` whether anything `kind` counts matches `key` among the declarations
-    /// `destination` admits, now if it does and each time that changes, until
-    /// [`Engine::undeclare_matching_listener`] is called with the id returned. `notifier` is let go
-    /// with the callback.
-    fn declare_matching_listener(
-        &self,
-        kind: MatchingStatusType,
-        key: &str,
-        destination: Locality,
-        callback: Callback<MatchingStatus>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                let sink = port_glue::matching_sink(callback, notifier);
-                let id = router.node.watch_matching(
-                    tokio_engine::router_plane_of(kind),
-                    key,
-                    port_glue::engine_locality(destination),
-                    Box::new(move |matching| sink.call(matching)),
-                );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a matching listener {id}, more than an id holds")
-                        .into()
-                })
-            }
-            Engine::Tokio(state) => {
-                let id = state
-                    .shared
-                    .as_engine()
-                    .declare_matching_listener_in(
-                        port_glue::plane_of(kind),
-                        key,
-                        port_glue::matching_sink(callback, notifier),
-                        port_glue::engine_locality(destination),
-                    )
-                    .map_err(|refused| {
-                        zerror!("the engine refused a matching listener: {refused}")
-                    })?;
-                Id::try_from(id).map_err(|_| {
-                    zerror!(
-                        "the engine numbered a matching listener {id}, which is more than an id \
-                         holds"
-                    )
-                    .into()
-                })
-            }
-        }
-    }
-
-    /// Stop the matching listener `id` and let go of its callback.
-    fn undeclare_matching_listener(&self, id: Id) {
-        match self {
-            Engine::Router(router) => router.node.unwatch_matching(u64::from(id)),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_matching_listener(u64::from(id)),
-        }
-    }
-
-    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
-    /// key that intersects `key` (every key with none), until [`Engine::undeclare_decl_watch`] is
-    /// called with the word returned. `notifier` is let go with the callback.
-    #[cfg(feature = "declaration-watch")]
-    fn declare_decl_watch(
-        &self,
-        kind: DeclarationKind,
-        key: Option<&str>,
-        callback: Callback<DeclarationEvent>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> ZResult<u64> {
-        match self {
-            Engine::Router(router) => port_glue::declare_decl_watch(
-                &*router.node.as_engine(),
-                kind,
-                key,
-                callback,
-                notifier,
-            ),
-            Engine::Tokio(state) => port_glue::declare_decl_watch(
-                state.shared.engine_ref(),
-                kind,
-                key,
-                callback,
-                notifier,
-            ),
-        }
-    }
-
-    /// Stop the declaration watch `row` names and let go of its callback.
-    #[cfg(feature = "declaration-watch")]
-    fn undeclare_decl_watch(&self, row: u64) {
-        match self {
-            Engine::Router(router) => {
-                port_glue::undeclare_decl_watch(&*router.node.as_engine(), row)
-            }
-            Engine::Tokio(state) => port_glue::undeclare_decl_watch(state.shared.engine_ref(), row),
-        }
-    }
-
-    /// Announce a liveliness token on `key` to every peer, now and later, until
-    /// [`Engine::undeclare_liveliness_token`] is called with the id returned.
-    fn declare_liveliness_token(
-        &self,
-        key: &str,
-        scope: ExprId,
-        suffix: Option<String>,
-        links: Links,
-    ) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(links)?;
-                let id = router.entity_id()?;
-                router.node.declare_token(id, key);
-                Ok(id)
-            }
-            Engine::Tokio(state) => {
-                let wire = port_glue::wire_key_of(scope, suffix);
-                // Through the port's one entry; with no retraction key named, the retraction
-                // names its token by id alone, as upstream's does.
-                let declared = state
-                    .shared
-                    .as_engine()
-                    .declare_entity_on_link_set(
-                        key,
-                        wire,
-                        links,
-                        None,
-                        wz_capi_port::ListenerAsk::token(()),
-                    )
-                    .map_err(|refused| {
-                        zerror!("the engine refused a liveliness token: {refused}")
-                    })?;
-                tokio_engine::id_of(declared.id, "liveliness token")
-            }
-        }
-    }
-
-    /// Retract the liveliness token `id`, which tells the peers it is gone.
-    fn undeclare_liveliness_token(&self, id: Id) {
-        match self {
-            Engine::Router(router) => router.node.undeclare_token(id),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
-        }
-    }
-
-    /// Take the changes of the liveliness tokens the peers hold for what `subscription` says,
-    /// until [`Engine::undeclare_subscriber`] is called with the id returned: the ids are those of
-    /// the subscribers of the engine.
-    fn declare_liveliness_subscriber(
-        &self,
-        subscription: LivelinessSubscription<'_>,
-    ) -> ZResult<Id> {
-        match self {
-            Engine::Router(router) => {
-                let LivelinessSubscription {
-                    key,
-                    history,
-                    links,
-                    callback,
-                    notifier,
-                    ..
-                } = subscription;
-                RouterEngine::refuse_links(links)?;
-                // The node tells the subscription through its own face alone: one leg.
-                let id = router.entity_id()?;
-                let sink = port_glue::liveliness_sink(callback, notifier);
-                let face = router.node.liveliness().subscribe(
-                    key,
-                    history,
-                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| sink.call(change)),
-                );
-                // Undeclared through the subscribers' call, which finds it here by its id.
-                router
-                    .liveliness
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(id, face);
-                Ok(id)
-            }
-            Engine::Tokio(state) => {
-                let LivelinessSubscription {
-                    key,
-                    scope,
-                    suffix,
-                    history,
-                    links,
-                    callback,
-                    notifier,
-                } = subscription;
-                let wire = port_glue::wire_key_of(scope, suffix);
-                // Through the port's one entry, its callback counting each leg the registry tells it
-                // through.
-                let declared = state
-                    .shared
-                    .as_engine()
-                    .declare_entity_on_link_set(
-                        key,
-                        wire,
-                        links,
-                        None,
-                        wz_capi_port::ListenerAsk::liveliness_subscriber(
-                            history,
-                            port_glue::liveliness_sink(callback, notifier),
-                        ),
-                    )
-                    .map_err(|refused| {
-                        zerror!("the engine refused a liveliness subscriber: {refused}")
-                    })?;
-                tokio_engine::id_of(declared.id, "liveliness subscriber")
-            }
-        }
-    }
-
-    /// Ask which liveliness tokens are alive: the query `request` says.
-    fn liveliness_query(&self, request: LivelinessRequest<'_>) -> ZResult<()> {
-        match self {
-            // A router node answers it through its engine as the registry does, so the timeout,
-            // the cancellation token and the notifier of the request are kept the same way.
-            Engine::Router(router) => {
-                RouterEngine::refuse_links(request.links)?;
-                let node: &wz_capi_port::PortEngine = &*router.node;
-                query_glue::ask_liveliness(
-                    request,
-                    Box::new(move |key, wire, timeout_ms, token, reply| {
-                        node.issue_get(
-                            &wz_capi_port::GetOrder::plain(
-                                key,
-                                wire,
-                                wz_capi_port::GetOf::tokens(
-                                    timeout_ms,
-                                    wz_session_core::reply_sink::DeadlineTold::Reply,
-                                ),
-                            ),
-                            token,
-                            reply,
-                        )
-                    }),
-                )
-            }
-            // The registry's own door is the one that takes a set of links; for a query that
-            // states none it is the walk the port's door makes.
-            Engine::Tokio(state) => {
-                let (shared, links) = (&state.shared, request.links);
-                query_glue::ask_liveliness(
-                    request,
-                    Box::new(move |key, wire, timeout_ms, token, reply| {
-                        // The registry's door is handed the query's fan, registered on its token
-                        // before any leg is asked, as the port's is, and held by the query's one
-                        // callback, after it. Each face's leg holds a count of that callback.
-                        let token_fan = wz_capi_port::cancellation::fan_on(
-                            token,
-                            wz_capi_core::fan_undo::canceller(),
-                        )?;
-                        let fan = token_fan.as_deref();
-                        let reply = Arc::new(wz_capi_core::fan_undo::holding_fan(
-                            token_fan.clone(),
-                            reply,
-                        ));
-                        let mut leg = || shared.face_leg(&reply);
-                        Ok(shared.liveliness_get_on_links(
-                            key,
-                            wire,
-                            wz_capi_core::runtime::session::LivelinessGetOptions::default()
-                                .with_timeout_ms(timeout_ms)
-                                .with_deadline_told(
-                                    wz_session_core::reply_sink::DeadlineTold::Reply,
-                                ),
-                            links,
-                            fan,
-                            &mut leg,
-                        ))
-                    }),
-                )
-            }
-        }
-    }
-
-    /// Whether anything `kind` counts matches `key` among the declarations `destination` admits.
-    fn matching_status(
-        &self,
-        kind: MatchingStatusType,
-        key: &str,
-        destination: Locality,
-    ) -> ZResult<bool> {
-        match self {
-            Engine::Router(router) => Ok(router.node.matching_status(
-                tokio_engine::router_plane_of(kind),
-                key,
-                port_glue::engine_locality(destination),
-            )),
-            Engine::Tokio(state) => state
-                .shared
-                .as_engine()
-                .matching_status(
-                    port_glue::plane_of(kind),
-                    key,
-                    port_glue::engine_locality(destination),
-                )
-                .ok_or_else(|| zerror!("this engine has no matching status").into()),
-        }
-    }
 }
 
 #[cfg(not(wz_engine))]
@@ -2173,9 +475,7 @@ impl Engine {
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
     ) -> ZResult<(Engine, ZenohId)> {
-        bail!(
-            "this build of zenoh selects no engine: enable the feature `engine-tokio` or `engine-coop`"
-        )
+        bail!("this build of zenoh selects no engine: enable the feature `engine-coop`")
     }
 
     fn is_closed(&self) -> bool {
@@ -2368,10 +668,10 @@ impl Engine {
     }
 }
 
-/// The cooperative engine (`engine-coop`, in a build that does not select the tokio engine too):
+/// The cooperative engine (`engine-coop`):
 /// each operation it does not carry for this crate is refused by name, and one that holds nothing
 /// to refuse (an undeclaration of what was never declared) does nothing.
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(feature = "engine-coop")]
 impl Engine {
     /// Open a session on this engine, from the document the configuration is, under `snapshot`,
     /// the policies and the limits the open resolved (`Config::resolve_policies`).
@@ -2460,8 +760,7 @@ impl Engine {
         self.coop().write_filter_active(id)
     }
 
-    /// Ask the get `order` names of the engine through the port, as the tokio engine's
-    /// [`Engine::port_get`].
+    /// Ask the get `order` names of the engine through the port.
     #[cfg(test)]
     fn port_get(
         &self,
@@ -2484,7 +783,7 @@ impl Engine {
     }
 
     /// The transport of every established peer with the links under it, through the engine's
-    /// connectivity, as the tokio engine lists them.
+    /// connectivity.
     #[cfg(feature = "unstable")]
     fn faces(&self) -> Vec<Face> {
         self.coop().faces()
@@ -2507,7 +806,7 @@ impl Engine {
     }
 
     /// The engine runs one session and routes for it alone, so the session records the routing
-    /// of what it sends on its own stack, as the tokio engine's single session does.
+    /// of what it sends on its own stack.
     #[cfg(feature = "unstable")]
     fn records_routing(&self) -> bool {
         false
@@ -2655,8 +954,6 @@ impl Engine {
     }
 }
 
-/// The reading of a configuration for the tokio engine: its role, its endpoints, the document its
-/// plan is made from, and the words an open that cannot be carried out is refused in.
 /// What the plan of an open reads from the configuration, and the refusals an open makes of it
 /// before any engine is asked: the same for every engine a build selects.
 #[cfg(wz_engine)]
@@ -3047,10 +1344,10 @@ mod open_document {
     }
 }
 
-// The cooperative engine's session, which a build that selects it alone opens (`build.rs`).
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+// The cooperative engine's session.
+#[cfg(feature = "engine-coop")]
 mod coop_engine;
-// What either engine is handed and hands back through the port.
+// What the engine is handed and hands back through the port.
 #[cfg(wz_engine)]
 mod port_glue;
 // The engine and the readings zenoh-ext hosts its advanced entities through
@@ -3059,408 +1356,6 @@ mod port_glue;
 pub(crate) mod advanced_host;
 #[cfg(wz_engine)]
 mod query_glue;
-// The recorder of the tokio engine's span test, and of the system layer's
-// (`tests/system/files/spans.rs`): one subscriber for a test binary.
-#[cfg(all(test, feature = "engine-tokio"))]
-mod span_witness;
-
-#[cfg(feature = "engine-tokio")]
-mod tokio_engine {
-    use super::open_document::listener_error;
-    #[cfg(feature = "unstable")]
-    use super::port_glue::engine_stack_of;
-    #[cfg(feature = "shared-memory")]
-    use super::port_glue::put_buffer;
-    use super::port_glue::{attachment_bytes, publish_options};
-    use super::query_glue::{asked_of, reply_callback, Asked};
-    pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
-    pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
-    pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
-    use wz_capi_core::{
-        drive::OpenError, open_plan::SessionReach, runtime::session_glue::WhatAmI as EngineWhatAmI,
-        session_defaults::PromotedMessages,
-    };
-    // A build with shared memory gives every session a reader.
-    #[cfg(not(feature = "shared-memory"))]
-    pub(super) use wz_capi_core::faces::no_shm_clients;
-    use wz_capi_core::runtime::reply_sink::ReplyRef;
-    pub(super) use wz_capi_core::runtime::sink::SampleRef;
-    use zenoh_protocol::core::WhatAmI;
-    use zenoh_result::ZResult;
-
-    use super::{Arc, Publication, QueryRequest};
-    #[cfg(feature = "shared-memory")]
-    use crate::api::sample::SampleKind;
-    use crate::api::{handlers::Callback, matching::MatchingStatusType, Id};
-
-    /// The id the API names an entity of the registry by: the registry names its entities by
-    /// their ids ([`wz_capi_port::EntityRow::by_id`]), so a row that names none is not one of its
-    /// own.
-    pub(super) fn id_of(row: wz_capi_port::EntityRow, kind: &str) -> ZResult<Id> {
-        row.as_id()
-            .ok_or_else(|| zerror!("the engine named a {kind} by no id").into())
-    }
-
-    /// Start a scout for the roles `what` names, on the group, the interface and the hop limit
-    /// the configuration states, handing each Hello to `callback` as it arrives, until what this
-    /// returns is dropped.
-    ///
-    /// Upstream's `scout` reads only the scouting group of its configuration
-    /// (`zenoh/src/api/scouting.rs` @ `zenoh_config::defaults::scouting::multicast::address`): the node it would be is not
-    /// asked, so the engine is given the document as a peer's, which changes nothing it reads.
-    /// A Hello that names no role, an id of no length or no locator that parses is a Hello that
-    /// cannot be told in this crate's words, and is left out as one that does not decode is.
-    pub(super) fn start_scout(
-        what: zenoh_protocol::core::WhatAmIMatcher,
-        config: &crate::api::config::Config,
-        callback: Callback<zenoh_config::wrappers::Hello>,
-    ) -> ZResult<Box<dyn Send>> {
-        use wz_capi_core::{
-            runtime::zenoh_config::{SecretText, ZenohNodeConfig},
-            scouting_node::{ScoutStream, ScoutingPlan},
-        };
-        use zenoh_protocol::{
-            core::{Locator, ZenohIdProto},
-            scouting::HelloProto,
-        };
-
-        let expanded = config.0.clone().expanded();
-        let document =
-            super::open_document::document_of(&expanded, EngineWhatAmI::Peer, &expanded.id())?;
-        let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
-            .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
-            .config;
-        let asked = crate::api::scouting::roles_asked(what);
-        let plan = ScoutingPlan::for_scout(&node, asked)
-            .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?;
-        // The scout's snapshot, resolved from its configuration as an open resolves one.
-        let policy = config.resolve_policies()?.policy;
-        let stream = ScoutStream::start(plan, policy, asked, move |hello| {
-            let whatami = match hello.whatami {
-                EngineWhatAmI::Router => WhatAmI::Router,
-                EngineWhatAmI::Peer => WhatAmI::Peer,
-                EngineWhatAmI::Client => WhatAmI::Client,
-            };
-            let Ok(zid) = ZenohIdProto::try_from(hello.zid.as_slice()) else {
-                return;
-            };
-            let locators = hello
-                .locators
-                .iter()
-                .filter_map(|text| Locator::try_from(text.as_str()).ok())
-                .collect();
-            callback.call(
-                HelloProto {
-                    version: hello.version,
-                    whatami,
-                    zid,
-                    locators,
-                }
-                .into(),
-            );
-        })
-        .map_err(|error| zerror!("the scout cannot be started: {error}"))?;
-        Ok(Box::new(stream))
-    }
-
-    /// What a session of this crate applies itself of the keys only a session applies: the QoS
-    /// `qos/publication` gives its publications, always; shared memory in a build with it, whose
-    /// open makes the subsystem when asked; and, with the provider of the session as well
-    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`);
-    /// and the plugins the `plugins` section configures, in a build with them (`api::plugins`).
-    pub(super) const SESSION_REACH: SessionReach = SessionReach {
-        publication_qos: true,
-        shared_memory: cfg!(feature = "shared-memory"),
-        promotion: if cfg!(all(feature = "shared-memory", feature = "unstable")) {
-            PromotedMessages::ALL
-        } else {
-            PromotedMessages::NONE
-        },
-        plugin_host: cfg!(feature = "plugins"),
-        plugin_loader: cfg!(feature = "plugin-dynamic-loading"),
-    };
-
-    /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
-    /// priority and the express flag and nothing else yet: each setting it cannot carry refuses
-    /// the publication by name, and is not dropped. A delete takes the route a put to its key
-    /// would, and carries no priority or express flag of its own.
-    pub(super) fn router_publish(
-        node: &wz_capi_core::drive::RouterState,
-        publication: &Publication<'_>,
-    ) -> ZResult<()> {
-        let forwarder = node.forwarder();
-        // The metadata of the publication rides the push to the other faces and the sample the
-        // session's own subscribers are handed, as the options of a session describe them.
-        let attachment = attachment_bytes(publication);
-        let options = publish_options(publication, attachment.as_deref());
-        // The node records its own routing on the stack of each face it hands the message to,
-        // as upstream's dispatcher does, so the stack that leaves is the one the send started and
-        // not the one this crate adds its routing to for an engine that records none.
-        #[cfg(feature = "unstable")]
-        let options = if publication.ts_stack.is_some() {
-            options.with_ts_stack(publication.ts_stack.as_ref().map(engine_stack_of), None)
-        } else {
-            options
-        };
-        let payload = publication.payload.to_bytes();
-        // A put whose payload is a buffer of shared memory is sent as the buffer: its descriptor
-        // to a face that negotiated shared memory, its bytes to any other.
-        #[cfg(feature = "shared-memory")]
-        if publication.kind == SampleKind::Put {
-            if let Some(handle) = put_buffer(publication, || node.has_shm_peer()) {
-                return node
-                    .publish_shm(publication.key, handle, &options)
-                    .map_err(|error| {
-                        zerror!("the node could not publish on {}: {error}", publication.key).into()
-                    });
-            }
-        }
-        // The node's refusal, made before any face is sent the publication (a codec that cannot
-        // build it, or a message longer than the node may send), is the put's answer, as the
-        // registry's refused leg is (`FanoutError::ExceedsCapacity`).
-        let published = forwarder.publish_with(publication.key, &payload, &options);
-        published.map_err(|error| {
-            zerror!(
-                "the router could not publish on {}: {error}",
-                publication.key
-            )
-            .into()
-        })
-    }
-
-    /// Ask the query `request` says as the node's own face of a router node: the router routes
-    /// it to the queryables of the faces that hold one, and each reply is handed to the callback
-    /// on the face's thread. The callback is dropped once the router has told the face the end of
-    /// the replies, which ends the channel of a handler.
-    pub(super) fn router_ask(
-        node: &Arc<wz_capi_core::drive::RouterState>,
-        request: QueryRequest<'_>,
-    ) -> ZResult<()> {
-        let Asked {
-            key,
-            options,
-            #[cfg(feature = "shared-memory")]
-            shm_value,
-            callback,
-            query_token,
-            owner,
-            consolidation,
-            ..
-        } = asked_of(
-            request,
-            #[cfg(feature = "shared-memory")]
-            || node.has_shm_peer(),
-        )?;
-        // The node records its own routing on the stack of each face it hands the query to, as
-        // upstream's dispatcher does, so the stack that leaves is the one the send started.
-        #[cfg(feature = "unstable")]
-        let options = {
-            let mut options = options;
-            options.wire_ts_stack = None;
-            options
-        };
-        // One leg: the router's. The face holds the query's one callback for as long as the query
-        // is under way and lets go of it when the router tells it the end, which is what ends the
-        // query for the callback.
-        // The query's fan, registered on its token before the router is asked, as the port's get
-        // registers one, and held by the query's callback, after it; and the fan of its owner's,
-        // which the owner's end cancels, as the port's get gives one. Either cancel ends the
-        // router's query by the id the router asked it under.
-        let token_fan =
-            wz_capi_port::cancellation::fan_on(query_token, wz_capi_core::fan_undo::canceller())
-                .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
-        let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
-            token_fan.as_deref(),
-            Some(owner),
-            reply_callback(callback, consolidation),
-        );
-        let on_reply = wz_capi_core::fan_undo::holding_fan(token_fan.clone(), on_reply);
-        // A reply of an instrumented query is completed as the node hands it to the session, on
-        // the thread that hands it and ahead of the consolidation: upstream's session records the
-        // receive of a reply as it arrives, so the first of two replies is received before the
-        // second is sent. The node recorded its routing already, so none is added here.
-        #[cfg(feature = "unstable")]
-        let ingress: Option<wz_capi_core::drive::ReplyIngress> =
-            options.reply_arrival().cloned().map(|arrival| {
-                std::sync::Arc::new(move |response: &mut wz_session_core::wire::ResponseOwned| {
-                    arrival.arrive_on_response(response, false)
-                }) as wz_capi_core::drive::ReplyIngress
-            });
-        #[cfg(not(feature = "unstable"))]
-        let ingress = None;
-        let on_reply = Box::new(move |view: &ReplyRef<'_>| on_reply.call(view));
-        // A value that is a buffer of shared memory goes as the buffer: its descriptor to a face
-        // that negotiated shared memory, its bytes to any other, as the registry's get sends it.
-        #[cfg(feature = "shared-memory")]
-        let asked = match shm_value {
-            Some(value) => {
-                node.get_numbered_shm(key, &options, value, ingress, on_reply, Box::new(|| {}))
-            }
-            None => node.get_numbered(key, &options, ingress, on_reply, Box::new(|| {})),
-        };
-        #[cfg(not(feature = "shared-memory"))]
-        let asked = node.get_numbered(key, &options, ingress, on_reply, Box::new(|| {}));
-        let id = asked.map_err(|error| zerror!("{error}"))?;
-        if let Some(fan) = own.as_deref().or(token_fan.as_deref()) {
-            let node = Arc::clone(node);
-            // A fan cancelled while the router was asked runs the undo here.
-            let _ = wz_capi_core::fan_undo::record(fan, Box::new(move || node.cancel_get(id)));
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod record_tests {
-        use super::super::port_glue::sample_of;
-        use super::super::query_glue::reply_of;
-        use super::*;
-        use wz_capi_core::runtime::reply_sink::ReplyKind;
-        use wz_session_core::reply_stage::TimestampParts;
-        use wz_session_core::sample::SampleKind as EngineSampleKind;
-
-        /// `text/plain` with the schema `utf8`, as its packed id and its schema's bytes.
-        const TEXT_UTF8: (u32, Option<&[u8]>) = ((4 << 1) | 1, Some(b"utf8"));
-
-        /// A sample that holds its timestamp and its encoding only where they lie, with no hint
-        /// built over them, is given to the application with both.
-        #[test]
-        fn a_sample_holding_its_timestamp_and_encoding_as_parts_is_given_both() {
-            let mut view = SampleRef::new(
-                "demo/k",
-                b"v",
-                EngineSampleKind::Put,
-                wz_capi_core::runtime::Reliability::Reliable,
-            );
-            view.timestamp = Some((0x1234, &[1, 2, 3][..]));
-            view.encoding = Some(TEXT_UTF8);
-            view.attachment = Some(b"a");
-
-            let sample = sample_of(
-                &view,
-                #[cfg(feature = "unstable")]
-                None,
-            )
-            .expect("the key is one");
-
-            assert_eq!(sample.key_expr().as_str(), "demo/k");
-            assert_eq!(sample.payload().to_bytes().as_ref(), b"v");
-            assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
-            let stamp = sample.timestamp().expect("the timestamp it holds as parts");
-            assert_eq!(stamp.get_time().as_u64(), 0x1234);
-            assert_eq!(
-                sample.attachment().map(|a| a.to_bytes().into_owned()),
-                Some(b"a".to_vec())
-            );
-        }
-
-        /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
-        fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
-            ReplyRef {
-                encoding: (kind != ReplyKind::Del)
-                    .then_some(TEXT_UTF8)
-                    .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::ReplyRun::of))),
-                timestamp: Some(TimestampParts {
-                    time: 0x99,
-                    zid: &[5, 6],
-                }),
-                ..ReplyRef::new(1, "demo/r", kind, b"body")
-            }
-        }
-
-        /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
-        #[test]
-        fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
-            let reply = reply_of(&parts_reply(ReplyKind::Put)).expect("the key is one");
-            let sample = reply.result().expect("a Put is a sample");
-            assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
-            assert_eq!(
-                sample.timestamp().map(|stamp| stamp.get_time().as_u64()),
-                Some(0x99)
-            );
-        }
-
-        /// An Err reply is an error with the error's encoding.
-        #[test]
-        fn an_err_reply_is_an_error_with_its_encoding() {
-            let reply = reply_of(&parts_reply(ReplyKind::Err)).expect("an error needs no key");
-            let error = reply.result().expect_err("an Err is an error");
-            assert_eq!(error.encoding().to_string(), "text/plain;utf8");
-            assert_eq!(error.payload().to_bytes().as_ref(), b"body");
-        }
-    }
-
-    #[cfg(test)]
-    mod encoding_tests {
-        use super::super::port_glue::{encoding_hint_of, encoding_of_parts};
-        use crate::api::encoding::Encoding;
-
-        /// A schema that is not UTF-8 crosses from this API into the engine and
-        /// back as its bytes, and the API shows it as zenoh 1.10.2 does
-        /// (`zenoh/src/api/encoding.rs` @ `std::str::from_utf8(schema).unwrap_or("unknown(non-utf8)")`).
-        #[test]
-        fn a_schema_that_is_not_utf8_crosses_into_the_engine_and_back_as_its_bytes() {
-            let raw = vec![0xFFu8, 0xFE, b'x'];
-            let api = Encoding::from(zenoh_protocol::core::Encoding {
-                id: 4,
-                schema: Some(zenoh_buffers::ZSlice::from(raw.clone())),
-            });
-            let hint = encoding_hint_of(&api).expect("not the default encoding");
-            assert_eq!(hint.schema.as_deref(), Some(raw.as_slice()));
-            let back = encoding_of_parts(Some((hint.packed_id, hint.schema.as_deref())));
-            assert_eq!(back.to_string(), "text/plain;unknown(non-utf8)");
-            let wire: zenoh_protocol::core::Encoding = back.into();
-            assert_eq!(wire.schema.map(|s| s.as_slice().to_vec()), Some(raw));
-        }
-    }
-
-    /// What the plane of a router's tables a matching status of `kind` counts.
-    pub(super) fn router_plane_of(
-        kind: MatchingStatusType,
-    ) -> wz_runtime_tokio::router_forward::MatchPlane {
-        use wz_runtime_tokio::router_forward::MatchPlane;
-        match kind {
-            MatchingStatusType::Subscribers => MatchPlane::Subscribers,
-            MatchingStatusType::Queryables(complete_required) => {
-                MatchPlane::Queryables { complete_required }
-            }
-        }
-    }
-
-    /// What an open was to do, as far as it says which link failed: the engine says that a link
-    /// did not open and not which one, so only an open with one thing to do can name it.
-    pub(super) struct OpenScope {
-        /// What the session was to dial, when that was all it was to do.
-        pub(super) dialled: Option<String>,
-        /// The one endpoint the session was to listen on, when that was all it was to do.
-        pub(super) listened: Option<String>,
-        /// Whether the bind phase had a deadline (`listen/timeout_ms` above zero), which
-        /// upstream arms as a `tokio::time::timeout` around the whole phase: a phase that spends
-        /// it fails with the timeout's own error and not with the listener's.
-        pub(super) listen_deadline: bool,
-    }
-
-    /// An open that was carried out and failed.
-    pub(super) fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
-        let listen_deadline = scope.listen_deadline;
-        match (
-            error,
-            scope.dialled,
-            scope
-                .listened
-                .as_deref()
-                .and_then(|endpoint| listener_error(endpoint, listen_deadline)),
-        ) {
-            (OpenError::LinkFailed, Some(peers), _) => {
-                zerror!("Unable to connect to any of {}! ", peers).into()
-            }
-            (OpenError::LinkFailed, None, Some(listener)) => listener,
-            // The clock's own reason, naming the variable and the value stated: upstream's node
-            // does not start on it either (`uhlc` panics when it parses the variable).
-            (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
-            (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
-        }
-    }
-}
 
 /// A querier of a session: its id, which is the engine's for its interest, and the place that
 /// owns the gets it asks ([`GetsOwner`]).
@@ -4078,7 +1973,6 @@ impl SessionInner {
             suffix,
             destination,
             links,
-            peer,
         })?;
         self.queriers().push(QuerierEntry {
             id,
@@ -4182,16 +2076,12 @@ impl SessionInner {
         self: &Arc<Self>,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms { links, .. } = terms.admitted(self.engine.session_policy())?;
         tracing::trace!("declare_publisher({:?})", key_expr);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
@@ -4202,8 +2092,6 @@ impl SessionInner {
             suffix,
             destination,
             links,
-            retry,
-            atomic,
         })?;
         self.publishers().push(id);
         // A close that ran between the check and the record has not seen this publisher.
@@ -4227,9 +2115,7 @@ impl SessionInner {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -4240,9 +2126,11 @@ impl SessionInner {
         if self.is_closed() {
             return Err(SessionClosedError.into());
         }
-        admit_links(links, self.engine.session_policy())?;
-        admit_retry(retry, self.engine.session_policy())?;
-        admit_atomic(atomic, self.engine.session_policy())?;
+        let LinkTerms {
+            links,
+            retry,
+            atomic,
+        } = terms.admitted(self.engine.session_policy())?;
         // A publication that asks for its instrumentation starts the stack the nodes it crosses
         // record on, with what this node records at the send, and the one that leaves the node
         // has what it records on routing the message out as well.
@@ -4494,9 +2382,7 @@ impl Session {
     /// upstream reads no `known_keys_file`. Upstream adds to that set only through its transport's
     /// test door (`AuthPubKey::add_pubkey` under its `test` feature); this is the same door, and
     /// a build without `internal` has none. An error for a session whose configuration names no
-    /// identity, which runs no public-key authentication, and for text that is no such key. The
-    /// door is the cooperative engine's: a build that carries the tokio engine beside it runs that
-    /// one, and refuses it by name.
+    /// identity, which runs no public-key authentication, and for text that is no such key.
     #[zenoh_macros::internal]
     #[cfg(feature = "engine-coop")]
     pub fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
@@ -4509,8 +2395,7 @@ impl Session {
     /// member of a group the session joined came up by no handshake and is not listed, nor is a
     /// peer once its link is lost. What a test measures a negotiation against a foreign peer by,
     /// as upstream's tests read a transport's configuration through its manager; a build without
-    /// `internal` has no such door. An error in a build that carries the tokio engine beside the
-    /// cooperative one, which runs the tokio engine and settles no axes it can read.
+    /// `internal` has no such door.
     #[zenoh_macros::internal]
     #[cfg(feature = "engine-coop")]
     pub fn negotiated_axes(
@@ -4910,24 +2795,7 @@ trait EngineClock: Send + Sync {
     fn absorb(&self, remote: u64) -> bool;
 }
 
-#[cfg(all(feature = "internal", feature = "engine-tokio"))]
-impl EngineClock for wz_capi_core::runtime::node_clock::NodeHlc {
-    fn stamp_word(&self) -> u64 {
-        // The lent clock is made only over a node that holds a clock (`NodeHlc::over`), and the
-        // node holds it for its life.
-        self.next_word().unwrap_or_default()
-    }
-
-    fn absorb(&self, remote: u64) -> bool {
-        self.absorb_word(remote).unwrap_or(false)
-    }
-}
-
-#[cfg(all(
-    feature = "internal",
-    feature = "engine-coop",
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "internal", feature = "engine-coop"))]
 impl EngineClock for coop_engine::CoopClock {
     fn stamp_word(&self) -> u64 {
         // The lent clock is made only over a node that holds a clock (`NodeHlc::over_coop`); a
@@ -4945,22 +2813,9 @@ impl NodeHlc {
     /// The lent clock over the cooperative engine's, which the engine keeps in its own place and
     /// the lent clock reaches for each use (`coop_engine::CoopClock`), or `None` for a node
     /// whose role does not stamp, as upstream's runtime holds `None` for it.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     fn over_coop(session: &coop_engine::CoopSession) -> Option<Self> {
         let (clock, id, delta) = session.lent_clock()?;
-        Some(Self {
-            clock: Box::new(clock),
-            id,
-            delta,
-        })
-    }
-
-    /// The lent clock over the engine's, or `None` for a node that holds none, as upstream's runtime
-    /// holds `None` for a role that does not timestamp.
-    #[cfg(feature = "engine-tokio")]
-    fn over(clock: wz_capi_core::runtime::node_clock::NodeHlc) -> Option<Self> {
-        let id = uhlc::ID::try_from(clock.stamp_zid()?).ok()?;
-        let delta = uhlc::NTP64(clock.max_delta_word()?);
         Some(Self {
             clock: Box::new(clock),
             id,
@@ -5233,28 +3088,9 @@ impl WeakSession {
         self.0.links(transport)
     }
 
-    /// The graph of each region the admin space answers a `linkstate` query for, as text, by the
-    /// region's name.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn linkstate_regions(&self) -> Vec<(String, String)> {
-        self.0.engine.linkstate_regions()
-    }
-
-    /// The views the admin space of the session answers from, whatever its mode.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn admin_views(&self) -> AdminViews {
-        self.0.engine.admin_views()
-    }
-
-    /// Host `handler` as the routed queryable of the session's admin space on `key`.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn host_admin_queryable(&self, key: &str, handler: AdminQueryHandler) {
-        self.0.engine.host_admin_queryable(key, handler)
-    }
-
     /// Declare the admin space the cooperative engine's open enabled, answering each query under
     /// what the session's configuration states at that query.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(crate) fn host_engine_admin_space(&self) {
         let config = self.config_notifier();
         #[cfg(feature = "plugins")]
@@ -5321,7 +3157,7 @@ impl WeakSession {
 
     /// Answer the queries for `key_expr` into `callback` as [`Session::declare_queryable_inner`]
     /// does, for an entity of the session that holds it by this reference.
-    #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+    #[cfg(feature = "unstable")]
     pub(crate) fn declare_queryable_inner(
         &self,
         key_expr: &KeyExpr,
@@ -5435,9 +3271,7 @@ impl WeakSession {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -5454,9 +3288,7 @@ impl WeakSession {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
             #[cfg(feature = "link-history-gate")]
             publisher,
             #[cfg(feature = "unstable")]
@@ -5918,12 +3750,14 @@ impl Session {
         &self,
         key_expr: &KeyExpr,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
     ) -> ZResult<Id> {
-        self.0
-            .declare_publisher_inner(key_expr, destination, links, retry, atomic)
+        self.0.declare_publisher_inner(key_expr, destination, terms)
+    }
+
+    /// What becomes of the timed writes of a publisher declared here, and not to stamp.
+    pub(crate) fn timed_writes(&self) -> TimedWrites {
+        TimedWrites::unasked(self.0.engine.session_policy())
     }
 
     /// Obtain a [`Liveliness`] struct tied to this Zenoh [`Session`].
@@ -6077,9 +3911,7 @@ impl Session {
             #[cfg(feature = "unstable")]
             reliability: Reliability::DEFAULT,
             destination: Locality::default(),
-            links: ANY_LINKS,
-            retry: NO_RETRY,
-            atomic: NOT_ATOMIC,
+            terms: LinkTerms::UNSTATED,
         }
     }
 
@@ -6296,9 +4128,7 @@ impl Session {
         priority: Priority,
         is_express: bool,
         destination: Locality,
-        links: Links,
-        retry: Retry,
-        atomic: Atomic,
+        terms: LinkTerms,
         #[cfg(feature = "link-history-gate")] publisher: Option<Id>,
         #[cfg(feature = "unstable")] reliability: Reliability,
         timestamp: Option<uhlc::Timestamp>,
@@ -6315,9 +4145,7 @@ impl Session {
             priority,
             is_express,
             destination,
-            links,
-            retry,
-            atomic,
+            terms,
             #[cfg(feature = "link-history-gate")]
             publisher,
             #[cfg(feature = "unstable")]
@@ -6494,20 +4322,8 @@ where
     OpenBuilder::new(config)
 }
 
-/// Start a scout on the engine this build selects: what it returns scouts until it is dropped. A
-/// scout is no session's, so it is not an operation of the port; the crate reaches the engine for
-/// it as it does for the open (decision D1 of the seam note, taken again at the end of Z5).
-#[cfg(feature = "engine-tokio")]
-pub(crate) fn start_scout(
-    what: zenoh_protocol::core::WhatAmIMatcher,
-    config: &crate::api::config::Config,
-    callback: Callback<zenoh_config::wrappers::Hello>,
-) -> ZResult<Box<dyn Send>> {
-    tokio_engine::start_scout(what, config, callback)
-}
-
 /// Start a scout on the cooperative engine, as [`start_scout`] does on the tokio one.
-#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+#[cfg(feature = "engine-coop")]
 pub(crate) fn start_scout(
     what: zenoh_protocol::core::WhatAmIMatcher,
     config: &crate::api::config::Config,
@@ -6526,9 +4342,110 @@ pub(crate) fn start_scout(
     bail!("this build selects no engine to scout with")
 }
 
-// Every test runs on the engine the build selects, but one that reads the tokio engine's own
-// state or opens a router, a node or a partitioned south, which the cooperative engine carries
-// with R8 (docs/design/tokio-engine-exit.md, 3.8 row 14): each of those says why above it.
+#[cfg(all(test, feature = "engine-coop"))]
+mod record_tests {
+    use super::port_glue::sample_of;
+    use super::query_glue::reply_of;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::reply_stage::TimestampParts;
+    use wz_session_core::sample::SampleKind as EngineSampleKind;
+    use wz_session_core::sink::SampleRef;
+
+    /// `text/plain` with the schema `utf8`, as its packed id and its schema's bytes.
+    const TEXT_UTF8: (u32, Option<&[u8]>) = ((4 << 1) | 1, Some(b"utf8"));
+
+    /// A sample that holds its timestamp and its encoding only where they lie, with no hint
+    /// built over them, is given to the application with both.
+    #[test]
+    fn a_sample_holding_its_timestamp_and_encoding_as_parts_is_given_both() {
+        let mut view = SampleRef::new(
+            "demo/k",
+            b"v",
+            EngineSampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        view.timestamp = Some((0x1234, &[1, 2, 3][..]));
+        view.encoding = Some(TEXT_UTF8);
+        view.attachment = Some(b"a");
+
+        let sample = sample_of(
+            &view,
+            #[cfg(feature = "unstable")]
+            None,
+        )
+        .expect("the key is one");
+
+        assert_eq!(sample.key_expr().as_str(), "demo/k");
+        assert_eq!(sample.payload().to_bytes().as_ref(), b"v");
+        assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+        let stamp = sample.timestamp().expect("the timestamp it holds as parts");
+        assert_eq!(stamp.get_time().as_u64(), 0x1234);
+        assert_eq!(
+            sample.attachment().map(|a| a.to_bytes().into_owned()),
+            Some(b"a".to_vec())
+        );
+    }
+
+    /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
+    fn parts_reply(kind: ReplyKind) -> ReplyRef<'static> {
+        ReplyRef {
+            encoding: (kind != ReplyKind::Del)
+                .then_some(TEXT_UTF8)
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::ReplyRun::of))),
+            timestamp: Some(TimestampParts {
+                time: 0x99,
+                zid: &[5, 6],
+            }),
+            ..ReplyRef::new(1, "demo/r", kind, b"body")
+        }
+    }
+
+    /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
+    #[test]
+    fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
+        let reply = reply_of(&parts_reply(ReplyKind::Put)).expect("the key is one");
+        let sample = reply.result().expect("a Put is a sample");
+        assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+        assert_eq!(
+            sample.timestamp().map(|stamp| stamp.get_time().as_u64()),
+            Some(0x99)
+        );
+    }
+
+    /// An Err reply is an error with the error's encoding.
+    #[test]
+    fn an_err_reply_is_an_error_with_its_encoding() {
+        let reply = reply_of(&parts_reply(ReplyKind::Err)).expect("an error needs no key");
+        let error = reply.result().expect_err("an Err is an error");
+        assert_eq!(error.encoding().to_string(), "text/plain;utf8");
+        assert_eq!(error.payload().to_bytes().as_ref(), b"body");
+    }
+}
+
+#[cfg(all(test, feature = "engine-coop"))]
+mod encoding_tests {
+    use super::port_glue::{encoding_hint_of, encoding_of_parts};
+    use crate::api::encoding::Encoding;
+
+    /// A schema that is not UTF-8 crosses from this API into the engine and
+    /// back as its bytes, and the API shows it as zenoh 1.10.2 does
+    /// (`zenoh/src/api/encoding.rs` @ `std::str::from_utf8(schema).unwrap_or("unknown(non-utf8)")`).
+    #[test]
+    fn a_schema_that_is_not_utf8_crosses_into_the_engine_and_back_as_its_bytes() {
+        let raw = vec![0xFFu8, 0xFE, b'x'];
+        let api = Encoding::from(zenoh_protocol::core::Encoding {
+            id: 4,
+            schema: Some(zenoh_buffers::ZSlice::from(raw.clone())),
+        });
+        let hint = encoding_hint_of(&api).expect("not the default encoding");
+        assert_eq!(hint.schema.as_deref(), Some(raw.as_slice()));
+        let back = encoding_of_parts(Some((hint.packed_id, hint.schema.as_deref())));
+        assert_eq!(back.to_string(), "text/plain;unknown(non-utf8)");
+        let wire: zenoh_protocol::core::Encoding = back.into();
+        assert_eq!(wire.schema.map(|s| s.as_slice().to_vec()), Some(raw));
+    }
+}
+
 #[cfg(all(test, wz_engine))]
 mod tests {
     use std::str::FromStr;
@@ -6536,20 +4453,14 @@ mod tests {
     use zenoh_core::Wait;
 
     use super::*;
+    use crate::api::sample::{admit_atomic, admit_retry, NOT_ATOMIC, NO_RETRY};
 
-    // The reference bytes and their judge, which the cooperative engine's half reads in the
-    // simulated world and the tokio engine's over the host.
-    #[cfg(any(
-        feature = "engine-tokio",
-        all(
-            feature = "app-transport",
-            feature = "program-driver",
-            feature = "time-base"
-        )
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
     ))]
     mod admin_bytes;
-    #[cfg(feature = "engine-tokio")]
-    mod admin_bytes_host;
     #[cfg(feature = "declaration-watch")]
     mod declaration_watch;
 
@@ -6594,77 +4505,6 @@ mod tests {
             "{error}"
         );
         drop(held);
-    }
-
-    /// A session for a driver of the program's is the cooperative engine's: an open for one in a
-    /// build that runs the tokio engine is refused by name. CONTROL: the same document opens on
-    /// this engine for the library. Turned red by an open on this engine that takes the
-    /// statement and hands back a session its own tasks read.
-    #[cfg(all(
-        feature = "program-driver",
-        not(all(feature = "engine-coop", not(feature = "engine-tokio")))
-    ))]
-    #[test]
-    fn a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine() {
-        let control = open(peer("d1"))
-            .wait()
-            .expect("CONTROL: the library's open");
-        control.close().wait().expect("closes");
-        let refused = match open(peer("d1")).for_driver().wait() {
-            Ok(_) => panic!("the tokio engine opened a session for a driver"),
-            Err(refused) => refused.to_string(),
-        };
-        assert!(
-            refused.contains("a session for a driver of the program's is the cooperative engine's"),
-            "{refused}"
-        );
-    }
-
-    /// The test doors of the cooperative engine's links, in a build that carries the tokio engine
-    /// beside it and so runs the tokio one, are refused by name: a session's peer keys and settled
-    /// axes are not read, and an offer stated on the configuration refuses the open. CONTROL: the
-    /// configuration that states the empty offer opens. Turned red by a door that answers for an
-    /// engine that holds none of it, and by an open that drops a stated offer.
-    #[cfg(all(
-        feature = "internal",
-        feature = "engine-coop",
-        feature = "engine-tokio"
-    ))]
-    #[test]
-    fn the_cooperative_engines_link_doors_are_refused_by_name_on_the_tokio_engine() {
-        use wz_session_core::handshake_axes::HandshakeOffer;
-
-        let mut empty = peer("e1");
-        empty.state_handshake_offer(HandshakeOffer::new());
-        let session = open(empty)
-            .wait()
-            .expect("CONTROL: an offer that states nothing opens");
-        let Err(keys) = session.add_pubkey("not read") else {
-            panic!("the tokio engine admitted a peer key");
-        };
-        let keys = keys.to_string();
-        assert!(keys.contains("`Session::add_pubkey`"), "{keys}");
-        let Err(axes) = session.negotiated_axes() else {
-            panic!("the tokio engine listed settled axes");
-        };
-        let axes = axes.to_string();
-        assert!(axes.contains("`Session::negotiated_axes`"), "{axes}");
-        session.close().wait().expect("closes");
-
-        let mut offering = peer("e2");
-        offering.state_handshake_offer(
-            HandshakeOffer::new()
-                .with_patch(0)
-                .expect("a patch level this build implements"),
-        );
-        let refused = match open(offering).wait() {
-            Ok(_) => panic!("the tokio engine opened a session that states an offer"),
-            Err(refused) => refused.to_string(),
-        };
-        assert!(
-            refused.contains("`Config::state_handshake_offer`"),
-            "{refused}"
-        );
     }
 
     /// Set on a child process of this test binary that the clock-bound test starts: the child
@@ -7070,48 +4910,6 @@ mod tests {
         assert!(session.hlc().is_none());
     }
 
-    /// A router timestamps by default, as upstream's does, and its session lends the clock its data
-    /// plane stamps with: the one `Session::new_timestamp` reads too.
-    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
-    #[cfg(feature = "internal")]
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_router_lends_the_clock_of_its_data_plane() {
-        let router = open(
-            Config::from_json5(
-                r#"{ id: "a1b2d4", mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                     scouting: { multicast: { enabled: false } } }"#,
-            )
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("a router opens");
-        let hlc = router.hlc().expect("a router timestamps by default");
-        let before = router.new_timestamp();
-        let lent = hlc.new_timestamp();
-        let after = router.new_timestamp();
-        assert!(before < lent && lent < after, "{before} {lent} {after}");
-        assert_eq!(hlc.get_id(), before.get_id());
-        assert_eq!(after.get_id(), before.get_id());
-    }
-
-    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
-    #[cfg(feature = "internal")]
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_router_told_not_to_timestamp_lends_no_clock() {
-        let router = open(
-            Config::from_json5(
-                r#"{ id: "a1b2d5", mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                     scouting: { multicast: { enabled: false } }, timestamping: { enabled: false } }"#,
-            )
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("a router opens");
-        assert!(router.hlc().is_none());
-    }
-
     #[test]
     fn a_weak_reference_dereferences_to_its_session_and_is_no_handle_of_it() {
         let session = open(peer("a1b2d1")).wait().expect("opens");
@@ -7176,28 +4974,8 @@ mod tests {
     /// the pinned upstream adds fails here until it is given one.
     #[test]
     fn every_key_of_the_default_configuration_has_a_state() {
-        #[cfg(feature = "engine-tokio")]
-        every_key_has_a_state::<wz_capi_core::open_plan::TokioEngine>(tokio_engine::SESSION_REACH);
-        // The coop session module exists only where coop is the build's one engine (build.rs).
-        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        #[cfg(feature = "engine-coop")]
         every_key_has_a_state::<wz_capi_coop::open_plan::CoopBuild>(coop_engine::SESSION_REACH);
-    }
-
-    /// CONTROL: the tokio engine of this API runs a router as a node in every build of it, so the
-    /// open's refusal of a router a build carries no node for does not fall on it. Turned red by
-    /// a manifest that takes `router-node` off the engine's crate.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_router_passes_the_tokio_engines_refusal_of_one_without_a_node() {
-        use wz_open_plan::open_plan::{refuse_unrouted_router, EngineBuild};
-        use wz_session_core::WhatAmI;
-
-        let carries = <wz_capi_core::open_plan::TokioEngine as EngineBuild>::CARRIES.router_node;
-        assert!(
-            carries,
-            "the tokio engine of this API carries no router node"
-        );
-        assert!(refuse_unrouted_router(WhatAmI::Router, carries).is_ok());
     }
 
     /// [`every_key_of_the_default_configuration_has_a_state`] for the engine `E`, whose session
@@ -7237,17 +5015,10 @@ mod tests {
     }
 
     /// `qos/publication` on this crate: every case the surfaces of the key are held to (the C ABI
-    /// runs the same ones), through a publisher declared with nothing of its own, on the registry
-    /// of faces and on a node. A setting the case leaves unset is the builder's own.
+    /// runs the same ones), through a publisher declared with nothing of its own. A setting the case
+    /// leaves unset is the builder's own.
     #[test]
     fn a_publisher_is_given_what_its_key_is_configured_with() {
-        each_publication_case_holds("registry", |config| open(config).wait());
-        each_publication_case_holds("node", |config| with_the_node(|| open(config).wait()));
-    }
-
-    /// Every case of `qos/publication` on a publisher declared with nothing of its own, of the
-    /// session `opened` opens of a peer that states the case, `on` naming it in a failure.
-    fn each_publication_case_holds(on: &str, opened: impl Fn(Config) -> ZResult<Session>) {
         use wz_open_plan::session_defaults::PUBLICATION_QOS_CASES;
         use wz_session_core::qos::{CongestionControl as Wire, Priority as Band};
 
@@ -7264,8 +5035,9 @@ mod tests {
             if case.unstable && !cfg!(feature = "unstable") {
                 continue;
             }
-            let label = format!("{on}: {} on {}", case.rules, case.key);
-            let session = opened(peer_with("qos/publication", case.rules))
+            let label = format!("{} on {}", case.rules, case.key);
+            let session = open(peer_with("qos/publication", case.rules))
+                .wait()
                 .unwrap_or_else(|error| panic!("{label}: {error}"));
             let publisher = session
                 .declare_publisher(case.key)
@@ -7354,32 +5126,6 @@ mod tests {
             .expect("a region name");
     }
 
-    /// A peer that keeps its south apart by the region names of its remotes, and one that scouts
-    /// on a group of its own beside, each open (the keys of upstream's regions tests, which stated
-    /// them together).
-    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_peer_that_partitions_its_south_opens() {
-        let gateway = r#"{south:[{filters:[{negated:true,region_names:["main"]}]}]}"#;
-        open(peer_with("gateway", gateway))
-            .wait()
-            .expect("a partition of the south by region names");
-        let mut together = peer_with("gateway", gateway);
-        together
-            .insert_json5("scouting/multicast/enabled", "true")
-            .expect("a key");
-        together
-            .insert_json5("scouting/multicast/address", r#""224.2.1.1:9100""#)
-            .expect("a key");
-        together
-            .insert_json5("region_name", r#""main""#)
-            .expect("a key");
-        open(together)
-            .wait()
-            .expect("a peer on a group of its own that names its region");
-    }
-
     /// A client that keeps its south apart and is told no router fits no node (it scouts for the
     /// router it dials, which no node carries), and the registry of faces it would be opened as
     /// has no south to partition: the open is refused by the key, and does not run as a client
@@ -7396,240 +5142,6 @@ mod tests {
             Err(refusal) => refusal.to_string(),
         };
         assert!(refusal.contains("gateway/south"), "{refusal}");
-    }
-
-    /// A peer that keeps its south apart and accepts no session is a node: it dials the two
-    /// remotes it places in two subregions of its south, and what one of them puts reaches the
-    /// other's subscriber through it. The registry of faces it would be opened as joins no two of
-    /// its faces, so the put would not arrive.
-    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_peer_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
-        let listening = |id: &str| {
-            let endpoint = format!("tcp/127.0.0.1:{}", unautoselected_port());
-            let mut config = peer(id);
-            for (key, value) in [
-                ("listen/endpoints", format!(r#"["{endpoint}"]"#)),
-                // Without gossip the two listeners cannot learn of each other from the gateway
-                // and dial each other, so a put that arrives went through the gateway.
-                ("scouting/gossip/enabled", "false".to_owned()),
-            ] {
-                config.insert_json5(key, &value).expect("a key zenoh reads");
-            }
-            (
-                with_the_node(|| open(config).wait().expect("opens")),
-                endpoint,
-            )
-        };
-        let (putter, putter_at) = listening("a1b2c1");
-        let (taker, taker_at) = listening("a1b2c2");
-        let _gateway = with_the_node(|| {
-            let mut config = Config::from_json5(&format!(
-                r#"{{ id: "a1b2cd", mode: "peer",
-                      connect: {{ endpoints: ["{putter_at}", "{taker_at}"] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      gateway: {{ south: [
-                          {{ filters: [{{ zids: ["a1b2c1"] }}] }},
-                          {{ filters: [{{ modes: ["peer"] }}] }} ] }} }}"#
-            ))
-            .expect("a configuration zenoh reads");
-            for (key, value) in [
-                ("listen/endpoints", "[]"),
-                ("scouting/gossip/enabled", "false"),
-            ] {
-                config.insert_json5(key, value).expect("a key zenoh reads");
-            }
-            open(config).wait().expect("a gateway peer that dials")
-        });
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = taker
-            .declare_subscriber("demo/**")
-            .callback(move |sample| {
-                let _ = sender.lock().unwrap().send(sample.key_expr().to_string());
-            })
-            .wait()
-            .expect("declares");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let arrived = loop {
-            putter.put("demo/x", "v").wait().expect("puts");
-            match received.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(key) => break Some(key),
-                Err(_) if std::time::Instant::now() < deadline => {}
-                Err(_) => break None,
-            }
-        };
-        assert_eq!(
-            arrived.as_deref(),
-            Some("demo/x"),
-            "the put crossed the node"
-        );
-    }
-
-    /// A client that keeps its south apart and accepts no session is a node: it dials its router
-    /// and a peer it places in its south, and what the peer puts reaches the router's subscriber
-    /// through it. The registry of faces it would be opened as joins no two of its faces, so the
-    /// put would not arrive.
-    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_client_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
-        let endpoint_of = || format!("tcp/127.0.0.1:{}", unautoselected_port());
-        let router_at = endpoint_of();
-        let peer_at = endpoint_of();
-        let _router = with_the_node(|| {
-            let mut config = Config::from_json5(
-                r#"{ id: "a1b2ce", mode: "router",
-                     scouting: { multicast: { enabled: false } } }"#,
-            )
-            .expect("a configuration zenoh reads");
-            for (key, value) in [
-                ("listen/endpoints", format!(r#"["{router_at}"]"#)),
-                ("scouting/gossip/enabled", "false".to_owned()),
-            ] {
-                config.insert_json5(key, &value).expect("a key zenoh reads");
-            }
-            open(config).wait().expect("a router")
-        });
-        let putter = with_the_node(|| {
-            let mut config = peer("a1b2c1");
-            for (key, value) in [
-                ("listen/endpoints", format!(r#"["{peer_at}"]"#)),
-                // Without gossip the peer cannot learn of the router and dial it, so a put that
-                // arrives went through the client.
-                ("scouting/gossip/enabled", "false".to_owned()),
-            ] {
-                config.insert_json5(key, &value).expect("a key zenoh reads");
-            }
-            open(config).wait().expect("a peer")
-        });
-        let _client = with_the_node(|| {
-            let mut config = Config::from_json5(&format!(
-                r#"{{ id: "a1b2cc", mode: "client",
-                      connect: {{ endpoints: ["{router_at}", "{peer_at}"] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      gateway: {{ south: [ {{ filters: [{{ modes: ["peer"] }}] }} ] }} }}"#
-            ))
-            .expect("a configuration zenoh reads");
-            config
-                .insert_json5("listen/endpoints", "[]")
-                .expect("a key zenoh reads");
-            open(config).wait().expect("a client that dials")
-        });
-        let taker = open(
-            Config::from_json5(&format!(
-                r#"{{ id: "a1b2c2", mode: "client",
-                      connect: {{ endpoints: ["{router_at}"] }},
-                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("a client of the router");
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = taker
-            .declare_subscriber("demo/**")
-            .callback(move |sample| {
-                let _ = sender.lock().unwrap().send(sample.key_expr().to_string());
-            })
-            .wait()
-            .expect("declares");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let arrived = loop {
-            putter.put("demo/x", "v").wait().expect("puts");
-            match received.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(key) => break Some(key),
-                Err(_) if std::time::Instant::now() < deadline => {}
-                Err(_) => break None,
-            }
-        };
-        assert_eq!(
-            arrived.as_deref(),
-            Some("demo/x"),
-            "the put crossed the node"
-        );
-    }
-
-    /// The first three nodes of upstream's second regions scenario: peers of one region on a
-    /// group of their own each, the second and third told where the earlier ones listen. Each
-    /// listens on two addresses named by the test, so what it says it listens on does not turn on
-    /// the interfaces of the host, whose loopback a wildcard's locators leave out.
-    #[cfg(feature = "unstable")]
-    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn peers_of_one_region_on_groups_of_their_own_open_one_after_another() {
-        let node = |id: &str, group: &str, connect: &[String]| {
-            let mut config = Config::default();
-            for (key, value) in [
-                ("mode", r#""peer""#.to_owned()),
-                ("id", format!("{id:?}")),
-                (
-                    "listen/endpoints",
-                    r#"["tcp/127.0.0.1:0", "tcp/127.0.0.1:0"]"#.to_owned(),
-                ),
-                ("scouting/multicast/enabled", "true".to_owned()),
-                ("scouting/multicast/address", format!("{group:?}")),
-                ("adminspace/enabled", "true".to_owned()),
-                ("timestamping/enabled", "true".to_owned()),
-                ("region_name", r#""main""#.to_owned()),
-                (
-                    "gateway",
-                    r#"{south:[{filters:[{negated:true,region_names:["main"]}]}]}"#.to_owned(),
-                ),
-            ] {
-                config.insert_json5(key, &value).expect("a key zenoh reads");
-            }
-            if !connect.is_empty() {
-                config
-                    .insert_json5("connect/endpoints", &format!("{connect:?}"))
-                    .expect("a key zenoh reads");
-            }
-            config
-        };
-        let locators = |session: &Session| -> Vec<String> {
-            let said = session.info().locators().wait();
-            assert_eq!(said.len(), 2, "each address it listens on: {said:?}");
-            said.iter().map(|locator| locator.to_string()).collect()
-        };
-        let first = open(node("21aa9100", "224.2.1.1:9100", &[]))
-            .wait()
-            .expect("the first peer");
-        let second = open(node("21aa9200", "224.2.1.1:9200", &locators(&first)))
-            .wait()
-            .expect("the second peer, told where the first listens");
-        let _third = open(node(
-            "21aa9300",
-            "224.2.1.1:9300",
-            &[locators(&first), locators(&second)].concat(),
-        ))
-        .wait()
-        .expect("the third peer, told where the two listen");
-        // The peers of a subregion: no region of their own and no partition, on the group of one
-        // of the above. Each finds the peer of the group by scouting.
-        let plain = |id: &str, group: &str| {
-            let mut config = Config::default();
-            for (key, value) in [
-                ("mode", r#""peer""#.to_owned()),
-                ("id", format!("{id:?}")),
-                ("listen/endpoints", r#"["tcp/127.0.0.1:0"]"#.to_owned()),
-                ("scouting/multicast/enabled", "true".to_owned()),
-                ("scouting/multicast/address", format!("{group:?}")),
-                ("adminspace/enabled", "true".to_owned()),
-                ("timestamping/enabled", "true".to_owned()),
-            ] {
-                config.insert_json5(key, &value).expect("a key zenoh reads");
-            }
-            config
-        };
-        let _sub_one = open(plain("21aa9110", "224.2.1.1:9100"))
-            .wait()
-            .expect("a peer of the first group");
-        let _sub_two = open(plain("21aa9120", "224.2.1.1:9100"))
-            .wait()
-            .expect("a second peer of the first group");
     }
 
     #[test]
@@ -7721,437 +5233,6 @@ mod tests {
                 ShmProviderState::Initializing(_)
             ));
         }
-
-        /// A get whose value is a buffer of shared memory reaches a queryable of the other session
-        /// as one, asked by the registry of faces (the peer that dials) and by a router node (the
-        /// peer that listens): each sends the value as the buffer's descriptor, as a put of one is
-        /// sent, where it used to send the bytes.
-        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_get_whose_value_is_a_buffer_of_shared_memory_reaches_the_queryable_as_one() {
-            const BODY: &[u8] = b"a value in shared memory";
-            let port = unautoselected_port();
-            let on = |id: &str, listen: &str, connect: &str| {
-                with_the_node(|| {
-                    open(
-                        Config::from_json5(&format!(
-                            r#"{{ id: "{id}", mode: "peer",
-                                  listen: {{ endpoints: [{listen}] }},
-                                  connect: {{ endpoints: [{connect}] }},
-                                  scouting: {{ multicast: {{ enabled: false }} }},
-                                  transport: {{ shared_memory: {{ enabled: true }} }} }}"#
-                        ))
-                        .expect("a configuration zenoh reads"),
-                    )
-                    .wait()
-                    .expect("opens")
-                })
-            };
-            let node = on("a1b2f8", &format!(r#""tcp/127.0.0.1:{port}""#), "");
-            let registry = on("a1b2f9", "", &format!(r#""tcp/127.0.0.1:{port}""#));
-            assert_eq!(
-                connected(&registry, 1).1.len(),
-                1,
-                "the sessions are linked"
-            );
-            assert!(matches!(&*node.0.engine, Engine::Router(_)), "a node");
-            assert!(
-                matches!(&*registry.0.engine, Engine::Tokio(_)),
-                "a registry"
-            );
-
-            for (who, asker, answerer, key) in [
-                ("the registry", &registry, &node, "demo/shm/get/a"),
-                ("the node", &node, &registry, "demo/shm/get/b"),
-            ] {
-                let (sender, told) = std::sync::mpsc::channel();
-                let sender = std::sync::Mutex::new(sender);
-                let _queryable = answerer
-                    .declare_queryable(key)
-                    .callback(move |query| {
-                        let value = query
-                            .payload()
-                            .map(|value| (value.to_bytes().into_owned(), value.as_shm().is_some()));
-                        let _ = sender.lock().unwrap().send(value);
-                    })
-                    .wait()
-                    .expect("declares");
-                let provider = asker
-                    .get_shm_provider()
-                    .wait()
-                    .expect("a session with shared memory has a provider");
-                // The queryable's declaration reaches the asker over the link; until it has, a
-                // get has no queryable to go to, so it is asked again.
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let value = loop {
-                    let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                    buffer.copy_from_slice(BODY);
-                    let _replies = asker
-                        .get(key)
-                        .payload(ZBytes::from(buffer))
-                        .wait()
-                        .expect("asks");
-                    match told.recv_timeout(Duration::from_millis(200)) {
-                        Ok(value) => break value,
-                        Err(_) if Instant::now() < deadline => {}
-                        Err(_) => panic!("{who}'s get never reached the queryable"),
-                    }
-                };
-                assert_eq!(
-                    value,
-                    Some((BODY.to_vec(), true)),
-                    "{who}'s get did not hand the queryable its value as shared memory"
-                );
-            }
-        }
-
-        /// A reply whose payload is a buffer of shared memory reaches the getter of the other
-        /// session as one, made by a queryable of the registry of faces for another registry and
-        /// for a router node, and by a queryable a router node hosts for a registry: the replier
-        /// stages the reply as the buffer and sends its descriptor over the link that negotiated
-        /// shared memory (a node through the pass that holds the chunk, as for a publication),
-        /// and the getter reads it with this crate's reader (a node reads it as it routes the
-        /// reply to its own get).
-        // Registries of faces and a router node of the tokio engine; the cooperative engine's
-        // shared memory is held by `coop_engine::tests::shared_memory`.
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_reply_whose_payload_is_a_buffer_of_shared_memory_reaches_the_getter_as_one() {
-            const BODY: &[u8] = b"a reply in shared memory";
-            let [listening, dialling, node, answering] =
-                linked_pairs(["a1b3a0", "a1b3a1", "a1b3a2", "a1b3a3"]);
-
-            for (who, asker, answerer, key) in [
-                ("a registry", &listening, &dialling, "demo/shm/reply/a"),
-                ("a node", &node, &answering, "demo/shm/reply/b"),
-                (
-                    "a registry of a node",
-                    &answering,
-                    &node,
-                    "demo/shm/reply/c",
-                ),
-            ] {
-                let provider = answerer
-                    .get_shm_provider()
-                    .wait()
-                    .expect("a session with shared memory has a provider");
-                let _queryable = answerer
-                    .declare_queryable(key)
-                    .callback(move |query| {
-                        let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                        buffer.copy_from_slice(BODY);
-                        // A reply that is refused is seen as a get that is never answered.
-                        let _ = query.reply(key, ZBytes::from(buffer)).wait();
-                    })
-                    .wait()
-                    .expect("declares");
-                // The queryable's declaration reaches the asker over the link; until it has, a
-                // get has no queryable to go to and ends with no reply, so it is asked again.
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let reply = loop {
-                    let replies = asker.get(key).wait().expect("asks");
-                    match replies.recv_timeout(Duration::from_millis(500)) {
-                        Ok(Some(reply)) => break reply,
-                        _ if Instant::now() < deadline => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        _ => panic!("{who}'s get was never answered"),
-                    }
-                };
-                let sample = reply.result().expect("a sample, not an error");
-                assert_eq!(
-                    (
-                        sample.payload().to_bytes().into_owned(),
-                        sample.payload().as_shm().is_some()
-                    ),
-                    (BODY.to_vec(), true),
-                    "{who}'s get was not handed the reply as shared memory"
-                );
-            }
-        }
-
-        /// Two pairs of peers linked over loopback with shared memory enabled, the rest of the
-        /// configuration the default: two registries of faces, the first listening and the second
-        /// dialling it, and a router node listening with a registry dialling it, opened with the
-        /// four `ids` in that order.
-        #[cfg(feature = "engine-tokio")]
-        fn linked_pairs(ids: [&str; 4]) -> [Session; 4] {
-            let on = |id: &str, listen: &str, connect: &str, node: bool| {
-                let opened = || {
-                    open(
-                        Config::from_json5(&format!(
-                            r#"{{ id: "{id}", mode: "peer",
-                                  listen: {{ endpoints: [{listen}] }},
-                                  connect: {{ endpoints: [{connect}] }},
-                                  scouting: {{ multicast: {{ enabled: false }} }},
-                                  transport: {{ shared_memory: {{ enabled: true }} }} }}"#
-                        ))
-                        .expect("a configuration zenoh reads"),
-                    )
-                    .wait()
-                    .expect("opens")
-                };
-                if node {
-                    with_the_node(opened)
-                } else {
-                    opened()
-                }
-            };
-            let endpoint = |port: u16| format!(r#""tcp/127.0.0.1:{port}""#);
-            let (first, second) = (unautoselected_port(), unautoselected_port());
-            let listening = on(ids[0], &endpoint(first), "", false);
-            let dialling = on(ids[1], "", &endpoint(first), false);
-            let node = on(ids[2], &endpoint(second), "", true);
-            let answering = on(ids[3], "", &endpoint(second), false);
-            for (who, session) in [("the first dialler", &dialling), ("the second", &answering)] {
-                assert_eq!(connected(session, 1).1.len(), 1, "{who} is linked");
-            }
-            assert!(matches!(&*node.0.engine, Engine::Router(_)), "a node");
-            for session in [&listening, &dialling, &answering] {
-                assert!(matches!(&*session.0.engine, Engine::Tokio(_)), "a registry");
-            }
-            [listening, dialling, node, answering]
-        }
-
-        /// A payload as a receiver tells it: its bytes, and whether it is shared memory.
-        #[cfg(feature = "engine-tokio")]
-        fn seen(payload: &ZBytes) -> (Vec<u8>, bool) {
-            (payload.to_bytes().into_owned(), payload.as_shm().is_some())
-        }
-
-        /// Ask `asker` for `key` until a reply comes, and that reply's payload as it is seen.
-        #[cfg(feature = "engine-tokio")]
-        fn first_reply(asker: &Session, key: &str, who: &str) -> (Vec<u8>, bool) {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let replies = asker.get(key).wait().expect("asks");
-                match replies.recv_timeout(Duration::from_millis(500)) {
-                    Ok(Some(reply)) => {
-                        return seen(reply.result().expect("a sample, not an error").payload())
-                    }
-                    _ if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    _ => panic!("{who} was never answered"),
-                }
-            }
-        }
-
-        /// What a session is told: the bytes it was handed, and whether they came as shared
-        /// memory.
-        #[cfg(feature = "engine-tokio")]
-        type Told = (Vec<u8>, bool);
-
-        /// `act` again every 100 ms until each of `remote` and `own` has been told something, and
-        /// the first thing each was told.
-        #[cfg(feature = "engine-tokio")]
-        fn until_both_are_told(
-            mut act: impl FnMut(),
-            remote: &std::sync::mpsc::Receiver<Told>,
-            own: &std::sync::mpsc::Receiver<Told>,
-            who: &str,
-        ) -> (Told, Told) {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let (mut got_remote, mut got_own): (Option<Told>, Option<Told>) = (None, None);
-            loop {
-                if let (Some(told_remote), Some(told_own)) = (&got_remote, &got_own) {
-                    return (told_remote.clone(), told_own.clone());
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "{who}: the other session was told {got_remote:?} and the session itself \
-                     {got_own:?}"
-                );
-                act();
-                std::thread::sleep(Duration::from_millis(100));
-                got_remote = got_remote.or_else(|| remote.try_recv().ok());
-                got_own = got_own.or_else(|| own.try_recv().ok());
-            }
-        }
-
-        /// A large put, a large value of a get and a large reply, which the default configuration
-        /// asks to be optimised (all three, from 3072 bytes), reach the other session as shared
-        /// memory, sent by the registry of faces and by a router node: the sender copies each
-        /// into its provider and sends the descriptor over the link that negotiated shared memory.
-        /// A subscriber, a queryable and a getter of the sending session itself are handed the
-        /// bytes, as upstream's, which copies at the link, hands them.
-        // Registries of faces and a router node of the tokio engine; the cooperative engine's
-        // shared memory is held by `coop_engine::tests::shared_memory`.
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_large_message_the_configuration_optimises_crosses_the_link_in_shared_memory() {
-            let big: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
-            let [listening, dialling, node, answering] =
-                linked_pairs(["a1b3a4", "a1b3a5", "a1b3a6", "a1b3a7"]);
-            // The copy is made once the provider is, and the provider is made on the first ask:
-            // each is asked for until it is there, without taking the receiver of its making.
-            for session in [&listening, &dialling, &node, &answering] {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !matches!(session.get_shm_provider(), ShmProviderState::Ready(_)) {
-                    assert!(Instant::now() < deadline, "the provider was never made");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-
-            for (who, sender, other, tag) in [
-                ("the registry", &dialling, &listening, "a"),
-                ("the node", &node, &answering, "b"),
-            ] {
-                use std::sync::{mpsc::channel, Mutex};
-
-                let key = format!("demo/shm/large/{tag}/put");
-                let (to_remote, remote) = channel();
-                let (to_own, own) = channel();
-                let mut subscribers = Vec::new();
-                for (session, to) in [(other, Mutex::new(to_remote)), (sender, Mutex::new(to_own))]
-                {
-                    subscribers.push(
-                        session
-                            .declare_subscriber(key.as_str())
-                            .callback(move |sample| {
-                                let _ = to.lock().unwrap().send(seen(sample.payload()));
-                            })
-                            .wait()
-                            .expect("declares"),
-                    );
-                }
-                let (remote, own) = until_both_are_told(
-                    || sender.put(key.as_str(), big.clone()).wait().expect("puts"),
-                    &remote,
-                    &own,
-                    who,
-                );
-                assert_eq!(remote, (big.clone(), true), "{who}'s large put");
-                assert_eq!(own, (big.clone(), false), "{who}'s own subscriber");
-
-                let key = format!("demo/shm/large/{tag}/value");
-                let (to_remote, remote) = channel();
-                let (to_own, own) = channel();
-                let mut queryables = Vec::new();
-                for (session, to) in [(other, Mutex::new(to_remote)), (sender, Mutex::new(to_own))]
-                {
-                    queryables.push(
-                        session
-                            .declare_queryable(key.as_str())
-                            .callback(move |query| {
-                                let value = query.payload().map_or((Vec::new(), false), seen);
-                                let _ = to.lock().unwrap().send(value);
-                            })
-                            .wait()
-                            .expect("declares"),
-                    );
-                }
-                let (remote, own) = until_both_are_told(
-                    || {
-                        let _replies = sender
-                            .get(key.as_str())
-                            .payload(big.clone())
-                            .wait()
-                            .expect("asks");
-                    },
-                    &remote,
-                    &own,
-                    who,
-                );
-                assert_eq!(remote, (big.clone(), true), "{who}'s large value");
-                assert_eq!(own, (big.clone(), false), "{who}'s own queryable");
-
-                let key = format!("demo/shm/large/{tag}/reply");
-                let (replied, reply_key) = (big.clone(), key.clone());
-                let _queryable = sender
-                    .declare_queryable(key.as_str())
-                    .callback(move |query| {
-                        // A reply that is refused is seen as a get that is never answered.
-                        let _ = query.reply(reply_key.as_str(), replied.clone()).wait();
-                    })
-                    .wait()
-                    .expect("declares");
-                assert_eq!(
-                    first_reply(other, &key, &format!("the getter of {who}'s large reply")),
-                    (big.clone(), true),
-                    "{who}'s large reply"
-                );
-                assert_eq!(
-                    first_reply(sender, &key, &format!("{who}'s own getter")),
-                    (big.clone(), false),
-                    "{who}'s own getter"
-                );
-            }
-        }
-
-        /// A session in router mode carries shared memory as its configuration says, as a peer
-        /// does: a put of a buffer of shared memory crosses the link to and from a registry that
-        /// dials it as one, and with the router's shared memory disabled the link negotiates none
-        /// and each side is handed the bytes.
-        // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_session_in_router_mode_carries_shared_memory_as_its_configuration_says() {
-            const BODY: &[u8] = b"a put through a router";
-            let provider =
-                zenoh_shm::api::provider::shm_provider::ShmProviderBuilder::default_backend(
-                    1usize << 16,
-                )
-                .wait()
-                .expect("a provider");
-            for (enabled, ids) in [(true, ["a1b3a8", "a1b3a9"]), (false, ["a1b3aa", "a1b3ab"])] {
-                let open_as = |id: &str, mode: &str, listen: &str, connect: &str, shm: bool| {
-                    open(
-                        Config::from_json5(&format!(
-                            r#"{{ id: "{id}", mode: "{mode}",
-                                  listen: {{ endpoints: [{listen}] }},
-                                  connect: {{ endpoints: [{connect}] }},
-                                  scouting: {{ multicast: {{ enabled: false }} }},
-                                  transport: {{ shared_memory: {{ enabled: {shm} }} }} }}"#
-                        ))
-                        .expect("a configuration zenoh reads"),
-                    )
-                    .wait()
-                    .expect("opens")
-                };
-                let endpoint = format!(r#""tcp/127.0.0.1:{}""#, unautoselected_port());
-                let router = open_as(ids[0], "router", &endpoint, "", enabled);
-                let peer = open_as(ids[1], "peer", "", &endpoint, true);
-                assert!(matches!(&*router.0.engine, Engine::Router(_)), "a node");
-                assert_eq!(connected(&peer, 1).0.len(), 1, "the peer sees the router");
-
-                for (who, from, to, key) in [
-                    ("to the router", &peer, &router, "demo/shm/router/in"),
-                    ("from the router", &router, &peer, "demo/shm/router/out"),
-                ] {
-                    let (sender, told) = std::sync::mpsc::channel();
-                    let sender = std::sync::Mutex::new(sender);
-                    let _subscriber = to
-                        .declare_subscriber(key)
-                        .callback(move |sample| {
-                            let _ = sender.lock().unwrap().send(seen(sample.payload()));
-                        })
-                        .wait()
-                        .expect("declares");
-                    // The subscription reaches the sender over the link; until it has, a put has
-                    // nobody to go to, so it is put again.
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    let handed = loop {
-                        let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                        buffer.copy_from_slice(BODY);
-                        from.put(key, ZBytes::from(buffer)).wait().expect("puts");
-                        match told.recv_timeout(Duration::from_millis(100)) {
-                            Ok(handed) => break handed,
-                            Err(_) => assert!(
-                                Instant::now() < deadline,
-                                "{who}: nothing was handed over (shared memory {enabled})"
-                            ),
-                        }
-                    };
-                    assert_eq!(
-                        handed,
-                        (BODY.to_vec(), enabled),
-                        "{who}, the router's shared memory {enabled}"
-                    );
-                }
-            }
-        }
     }
 
     /// The ids a session sees as routers and as peers, once it sees `expected` of them or after
@@ -8183,13 +5264,20 @@ mod tests {
     /// number is handed out once: the tests of a process run side by side, and a port that is free
     /// when one of them tries it is still free for another until the session of the first listens.
     fn unautoselected_port() -> u16 {
+        let held = unautoselected_listener();
+        held.local_addr().expect("a bound socket's address").port()
+    }
+
+    /// The socket that holds such a port, for a test that is the one to hold it: a port let go of and
+    /// bound again may be held by another in between.
+    fn unautoselected_listener() -> std::net::TcpListener {
         use std::sync::atomic::{AtomicU16, Ordering};
 
         static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
         let start = 20_000 + (std::process::id() % 8_000) as u16;
         (0..2_000)
             .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-            .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+            .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
             .expect("a free port below the ephemeral range")
     }
 
@@ -8288,64 +5376,6 @@ mod tests {
         );
     }
 
-    /// A peer opened as the node, which names keys on each face by the declarations that face
-    /// holds as upstream's router does and reads no id of a dictionary, is refused the member's key
-    /// ids by name rather than opened naming its keys otherwise than it was told. Turned red by an
-    /// open that does not hand the session the member's key ids, which the node then never sees.
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "shared-key-ids")]
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_members_key_ids_are_refused_by_a_node_by_name() {
-        let config = Config::from_json5(
-            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } },
-                 zext: { "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        let Err(error) = with_the_node(|| open(config).wait()) else {
-            panic!("the node opened with the member's key ids");
-        };
-        let error = error.to_string();
-        assert!(error.contains("the key ids every node shares"), "{error}");
-    }
-
-    /// The keys a node holds as declared: a key declared again is the same declaration with one
-    /// holder more, it ends with its last holder, and the id is one the wire could name.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_node_holds_a_declared_key_once_and_until_its_last_holder_lets_go() {
-        let mut keys = RouterKeys::default();
-        let first = keys.acquire("demo/a").expect("an id");
-        let again = keys.acquire("demo/a").expect("an id");
-        let other = keys.acquire("demo/b").expect("an id");
-        assert_eq!(first, again, "the same key is the same declaration");
-        assert_ne!(first, other);
-        assert!(first != 0, "0 is the scope of a key that is not declared");
-        keys.release(first);
-        assert!(keys.held.contains_key(&first), "one holder is left");
-        keys.release(first);
-        assert!(!keys.held.contains_key(&first), "the last holder ends it");
-        keys.release(first);
-        let renewed = keys.acquire("demo/a").expect("an id");
-        assert_ne!(
-            renewed, first,
-            "a declaration that ended is not given again"
-        );
-    }
-
-    /// A node that has handed out every id the wire can name declares nothing more, and the key
-    /// is used whole, as one that is not worth a declaration is.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_node_that_has_no_id_left_for_the_wire_declares_nothing() {
-        let mut keys = RouterKeys {
-            last: ExprId::MAX,
-            ..RouterKeys::default()
-        };
-        assert_eq!(keys.acquire("demo/a"), None);
-    }
-
     /// A node with no clock still gives a timestamp: the time of the system with the id of the
     /// session. A node that holds one gives the next of its clock, and no two are the same.
     #[test]
@@ -8411,95 +5441,6 @@ mod tests {
         // A closed session is connected to no one.
         dialler.close().wait().expect("closes");
         assert_eq!(dialler.info().peers_zid().wait().count(), 0);
-    }
-
-    /// `tracing-instrument` carries the span an open is called in onto everything the session
-    /// then does on the network: the threads of its drive and its faces, and the tasks those
-    /// spawn. A peer opened inside `opener` dials a peer that holds a subscriber, and is told of
-    /// it on the face it dialled, where the engine opens upstream's `demux` span for the node.
-    /// With the feature on every such span of the dialler is a descendant of `opener`; without
-    /// it, which is the same test in a build without the feature, none is, because the face runs
-    /// on a thread the opener's span was never entered on. The listener is opened outside the
-    /// span, so the spans of its node say nothing either way, and the two are told apart by id.
-    /// The dialler is then closed inside `closer`, and upstream's `close session` event, which
-    /// the close emits on the thread the facade moves it to, is inside `closer` exactly when the
-    /// feature is on.
-    // The tokio engine's faces; the cooperative engine's threads are
-    // `tests/system/files/spans.rs`'s.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
-        use super::span_witness::{
-            installed_recorder, recorded_nodes, recorded_within, CLOSE_SESSION,
-        };
-
-        let recorded = installed_recorder();
-        let port = unautoselected_port();
-        let listener = open(
-            Config::from_json5(&format!(
-                r#"{{ id: "5ba7c1", mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("opens");
-        let _subscriber = listener
-            .declare_subscriber("caller/span")
-            .callback(|_| {})
-            .wait()
-            .expect("declares");
-        let opener = tracing::info_span!("opener");
-        assert!(opener.id().is_some(), "the recorder gives spans ids");
-        let dialler = {
-            let _inside = opener.enter();
-            open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "5ba7c2", mode: "peer", listen: {{ endpoints: [] }},
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens")
-        };
-        let zid = dialler.zid().to_string();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let of_dialler: Vec<bool> = loop {
-            let of = recorded_within(&recorded, "demux", &zid, "opener");
-            if !of.is_empty() || std::time::Instant::now() > deadline {
-                break of;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
-        let nodes = recorded_nodes(&recorded);
-        assert!(
-            !of_dialler.is_empty(),
-            "the dialler's node opened no `demux` span; nodes seen: {nodes:?}"
-        );
-        let carried = cfg!(feature = "tracing-instrument");
-        assert!(
-            of_dialler.iter().all(|inside| *inside == carried),
-            "each span of the dialler descends from the span it was opened in exactly when the \
-             feature is on ({carried}): {of_dialler:?}"
-        );
-        // The close is the other end: the facade runs it on a thread where blocking is allowed,
-        // and upstream's record of it is emitted there, inside the span the close was called in
-        // exactly when the feature is on.
-        let closer = tracing::info_span!("closer");
-        {
-            let _inside = closer.enter();
-            dialler.close().wait().expect("closes");
-        }
-        let closes = recorded_within(&recorded, CLOSE_SESSION, &zid, "closer");
-        assert_eq!(
-            closes,
-            [carried],
-            "the one close of the dialler is recorded inside the span its close was called in \
-             exactly when the feature is on ({carried})"
-        );
-        listener.close().wait().expect("closes");
     }
 
     /// The keys the engine of `session` holds a declaration of.
@@ -8612,69 +5553,6 @@ mod tests {
             .wait()
             .expect("wild is a key");
         assert_eq!(wild.as_str(), "demo/*/wild");
-    }
-
-    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_router_is_refused_for_what_it_does_not_carry_by_what_was_asked() {
-        let config = Config::from_json5(
-            r#"{ mode: "router",
-                 listen: { endpoints: ["tcp/127.0.0.1:0", "udp/224.0.0.224:17447",
-                                       "udp/224.0.0.225:17448"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        let error = open(config)
-            .wait()
-            .expect_err("a router that asks too much");
-        let text = error.to_string();
-        assert!(
-            text.contains("`mode` = \"router\"") && text.contains("more than one multicast group"),
-            "{text}"
-        );
-    }
-
-    /// `aggregation/*` opens on the registry of faces, which declares under the aggregates, and a
-    /// session that runs as a node, which does not carry them, is refused by the keys' names: a
-    /// router always, a peer that fits the node when the node is wanted. The CONTROL is the same
-    /// peer stating no aggregate, which opens as the node.
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn an_aggregate_opens_on_the_registry_and_is_refused_by_a_node() {
-        let aggregated = || peer_with("aggregation/subscribers", r#"["demo/**"]"#);
-        let session = open(aggregated())
-            .wait()
-            .expect("the registry of faces declares under an aggregate");
-        drop(session);
-        let refused = |text: String| {
-            assert!(
-                text.contains("`aggregation/subscribers` or `aggregation/publishers`"),
-                "{text}"
-            );
-        };
-        refused(
-            with_the_node(|| open(aggregated()).wait())
-                .expect_err("a peer node given an aggregate")
-                .to_string(),
-        );
-        let control = with_the_node(|| open(peer("a1b2cb")).wait());
-        assert!(control.is_ok(), "CONTROL: the node opens with no aggregate");
-        let mut router = Config::from_json5(
-            r#"{ mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        router
-            .insert_json5("aggregation/publishers", r#"["demo/**"]"#)
-            .expect("a key zenoh reads");
-        refused(
-            open(router)
-                .wait()
-                .expect_err("a router given an aggregate")
-                .to_string(),
-        );
     }
 
     #[test]
@@ -8884,7 +5762,10 @@ mod tests {
         let session = open(peer("a1b2a1")).wait().expect("opens");
         assert_eq!(session.declare_subscriber("demo/links/a").links, Links::Any);
         assert_eq!(session.declare_queryable("demo/links/a").links, Links::Any);
-        assert_eq!(session.declare_publisher("demo/links/a").links, Links::Any);
+        assert_eq!(
+            session.declare_publisher("demo/links/a").terms.links,
+            Links::Any
+        );
         assert_eq!(session.declare_querier("demo/links/a").links, Links::Any);
         assert_eq!(session.get("demo/links/a").links, Links::Any);
         assert_eq!(session.liveliness().get("demo/links/a").links, Links::Any);
@@ -8899,8 +5780,14 @@ mod tests {
                 .links,
             Links::Any
         );
-        assert_eq!(session.put("demo/links/a", "v").publisher.links, Links::Any);
-        assert_eq!(session.delete("demo/links/a").publisher.links, Links::Any);
+        assert_eq!(
+            session.put("demo/links/a", "v").publisher.terms.links,
+            Links::Any
+        );
+        assert_eq!(
+            session.delete("demo/links/a").publisher.terms.links,
+            Links::Any
+        );
     }
 
     #[test]
@@ -8950,7 +5837,7 @@ mod tests {
         queryable.links = some_links();
         assert_policy_decides("queryable", queryable.wait());
         let mut publisher = session.declare_publisher("demo/links/c");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher", publisher.wait());
         let mut querier = session.declare_querier("demo/links/c");
         querier.links = some_links();
@@ -8961,10 +5848,10 @@ mod tests {
     fn a_put_a_delete_and_a_get_limited_to_some_links_are_made_only_when_the_policy_is_on() {
         let session = open(peer("a1b2a4")).wait().expect("opens");
         let mut put = session.put("demo/links/d", "v");
-        put.publisher.links = some_links();
+        put.publisher.terms.links = some_links();
         assert_policy_decides("put", put.wait());
         let mut delete = session.delete("demo/links/d");
-        delete.publisher.links = some_links();
+        delete.publisher.terms.links = some_links();
         assert_policy_decides("delete", delete.wait());
         let mut get = session.get("demo/links/d");
         get.links = some_links();
@@ -8978,7 +5865,7 @@ mod tests {
             .declare_publisher("demo/links/e")
             .wait()
             .expect("declares");
-        publisher.links = some_links();
+        publisher.terms.links = some_links();
         assert_policy_decides("publisher put", publisher.put("v").wait());
         assert_policy_decides("publisher delete", publisher.delete().wait());
         let mut querier = session
@@ -9001,199 +5888,6 @@ mod tests {
             before + usize::from(result.is_ok()),
             "the session holds the subscription of a declaration that was taken, and no other"
         );
-    }
-
-    /// A put of the node longer than a receiver rejoins leaves the node as a fragment chain and is
-    /// the put's `Ok`: only the receiver's bound (`transport/link/rx/max_message_size`) drops it,
-    /// as upstream's pipeline cuts what does not fit a batch and refuses no send for what a peer
-    /// rejoins. CONTROL: a put within that bound, past the batch too, is rejoined whole, and one
-    /// put after the long ones is heard with none of them before it. Turned red by a node that
-    /// refuses its own publication for what a receiver stages.
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_put_of_the_node_past_a_receivers_bound_leaves_and_only_the_receiver_drops_it() {
-        use std::time::Duration;
-        const BATCH: usize = 1_024;
-        const BOUND: usize = 4_096;
-        let port = unautoselected_port();
-        let node = with_the_node(|| {
-            open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2fe40", mode: "peer",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          transport: {{ link: {{ tx: {{ batch_size: {BATCH} }} }} }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens")
-        });
-        assert!(
-            matches!(&*node.0.engine, Engine::Router(_)),
-            "a peer that listens and does not scout is a node"
-        );
-        let reader = open(
-            Config::from_json5(&format!(
-                r#"{{ id: "a1b2fe41", mode: "peer",
-                      connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                      transport: {{ link: {{ rx: {{ max_message_size: {BOUND} }} }} }},
-                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("opens");
-        let (sender, heard) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = reader
-            .declare_subscriber("demo/past")
-            .callback(move |sample| {
-                let _ = sender
-                    .lock()
-                    .unwrap()
-                    .send(sample.payload().to_bytes().into_owned());
-            })
-            .wait()
-            .expect("declares");
-        let within = vec![0x3Cu8; 2 * BATCH];
-        let past = vec![0x5Au8; 4 * BOUND];
-        let after = vec![0xC3u8; 2 * BATCH];
-
-        // Put again until the reader's subscription has reached the node.
-        let first = (0..50).find_map(|_| {
-            node.put("demo/past", within.clone())
-                .wait()
-                .expect("a put within the bound");
-            heard.recv_timeout(Duration::from_millis(200)).ok()
-        });
-        assert!(
-            first.as_deref() == Some(within.as_slice()),
-            "CONTROL: a put within the reader's bound is rejoined whole: {:?} bytes",
-            first.as_deref().map(<[u8]>::len)
-        );
-
-        node.put("demo/past", past.clone())
-            .wait()
-            .expect("a put past a receiver's bound is the node's Ok");
-        let publisher = node
-            .declare_publisher("demo/past")
-            .wait()
-            .expect("declares");
-        publisher
-            .put(past.clone())
-            .wait()
-            .expect("a declared publisher's put past it is the same Ok");
-        node.put("demo/past", after.clone()).wait().expect("puts");
-        loop {
-            let bytes = heard
-                .recv_timeout(Duration::from_secs(10))
-                .expect("the reader hears the put after the long ones");
-            assert_ne!(
-                bytes.len(),
-                past.len(),
-                "only the reader's bound drops a put past it, and it did not"
-            );
-            if bytes == after {
-                break;
-            }
-            assert!(
-                bytes == within,
-                "a put the test made: {} bytes",
-                bytes.len()
-            );
-        }
-    }
-
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_router_engine_refuses_a_set_of_links_it_does_not_read() {
-        assert!(RouterEngine::refuse_links(Links::Any).is_ok());
-        let error = RouterEngine::refuse_links(some_links()).expect_err("refused");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read link restrictions"),
-            "{error}"
-        );
-        // The engine of a node takes the refusal from the declaration, whatever the policy of
-        // the build says.
-        let session = with_the_node(|| open(peer("a1b2a7")).wait().expect("opens"));
-        assert!(matches!(&*session.0.engine, Engine::Router(_)));
-        let declaration = |links| PublisherDeclaration {
-            key: "demo/links/g",
-            scope: 0,
-            suffix: None,
-            destination: Locality::Any,
-            links,
-            retry: NO_RETRY,
-            atomic: NOT_ATOMIC,
-        };
-        let error = session
-            .0
-            .engine
-            .declare_publisher(declaration(some_links()))
-            .expect_err("a node reads no set of links");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read link restrictions"),
-            "{error}"
-        );
-        let id = session
-            .0
-            .engine
-            .declare_publisher(declaration(Links::Any))
-            .expect("a publisher that states no links is declared");
-        session.0.engine.undeclare_publisher(id);
-        // A token is declared the same way: a set is refused, none is taken.
-        let error = session
-            .0
-            .engine
-            .declare_liveliness_token("demo/links/g", 0, None, some_links())
-            .expect_err("a node reads no set of links");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read link restrictions"),
-            "{error}"
-        );
-        let token = session
-            .0
-            .engine
-            .declare_liveliness_token("demo/links/g", 0, None, Links::Any)
-            .expect("a token that states no links is declared");
-        session.0.engine.undeclare_liveliness_token(token);
-        // A liveliness query is asked the same way: a set is refused, none is taken.
-        let request = |links: Links| crate::api::session::LivelinessRequest {
-            key: "demo/links/g",
-            scope: 0,
-            suffix: None,
-            timeout: Duration::from_millis(50),
-            links,
-            callback: crate::api::handlers::Callback::from(|_reply: Reply| {}),
-            #[cfg(feature = "unstable")]
-            cancellation_token: None,
-            notifier: None,
-        };
-        let error = session
-            .0
-            .engine
-            .liveliness_query(request(some_links()))
-            .expect_err("a node reads no set of links");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read link restrictions"),
-            "{error}"
-        );
-        session
-            .0
-            .engine
-            .liveliness_query(request(Links::Any))
-            .expect("a query that states no links is asked");
     }
 
     #[cfg(feature = "link-restriction")]
@@ -9219,6 +5913,7 @@ mod tests {
             session
                 .declare_publisher("demo/links/h")
                 .allowed_links(links)
+                .terms
                 .links,
             links
         );
@@ -9262,6 +5957,7 @@ mod tests {
                 .put("demo/links/h", "v")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9270,6 +5966,7 @@ mod tests {
                 .delete("demo/links/h")
                 .allowed_links(links)
                 .publisher
+                .terms
                 .links,
             links
         );
@@ -9447,17 +6144,17 @@ mod tests {
         let session = open(peer("c7d1b1")).wait().expect("opens");
         assert_eq!(session.get("demo/reach/a").peer, None);
         assert_eq!(session.declare_querier("demo/reach/a").peer, None);
-        assert_eq!(session.declare_publisher("demo/reach/a").retry, None);
-        assert_eq!(session.put("demo/reach/a", "v").publisher.retry, None);
-        assert_eq!(session.delete("demo/reach/a").publisher.retry, None);
+        assert_eq!(session.declare_publisher("demo/reach/a").terms.retry, None);
+        assert_eq!(session.put("demo/reach/a", "v").publisher.terms.retry, None);
+        assert_eq!(session.delete("demo/reach/a").publisher.terms.retry, None);
     }
 
     #[test]
     fn a_builder_states_no_all_or_none_until_it_is_told() {
         let session = open(peer("c7d1c1")).wait().expect("opens");
-        assert!(!session.declare_publisher("demo/reach/a2").atomic);
-        assert!(!session.put("demo/reach/a2", "v").publisher.atomic);
-        assert!(!session.delete("demo/reach/a2").publisher.atomic);
+        assert!(!session.declare_publisher("demo/reach/a2").terms.atomic);
+        assert!(!session.put("demo/reach/a2", "v").publisher.terms.atomic);
+        assert!(!session.delete("demo/reach/a2").publisher.terms.atomic);
     }
 
     /// The snapshot of a session opened with no document: zenoh's own values, which is what
@@ -9551,13 +6248,13 @@ mod tests {
     fn a_publish_stating_all_or_none_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1c2")).wait().expect("opens");
         let mut put = session.put("demo/reach/k", "v");
-        put.publisher.atomic = true;
+        put.publisher.terms.atomic = true;
         assert_atomic_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/k");
-        delete.publisher.atomic = true;
+        delete.publisher.terms.atomic = true;
         assert_atomic_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/k");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher", publisher.wait());
     }
 
@@ -9568,7 +6265,7 @@ mod tests {
             .declare_publisher("demo/reach/l")
             .wait()
             .expect("declares");
-        publisher.atomic = true;
+        publisher.terms.atomic = true;
         assert_atomic_decides("publisher put", publisher.put("v").wait());
         assert_atomic_decides("publisher delete", publisher.delete().wait());
     }
@@ -9577,8 +6274,8 @@ mod tests {
     fn a_publish_stating_a_retry_and_all_or_none_names_the_policy_that_is_off() {
         let session = open(peer("c7d1c4")).wait().expect("opens");
         let mut put = session.put("demo/reach/m", "v");
-        put.publisher.retry = Some(some_retry());
-        put.publisher.atomic = true;
+        put.publisher.terms.retry = Some(some_retry());
+        put.publisher.terms.atomic = true;
         let both_on = retry_policy_on() && atomic_policy_on();
         match put.wait() {
             Ok(()) => assert!(both_on, "a build without a policy took what it states"),
@@ -9592,50 +6289,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_router_engine_refuses_an_all_or_none_publish_it_does_not_read() {
-        assert!(RouterEngine::refuse_atomic(NOT_ATOMIC).is_ok());
-        let error = RouterEngine::refuse_atomic(true).expect_err("refused");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read an all-or-none publish"),
-            "{error}"
-        );
-        // The engine of a node takes the refusal from the declaration, whatever the policy of
-        // the build says.
-        let session = with_the_node(|| open(peer("c7d1c5")).wait().expect("opens"));
-        assert!(matches!(&*session.0.engine, Engine::Router(_)));
-        let publisher = |atomic| PublisherDeclaration {
-            key: "demo/reach/n",
-            scope: 0,
-            suffix: None,
-            destination: Locality::Any,
-            links: Links::Any,
-            retry: NO_RETRY,
-            atomic,
-        };
-        let error = session
-            .0
-            .engine
-            .declare_publisher(publisher(true))
-            .expect_err("a node reads no all-or-none");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read an all-or-none publish"),
-            "{error}"
-        );
-        let id = session
-            .0
-            .engine
-            .declare_publisher(publisher(NOT_ATOMIC))
-            .expect("a publisher that states nothing is declared");
-        session.0.engine.undeclare_publisher(id);
     }
 
     #[test]
@@ -9686,13 +6339,13 @@ mod tests {
     fn a_publish_stating_a_retry_is_made_only_when_the_policy_is_on() {
         let session = open(peer("c7d1b4")).wait().expect("opens");
         let mut put = session.put("demo/reach/d", "v");
-        put.publisher.retry = Some(some_retry());
+        put.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("put", put.wait());
         let mut delete = session.delete("demo/reach/d");
-        delete.publisher.retry = Some(some_retry());
+        delete.publisher.terms.retry = Some(some_retry());
         assert_retry_decides("delete", delete.wait());
         let mut publisher = session.declare_publisher("demo/reach/d");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher", publisher.wait());
     }
 
@@ -9703,86 +6356,9 @@ mod tests {
             .declare_publisher("demo/reach/e")
             .wait()
             .expect("declares");
-        publisher.retry = Some(some_retry());
+        publisher.terms.retry = Some(some_retry());
         assert_retry_decides("publisher put", publisher.put("v").wait());
         assert_retry_decides("publisher delete", publisher.delete().wait());
-    }
-
-    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_router_engine_refuses_a_retry_and_a_node_it_does_not_read() {
-        assert!(RouterEngine::refuse_retry(NO_RETRY).is_ok());
-        let error = RouterEngine::refuse_retry(Some(some_retry())).expect_err("refused");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read an admission retry"),
-            "{error}"
-        );
-        assert!(RouterEngine::refuse_peer(NO_PEER).is_ok());
-        let error = RouterEngine::refuse_peer(Some(some_peer())).expect_err("refused");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read a query target"),
-            "{error}"
-        );
-        // The engine of a node takes the refusal from the declaration, whatever the policy of
-        // the build says.
-        let session = with_the_node(|| open(peer("c7d1b6")).wait().expect("opens"));
-        assert!(matches!(&*session.0.engine, Engine::Router(_)));
-        let publisher = |retry| PublisherDeclaration {
-            key: "demo/reach/f",
-            scope: 0,
-            suffix: None,
-            destination: Locality::Any,
-            links: Links::Any,
-            retry,
-            atomic: NOT_ATOMIC,
-        };
-        let error = session
-            .0
-            .engine
-            .declare_publisher(publisher(Some(some_retry())))
-            .expect_err("a node reads no retry");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read an admission retry"),
-            "{error}"
-        );
-        let id = session
-            .0
-            .engine
-            .declare_publisher(publisher(NO_RETRY))
-            .expect("a publisher that states no retry is declared");
-        session.0.engine.undeclare_publisher(id);
-        let querier = |peer| QuerierDeclaration {
-            key: "demo/reach/f",
-            scope: 0,
-            suffix: None,
-            destination: Locality::Any,
-            links: Links::Any,
-            peer,
-        };
-        let error = session
-            .0
-            .engine
-            .declare_querier(querier(Some(some_peer())))
-            .expect_err("a node reads no query target");
-        assert!(
-            error
-                .to_string()
-                .contains("the router engine does not read a query target"),
-            "{error}"
-        );
-        let id = session
-            .0
-            .engine
-            .declare_querier(querier(NO_PEER))
-            .expect("a querier that names no node is declared");
-        session.0.engine.undeclare_querier(id);
     }
 
     #[cfg(feature = "targeted-query")]
@@ -9824,6 +6400,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/i")
                 .admission_retry(retry)
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9832,6 +6409,7 @@ mod tests {
                 .put("demo/reach/i", "v")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9840,6 +6418,7 @@ mod tests {
                 .delete("demo/reach/i")
                 .admission_retry(retry)
                 .publisher
+                .terms
                 .retry,
             Some(retry)
         );
@@ -9874,6 +6453,7 @@ mod tests {
             session
                 .declare_publisher("demo/reach/o")
                 .all_links_or_none()
+                .terms
                 .atomic
         );
         assert!(
@@ -9881,6 +6461,7 @@ mod tests {
                 .put("demo/reach/o", "v")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
         assert!(
@@ -9888,6 +6469,7 @@ mod tests {
                 .delete("demo/reach/o")
                 .all_links_or_none()
                 .publisher
+                .terms
                 .atomic
         );
     }
@@ -9922,14 +6504,14 @@ mod tests {
             .declare_publisher("demo/reach/q")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(publisher.retry, Some(retry));
-        assert!(publisher.atomic);
+        assert_eq!(publisher.terms.retry, Some(retry));
+        assert!(publisher.terms.atomic);
         let put = session
             .put("demo/reach/q", "v")
             .admission_retry(retry)
             .all_links_or_none();
-        assert_eq!(put.publisher.retry, Some(retry));
-        assert!(put.publisher.atomic);
+        assert_eq!(put.publisher.terms.retry, Some(retry));
+        assert!(put.publisher.terms.atomic);
     }
 
     #[test]
@@ -10906,40 +7488,6 @@ mod tests {
             drop(queryable);
         }
 
-        /// A node's queryable is hosted under the id the program is given, from the node's one
-        /// count: the query the node hands it names it by that id, which its replies carry, and
-        /// its undeclaration retracts what the node hosts under that id.
-        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-        #[cfg(all(feature = "engine-tokio", feature = "unstable"))]
-        #[test]
-        fn a_nodes_queryable_is_hosted_and_named_under_the_id_the_program_is_given() {
-            let session = with_the_node(|| open(peer("a1b2fe41")).wait().expect("opens"));
-            let Engine::Router(router) = &*session.0.engine else {
-                panic!("a peer that listens and does not scout is a node");
-            };
-            let queryable = session
-                .declare_queryable("demo/one/id")
-                .callback(|query| {
-                    query.reply("demo/one/id", "v").wait().expect("replies");
-                })
-                .wait()
-                .expect("declares");
-            let id = queryable.id().eid();
-            let replies = session.get("demo/one/id").wait().expect("asks");
-            let all = answers(&replies);
-            assert_eq!(all.len(), 1, "the one queryable answers");
-            assert_eq!(
-                all[0].replier_id(),
-                Some(queryable.id()),
-                "the reply names the queryable by the id the program was given"
-            );
-            queryable.undeclare().wait().expect("undeclares");
-            assert!(
-                !router.node.forwarder().unhost_queryable(id),
-                "the undeclaration retracted what the node hosted under the program's id"
-            );
-        }
-
         #[test]
         fn the_replies_of_two_queryables_on_one_key_are_one_unless_the_get_asks_for_none() {
             let session = open(peer("a1b2d1")).wait().expect("opens");
@@ -11027,32 +7575,6 @@ mod tests {
             assert_eq!(describe(&timeout), "Err Timeout zenoh/string");
             // The get is over with its timeout, although the queryable still holds the query: a
             // reply to it now has nowhere to go.
-            assert!(answers(&replies).is_empty());
-            assert_eq!(held.lock().unwrap().len(), 1);
-        }
-
-        /// The same on a peer that accepts sessions, which on the tokio engine is the router node at
-        /// node mode Peer: the get of its own session runs out of time like any other.
-        #[test]
-        fn a_get_of_a_node_that_is_not_answered_in_time_ends_with_a_timeout_reply() {
-            let session = with_the_node(|| open(peer("a1b2d9")).wait().expect("opens"));
-            let held = Arc::new(std::sync::Mutex::new(vec![]));
-            let keep = Arc::clone(&held);
-            let _queryable = session
-                .declare_queryable("demo/slow")
-                .callback(move |query| keep.lock().unwrap().push(query))
-                .wait()
-                .expect("declares");
-            let replies = session
-                .get("demo/slow")
-                .timeout(Duration::from_millis(200))
-                .wait()
-                .expect("asks");
-            let timeout = replies
-                .recv_timeout(WAIT)
-                .expect("the get is open")
-                .expect("the get timed out with a reply");
-            assert_eq!(describe(&timeout), "Err Timeout zenoh/string");
             assert!(answers(&replies).is_empty());
             assert_eq!(held.lock().unwrap().len(), 1);
         }
@@ -11315,14 +7837,6 @@ mod tests {
             assert_eq!(nested.recv_timeout(WAIT), Ok(1));
         }
 
-        /// Whether the engine still holds the querier `id`: a filter it holds says nothing matches
-        /// when no queryable does, and one it does not hold says nothing.
-        // The tokio engine's write filter of a querier, which the cooperative engine holds none of.
-        #[cfg(feature = "engine-tokio")]
-        fn held(session: &Session, id: Id) -> bool {
-            session.0.engine.write_filter_active(id)
-        }
-
         #[test]
         fn a_querier_asks_with_the_settings_it_was_declared_with_and_says_them() {
             let session = open(peer("a1b2e3")).wait().expect("opens");
@@ -11422,12 +7936,6 @@ mod tests {
                 .declare_querier("demo/lonely")
                 .wait()
                 .expect("declares");
-            // The tokio engine holds a querier as a write filter; the cooperative one holds
-            // nothing for it and reads its matching off the queryables it hears.
-            #[cfg(feature = "engine-tokio")]
-            let lonely_id = lonely.id;
-            #[cfg(feature = "engine-tokio")]
-            assert!(held(&session, lonely_id), "the engine holds the querier");
             let replies = querier.get().wait().expect("asks");
             asked
                 .recv_timeout(WAIT)
@@ -11438,11 +7946,6 @@ mod tests {
             assert_eq!(session.0.queriers().len(), 1);
             lonely.undeclare().wait().expect("undeclares");
             assert!(session.0.queriers().is_empty());
-            #[cfg(feature = "engine-tokio")]
-            assert!(
-                !held(&session, lonely_id),
-                "the engine let go of the querier"
-            );
             assert_eq!(held_queries.lock().unwrap().len(), 1);
         }
 
@@ -11660,31 +8163,6 @@ mod tests {
                 !status_of(&remote),
                 "a subscriber of the session is not a remote one"
             );
-        }
-
-        /// A listener declared on a peer that accepts sessions, which on the tokio engine is the
-        /// router node at node mode Peer, is told what already matches at its declaration: the
-        /// verdict is queued before the declaration returns, ahead of every change that follows,
-        /// and the callback is called from the queue (a node's callbacks run off the thread of its
-        /// face).
-        #[test]
-        fn a_listener_of_a_node_is_told_what_already_matches_at_its_declaration() {
-            let session = with_the_node(|| open(peer("a1b2f9")).wait().expect("opens"));
-            let _subscriber = session
-                .declare_subscriber("demo/m/n")
-                .wait()
-                .expect("declares");
-            let publisher = session
-                .declare_publisher("demo/m/n")
-                .wait()
-                .expect("declares");
-            let (callback, told) = statuses();
-            let _listener = publisher
-                .matching_listener()
-                .callback(callback)
-                .wait()
-                .expect("declares");
-            assert_eq!(told.recv_timeout(WAIT), Ok(true));
         }
 
         #[test]
@@ -12668,8 +9146,8 @@ mod tests {
         /// on, as the endpoint taken at the open and let go of later.
         #[test]
         fn a_listener_that_binds_late_is_listened_on_from_then() {
-            let port = unautoselected_port();
-            let taken = std::net::TcpListener::bind(("127.0.0.1", port)).expect("a free port");
+            let taken = unautoselected_listener();
+            let port = taken.local_addr().expect("a bound socket's address").port();
             let session = open(
                 Config::from_json5(&format!(
                     r#"{{ id: "a1b2ea", mode: "peer",
@@ -13122,8 +9600,7 @@ mod tests {
         /// A listener declared once the session holds the link it accepted is told nothing of the
         /// link's arrival, which came before it, nor of its closing: an arrival is told to the
         /// listeners declared by the time the session lists the link, and not to one declared
-        /// between that and the telling. The two orders are forced in
-        /// `wz_capi_core::faces::face_watch_tests`.
+        /// between that and the telling.
         #[test]
         fn a_listener_of_the_session_that_accepted_a_link_is_told_nothing_of_its_closing() {
             let told = told_while_closing(false, ("a1b2e1", "a1b2e2"));
@@ -13204,30 +9681,6 @@ mod tests {
                 .starts_with("Can not create a new QUIC listener on 127.0.0.1:7447:"));
             assert_eq!(listener_failure("udp/127.0.0.1:7447"), None);
             assert_eq!(listener_failure("no-scheme"), None);
-        }
-
-        /// A bind phase that had a deadline and spent it fails with the deadline's own error, as
-        /// upstream's does, and shows as upstream's does when a program unwraps the open; one
-        /// that had none names the listener.
-        // The tokio engine's own reading of a failed open; the cooperative engine's is
-        // `coop_engine::tests::a_listener_the_stack_cannot_bind_is_named_in_the_words_of_its_link`.
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_bind_phase_that_spends_its_deadline_fails_with_the_deadlines_error() {
-            use super::super::tokio_engine::{open_error, OpenScope};
-            use wz_capi_core::drive::OpenError;
-            let scope = |listen_deadline| OpenScope {
-                dialled: None,
-                listened: Some("tcp/8.8.8.8:8".to_owned()),
-                listen_deadline,
-            };
-            let timed = open_error(OpenError::LinkFailed, scope(true));
-            assert_eq!(format!("{timed:?}"), "Elapsed(())");
-            assert_eq!(timed.to_string(), "deadline has elapsed");
-            let untimed = open_error(OpenError::LinkFailed, scope(false));
-            assert!(untimed
-                .to_string()
-                .starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"));
         }
 
         /// A list of an interceptor whose entries share an `id` fails the open with the words of
@@ -13555,7 +10008,7 @@ mod tests {
         /// Two connected nodes, the second of which takes samples.
         fn pair(ids: (&str, &str)) -> (Session, Session, mpsc::Receiver<Sample>) {
             // The one that listens is the node that others route through.
-            let (first, endpoint) = with_the_node(|| listening(ids.0));
+            let (first, endpoint) = listening(ids.0);
             let second = dialling(ids.1, &endpoint);
             assert_eq!(connected(&first, 1).1.len(), 1, "the nodes are linked");
             let received = taking(&second);
@@ -14070,22 +10523,18 @@ mod tests {
             before_dial: impl FnOnce(&Session) -> T,
         ) -> (Session, Session, T) {
             let port = unautoselected_port();
-            // The node that listens is the router node at node mode Peer, as a peer that accepts
-            // sessions is; the one that dials is the registry of faces.
             let on = |id: &str, listen: &str, connect: &str| {
-                with_the_node(|| {
-                    open(
-                        Config::from_json5(&format!(
-                            r#"{{ id: "{id}", mode: "peer",
-                                  listen: {{ endpoints: [{listen}] }},
-                                  connect: {{ endpoints: [{connect}] }},
-                                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                        ))
-                        .expect("a configuration zenoh reads"),
-                    )
-                    .wait()
-                    .expect("opens")
-                })
+                open(
+                    Config::from_json5(&format!(
+                        r#"{{ id: "{id}", mode: "peer",
+                              listen: {{ endpoints: [{listen}] }},
+                              connect: {{ endpoints: [{connect}] }},
+                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+                    ))
+                    .expect("a configuration zenoh reads"),
+                )
+                .wait()
+                .expect("opens")
             };
             let writer = on(ids.0, &format!(r#""tcp/127.0.0.1:{port}""#), "");
             let kept = before_dial(&writer);
@@ -14531,28 +10980,6 @@ mod tests {
                 .expect_err("a cancelled token");
             assert!(error.to_string().contains("Query was cancelled"));
         }
-
-        /// The same refusal on a node, whose get is answered through its engine as the registry's
-        /// is: a token that was cancelled before the get refuses it there too.
-        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
-        #[cfg(feature = "unstable")]
-        #[cfg(feature = "engine-tokio")]
-        #[test]
-        fn a_cancelled_token_refuses_a_liveliness_get_of_a_node() {
-            use crate::api::cancellation::CancellationToken;
-
-            let (node, _peer) = pair(("a1b2d7", "a1b2d8"));
-            assert!(matches!(&*node.0.engine, Engine::Router(_)), "a node");
-            let token = CancellationToken::default();
-            token.cancel().wait().expect("cancels");
-            let error = node
-                .liveliness()
-                .get("demo/l/c")
-                .cancellation_token(token)
-                .wait()
-                .expect_err("a cancelled token");
-            assert!(error.to_string().contains("Query was cancelled"));
-        }
     }
 
     mod publishing {
@@ -14853,2579 +11280,6 @@ mod tests {
             );
             publisher.undeclare().wait().expect("undeclares");
             assert_eq!(session.0.engine.keyexpr_declarations().len(), before - 1);
-        }
-    }
-
-    /// A router node as a session: it listens and is dialled, a peer sees it by its role, and what
-    /// it does not carry yet fails by name and not by silence.
-    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
-    #[cfg(feature = "engine-tokio")]
-    mod router_session {
-        use super::*;
-
-        fn router(id: &str, port: u16) -> Session {
-            open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "{id}", mode: "router",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router opens")
-        }
-
-        /// A router whose `gateway/south` names two subregions by region name places each peer in
-        /// the one that matches the region the peer announced, and tells a peer of the peers of its
-        /// own region alone: two peers of one region find each other, and a peer of the other
-        /// stays linked to the router only (upstream's `regions_gossip`, in small).
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_that_partitions_its_south_keeps_the_regions_of_its_peers_apart() {
-            let port = unautoselected_port();
-            let _router = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2f0", mode: "router",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }},
-                          gateway: {{ south: [
-                              {{ filters: [{{ region_names: ["one"] }}] }},
-                              {{ filters: [{{ region_names: ["two"] }}] }}
-                          ] }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router opens");
-            let in_region = |id: &str, region: &str| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "peer", region_name: "{region}",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a peer opens")
-            };
-            let transports = |session: &Session| session.info().transports().wait().count();
-            let first = in_region("a1b2f1", "one");
-            let second = in_region("a1b2f2", "one");
-            let other = in_region("a1b2f3", "two");
-            let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            while transports(&first) < 2 && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            std::thread::sleep(Duration::from_secs(1));
-            assert_eq!(
-                transports(&first),
-                2,
-                "the router and the peer of its region"
-            );
-            assert_eq!(transports(&second), 2);
-            assert_eq!(transports(&other), 1, "the router alone");
-        }
-
-        #[test]
-        fn a_router_opens_listens_and_a_peer_sees_it_as_a_router() {
-            let port = unautoselected_port();
-            let router = router("a1b2e1", port);
-            assert_eq!(router.zid().to_string(), "a1b2e1");
-            let peer = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2e2", mode: "peer",
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens");
-            assert_eq!(connected(&peer, 1).0, vec!["a1b2e1".to_owned()]);
-            router.close().wait().expect("closes");
-            assert!(router.is_closed());
-        }
-
-        fn peer_of(id: &str, port: u16) -> Session {
-            open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "{id}", mode: "peer",
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens")
-        }
-
-        /// A get of a router is asked as the node's own face: the queryable of a peer linked to
-        /// it answers, the reply is on the key it answered under, and the channel of the handler
-        /// ends with the query. A get that no queryable meets ends at once with no reply.
-        #[test]
-        fn a_get_of_a_router_is_answered_by_the_queryable_of_a_peer_and_then_ends() {
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = router("a1b2e8", port);
-            let peer = peer_of("a1b2e9", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let _queryable = peer
-                .declare_queryable("demo/q/**")
-                .callback(|query| {
-                    query
-                        .reply(query.key_expr().clone(), "answer")
-                        .wait()
-                        .expect("replies");
-                })
-                .wait()
-                .expect("declares");
-            // The declaration reaches the router a moment after the link: the get is asked until
-            // a reply comes.
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let answered = loop {
-                let replies = router.get("demo/q/one").wait().expect("a router asks");
-                let mut told = Vec::new();
-                while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
-                    told.push(
-                        reply
-                            .result()
-                            .map(|sample| {
-                                (
-                                    sample.key_expr().to_string(),
-                                    sample.payload().try_to_string().unwrap().into_owned(),
-                                )
-                            })
-                            .expect("a reply, not an error"),
-                    );
-                }
-                if !told.is_empty() || std::time::Instant::now() > deadline {
-                    break told;
-                }
-            };
-            assert_eq!(
-                answered,
-                [("demo/q/one".to_owned(), "answer".to_owned())],
-                "the queryable of the peer answered the get of the router, once"
-            );
-            let none = router.get("demo/none").wait().expect("a router asks");
-            assert!(
-                none.recv_timeout(Duration::from_secs(2)).is_err(),
-                "nothing answers a key no queryable meets, and the channel ends"
-            );
-        }
-
-        /// A get of a router asked under a cancellation token is ended by the token's cancel while
-        /// the queryable of a peer still keeps the query: the router's query is ended by the id
-        /// the router asked it under, its channel ends unanswered, and the cancel returns once the
-        /// get's callback was let go of, long before the get's timeout. Turned red by a node's get
-        /// whose fan reaches nothing of the router's query (`router_ask` recording no undo), which
-        /// leaves the cancel waiting for the timeout.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_get_of_a_router_is_ended_by_its_cancellation_token() {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            use crate::api::cancellation::CancellationToken;
-
-            const WAIT: Duration = Duration::from_secs(5);
-            let port = unautoselected_port();
-            let router = router("d3b0a1", port);
-            let peer = peer_of("d3b0a2", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let keeper = kept.clone();
-            let _queryable = peer
-                .declare_queryable("demo/ct/**")
-                .callback(move |query| keeper.lock().unwrap().push(query))
-                .wait()
-                .expect("declares");
-            let token = CancellationToken::default();
-            // The declaration reaches the router a moment after the link: a get that meets no
-            // queryable ends at once, so the get is asked until the queryable keeps one.
-            let deadline = std::time::Instant::now() + WAIT;
-            let replies = loop {
-                let replies = router
-                    .get("demo/ct/a")
-                    .timeout(Duration::from_secs(60))
-                    .cancellation_token(token.clone())
-                    .wait()
-                    .expect("a router asks");
-                std::thread::sleep(Duration::from_millis(100));
-                if !kept.lock().unwrap().is_empty() {
-                    break replies;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the queryable of the peer is asked"
-                );
-            };
-            assert!(
-                matches!(replies.recv_timeout(Duration::from_millis(200)), Ok(None)),
-                "CONTROL: the kept query holds the get open"
-            );
-            let cancelling = token.clone();
-            let (cancelled_tx, cancelled) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = cancelled_tx.send(cancelling.cancel().wait());
-            });
-            cancelled
-                .recv_timeout(WAIT)
-                .expect("the cancellation returned before the get's timeout")
-                .expect("cancels");
-            assert!(
-                replies.recv_timeout(Duration::from_millis(200)).is_err(),
-                "the cancelled get's channel ended unanswered"
-            );
-            assert!(
-                !kept.lock().unwrap().is_empty(),
-                "the query is still kept: the cancel ended the get"
-            );
-        }
-
-        /// A get of a router's querier is ended by the querier's undeclaration while the queryable
-        /// of a peer still keeps the query, and the session's own get on the same key is not: the
-        /// router's gets are found by the querier that asked them. Turned red by a router's get
-        /// asked with no fan of its owner's (`router_ask`'s `owned_get`), which the
-        /// undeclaration does not find, and whose channel then waits for the get's timeout.
-        #[test]
-        fn a_get_of_a_routers_querier_is_ended_by_its_undeclaration_alone() {
-            use std::time::Duration;
-
-            const WAIT: Duration = Duration::from_secs(5);
-            let port = unautoselected_port();
-            let router = router("d3b0a3", port);
-            let peer = peer_of("d3b0a4", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let keeper = kept.clone();
-            let _queryable = peer
-                .declare_queryable("demo/qu/**")
-                .callback(move |query| keeper.lock().unwrap().push(query))
-                .wait()
-                .expect("declares");
-            let querier = router
-                .declare_querier("demo/qu/a")
-                .timeout(Duration::from_secs(60))
-                .wait()
-                .expect("a router declares a querier");
-            // The declaration reaches the router a moment after the link: a get that meets no
-            // queryable ends at once, so the get is asked until the queryable keeps one.
-            let deadline = std::time::Instant::now() + WAIT;
-            let of_querier = loop {
-                let replies = querier.get().wait().expect("a router's querier asks");
-                std::thread::sleep(Duration::from_millis(100));
-                if !kept.lock().unwrap().is_empty() {
-                    break replies;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the queryable of the peer is asked"
-                );
-            };
-            let of_session = router
-                .get("demo/qu/a")
-                .timeout(Duration::from_secs(60))
-                .wait()
-                .expect("a router asks");
-            assert!(
-                matches!(
-                    of_querier.recv_timeout(Duration::from_millis(200)),
-                    Ok(None)
-                ),
-                "CONTROL: the kept query holds the querier's get open"
-            );
-            querier.undeclare().wait().expect("undeclares");
-            assert!(
-                of_querier.recv_timeout(WAIT).is_err(),
-                "the querier's get ended unanswered with the querier"
-            );
-            assert!(
-                matches!(
-                    of_session.recv_timeout(Duration::from_millis(200)),
-                    Ok(None)
-                ),
-                "the session's own get is still under way"
-            );
-        }
-
-        /// A queryable of a router answers the get of a peer: at once from its callback, and from
-        /// another thread after the callback has returned (the query is kept), and the get ends
-        /// only when the query has been dropped.
-        #[test]
-        fn a_queryable_of_a_router_answers_a_peer_at_once_and_later() {
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = router("a1b2ea", port);
-            let _now = router
-                .declare_queryable("demo/rq/now")
-                .callback(|query| {
-                    query
-                        .reply(query.key_expr().clone(), "at once")
-                        .wait()
-                        .expect("replies");
-                })
-                .wait()
-                .expect("a router hosts a queryable");
-            let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let keeper = kept.clone();
-            let _later = router
-                .declare_queryable("demo/rq/later")
-                .callback(move |query| keeper.lock().unwrap().push(query))
-                .wait()
-                .expect("a router hosts a queryable");
-            let peer = peer_of("a1b2eb", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-
-            let ask = |key: &str| -> Vec<String> {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                loop {
-                    let replies = peer
-                        .get(key)
-                        .timeout(Duration::from_secs(3))
-                        .wait()
-                        .expect("asks");
-                    let told: Vec<String> = replies
-                        .into_iter()
-                        .filter_map(|reply| {
-                            reply.into_result().ok().map(|sample| {
-                                sample.payload().try_to_string().unwrap().into_owned()
-                            })
-                        })
-                        .collect();
-                    if !told.is_empty() || std::time::Instant::now() > deadline {
-                        return told;
-                    }
-                }
-            };
-            assert_eq!(ask("demo/rq/now"), ["at once"]);
-
-            // The query is kept by the callback; the get stays open until it is answered and
-            // dropped, and the answer comes from this thread.
-            let asked = std::thread::spawn({
-                let peer = peer.clone();
-                move || {
-                    peer.get("demo/rq/later")
-                        .timeout(Duration::from_secs(10))
-                        .wait()
-                        .expect("asks")
-                        .into_iter()
-                        .filter_map(|reply| {
-                            reply.into_result().ok().map(|sample| {
-                                sample.payload().try_to_string().unwrap().into_owned()
-                            })
-                        })
-                        .collect::<Vec<String>>()
-                }
-            });
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let query = loop {
-                if let Some(query) = kept.lock().unwrap().pop() {
-                    break query;
-                }
-                assert!(std::time::Instant::now() < deadline, "the query arrives");
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            std::thread::sleep(Duration::from_millis(300));
-            query
-                .reply(query.key_expr().clone(), "later")
-                .wait()
-                .expect("replies after the callback returned");
-            drop(query);
-            assert_eq!(asked.join().expect("the get ends"), ["later"]);
-        }
-
-        /// A router whose own session has a namespace names its keys relative to it: a peer
-        /// that names them in full is heard under it, and hears what the router puts under it.
-        #[test]
-        fn the_session_of_a_router_with_a_namespace_names_its_keys_relative_to_it() {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2f1", mode: "router", namespace: "ext/ns",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router with a namespace opens");
-            let (heard_tx, heard) = mpsc::channel::<String>();
-            let heard_tx = std::sync::Mutex::new(heard_tx);
-            let _subscriber = router
-                .declare_subscriber("demo/**".to_owned())
-                .callback(move |sample: Sample| {
-                    let _ = heard_tx.lock().unwrap().send(sample.key_expr().to_string());
-                })
-                .wait()
-                .expect("declares");
-            let peer = peer_of("a1b2f2", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let (peer_tx, peer_heard) = mpsc::channel::<String>();
-            let peer_tx = std::sync::Mutex::new(peer_tx);
-            let _peer_subscriber = peer
-                .declare_subscriber("ext/ns/demo/**".to_owned())
-                .callback(move |sample: Sample| {
-                    let _ = peer_tx.lock().unwrap().send(sample.key_expr().to_string());
-                })
-                .wait()
-                .expect("declares");
-            // The declarations reach each node a moment after the link: the puts are repeated
-            // until they are heard.
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let (mut by_router, mut by_peer) = (Vec::new(), Vec::new());
-            while !(by_router.contains(&"demo/up".to_owned())
-                && by_peer.contains(&"ext/ns/demo/down".to_owned()))
-                && std::time::Instant::now() < deadline
-            {
-                peer.put("ext/ns/demo/up", "x").wait().expect("puts");
-                peer.put("other/demo/up", "x").wait().expect("puts");
-                router.put("demo/down", "y").wait().expect("puts");
-                std::thread::sleep(Duration::from_millis(100));
-                by_router.extend(heard.try_iter());
-                by_peer.extend(peer_heard.try_iter());
-            }
-            // The router hears the peer without the namespace, and its own puts as it named
-            // them; a put of the peer outside the namespace is not its.
-            assert!(by_router.contains(&"demo/up".to_owned()), "{by_router:?}");
-            assert!(
-                by_router
-                    .iter()
-                    .all(|key| key == "demo/up" || key == "demo/down"),
-                "{by_router:?}"
-            );
-            // The peer hears the router's put under the namespace.
-            assert!(
-                by_peer.contains(&"ext/ns/demo/down".to_owned()),
-                "{by_peer:?}"
-            );
-        }
-
-        #[cfg(feature = "unstable")]
-        fn client_of(id: &str, port: u16) -> Session {
-            open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "{id}", mode: "client",
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens")
-        }
-
-        /// A querier that asks for complete queryables, on a client of a router, follows the
-        /// completeness of a queryable of another client: it matches when a complete queryable
-        /// covers its key, and stops when that one goes although an incomplete one stays.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_querier_behind_a_router_follows_the_completeness_of_a_queryable() {
-            use std::{sync::mpsc, time::Duration};
-
-            let wait = Duration::from_secs(5);
-            let port = unautoselected_port();
-            let _router = router("a1b2ee", port);
-            let asking = client_of("a1b2ef", port);
-            let hosting = client_of("a1b2f0", port);
-            let querier = asking
-                .declare_querier("demo/cm/*")
-                .target(crate::api::query::QueryTarget::AllComplete)
-                .wait()
-                .expect("declares");
-            let (told_tx, told) = mpsc::channel();
-            let told_tx = std::sync::Mutex::new(told_tx);
-            let _listener = querier
-                .matching_listener()
-                .callback(move |status: MatchingStatus| {
-                    let _ = told_tx.lock().unwrap().send(status.matching());
-                })
-                .wait()
-                .expect("declares");
-            // A second querier, on the key itself, that takes the best match: the queryables
-            // below are declared as the upstream matching test declares them.
-            let best = asking
-                .declare_querier("demo/cm/value")
-                .target(crate::api::query::QueryTarget::BestMatching)
-                .wait()
-                .expect("declares");
-            let (best_tx, best_told) = mpsc::channel();
-            let best_tx = std::sync::Mutex::new(best_tx);
-            let _best_listener = best
-                .matching_listener()
-                .callback(move |status: MatchingStatus| {
-                    let _ = best_tx.lock().unwrap().send(status.matching());
-                })
-                .wait()
-                .expect("declares");
-            let declare = |key: &str, complete: bool| {
-                hosting
-                    .declare_queryable(key.to_owned())
-                    .complete(complete)
-                    .callback(|_| {})
-                    .wait()
-                    .expect("declares")
-            };
-            let value = declare("demo/cm/value", false);
-            let wildcard = declare("demo/cm/*", false);
-            let _other = declare("demo/cm/value3", true);
-            assert_eq!(best_told.recv_timeout(wait), Ok(true));
-            assert_eq!(
-                told.recv_timeout(Duration::from_millis(500)),
-                Err(mpsc::RecvTimeoutError::Timeout),
-                "an incomplete queryable, and a complete one of another key, do not meet a \
-                 querier that wants complete ones that cover its key"
-            );
-            let complete = declare("demo/cm/*", true);
-            assert_eq!(told.recv_timeout(wait), Ok(true));
-            complete.undeclare().wait().expect("undeclares");
-            assert_eq!(
-                told.recv_timeout(wait),
-                Ok(false),
-                "the complete queryable went and the incomplete one stayed"
-            );
-            assert_eq!(
-                best_told.recv_timeout(Duration::from_millis(500)),
-                Err(mpsc::RecvTimeoutError::Timeout),
-                "the best-match querier is still matched"
-            );
-            // The wildcard goes and the queryable on the key stays: still matched. When that one
-            // goes too, nothing meets the key, although a complete queryable of `value3` stays,
-            // and the querier is told so.
-            wildcard.undeclare().wait().expect("undeclares");
-            assert_eq!(
-                best_told.recv_timeout(Duration::from_millis(500)),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            );
-            value.undeclare().wait().expect("undeclares");
-            assert_eq!(best_told.recv_timeout(wait), Ok(false));
-        }
-
-        /// A publisher and a querier of a router match what its links declare: a listener is told
-        /// when a peer's subscriber or queryable appears and when it goes, the status is read the
-        /// same way, and the locality of a querier tells a queryable of the router itself from a
-        /// peer's.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_publisher_and_a_querier_of_a_router_match_what_its_links_declare() {
-            use std::{sync::mpsc, time::Duration};
-
-            let wait = Duration::from_secs(5);
-            let port = unautoselected_port();
-            let router = router("a1b2ec", port);
-            let publisher = router
-                .declare_publisher("demo/rm/p")
-                .wait()
-                .expect("declares");
-            let querier = router
-                .declare_querier("demo/rm/q")
-                .wait()
-                .expect("declares");
-            assert!(!publisher.matching_status().wait().unwrap().matching());
-            assert!(!querier.matching_status().wait().unwrap().matching());
-
-            let (told_tx, told) = mpsc::channel();
-            let told_tx = std::sync::Mutex::new(told_tx);
-            let _listener = publisher
-                .matching_listener()
-                .callback(move |status: MatchingStatus| {
-                    let _ = told_tx.lock().unwrap().send(status.matching());
-                })
-                .wait()
-                .expect("a router's publisher listens for matching");
-            let (queried_tx, queried) = mpsc::channel();
-            let queried_tx = std::sync::Mutex::new(queried_tx);
-            let _querier_listener = querier
-                .matching_listener()
-                .callback(move |status: MatchingStatus| {
-                    let _ = queried_tx.lock().unwrap().send(status.matching());
-                })
-                .wait()
-                .expect("a router's querier listens for matching");
-
-            let peer = peer_of("a1b2ed", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let subscriber = peer
-                .declare_subscriber("demo/rm/*")
-                .callback(|_| {})
-                .wait()
-                .expect("declares");
-            assert_eq!(told.recv_timeout(wait), Ok(true), "a subscriber of a peer");
-            assert!(publisher.matching_status().wait().unwrap().matching());
-            subscriber.undeclare().wait().expect("undeclares");
-            assert_eq!(told.recv_timeout(wait), Ok(false), "and the end of it");
-
-            let queryable = peer
-                .declare_queryable("demo/rm/q")
-                .callback(|_| {})
-                .wait()
-                .expect("declares");
-            assert_eq!(
-                queried.recv_timeout(wait),
-                Ok(true),
-                "a queryable of a peer"
-            );
-            assert!(querier.matching_status().wait().unwrap().matching());
-            queryable.undeclare().wait().expect("undeclares");
-            assert_eq!(queried.recv_timeout(wait), Ok(false));
-
-            // The queryables of the router itself are the session's own: a querier that admits
-            // only the session's counts them, and one that admits only remote ones does not.
-            let _own = router
-                .declare_queryable("demo/rm/own")
-                .callback(|_| {})
-                .wait()
-                .expect("declares");
-            let local = router
-                .declare_querier("demo/rm/own")
-                .allowed_destination(Locality::SessionLocal)
-                .wait()
-                .expect("declares");
-            let remote = router
-                .declare_querier("demo/rm/own")
-                .allowed_destination(Locality::Remote)
-                .wait()
-                .expect("declares");
-            assert!(local.matching_status().wait().unwrap().matching());
-            assert!(!remote.matching_status().wait().unwrap().matching());
-        }
-
-        #[test]
-        fn a_subscriber_of_a_router_hears_a_peer_and_a_put_of_the_router_reaches_a_peer() {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = router("a1b2e4", port);
-            let (told, heard) = mpsc::channel::<String>();
-            let told = std::sync::Mutex::new(told);
-            let _subscriber = router
-                .declare_subscriber("demo/r/**".to_owned())
-                .callback(move |sample: Sample| {
-                    let _ = told.lock().unwrap().send(sample.key_expr().to_string());
-                })
-                .wait()
-                .expect("a router hosts a subscriber");
-            let peer = peer_of("a1b2e5", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            // The declaration of the router's subscriber reaches the peer a moment after the
-            // link, so the put is repeated until it is heard.
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut got = None;
-            while got.is_none() && std::time::Instant::now() < deadline {
-                peer.put("demo/r/up", "x").wait().expect("puts");
-                got = heard.recv_timeout(Duration::from_millis(200)).ok();
-            }
-            assert_eq!(got.as_deref(), Some("demo/r/up"));
-
-            let (seen, received) = mpsc::channel::<String>();
-            let seen = std::sync::Mutex::new(seen);
-            let _peer_subscriber = peer
-                .declare_subscriber("demo/p/**".to_owned())
-                .callback(move |sample: Sample| {
-                    let _ = seen.lock().unwrap().send(format!(
-                        "{} {:?}",
-                        sample.key_expr(),
-                        sample.kind()
-                    ));
-                })
-                .wait()
-                .expect("declares");
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut got = None;
-            while got.is_none() && std::time::Instant::now() < deadline {
-                router
-                    .put("demo/p/down", "y")
-                    .wait()
-                    .expect("a router puts");
-                got = received.recv_timeout(Duration::from_millis(200)).ok();
-            }
-            assert_eq!(got.as_deref(), Some("demo/p/down Put"));
-            // The delete of the router takes the route of its put.
-            while received.try_recv().is_ok() {}
-            router
-                .delete("demo/p/down")
-                .wait()
-                .expect("a router deletes");
-            assert_eq!(
-                received.recv_timeout(Duration::from_secs(5)).as_deref(),
-                Ok("demo/p/down Delete")
-            );
-        }
-
-        #[test]
-        fn a_router_hears_the_tokens_of_a_peer_and_a_peer_hears_the_tokens_of_the_router() {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = router("a1b2e6", port);
-            let (told, heard) = mpsc::channel::<String>();
-            let told = std::sync::Mutex::new(told);
-            let _subscriber = router
-                .liveliness()
-                .declare_subscriber("demo/l/**")
-                .callback(move |sample: Sample| {
-                    let _ = told.lock().unwrap().send(format!(
-                        "{} {:?}",
-                        sample.key_expr(),
-                        sample.kind()
-                    ));
-                })
-                .wait()
-                .expect("a router hosts a liveliness subscriber");
-            let peer = peer_of("a1b2e7", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let token = peer
-                .liveliness()
-                .declare_token("demo/l/peer")
-                .wait()
-                .expect("declares");
-            assert_eq!(
-                heard.recv_timeout(Duration::from_secs(5)).as_deref(),
-                Ok("demo/l/peer Put")
-            );
-            token.undeclare().wait().expect("undeclares");
-            assert_eq!(
-                heard.recv_timeout(Duration::from_secs(5)).as_deref(),
-                Ok("demo/l/peer Delete")
-            );
-
-            // The router's own token, asked for by a peer's get and heard by its subscriber.
-            let own = router
-                .liveliness()
-                .declare_token("demo/l/router")
-                .wait()
-                .expect("a router declares a token");
-            assert_eq!(
-                heard.recv_timeout(Duration::from_secs(5)).as_deref(),
-                Ok("demo/l/router Put"),
-                "a router's subscriber hears its own token"
-            );
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut keys = Vec::new();
-            while keys.is_empty() && std::time::Instant::now() < deadline {
-                keys = peer
-                    .liveliness()
-                    .get("demo/l/**")
-                    .timeout(Duration::from_secs(2))
-                    .wait()
-                    .expect("asks")
-                    .into_iter()
-                    .filter_map(|reply| reply.into_result().ok().map(|s| s.key_expr().to_string()))
-                    .collect();
-            }
-            assert_eq!(keys, vec!["demo/l/router".to_owned()]);
-            own.undeclare().wait().expect("undeclares");
-            assert_eq!(
-                heard.recv_timeout(Duration::from_secs(5)).as_deref(),
-                Ok("demo/l/router Delete")
-            );
-        }
-
-        /// A client that declares and undeclares a token as fast as it can does not starve the
-        /// router it is linked to: another node that joins meanwhile is linked, and a subscriber
-        /// of the tokens is told of the churn.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_keeps_serving_while_a_client_churns_tokens() {
-            use std::time::{Duration, Instant};
-
-            let port = unautoselected_port();
-            let router = router("a1b2fb", port);
-            let churn = client_of("a1b2fc", port);
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let worker = std::thread::spawn({
-                let stop = stop.clone();
-                move || {
-                    let mut cycles = 0u64;
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let token = churn
-                            .liveliness()
-                            .declare_token("demo/churn")
-                            .wait()
-                            .expect("declares");
-                        token.undeclare().wait().expect("undeclares");
-                        cycles += 1;
-                    }
-                    cycles
-                }
-            });
-            std::thread::sleep(Duration::from_millis(500));
-            let started = Instant::now();
-            let late = peer_of("a1b2fd", port);
-            let linked = connected(&late, 1).0.len();
-            let took = started.elapsed();
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            let cycles = worker.join().expect("the churn ends");
-            eprintln!("churn: {cycles} cycles, a late node linked in {took:?}");
-            assert_eq!(linked, 1, "the late node is linked");
-            assert!(took < Duration::from_secs(5), "linked in {took:?}");
-            drop(late);
-
-            // And a router that dials the churned router while the churn goes on opens.
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let churn = client_of("a1b2fe", port);
-            let worker = std::thread::spawn({
-                let stop = stop.clone();
-                move || {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let token = churn
-                            .liveliness()
-                            .declare_token("demo/churn")
-                            .wait()
-                            .expect("declares");
-                        token.undeclare().wait().expect("undeclares");
-                    }
-                }
-            });
-            std::thread::sleep(Duration::from_millis(500));
-            let started = Instant::now();
-            let second = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2ff", mode: "router",
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router dials a router");
-            eprintln!("churn: a router opened in {:?}", started.elapsed());
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            worker.join().expect("the churn ends");
-            drop(second);
-            drop(router);
-        }
-
-        /// Two peers that reach each other only through the router both dial exchange
-        /// publications through it, whichever of the three opens first.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn two_peers_of_one_router_exchange_publications_through_it() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    two_peers_of_one_router_exchange_publications_through_it
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let node_of = |id: &str, mode: &str, gossip: bool, port: u16| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "{mode}",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }},
-                                           gossip: {{ enabled: {gossip} }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a node opens")
-            };
-            let mut silent = Vec::new();
-            for (n, (hub, publishing, subscribing, gossip)) in [
-                ("router", "client", "client", true),
-                ("router", "peer", "client", true),
-                ("router", "client", "peer", true),
-                ("peer", "peer", "peer", true),
-                ("router", "peer", "peer", true),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let port = unautoselected_port();
-                let router = open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "a1b2f6{n}", mode: "{hub}",
-                              listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a hub opens");
-                let publisher = node_of(&format!("a1b2f7{n}"), publishing, gossip, port);
-                let subscriber_node = node_of(&format!("a1b2f8{n}"), subscribing, gossip, port);
-                let subscriber = subscriber_node
-                    .declare_subscriber("demo/peers/through")
-                    .wait()
-                    .expect("declares");
-
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let mut heard = false;
-                while Instant::now() < deadline && !heard {
-                    publisher
-                        .put("demo/peers/through", "hello")
-                        .wait()
-                        .expect("puts");
-                    heard = subscriber
-                        .recv_timeout(Duration::from_millis(100))
-                        .ok()
-                        .flatten()
-                        .is_some();
-                }
-                if !heard {
-                    silent.push(format!(
-                        "{publishing} to {subscribing} by a {hub} (gossip {}; the publisher sees \
-                         peers {:?} and routers {:?}; the subscriber's node sees peers {:?})",
-                        if gossip { "on" } else { "off" },
-                        publisher.info().peers_zid().wait().collect::<Vec<_>>(),
-                        publisher.info().routers_zid().wait().collect::<Vec<_>>(),
-                        subscriber_node
-                            .info()
-                            .peers_zid()
-                            .wait()
-                            .collect::<Vec<_>>(),
-                    ));
-                }
-                drop((publisher, subscriber, subscriber_node, router));
-            }
-            assert!(silent.is_empty(), "nothing was heard from: {silent:?}");
-        }
-
-        /// Two peers of one router that gossip links directly are asked and answer as they do
-        /// through the router, whether the queryable or the asker is there first.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn two_peers_of_one_router_query_each_other_whoever_comes_first() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    two_peers_of_one_router_query_each_other_whoever_comes_first
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let peer_of = |id: &str, port: u16| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "peer",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a peer opens")
-            };
-            let mut silent = Vec::new();
-            for (n, queryable_delay_ms) in [0u64, 1500].into_iter().enumerate() {
-                let port = unautoselected_port();
-                let router = router(&format!("a1b2f9{n}"), port);
-                let asker = peer_of(&format!("a1b2fa{n}"), port);
-                let answerer = std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(queryable_delay_ms));
-                    let peer = peer_of(&format!("a1b2fb{n}"), port);
-                    let queryable = peer
-                        .declare_queryable("demo/peers/ask")
-                        .callback(|query| {
-                            query
-                                .reply("demo/peers/ask", "answer")
-                                .wait()
-                                .expect("replies");
-                        })
-                        .wait()
-                        .expect("declares");
-                    (peer, queryable)
-                });
-                let deadline = Instant::now() + Duration::from_secs(9);
-                let mut answered = false;
-                while Instant::now() < deadline && !answered {
-                    let replies = asker
-                        .get("demo/peers/ask")
-                        .timeout(Duration::from_secs(1))
-                        .wait()
-                        .expect("asks");
-                    while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
-                        answered |= reply.result().is_ok();
-                    }
-                }
-                if !answered {
-                    silent.push(format!(
-                        "the queryable came after {queryable_delay_ms} ms and was never heard"
-                    ));
-                }
-                let kept = answerer.join().expect("the answering peer opens");
-                drop((kept, asker, router));
-            }
-            assert!(silent.is_empty(), "no reply came: {silent:?}");
-        }
-
-        /// An asker that loops on `get` from the first moment, before the router it dials is
-        /// there and before anything answers, still gets its answers when they come: the loop of
-        /// upstream's Get task, on a runtime of nine workers.
-        #[cfg(feature = "unstable")]
-        #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
-        async fn an_asker_that_began_before_the_router_and_the_queryable_is_answered() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    an_asker_that_began_before_the_router_and_the_queryable_is_answered
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let port = unautoselected_port();
-            let peer_of = move |id: &'static str| async move {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "peer",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .await
-                .expect("a peer opens")
-            };
-            let router_task = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
-                let router = open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "a1b2fc0", mode: "router",
-                              listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .await
-                .expect("a router opens");
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                drop(router);
-            });
-            let queryable_task = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2000)).await;
-                let peer = peer_of("a1b2fc1").await;
-                let queryable = peer
-                    .declare_queryable("demo/early/ask")
-                    .await
-                    .expect("declares");
-                loop {
-                    let query = queryable.recv_async().await.expect("a query");
-                    query
-                        .reply("demo/early/ask", vec![0u8; 8])
-                        .await
-                        .expect("replies");
-                }
-            });
-            let asker = peer_of("a1b2fc2").await;
-            let started = Instant::now();
-            let mut counter = 0;
-            let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-                while counter < 50 {
-                    let replies = asker
-                        .get("demo/early/ask")
-                        .timeout(Duration::from_secs(10))
-                        .await
-                        .expect("asks");
-                    while let Ok(reply) = replies.recv_async().await {
-                        if reply.result().is_ok() {
-                            counter += 1;
-                        }
-                    }
-                }
-            })
-            .await;
-            queryable_task.abort();
-            router_task.abort();
-            assert!(
-                outcome.is_ok(),
-                "{counter} answers in {:?}, 50 were asked for",
-                started.elapsed()
-            );
-        }
-
-        /// The Pub and Sub recipes of upstream's three node test, all six start orders at once
-        /// with the subscriber a peer and a client: a publisher that puts without a pause, as
-        /// upstream's does, is heard fifty times in ten seconds by a subscriber that comes after it.
-        #[cfg(feature = "unstable")]
-        #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
-        async fn a_publisher_is_heard_fifty_times_in_every_start_order() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    a_publisher_is_heard_fifty_times_in_every_start_order
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let orders = [
-                (0, 1, 2),
-                (0, 2, 1),
-                (1, 2, 0),
-                (1, 0, 2),
-                (2, 0, 1),
-                (2, 1, 0),
-            ];
-            let mut recipes = Vec::new();
-            for (n, (router_s, publisher_s, subscriber_s)) in orders.into_iter().enumerate() {
-                for (m, subscribing) in ["peer", "client"].into_iter().enumerate() {
-                    recipes.push(tokio::spawn(async move {
-                        let port = unautoselected_port();
-                        let config = move |id: String, mode: &'static str, listens: bool| {
-                            let endpoints = if listens {
-                                format!(r#"listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                            } else {
-                                format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                            };
-                            Config::from_json5(&format!(
-                                r#"{{ id: "{id}", mode: "{mode}", {endpoints}
-                                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                            ))
-                            .expect("a configuration zenoh reads")
-                        };
-                        let started = Instant::now();
-                        let router_task = tokio::spawn({
-                            async move {
-                                tokio::time::sleep(Duration::from_secs(router_s)).await;
-                                let router = open(config(format!("a1b2c{n}{m}0"), "router", true))
-                                    .await
-                                    .expect("a router opens");
-                                tokio::time::sleep(Duration::from_secs(40)).await;
-                                drop(router);
-                            }
-                        });
-                        // The publisher puts without ever waiting, so it is told to stop and not
-                        // aborted: a task that never yields is not aborted, and the runtime would
-                        // wait for it for ever.
-                        let stopped =
-                            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let publisher_stopped = stopped.clone();
-                        let publisher_task = tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(publisher_s)).await;
-                            let peer = open(config(format!("a1b2c{n}{m}1"), "peer", false))
-                                .await
-                                .expect("a peer opens");
-                            while !publisher_stopped.load(std::sync::atomic::Ordering::Relaxed) {
-                                let _ = tokio::time::timeout(
-                                    Duration::from_secs(1),
-                                    peer.put("demo/every/heard", vec![0u8; 8])
-                                        .congestion_control(CongestionControl::Block),
-                                )
-                                .await;
-                            }
-                        });
-                        tokio::time::sleep(Duration::from_secs(subscriber_s)).await;
-                        // A client that comes before its router cannot connect, and asks again, as
-                        // upstream's test does for the clients it opens.
-                        let subscriber_node = loop {
-                            match open(config(format!("a1b2c{n}{m}2"), subscribing, false)).await {
-                                Ok(node) => break node,
-                                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
-                            }
-                        };
-                        let subscriber = subscriber_node
-                            .declare_subscriber("demo/every/heard")
-                            .await
-                            .expect("declares");
-                        let mut heard = 0usize;
-                        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-                            while heard < 50 {
-                                if subscriber.recv_async().await.is_ok() {
-                                    heard += 1;
-                                }
-                            }
-                        })
-                        .await;
-                        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
-                        let _ = publisher_task.await;
-                        router_task.abort();
-                        (
-                            n,
-                            subscribing,
-                            (router_s, publisher_s, subscriber_s),
-                            outcome.is_ok(),
-                            heard,
-                            started.elapsed(),
-                        )
-                    }));
-                }
-            }
-            let mut failed = Vec::new();
-            for recipe in recipes {
-                let (n, subscribing, order, ok, heard, elapsed) =
-                    recipe.await.expect("a recipe ends");
-                eprintln!(
-                    "order {n} {order:?} subscriber {subscribing}: ok={ok} heard={heard} in {elapsed:?}"
-                );
-                if !ok {
-                    failed.push(format!(
-                        "{order:?} subscriber {subscribing} heard {heard} of 50"
-                    ));
-                }
-            }
-            assert!(failed.is_empty(), "not heard fifty times: {failed:?}");
-        }
-
-        /// The Queryable and Get recipes of upstream's three node test, all six start orders at
-        /// once as four of its recipes run: each asker is answered fifty times in ten seconds,
-        /// asking again at once whenever an ask finds nothing, as upstream's test does.
-        ///
-        /// Two peers of one router dial one another as soon as they learn of each other, and the
-        /// link that is one too many is closed on both ends. A query asked in that instant has a
-        /// leg on the link that is closed; the leg is ended with the link, or the get waits for it
-        /// for ever, and with it the asker, which never asks again. Asking without a pause is what
-        /// makes the instant likely (it failed in about half the runs).
-        #[cfg(feature = "unstable")]
-        #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
-        async fn peers_of_a_router_are_answered_fifty_times_in_every_start_order() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    peers_of_a_router_are_answered_fifty_times_in_every_start_order
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let orders = [
-                (0, 1, 2),
-                (0, 2, 1),
-                (1, 2, 0),
-                (1, 0, 2),
-                (2, 0, 1),
-                (2, 1, 0),
-            ];
-            let mut recipes = Vec::new();
-            for (n, (router_s, queryable_s, asker_s)) in orders.into_iter().enumerate() {
-                recipes.push(tokio::spawn(async move {
-                    let port = unautoselected_port();
-                    let config = move |id: String, mode: &'static str, listens: bool| {
-                        let endpoints = if listens {
-                            format!(r#"listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                        } else {
-                            format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                        };
-                        Config::from_json5(&format!(
-                            r#"{{ id: "{id}", mode: "{mode}", {endpoints}
-                                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                        ))
-                        .expect("a configuration zenoh reads")
-                    };
-                    let started = Instant::now();
-                    let router_task = tokio::spawn({
-                        async move {
-                            tokio::time::sleep(Duration::from_secs(router_s)).await;
-                            let router = open(config(format!("a1b2d{n}0"), "router", true))
-                                .await
-                                .expect("a router opens");
-                            tokio::time::sleep(Duration::from_secs(40)).await;
-                            drop(router);
-                        }
-                    });
-                    let received = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                    let queryable_session =
-                        std::sync::Arc::new(std::sync::Mutex::new(None::<Session>));
-                    let queryable_task = tokio::spawn({
-                        let received = received.clone();
-                        let queryable_session = queryable_session.clone();
-                        async move {
-                            tokio::time::sleep(Duration::from_secs(queryable_s)).await;
-                            let peer = open(config(format!("a1b2d{n}1"), "peer", false))
-                                .await
-                                .expect("a peer opens");
-                            *queryable_session.lock().unwrap() = Some(peer.clone());
-                            let queryable = peer
-                                .declare_queryable("demo/every/order")
-                                .await
-                                .expect("declares");
-                            loop {
-                                let query = queryable.recv_async().await.expect("a query");
-                                received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                if let Err(error) =
-                                    query.reply("demo/every/order", vec![0u8; 8]).await
-                                {
-                                    eprintln!("order {n}: the reply failed: {error}");
-                                }
-                            }
-                        }
-                    });
-                    tokio::time::sleep(Duration::from_secs(asker_s)).await;
-                    let asker = open(config(format!("a1b2d{n}2"), "peer", false))
-                        .await
-                        .expect("a peer opens");
-                    let (mut answered, mut asks) = (0usize, 0usize);
-                    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
-                        while answered < 50 {
-                            asks += 1;
-                            let asked = Instant::now();
-                            let replies = asker
-                                .get("demo/every/order")
-                                .timeout(Duration::from_secs(10))
-                                .await
-                                .expect("asks");
-                            let before = answered;
-                            while let Ok(reply) = replies.recv_async().await {
-                                if reply.result().is_ok() {
-                                    answered += 1;
-                                }
-                            }
-                            if asks <= 3
-                                || answered == before && asks.is_multiple_of(100)
-                                || asked.elapsed() > Duration::from_millis(500)
-                            {
-                                eprintln!(
-                                    "order {n}: ask {asks} at {:?} took {:?} and had {} answers; \
-                                     the asker sees peers {:?} and routers {:?}",
-                                    started.elapsed(),
-                                    asked.elapsed(),
-                                    answered - before,
-                                    asker.info().peers_zid().await.collect::<Vec<_>>(),
-                                    asker.info().routers_zid().await.collect::<Vec<_>>(),
-                                );
-                            }
-                        }
-                    })
-                    .await;
-                    queryable_task.abort();
-                    router_task.abort();
-                    (
-                        n,
-                        (router_s, queryable_s, asker_s),
-                        outcome.is_ok(),
-                        answered,
-                        asks,
-                        started.elapsed(),
-                        received.load(std::sync::atomic::Ordering::SeqCst),
-                        asker.info().links().await.count(),
-                        {
-                            let held = queryable_session.lock().unwrap().clone();
-                            match held {
-                                Some(peer) => peer.info().links().await.count(),
-                                None => 0,
-                            }
-                        },
-                    )
-                }));
-            }
-            let mut failed = Vec::new();
-            for recipe in recipes {
-                let (n, order, ok, answered, asks, elapsed, received, asker_links, queryable_links) =
-                    recipe.await.expect("a recipe ends");
-                eprintln!(
-                    "order {n} {order:?}: the queryable received {received} queries; links at \
-                     the end: asker {asker_links}, queryable {queryable_links}"
-                );
-                eprintln!(
-                    "order {n} {order:?}: ok={ok} answered={answered} asks={asks} in {elapsed:?}"
-                );
-                if !ok {
-                    failed.push(format!(
-                        "{order:?} answered {answered} of 50 in {asks} asks"
-                    ));
-                }
-            }
-            assert!(failed.is_empty(), "not answered fifty times: {failed:?}");
-        }
-
-        /// A queryable declared by a peer before its router exists is answering once the router
-        /// is there and the peer has dialed it again.
-        #[cfg(feature = "unstable")]
-        #[tokio::test(flavor = "multi_thread", worker_threads = 9)]
-        async fn a_queryable_declared_before_its_router_exists_answers_when_the_link_comes() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(
-                    a_queryable_declared_before_its_router_exists_answers_when_the_link_comes
-                ),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            use std::time::{Duration, Instant};
-
-            let port = unautoselected_port();
-            let config = move |id: &str, mode: &str, listens: bool| {
-                let endpoints = if listens {
-                    format!(r#"listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                } else {
-                    format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},"#)
-                };
-                Config::from_json5(&format!(
-                    r#"{{ id: "{id}", mode: "{mode}", {endpoints}
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads")
-            };
-            let started = Instant::now();
-            let queryable_peer = open(config("a1b2d90", "peer", false))
-                .await
-                .expect("a peer opens");
-            let queryable = queryable_peer
-                .declare_queryable("demo/before/router")
-                .callback(|query| {
-                    query
-                        .reply("demo/before/router", "answer")
-                        .wait()
-                        .expect("replies");
-                })
-                .await
-                .expect("declares");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let router = open(config("a1b2d91", "router", true))
-                .await
-                .expect("a router opens");
-            let asker = open(config("a1b2d92", "peer", false))
-                .await
-                .expect("a peer opens");
-            let mut answered = false;
-            let mut log = Vec::new();
-            while started.elapsed() < Duration::from_secs(12) && !answered {
-                let asked = Instant::now();
-                let replies = asker
-                    .get("demo/before/router")
-                    .timeout(Duration::from_secs(10))
-                    .await
-                    .expect("asks");
-                let mut got = 0;
-                while let Ok(reply) = replies.recv_async().await {
-                    got += usize::from(reply.result().is_ok());
-                }
-                answered = got > 0;
-                log.push(format!(
-                    "at {:?} an ask took {:?} and had {got}; the queryable peer sees routers {:?}",
-                    started.elapsed(),
-                    asked.elapsed(),
-                    queryable_peer
-                        .info()
-                        .routers_zid()
-                        .await
-                        .collect::<Vec<_>>()
-                ));
-            }
-            drop((queryable, router));
-            assert!(answered, "no answer: {log:#?}");
-        }
-
-        /// With `scouting/gossip/multihop` on every node, a peer hears of the peers two links away:
-        /// peer 3 dials peer 2, which dials the router, which holds peer 1.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn with_multihop_a_peer_hears_of_the_peer_two_links_away() {
-            use std::time::{Duration, Instant};
-
-            let node = |id: &str, mode: &str, extra: &str| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "{mode}", {extra}
-                              scouting: {{ multicast: {{ enabled: false }},
-                                           gossip: {{ multihop: true, autoconnect: ["router"] }} }},
-                              adminspace: {{ enabled: true }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a node opens")
-            };
-            let router_port = unautoselected_port();
-            let peer_port = unautoselected_port();
-            let _router = node(
-                "a1b2c1",
-                "router",
-                &format!(r#"listen: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},"#),
-            );
-            std::thread::sleep(Duration::from_millis(500));
-            let peer1 = node(
-                "a1b2c2",
-                "peer",
-                &format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},"#),
-            );
-            std::thread::sleep(Duration::from_millis(500));
-            let peer2 = node(
-                "a1b2c3",
-                "peer",
-                &format!(
-                    r#"connect: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},
-                       listen: {{ endpoints: ["tcp/127.0.0.1:{peer_port}"] }},"#
-                ),
-            );
-            std::thread::sleep(Duration::from_millis(500));
-            let peer3 = node(
-                "a1b2c4",
-                "peer",
-                &format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{peer_port}"] }},"#),
-            );
-            let graph_of = |peer: &Session| -> String {
-                let replies = peer
-                    .get("@/*/peer/linkstate/north")
-                    .timeout(Duration::from_secs(2))
-                    .wait()
-                    .expect("asks");
-                replies
-                    .recv_timeout(Duration::from_secs(3))
-                    .ok()
-                    .flatten()
-                    .and_then(|reply| {
-                        reply
-                            .into_result()
-                            .ok()
-                            .map(|sample| sample.payload().try_to_string().unwrap().into_owned())
-                    })
-                    .unwrap_or_default()
-            };
-            let deadline = Instant::now() + Duration::from_secs(6);
-            let (mut text2, mut text3) = (String::new(), String::new());
-            while Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(300));
-                text2 = graph_of(&peer2);
-                text3 = graph_of(&peer3);
-                if text3.contains("a1b2c2") {
-                    break;
-                }
-            }
-            assert!(
-                text3.contains("a1b2c2"),
-                "peer 3 never heard of peer 1.\n--- peer 2 ---\n{text2}\n--- peer 3 ---\n{text3}"
-            );
-
-            // And it hears that peer 1 is gone.
-            peer1.close().wait().expect("closes");
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(300));
-                text2 = graph_of(&peer2);
-                text3 = graph_of(&peer3);
-                if !text3.contains("a1b2c2") {
-                    break;
-                }
-            }
-            assert!(
-                !text3.contains("a1b2c2"),
-                "peer 3 never heard peer 1 was gone.\n--- peer 2 ---\n{text2}\n--- peer 3 \
-                 ---\n{text3}"
-            );
-        }
-
-        /// Without `scouting/gossip/multihop`, the north graph of a peer that listens is the
-        /// pin's Gossip object: the peer and the nodes it holds a link to, and not a peer two links
-        /// away. It is upstream's `gossip_regression_1`: peer 3 dials peer 2, which dials the
-        /// router, which holds peer 1, and none of them dials another.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn without_multihop_a_peer_knows_no_peer_past_its_next_hop() {
-            use std::time::{Duration, Instant};
-
-            // The peers never dial one another, and the router and the admin space are as upstream
-            // leaves them: the router keeps its default gossip, and only peer 3 has an admin space.
-            let node = |id: &str, mode: &str, extra: &str, admin: bool| {
-                let mut config = Config::from_json5(&format!(
-                    r#"{{ id: "{id}", mode: "{mode}", {extra}
-                          scouting: {{ multicast: {{ enabled: false }} }},
-                          adminspace: {{ enabled: {admin} }} }}"#
-                ))
-                .expect("a configuration zenoh reads");
-                // Set as upstream's test sets it, by the typed setter and not by the document.
-                if mode == "peer" {
-                    config
-                        .scouting
-                        .gossip
-                        .set_autoconnect(Some(zenoh_config::ModeDependentValue::Unique(
-                            zenoh_config::WhatAmIMatcher::empty(),
-                        )))
-                        .expect("sets autoconnect");
-                }
-                // A peer that listens is the router node at node mode Peer, as it is for a
-                // program that depends on the crate.
-                with_the_node(|| open(config).wait().expect("a node opens"))
-            };
-            let router_port = unautoselected_port();
-            let peer_port = unautoselected_port();
-            let _router = node(
-                "f00e5ba570e8b806943daf3aac5ab403",
-                "router",
-                &format!(r#"listen: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},"#),
-                false,
-            );
-            std::thread::sleep(Duration::from_secs(1));
-            let _peer1 = node(
-                "30097fa63d9da906d3d4b72410ed5f45",
-                "peer",
-                &format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},"#),
-                false,
-            );
-            std::thread::sleep(Duration::from_secs(1));
-            let peer2 = node(
-                "c7245746d1fbc0650806fb77a953592e",
-                "peer",
-                &format!(
-                    r#"connect: {{ endpoints: ["tcp/127.0.0.1:{router_port}"] }},
-                       listen: {{ endpoints: ["tcp/127.0.0.1:{peer_port}"] }},"#
-                ),
-                false,
-            );
-            std::thread::sleep(Duration::from_secs(1));
-            let peer3 = node(
-                "d10fd1be306ac62b3bb95d34a672caea",
-                "peer",
-                &format!(r#"connect: {{ endpoints: ["tcp/127.0.0.1:{peer_port}"] }},"#),
-                true,
-            );
-            std::thread::sleep(Duration::from_secs(1));
-            let graph_of = |peer: &Session| -> String {
-                let replies = peer
-                    .get("@/*/peer/linkstate/north")
-                    .timeout(Duration::from_secs(2))
-                    .wait()
-                    .expect("asks");
-                replies
-                    .recv_timeout(Duration::from_secs(3))
-                    .ok()
-                    .flatten()
-                    .and_then(|reply| {
-                        reply
-                            .into_result()
-                            .ok()
-                            .map(|sample| sample.payload().try_to_string().unwrap().into_owned())
-                    })
-                    .unwrap_or_default()
-            };
-            // Sampled for the whole window and not until it first looks right: a node that is
-            // learnt late is a node that is learnt.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut text3 = String::new();
-            let mut leaked = None;
-            while Instant::now() < deadline {
-                text3 = graph_of(&peer3);
-                if leaked.is_none() && text3.contains("30097fa63d9da906d3d4b72410ed5f45") {
-                    leaked = Some(text3.clone());
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            eprintln!("--- peer 3 ---\n{text3}");
-            drop(peer2);
-            assert!(
-                text3.contains("c7245746d1fbc0650806fb77a953592e"),
-                "peer 3 does not hold peer 2.\n--- peer 3 ---\n{text3}"
-            );
-            assert!(
-                leaked.is_none(),
-                "peer 3 held peer 1, two links away.\n--- peer 3 ---\n{}",
-                leaked.unwrap_or_default()
-            );
-        }
-
-        /// Upstream's `gossip_regression_1`, as it is written: configurations from the default by
-        /// the typed setters, the nodes opened by `await` on a runtime of several threads, a second
-        /// between each, and the first reply to the wildcard query read. Its subject is the same as
-        /// that of the test above.
-        #[cfg(feature = "unstable")]
-        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_peer_of_a_peer_of_a_router_knows_no_peer_as_upstream_asks() {
-            use std::time::Duration;
-
-            use zenoh_config::{ModeDependentValue, WhatAmI, WhatAmIMatcher};
-
-            // The open is the synchronous one: a program that depends on the crate opens a peer
-            // that listens as the node, which the tests of the crate ask for where they mean it.
-            let open = |config: Config| with_the_node(|| open(config).wait().unwrap());
-            let silent = |mut c: Config| {
-                c.scouting.multicast.set_enabled(Some(false)).unwrap();
-                c.scouting
-                    .gossip
-                    .set_autoconnect(Some(ModeDependentValue::Unique(WhatAmIMatcher::empty())))
-                    .unwrap();
-                c
-            };
-            let router = {
-                let mut c = Config::default();
-                c.listen
-                    .endpoints
-                    .set(vec!["tcp/127.0.0.1:0".parse().unwrap()])
-                    .unwrap();
-                c.scouting.multicast.set_enabled(Some(false)).unwrap();
-                let _ = c.set_mode(Some(WhatAmI::Router));
-                open(c)
-            };
-            let router_endpoint = router
-                .info()
-                .locators()
-                .await
-                .into_iter()
-                .find(|locator| locator.to_string().starts_with("tcp/"))
-                .expect("a tcp locator")
-                .to_string()
-                .parse::<zenoh_config::EndPoint>()
-                .expect("an endpoint");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let peer1 = {
-                let mut c = silent(Config::default());
-                c.connect
-                    .endpoints
-                    .set(vec![router_endpoint.clone().into()])
-                    .unwrap();
-                let _ = c.set_mode(Some(WhatAmI::Peer));
-                open(c)
-            };
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let peer2 = {
-                let mut c = silent(Config::default());
-                c.connect
-                    .endpoints
-                    .set(vec![router_endpoint.into()])
-                    .unwrap();
-                c.listen
-                    .endpoints
-                    .set(vec!["tcp/127.0.0.1:0".parse().unwrap()])
-                    .unwrap();
-                let _ = c.set_mode(Some(WhatAmI::Peer));
-                open(c)
-            };
-            let peer_endpoint = peer2
-                .info()
-                .locators()
-                .await
-                .into_iter()
-                .find(|locator| locator.to_string().starts_with("tcp/"))
-                .expect("a tcp locator")
-                .to_string()
-                .parse::<zenoh_config::EndPoint>()
-                .expect("an endpoint");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let peer3 = {
-                let mut c = silent(Config::default());
-                c.connect.endpoints.set(vec![peer_endpoint.into()]).unwrap();
-                c.adminspace.set_enabled(true).unwrap();
-                let _ = c.set_mode(Some(WhatAmI::Peer));
-                open(c)
-            };
-            tokio::time::sleep(Duration::from_secs(1)).await;
-
-            let replies = peer3.get("@/*/peer/linkstate/north").await.unwrap();
-            let reply = replies.recv_async().await.unwrap();
-            let payload = reply
-                .into_result()
-                .ok()
-                .unwrap()
-                .payload()
-                .try_to_string()
-                .unwrap()
-                .into_owned();
-            eprintln!("--- peer 3 ---\n{payload}");
-            assert!(
-                !payload.contains(&peer1.zid().to_string()),
-                "peer 3 holds peer 1, two links away.\n{payload}"
-            );
-        }
-
-        /// The admin space of a router node answers what the router holds: its root, metrics and
-        /// the graph of its routers, the entities it declared, listed while they are declared and
-        /// not after, and the successor routes toward a router that dialed it. The read of
-        /// upstream's own adminspace test, without the multicast group and the plugins.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_node_answers_its_admin_space() {
-            use std::time::{Duration, Instant};
-
-            let port = unautoselected_port();
-            let router = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2e5", mode: "router",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }},
-                          adminspace: {{ enabled: true,
-                                         permissions: {{ read: true, write: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router opens");
-            let second = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2e6", mode: "router", listen: {{ endpoints: [] }},
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router dials a router");
-            let zid = router.zid();
-            let zid2 = second.zid();
-            let keys = |pattern: &str| -> Vec<String> {
-                let replies = router.get(pattern).wait().expect("asks");
-                let mut found = Vec::new();
-                while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
-                    found.push(reply.result().expect("a sample").key_expr().to_string());
-                }
-                found
-            };
-
-            assert!(!keys(&format!("@/{zid}/router")).is_empty(), "no root");
-            assert!(
-                !keys(&format!("@/{zid}/router/metrics")).is_empty(),
-                "no metrics"
-            );
-            assert!(
-                !keys(&format!("@/{zid}/router/linkstate/north")).is_empty(),
-                "no graph of the routers"
-            );
-
-            // An entity is listed while it is declared.
-            macro_rules! listed {
-                ($kind:literal, $entity:ident = $declare:expr) => {{
-                    let pattern = format!("@/{zid}/router/{}/**", $kind);
-                    assert_eq!(keys(&pattern), Vec::<String>::new(), "{} before", $kind);
-                    let $entity = $declare;
-                    assert_eq!(
-                        keys(&pattern),
-                        vec![format!("@/{zid}/router/{}/some/key", $kind)],
-                        "{} declared",
-                        $kind
-                    );
-                    $entity.undeclare().wait().expect("ends");
-                    assert_eq!(keys(&pattern), Vec::<String>::new(), "{} after", $kind);
-                }};
-            }
-            listed!(
-                "subscriber",
-                entity = router
-                    .declare_subscriber("some/key")
-                    .wait()
-                    .expect("declares")
-            );
-            listed!(
-                "publisher",
-                entity = router
-                    .declare_publisher("some/key")
-                    .wait()
-                    .expect("declares")
-            );
-            listed!(
-                "queryable",
-                entity = router
-                    .declare_queryable("some/key")
-                    .wait()
-                    .expect("declares")
-            );
-            listed!(
-                "querier",
-                entity = router.declare_querier("some/key").wait().expect("declares")
-            );
-            listed!(
-                "token",
-                entity = router
-                    .liveliness()
-                    .declare_token("some/key")
-                    .wait()
-                    .expect("declares")
-            );
-
-            // The successor routes toward the router that dialed come once its link is up.
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let mut routes = keys(&format!("@/{zid}/router/route/successor/**"));
-            while routes.is_empty() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(200));
-                routes = keys(&format!("@/{zid}/router/route/successor/**"));
-            }
-            assert!(!routes.is_empty(), "no successor route");
-            assert!(
-                !keys(&format!(
-                    "@/{zid}/router/route/successor/src/{zid}/dst/{zid2}"
-                ))
-                .is_empty(),
-                "no route to the router that dialed"
-            );
-            assert!(keys("@/**").len() > 1, "nothing under @/**");
-            drop(second);
-        }
-
-        /// The replies a GET of `selector` from `session` gets within a couple of seconds, as
-        /// `(key, payload)`.
-        fn answers(session: &Session, selector: &str) -> Vec<(String, String)> {
-            let replies = session.get(selector).wait().expect("asks");
-            let mut found = Vec::new();
-            while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
-                if let Ok(sample) = reply.result() {
-                    found.push((
-                        sample.key_expr().to_string(),
-                        sample
-                            .payload()
-                            .try_to_string()
-                            .expect("a text payload")
-                            .into_owned(),
-                    ));
-                }
-            }
-            found
-        }
-
-        /// A client that enables its admin space roots it at its own mode and declares it routed:
-        /// another client of the same router asks `@/<zid>/client` and is answered over the first
-        /// client's own link, with that client's zid, its metadata, no locator (a client binds
-        /// nothing) and its router as its one session. Nothing answers under another role, and a
-        /// client that leaves the admin space off answers nothing, as upstream's default
-        /// (`adminspace.enabled: false`) does. A client of this crate is the registry of faces, so
-        /// this is the host of that engine.
-        #[test]
-        fn a_client_answers_its_admin_space_through_its_router() {
-            use std::time::{Duration, Instant};
-
-            let port = unautoselected_port();
-            let router = router("a1b2e9", port);
-            let client = |id: &str, admin: bool| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "client",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }},
-                              metadata: {{ name: "client-{id}" }},
-                              adminspace: {{ enabled: {admin} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a client dials its router")
-            };
-            let a = client("c1a2", true);
-            let b = client("c1b2", false);
-            assert!(
-                matches!(*a.0.engine, Engine::Tokio(_)),
-                "a client of this crate is the registry of faces"
-            );
-            let zid_a = a.zid().to_string();
-            let root = format!("@/{zid_a}/client");
-
-            // Nothing on the router's side says when it has learned the queryable: ask until the
-            // answer comes.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut got = answers(&b, &root);
-            while got.is_empty() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(200));
-                got = answers(&b, &root);
-            }
-            assert_eq!(got.len(), 1, "one answer under the client's root: {got:?}");
-            let (key, body) = &got[0];
-            assert_eq!(key, &root);
-            let document: serde_json::Value = serde_json::from_str(body).expect("a JSON document");
-            assert_eq!(document["zid"], serde_json::json!(zid_a), "{body}");
-            assert_eq!(
-                document["metadata"],
-                serde_json::json!({ "name": "client-c1a2" }),
-                "{body}"
-            );
-            assert_eq!(document["locators"], serde_json::json!([]), "{body}");
-            let sessions = document["sessions"].as_array().expect("a list of sessions");
-            assert_eq!(sessions.len(), 1, "the router alone: {body}");
-            assert_eq!(
-                sessions[0]["peer"],
-                serde_json::json!(router.zid().to_string()),
-                "{body}"
-            );
-            assert_eq!(
-                sessions[0]["whatami"],
-                serde_json::json!("router"),
-                "{body}"
-            );
-
-            assert_eq!(
-                answers(&b, &format!("@/{zid_a}/router/**")),
-                Vec::<(String, String)>::new(),
-                "a client answers under its own role alone"
-            );
-            assert_eq!(
-                answers(&a, &format!("@/{}/client/**", b.zid())),
-                Vec::<(String, String)>::new(),
-                "a client that leaves its admin space off answers nothing"
-            );
-            // And the client asks its own key: the answer is made inside the dispatch of its
-            // local plane, and lists the same session.
-            let own = answers(&a, &root);
-            assert_eq!(own.len(), 1, "the client answers its own GET: {own:?}");
-            let own: serde_json::Value = serde_json::from_str(&own[0].1).expect("JSON");
-            assert_eq!(own["sessions"], document["sessions"]);
-        }
-
-        /// A GET of a client's own admin key, asked again and again while another thread
-        /// declares and undeclares queryables on the same session, is answered every time. The
-        /// answer is made inside the dispatch of the session's local plane, and a declaration takes
-        /// the registry lock before it reaches that plane, so an answer that took the registry lock
-        /// would take the two in the reverse order: the published transports
-        /// (`TransportsCell`) are what it reads instead.
-        ///
-        /// The GET asks the session's own queryables alone. A leg to the router would go out on
-        /// the link the declarations go out on, after every one staged before it (a declaration is
-        /// a barrier the data staged after it follows), and the router ends that leg only once it
-        /// has taken them all. The other thread stages them as fast as it can, so how long that
-        /// leg takes is how far the router has fallen behind the declarer, which is a race between
-        /// two threads and no part of the order of the two locks this test is about.
-        #[test]
-        fn a_clients_own_admin_get_ends_while_entities_are_declared_beside_it() {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let _router = router("a1b2eb", port);
-            let client = Arc::new(
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "c1a3", mode: "client",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }},
-                              adminspace: {{ enabled: true }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a client dials its router"),
-            );
-            let root = format!("@/{}/client", client.zid());
-            let stop = Arc::new(AtomicBool::new(false));
-            let declarer = {
-                let client = Arc::clone(&client);
-                let stop = Arc::clone(&stop);
-                std::thread::spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        let queryable = client
-                            .declare_queryable("demo/beside/admin")
-                            .callback(|_| {})
-                            .wait()
-                            .expect("declares");
-                        queryable.undeclare().wait().expect("undeclares");
-                    }
-                })
-            };
-            let (done, finished) = std::sync::mpsc::channel();
-            let asker = {
-                let client = Arc::clone(&client);
-                std::thread::spawn(move || {
-                    for asked in 0..200 {
-                        let replies = client
-                            .get(root.as_str())
-                            .allowed_destination(Locality::SessionLocal)
-                            .timeout(Duration::from_secs(2))
-                            .wait()
-                            .expect("asks");
-                        let mut got = 0usize;
-                        while let Ok(reply) = replies.recv() {
-                            got += usize::from(reply.result().is_ok());
-                        }
-                        // An end with no answer is the deadline's, not the queryable's.
-                        if got != 1 {
-                            let _ = done.send(Err((asked, got)));
-                            return;
-                        }
-                    }
-                    let _ = done.send(Ok(()));
-                })
-            };
-            let ended = finished.recv_timeout(Duration::from_secs(60));
-            stop.store(true, Ordering::Relaxed);
-            let answered = ended
-                .expect("a GET of the client's own admin key did not end beside the declarations");
-            if let Err((asked, got)) = answered {
-                panic!("GET {asked} of the client's own admin key had {got} answers, not one");
-            }
-            asker.join().expect("the asker ends");
-            declarer.join().expect("the declarer ends");
-        }
-
-        /// A client declares a queryable and withdraws it, again and again, as a session that
-        /// declares beside its own traffic does, and then declares one more, which another client
-        /// of the same router asks for until it answers: the link carries the declarations in
-        /// order, so the answer comes once the router has taken every one before it. Prints the
-        /// declarations the router took a second, end to end, and how long the client spent
-        /// issuing them.
-        ///
-        /// A MEASUREMENT: it asserts only that the last queryable was reached.
-        #[test]
-        #[ignore = "a measurement of the declarations a client brings its router a second; run \
-                    with --release --ignored --nocapture on a build host"]
-        fn the_declarations_a_client_brings_its_router_measured_end_to_end() {
-            use std::time::{Duration, Instant};
-
-            const PAIRS: usize = 20_000;
-            let port = unautoselected_port();
-            let _router = router("a1b2ec", port);
-            let client = |id: &str| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "client",
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a client dials its router")
-            };
-            let declarer = client("c1a4");
-            let asker = client("c1b4");
-            let began = Instant::now();
-            for _ in 0..PAIRS {
-                let queryable = declarer
-                    .declare_queryable("demo/churn/beside")
-                    .callback(|_| {})
-                    .wait()
-                    .expect("declares");
-                queryable.undeclare().wait().expect("undeclares");
-            }
-            let issued = began.elapsed();
-            let _last = declarer
-                .declare_queryable("demo/churn/last")
-                .callback(|query| {
-                    let _ = query.reply("demo/churn/last", "taken").wait();
-                })
-                .wait()
-                .expect("declares");
-            let deadline = began + Duration::from_secs(300);
-            let mut reached = answers(&asker, "demo/churn/last");
-            while reached.is_empty() && Instant::now() < deadline {
-                reached = answers(&asker, "demo/churn/last");
-            }
-            let taken = began.elapsed();
-            assert_eq!(
-                reached,
-                [("demo/churn/last".to_string(), "taken".to_string())],
-                "the queryable declared after the others was not reached within 300 s"
-            );
-            let declarations = 2 * PAIRS + 1;
-            println!(
-                "declaration-churn-e2e: declarations={declarations} issued_in_ms={} \
-                 taken_in_ms={} per_second={:.0}",
-                issued.as_millis(),
-                taken.as_millis(),
-                declarations as f64 / taken.as_secs_f64(),
-            );
-        }
-
-        /// A peer that runs as a node roots its admin space at `peer`, its own mode, and answers
-        /// none of the router-tier legs, as upstream's peer reads no router hat. Until the role
-        /// was read off the mode, every node answered under `router` whatever it was opened as.
-        #[test]
-        fn a_peer_node_answers_its_admin_space_under_its_own_role() {
-            let port = unautoselected_port();
-            let peer = with_the_node(|| {
-                let mut config = Config::from_json5(&format!(
-                    r#"{{ id: "a1b2ea", mode: "peer",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }},
-                          adminspace: {{ enabled: true }} }}"#
-                ))
-                .expect("a configuration zenoh reads");
-                config
-                    .insert_json5("scouting/gossip/enabled", "false")
-                    .expect("a key zenoh reads");
-                open(config).wait().expect("a peer node opens")
-            });
-            assert!(
-                matches!(*peer.0.engine, Engine::Router(_)),
-                "the peer runs as a node"
-            );
-            let zid = peer.zid();
-            let roots = answers(&peer, &format!("@/{zid}/peer"));
-            assert_eq!(roots.len(), 1, "the peer's root: {roots:?}");
-            assert_eq!(
-                answers(&peer, &format!("@/{zid}/router/**")),
-                Vec::<(String, String)>::new(),
-                "nothing under the router role"
-            );
-            assert_eq!(
-                answers(&peer, &format!("@/{zid}/peer/route/successor/**")),
-                Vec::<(String, String)>::new(),
-                "a peer answers no successor route"
-            );
-            // The node holds router tables, so it answers a document for each of their planes.
-            let planes = answers(&peer, &format!("@/{zid}/peer/zext/limits/**"));
-            for plane in ["subscriber", "queryable", "interest"] {
-                let key = format!("@/{zid}/peer/zext/limits/{plane}");
-                let (_, body) = planes
-                    .iter()
-                    .find(|(answered, _)| *answered == key)
-                    .unwrap_or_else(|| panic!("the peer's {plane} plane: {planes:?}"));
-                assert!(
-                    body.starts_with(r#"{"limit":"#) && body.ends_with(r#","refused":0}"#),
-                    "{key}: {body}"
-                );
-            }
-        }
-
-        /// A router node that listens on a multicast group joins it at the open, and says the
-        /// locator of the group with the port the system gave it where the endpoint named port 0:
-        /// a peer that listens on that locator joins the same group, and what the router says is
-        /// the group it forwards into.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_node_listens_on_a_multicast_group() {
-            if wz_codegen_build::enter_network(
-                "multicast-loopback",
-                &wz_codegen_build::libtest_name!(a_router_node_listens_on_a_multicast_group),
-                &[],
-            ) == wz_codegen_build::NetworkRun::RanInChild
-            {
-                return;
-            }
-            let router = open(
-                Config::from_json5(
-                    r#"{ id: "a1b2f1", mode: "router",
-                         listen: { endpoints: ["tcp/127.0.0.1:0", "udp/224.0.0.224:0#iface=lo"] },
-                         scouting: { multicast: { enabled: false } } }"#,
-                )
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router joins a group");
-            let locators: Vec<String> = router
-                .info()
-                .locators()
-                .wait()
-                .iter()
-                .map(|locator| locator.to_string())
-                .collect();
-            assert!(
-                locators
-                    .iter()
-                    .any(|text| text.starts_with("tcp/127.0.0.1:")),
-                "{locators:?}"
-            );
-            let group = locators
-                .iter()
-                .find(|text| text.starts_with("udp/224.0.0.224:"))
-                .unwrap_or_else(|| panic!("no group among {locators:?}"));
-            let port = group["udp/224.0.0.224:".len()..]
-                .split('#')
-                .next()
-                .and_then(|text| text.parse::<u16>().ok())
-                .unwrap_or_else(|| panic!("no port in {group}"));
-            assert_ne!(
-                port, 0,
-                "the group says the port the system gave it: {group}"
-            );
-            let peer = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2f2", mode: "peer",
-                          listen: {{ endpoints: ["{group}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a peer joins the group of the router");
-            drop(peer);
-        }
-
-        /// A router that dials a router which is not listening yet keeps dialing, and once the
-        /// link is up what a client of the dialing router subscribed to reaches a publisher of the
-        /// other: the start order of the nodes of a mesh does not matter.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_that_dialed_before_its_peer_listened_federates_when_it_does() {
-            use std::time::{Duration, Instant};
-
-            let first_port = unautoselected_port();
-            let dialer_port = unautoselected_port();
-            let dialer = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2f3", mode: "router",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{dialer_port}"] }},
-                          connect: {{ endpoints: ["tcp/127.0.0.1:{first_port}"] }},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("a router opens while the one it dials is not there");
-            let subscriber_client = client_of("a1b2f4", dialer_port);
-            let subscriber = subscriber_client
-                .declare_subscriber("demo/late/router")
-                .wait()
-                .expect("declares");
-            std::thread::sleep(Duration::from_millis(1000));
-            let first = router("a1b2f1", first_port);
-            let publisher_client = client_of("a1b2f5", first_port);
-
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let mut heard = false;
-            while Instant::now() < deadline && !heard {
-                publisher_client
-                    .put("demo/late/router", "hello")
-                    .wait()
-                    .expect("puts");
-                heard = subscriber
-                    .recv_timeout(Duration::from_millis(100))
-                    .ok()
-                    .flatten()
-                    .is_some();
-            }
-            assert!(
-                heard,
-                "the subscriber of the dialing router heard nothing; the routers the dialing router \
-                 sees: {:?}, the routers the first sees: {:?}",
-                dialer.info().routers_zid().wait().collect::<Vec<_>>(),
-                first.info().routers_zid().wait().collect::<Vec<_>>(),
-            );
-            drop(first);
-            drop(dialer);
-        }
-
-        /// The band and the class a dialing side names for its link (`prio=` and `rel=` of the
-        /// endpoint) ride the QoS extension of the handshake, and the router that accepts the
-        /// link reports them for it; a link that names none reports every priority.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn a_router_reports_the_band_and_the_class_a_dialing_side_named_for_its_link() {
-            use std::time::{Duration, Instant};
-
-            let qos = r#"transport: { unicast: { qos: { enabled: true } } }"#;
-            let port = unautoselected_port();
-            let router = open(
-                Config::from_json5(&format!(
-                    r#"{{ id: "a1b2f8", mode: "router",
-                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }}, {qos},
-                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                ))
-                .expect("a configuration zenoh reads"),
-            )
-            .wait()
-            .expect("opens");
-            let dial = |id: &str, suffix: &str| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "peer", {qos},
-                              connect: {{ endpoints: ["tcp/127.0.0.1:{port}{suffix}"] }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("opens")
-            };
-            let named = dial("a1b2f9", "?prio=2-5;rel=1");
-            let unnamed = dial("a1b2fa", "");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let links = loop {
-                let links: Vec<_> = router.info().links().wait().collect();
-                if links.len() == 2 || Instant::now() > deadline {
-                    break links;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            assert_eq!(links.len(), 2, "both peers are linked: {links:?}");
-            let of = |zid: ZenohId| {
-                links
-                    .iter()
-                    .find(|link| link.zid() == &zid)
-                    .expect("a link")
-            };
-            let named = of(named.zid());
-            assert_eq!(named.priorities(), Some((2, 5)));
-            assert_eq!(
-                named.reliability(),
-                Some(zenoh_protocol::core::Reliability::Reliable)
-            );
-            let unnamed = of(unnamed.zid());
-            assert_eq!(
-                unnamed.priorities(),
-                Some((
-                    zenoh_protocol::core::Priority::MAX as u8,
-                    zenoh_protocol::core::Priority::MIN as u8
-                ))
-            );
-        }
-
-        /// The configuration of a node is written through its admin space when the configuration
-        /// grants the permission, by a key whose zid and role may be wildcards, and a delete
-        /// removes what a put wrote; a node that grants no write permission is not changed.
-        #[cfg(feature = "unstable")]
-        #[test]
-        fn the_config_of_a_node_is_written_through_its_admin_space() {
-            use std::time::{Duration, Instant};
-
-            let open_with = |id: &str, write: bool| {
-                open(
-                    Config::from_json5(&format!(
-                        r#"{{ id: "{id}", mode: "router",
-                              listen: {{ endpoints: [] }},
-                              adminspace: {{ enabled: true,
-                                             permissions: {{ read: true, write: {write} }} }},
-                              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-                    ))
-                    .expect("a configuration zenoh reads"),
-                )
-                .wait()
-                .expect("a router opens")
-            };
-            let wait_for = |session: &Session, key: &str, expected: Option<&str>| {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                loop {
-                    let value = session.config().get(key);
-                    let matches = match (value.as_deref(), expected) {
-                        (Ok(value), Some(expected)) => value == expected,
-                        (Err(_), None) => true,
-                        _ => false,
-                    };
-                    if matches || Instant::now() > deadline {
-                        return matches;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            };
-
-            let writable = open_with("a1b2f6", true);
-            let zid = writable.zid();
-            writable
-                .put("@/*/router/config/plugins/admin_wildcard/value", "1")
-                .wait()
-                .expect("puts");
-            assert!(wait_for(
-                &writable,
-                "plugins/admin_wildcard/value",
-                Some("1")
-            ));
-            writable
-                .delete(format!("@/{zid}/*/config/plugins/admin_wildcard"))
-                .wait()
-                .expect("deletes");
-            assert!(wait_for(&writable, "plugins/admin_wildcard", None));
-            writable
-                .put("@/*/*/config/plugins/admin_wildcard/value", "2")
-                .wait()
-                .expect("puts");
-            assert!(wait_for(
-                &writable,
-                "plugins/admin_wildcard/value",
-                Some("2")
-            ));
-
-            let read_only = open_with("a1b2f7", false);
-            read_only
-                .put("@/*/router/config/plugins/admin_refused/value", "1")
-                .wait()
-                .expect("puts");
-            assert!(
-                !wait_for(&read_only, "plugins/admin_refused/value", Some("1")),
-                "a node without the write permission is not written"
-            );
-        }
-
-        /// A router tells its own session's publications and queries from the faces': a
-        /// subscriber that admits only remote origins does not hear the router's own put and
-        /// hears a peer's, a queryable that admits only the session's own answers the get of the
-        /// router and not the get of a peer, and a put whose destination is the session alone
-        /// reaches the router's subscribers and no peer.
-        #[test]
-        fn a_router_tells_its_own_publications_and_queries_from_those_of_its_faces() {
-            use std::sync::mpsc;
-            use std::time::Duration;
-
-            let port = unautoselected_port();
-            let router = router("a1b2e3", port);
-            let (remote_tx, remote_heard) = mpsc::channel::<String>();
-            let remote_tx = std::sync::Mutex::new(remote_tx);
-            let _remote_only = router
-                .declare_subscriber("demo/o/**".to_owned())
-                .allowed_origin(Locality::Remote)
-                .callback(move |sample: Sample| {
-                    let _ = remote_tx
-                        .lock()
-                        .unwrap()
-                        .send(sample.key_expr().to_string());
-                })
-                .wait()
-                .expect("a router honours the origin of a subscriber");
-            let (local_tx, local_heard) = mpsc::channel::<String>();
-            let local_tx = std::sync::Mutex::new(local_tx);
-            let _local_only = router
-                .declare_subscriber("demo/o/**".to_owned())
-                .allowed_origin(Locality::SessionLocal)
-                .callback(move |sample: Sample| {
-                    let _ = local_tx.lock().unwrap().send(sample.key_expr().to_string());
-                })
-                .wait()
-                .expect("declares");
-            let _own = router
-                .declare_queryable("demo/o/q".to_owned())
-                .allowed_origin(Locality::SessionLocal)
-                .callback(|query| {
-                    query
-                        .reply(query.key_expr().clone(), "mine")
-                        .wait()
-                        .expect("replies");
-                })
-                .wait()
-                .expect("a router honours the origin of a queryable");
-
-            router.put("demo/o/own", "x").wait().expect("puts");
-            assert_eq!(
-                local_heard.recv_timeout(Duration::from_secs(2)).as_deref(),
-                Ok("demo/o/own"),
-                "the subscriber of the session hears the put of the session"
-            );
-            assert!(
-                remote_heard
-                    .recv_timeout(Duration::from_millis(300))
-                    .is_err(),
-                "a subscriber that admits remote origins only does not hear it"
-            );
-            let answers: Vec<String> = router
-                .get("demo/o/q")
-                .timeout(Duration::from_secs(2))
-                .wait()
-                .expect("asks")
-                .into_iter()
-                .filter_map(|reply| {
-                    reply
-                        .into_result()
-                        .ok()
-                        .map(|sample| sample.payload().try_to_string().unwrap().into_owned())
-                })
-                .collect();
-            assert_eq!(answers, ["mine"], "the router's own get is answered");
-
-            let peer = peer_of("a1b2f5", port);
-            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut heard = None;
-            while heard.is_none() && std::time::Instant::now() < deadline {
-                peer.put("demo/o/up", "y").wait().expect("puts");
-                heard = remote_heard.recv_timeout(Duration::from_millis(200)).ok();
-            }
-            assert_eq!(heard.as_deref(), Some("demo/o/up"));
-            assert_eq!(
-                local_heard.try_recv().ok(),
-                None,
-                "the subscriber of the session does not hear a peer"
-            );
-            let asked = peer
-                .get("demo/o/q")
-                .timeout(Duration::from_secs(2))
-                .wait()
-                .expect("asks")
-                .into_iter()
-                .count();
-            assert_eq!(
-                asked, 0,
-                "a peer's get is not answered by a session-local queryable"
-            );
         }
     }
 

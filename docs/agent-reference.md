@@ -69,13 +69,14 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
   pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
-  as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
+  as its row of `scripts/lib/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
   no crate's tests waiting on the host outside the
   one guard in more places than main's do (1n), nothing the tree owes that main's does not, by its name
   (1o; `scripts/lib/held_counts.py`, where a gate states no number, a new one is a row with
-  its reason and a count is made anew for the files that moved alone), and the SSOT (2)
+  its reason and a count is made anew for the files that moved alone), the SSOT (2), and what the landing
+  changes compiled (1p, below)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
@@ -83,6 +84,14 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   **slow checks belong in hosted CI**, even when they only parse source files.
   One push spent over 16 minutes in static checks; the previous full hook took
   about 90 minutes. Historical warm timings are not a current runtime budget.
+
+  **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
+  the library that ships, where what it is built by moved, and the packages that
+  changed, each `cargo check` in its default form, in the fleet
+  (`scripts/lib/land_compiles.py`). The integrator starts it beside the derive
+  and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
+  left and says for how many seconds. A build that fails returns the item. No
+  test, lint or other form is asked before a landing.
 
   **The forms a landing reaches compile after it** (owner, 2026-12-25; from
   2026-12-19 the hook compiled the first 30 before it, gate 1l).
@@ -110,14 +119,14 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   C0s; C0wv, the tests of
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
   conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
-  above every library; Z8c, upstream's own tests over the cooperative engine, whose report comes
-  back beside the answer; C1zen and C1cap, the shards Layer C1 leaves out), each by what it
+  above every library; Z8, upstream's own tests over the cooperative engine, whose report comes
+  back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
-  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first, in
-  one build a landing, whether what it put together of files its item and main never had in one
-  tree compiles (`scripts/lib/land_compiles.py`). `[checks.postsubmit-gates]` judges every
+  `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
+  whether the C interface compiles with every feature a host holds at once, and again what stands
+  red of its builds. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
-  line names each red gate. `[checks.postsubmit-legs]`
+  line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
   judges the test legs of C1bnl, and between 01:00 and 07:00 in Korea as many of
   those that owe an answer as the night has hours for. `[checks.postsubmit-rest]` goes
   round the other lanes that the hosted night does not run, the longest unjudged first
@@ -482,8 +491,8 @@ building it again; both doors still grade its stamp against the tree. A
 entry to have it built again. `bx.toml`'s `[view] shared` names the
 `sce-codegen` part so the slots of a build machine share it. The landing's
 regeneration takes no program from a store and compiles none: bx makes each once
-for the fleet (`[actions.sce-codegen]`, `[actions.codec-gen]`, `[actions.xtask]`)
-and lays it in the copy.
+for the fleet (`[actions.sce-codegen]`, `[actions.xtask]`) and lays it in the
+copy.
 
 ### Attributing a kit image's size change
 

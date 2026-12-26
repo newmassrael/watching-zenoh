@@ -57,12 +57,10 @@ use core::hint::spin_loop;
 use wz_host_sync::spin_loop;
 
 /// The transmit state of one transport.
+///
+/// Laid out as declared (`repr(C)`), the conduits every send is framed in last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct TransportTx<R: SessionRuntime> {
-    /// One lock per conduit, and the windows over them. A sender holds its conduit's lock from the
-    /// mint of a frame's sequence number to the frame's emit, so the order of the numbers is the
-    /// order on the wire, and a fragment chain stays whole on it. Each conduit's next numbers are
-    /// its own, under that lock ([`BatchTx::sn`]).
-    pub(crate) conduits: TxConduits<R>,
     /// R311y9 — the transport's wire byte and message counters, on the atomics of their own: what
     /// it sends, counted where a frame is handed to its link, and what it receives, counted where
     /// `crate::drive::dispatch_datagram` reads a datagram. Read through
@@ -82,13 +80,6 @@ pub struct TransportTx<R: SessionRuntime> {
     /// no count takes a lock to find that nothing is kept.
     #[cfg(feature = "transport-stats")]
     metrics: Option<R::OwnLock<crate::stats_registry::TransportMetrics>>,
-    /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
-    /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
-    /// each, counted where the refusal is raised and read by a host whenever it asks.
-    #[cfg(feature = "tx-lend-only")]
-    refused_no_slot: R::Word,
-    #[cfg(feature = "tx-lend-only")]
-    refused_oversize: R::Word,
     /// R2238 (open-debt item 580) — how many more `T_MID_FRAGMENT` messages
     /// this transport may put on the wire. Each fragment of a chain draws ONE
     /// credit through `Self::take_fragment_credit` as it is emitted;
@@ -143,6 +134,18 @@ pub struct TransportTx<R: SessionRuntime> {
     /// its own lane's with only that send's locks held.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
     lanes: [R::Word; crate::qos::Priority::NUM],
+    /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
+    /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
+    /// each, counted where the refusal is raised and read by a host whenever it asks.
+    #[cfg(feature = "tx-lend-only")]
+    refused_no_slot: R::Word,
+    #[cfg(feature = "tx-lend-only")]
+    refused_oversize: R::Word,
+    /// One lock per conduit, and the windows over them. A sender holds its conduit's lock from the
+    /// mint of a frame's sequence number to the frame's emit, so the order of the numbers is the
+    /// order on the wire, and a fragment chain stays whole on it. Each conduit's next numbers are
+    /// its own, under that lock ([`BatchTx::sn`]).
+    pub(crate) conduits: TxConduits<R>,
 }
 
 impl<R: SessionRuntime> TransportTx<R> {
@@ -721,14 +724,24 @@ impl<D: crate::link::BoxedLinkDriver + ?Sized> LentFrame for crate::tx_lease::Tx
 /// its link and nothing of a unicast link. zenoh-pico keeps the same beside the transport's
 /// state: the link and whether the line spoke
 /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `volatile bool _transmitted;`).
+///
+/// Laid out as declared (`repr(C)`), what every send reads and writes first (`peer_row`, "Lines").
+#[repr(C)]
 pub struct LinkTx<R: SessionRuntime> {
     /// The handle on the link this half sends by ([`SessionRuntime::LinkPlace`]), resolved by
     /// each send under the place's hold ([`Self::hold`]): the half keeps no link of its own.
     place: R::LinkPlace,
-    /// The facts of the link the session reads ([`crate::link_facts`]), written from the driver
-    /// where the link was placed and again by the placement of the next one
-    /// ([`Self::place_facts`]); no read of them asks the driver.
-    facts: crate::link_facts::PlacedFacts<R>,
+    /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
+    /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
+    #[cfg(wz_data_send)]
+    pub(crate) limits: TxLimits,
+    /// When the line last spoke, on the session's clock, where the session may pace its
+    /// keep-alives after the last send (`keep-alive-pace`): stamped by every frame that marks
+    /// [`Self::transmitted`] when a route that keeps its clock hands it over (`TxRoute::emit`), the
+    /// KeepAlive among them. A word of the
+    /// stamp form (`crate::session_actions::stamp_word`), no stamp before the first.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    sent_at: R::Word,
     /// F2 — is the transport currently accepting data sends? `false` at
     /// construction: data leaves only over an established link, as upstream's
     /// transport exists only once the Open exchange is over
@@ -750,15 +763,6 @@ pub struct LinkTx<R: SessionRuntime> {
     /// A [`crate::send_gate::SendGate`] and not a lock: every data send reads it, and nothing
     /// reads and writes it in one step.
     pub transport_available: crate::send_gate::SendGate,
-    /// Whether the session asked its link to leave every data frame to the link's own writer
-    /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
-    /// of, and is made again of each link placed after it.
-    writer_only: R::Flag,
-    /// Whether the link keeps frames it writes by the time the session tells it
-    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]): set where the link is placed, and
-    /// again where it is established.
-    #[cfg(feature = "fragment-pacing")]
-    paced: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
@@ -770,13 +774,20 @@ pub struct LinkTx<R: SessionRuntime> {
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
-    /// When the line last spoke, on the session's clock, where the session may pace its
-    /// keep-alives after the last send (`keep-alive-pace`): stamped by every frame that marks
-    /// [`Self::transmitted`] when a route that keeps its clock hands it over (`TxRoute::emit`), the
-    /// KeepAlive among them. A word of the
-    /// stamp form (`crate::session_actions::stamp_word`), no stamp before the first.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    sent_at: R::Word,
+    /// Whether the session asked its link to leave every data frame to the link's own writer
+    /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
+    /// of, and is made again of each link placed after it.
+    writer_only: R::Flag,
+    /// Whether the link keeps frames it writes by the time the session tells it
+    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]): set where the link is placed, and
+    /// again where it is established.
+    #[cfg(feature = "fragment-pacing")]
+    paced: R::Flag,
+    /// Whether the link's peer reads the start and stop markers of a chain of fragments: settled
+    /// with [`Self::limits`], and published as they are. Clear on a group's link, whose members
+    /// announce it one by one.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    reads_markers: R::Flag,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -785,6 +796,10 @@ pub struct LinkTx<R: SessionRuntime> {
     /// frame is written as the link it leaves by compresses.
     #[cfg(feature = "transport-compression")]
     compresses: R::Flag,
+    /// The facts of the link the session reads ([`crate::link_facts`]), written from the driver
+    /// where the link was placed and again by the placement of the next one
+    /// ([`Self::place_facts`]); no read of them asks the driver.
+    facts: crate::link_facts::PlacedFacts<R>,
     /// R2825 (`transport-stats`) — this link's slot in the stats partition of
     /// the core that records on it, or `None` when the driver names no
     /// endpoints (the test doubles, the MCU drivers) and so has no link labels.
@@ -842,10 +857,6 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`Self::framed_data_lost_this_life`]).
     #[cfg(feature = "link-loss-detail")]
     framed_data_lost: R::Word,
-    /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
-    /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
-    #[cfg(wz_data_send)]
-    pub(crate) limits: TxLimits,
 }
 
 /// The limits one link's frames are cut and numbered by: the frame budget of each reliability
@@ -1042,6 +1053,13 @@ impl<R: SessionRuntime> LinkTx<R> {
         place: R::LinkPlace,
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        // Past the link's place, what every send reads and writes is less than a line.
+        const {
+            assert!(
+                core::mem::offset_of!(Self, facts)
+                    <= core::mem::size_of::<R::LinkPlace>().saturating_add(40)
+            );
+        }
         let facts = crate::link_facts::PlacedFacts::placed_in(&place);
         #[cfg(feature = "fragment-pacing")]
         let paced = keeps_frames::<R>(&place);
@@ -1052,6 +1070,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "fragment-pacing")]
             paced: <R::Flag as crate::runtime_cell::FlagCell>::new(paced),
+            #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+            reads_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
@@ -1376,6 +1396,25 @@ impl<R: SessionRuntime> LinkTx<R> {
         if let Some(link) = self.hold() {
             crate::link::BoxedLinkDriver::tx_writer_only(&*link);
         }
+    }
+
+    /// Whether the link's peer reads the start and stop markers of a chain of fragments.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    pub(crate) fn reads_markers(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(
+            &self.reads_markers,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+    }
+
+    /// Settle whether the link's peer reads the markers of a chain, at its establishment.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    pub(crate) fn settle_markers(&self, reads: bool) {
+        crate::runtime_cell::FlagCell::store(
+            &self.reads_markers,
+            reads,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Whether this link's batches are compressed (its `compresses`).
@@ -4380,7 +4419,16 @@ impl Drop for PacedWake {
 /// R2920 — the session's TX conduits: one [`BatchTx`] behind its own lock
 /// per priority (one in all, without `transport-qos`), and the batching
 /// windows they share.
+///
+/// Laid out as declared (`repr(C)`), what every send reads and writes last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct TxConduits<R: SessionRuntime> {
+    /// The link's window where the session's own senders write it.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    paced: PacedWindow<R>,
+    /// Each held as [`HeldConduit`] says: a send, the link's writer and the read's own sends reach it,
+    /// and a dropping send reads a failed try of it.
+    conduits: [HeldConduit<R>; TX_CONDUITS],
     /// The face's send windows, a bit each in one word, so a message's send reads every one of
     /// them with one load: the caller's ([`WINDOW_CALLER`]), the link's writer's
     /// (`WINDOW_LINK`) and the hold of the replies (`WINDOW_REPLIES`), with the mark of a held
@@ -4404,9 +4452,6 @@ pub struct TxConduits<R: SessionRuntime> {
     /// the next push on its conduit, which is why only the walk lowers it, before it looks.
     #[cfg(wz_link_keeps)]
     kept: R::Flag,
-    /// Each held as [`HeldConduit`] says: a send, the link's writer and the read's own sends reach it,
-    /// and a dropping send reads a failed try of it.
-    conduits: [HeldConduit<R>; TX_CONDUITS],
     /// Per conduit, whether a SENDER holds it: one staging its message, writing its frame or
     /// waiting for room for it ([`SenderInside`]). A conduit is also held by what is not a
     /// sender (the writer's flush of what is staged, a drain), and that holder lets go once it
@@ -4416,9 +4461,6 @@ pub struct TxConduits<R: SessionRuntime> {
     /// profile that drops at once (`HeldDrop::DropAtOnce`) reads this to tell the two apart.
     #[cfg(wz_data_send)]
     sending: [R::Flag; TX_CONDUITS],
-    /// The link's window where the session's own senders write it.
-    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
-    paced: PacedWindow<R>,
     /// The link writes each message as a frame of its own (`link-settings`): no window opens on
     /// it, whoever asks, so nothing a sender stages waits in an open frame. Raised once, before
     /// the link's first send, and never lowered: a reopen keeps the statement it was made by.

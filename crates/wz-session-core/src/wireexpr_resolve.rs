@@ -1501,7 +1501,7 @@ impl<'f> ViewedParts<'f> {
     /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
     /// the literal of id 0, and an id the sender declared with nothing after it. Every other form
     /// is composed in the buffer [`Self::resolve`] is lent.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[inline]
     pub(crate) fn lies_whole(&self) -> bool {
         self.id == 0 || (self.senders && self.suffix.is_none())
@@ -1509,7 +1509,7 @@ impl<'f> ViewedParts<'f> {
 
     /// [`Self::resolve`] with no buffer to compose a key in: a key that has to be composed
     /// ([`Self::lies_whole`]) is past the bound of it.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     pub(crate) fn resolve_whole<'k, P: Storage, O: Storage>(
         &self,
         spaces: &MappingSpaces<'k, P, O>,
@@ -1811,6 +1811,10 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: KeyexprOut<'k>,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
+    // A whole key names no space, so its caller is answered with no call.
+    if id == 0 {
+        return Ok(suffix_opt);
+    }
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
     // of both spaces, built again at every caller, was most of each call's cost, and a part of the
     // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
@@ -1819,8 +1823,8 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
-/// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
-/// `installed`, the one the pair holds, read first, then `apart`.
+/// [`resolve_parts`] of an `id` other than `0`, over the pair's rows and the rows of our own space
+/// apart from it: `installed`, the one the pair holds, read first, then `apart`.
 // The one body every form of a wireexpr and every home of its key is resolved by, out of line and
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
@@ -1849,9 +1853,6 @@ where
     AK: KeyBacking,
     AL: crate::bounded::KeyLength,
 {
-    if id == 0 {
-        return Ok(suffix_opt);
-    }
     out.clear();
     // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
     // the own spaces.
@@ -2329,7 +2330,7 @@ mod bounded_space_tests {
     /// suffix joined to an id and our own space's id are refused, though the buffer resolves both.
     /// Turned red by a form counted among the whole ones that is composed
     /// (`ViewedParts::lies_whole`), or one resolved otherwise than by the shared rule.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[test]
     fn a_key_that_lies_whole_resolves_with_no_buffer() {
         let peer = table_of("peers/space/temp");

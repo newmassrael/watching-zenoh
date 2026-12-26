@@ -768,7 +768,7 @@ each other take a place each by their low bits. Past either the key is told unde
   put out the shorter names their texts are written over, which are told again once;
 - a longer key is never kept, and its messages are read whole, as before.
 
-### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b)
+### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b, made)
 
 The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
 
@@ -794,7 +794,7 @@ cell to read it by is a gathered turn of one key whose puts and deletions take t
 
 17b. For the ids of a list every node holds, the one a session is handed at its open and the build's own (`static-key-ids`), a link of
 one thread keeps no text and no id: the list's entry holds both and keeps its place for as long as the list is held. Sixteen places of an
-entry and of a row, 3 B each, name the key and its row in one look and one compare (`ListedNames`). A name is learned in the hold
+entry and of a row, 3 B each, name the key and its row in one look and one compare (`PlacedNames`). A name is learned in the hold
 that found its row, where a key told by the id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has
 its plan in the peer's alias's row, so none is kept of it, and a build of neither list keeps none.
 
@@ -817,5 +817,47 @@ from the next on.
 
 RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
 kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
-less a session (**E**, another step's): 32 less in all with one link, 8 more with two, and 40 more with each link after. The count of the
-rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+less a list (**E**, another step's), and sessions opened with one list share it: it repays the first link alone, and nothing where the
+list lies in an arena of the build's own size. The query plane's address is to go from each link's records, 8 B. So 32 a link are owed
+that no step repays yet. The count of the rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+
+### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
+
+A declared id's plan names its row, but reading it is the whole of `name_repeat`: the parts resolved, the peer's class and link read, the
+plan judged against the rows' count, the row asked whether it hears. 259 instructions a message **M** (section 9.8), of which a name that
+stands leaves the hold, one look for the text and the row by its place.
+
+So the place of a name says one more thing, in the high bit of its row's byte: that it is the declared id itself and not a place of a
+list. The text is still not kept: it is read off the peer's row of the id in the hold that begins the call (`declared_key`). A name is
+learned where the plan named one row and its call began, and stands on what the others stand on: a declaration, an undeclaration, any
+record that is no Push and any move of the rows forget it. The row's byte tells 127 places in place of 256; a row past them has
+no name kept and is read by its plan, as before. RAM: none.
+
+| the default's cells, one thread, a gathered turn of sixteen | at 17b **M** | here **E** | target **M** |
+|---|---:|---:|---:|
+| instructions | 18,488 | 16,500 | 19,040 to 19,808 |
+| L1 misses | 220 to 230 | 210 to 220 | 179 to 197 |
+
+It does not win the lines alone. The rest is of the bodies every received message passes, named in the register's row of the step.
+Read at `bf85ecadf2c`, one link order **M**: 16,005 instructions and 192.0 lines missed against 19,040 and 179.0 with two keys.
+
+### 9.11 One thread: one body reads a stretch, and one call hands it (ST-RX3-17d)
+
+A turn of sixteen steps on 272 lines and misses 70 of a hundred of them **M**, so a line less in what runs is most of a miss less. Two
+bodies of the hand-out were laid twice or apart for no reason of what they do.
+
+- A stretch's first Push was read by `RepeatedPush::first` and each behind it by `FrameRepeat::next`, each with the whole read of what a
+  repeat says of its own. Now the stretch writes its first sample too: `SampleCallback::hand_each` is given a sample that says the key,
+  and asks `next` before each call. What is written from the first record is its header and its encoding alone
+  (`RepeatedPush::reads`). A stretch cut before its first hands nothing, and the read of the whole Push goes on from there.
+- `OneThreadDeliveries::within` called what it runs from two places, inside a delivery and outside one, so the hand-out stood as a body of
+  its own. It has one call, told which of the two it is.
+
+A let-go owed as a stretch begins still has one Push to a delivery: such a stretch is handed by a cold body, with a side
+subscription's and a shared machine's, and cut after its first. RAM: none.
+
+| a gathered turn of sixteen, one thread | here **E** |
+|---|---:|
+| L1 misses, the read | -2 |
+| L1 misses, the hand-out | -2 |
+| instructions | 0 to +16: the count is asked of the first too |

@@ -407,8 +407,8 @@ impl Statement {
     /// crate with whether the build has it, itself or by another, and each policy at the value
     /// upstream's build of the crate runs.
     ///
-    /// Refused: a feature the crate has not, and a build that does not run the cooperative engine,
-    /// which the Rust API's rows answer for (the tokio engine is the one of a build with both).
+    /// Refused: a feature the crate has not, and a build that selects no engine, which opens no
+    /// session.
     pub fn of_rust_build(catalogue: &Catalogue, features: &[&str]) -> Result<Statement, String> {
         let known = &catalogue.rust_features;
         let mut on = BTreeSet::new();
@@ -427,7 +427,7 @@ impl Statement {
                 );
             }
         }
-        if on.contains("engine-tokio") || !on.contains("engine-coop") {
+        if !on.contains("engine-coop") {
             return Err("the build does not run the cooperative engine".to_string());
         }
         Ok(Statement {
@@ -1011,17 +1011,12 @@ mod tests {
             refused(&["engine-coop", "no-such-link"]),
             "the crate of the Rust API has no feature no-such-link"
         );
-        for other in [
-            &["transport_tcp"][..],
-            &["engine-coop", "engine-tokio"],
-            &["default"],
-        ] {
-            assert_eq!(
-                refused(other),
-                "the build does not run the cooperative engine",
-                "{other:?}"
-            );
-        }
+        assert_eq!(
+            refused(&["transport_tcp"]),
+            "the build does not run the cooperative engine"
+        );
+        let default = Statement::of_rust_build(&catalogue, &["default"]).unwrap();
+        assert!(default.capabilities["engine-coop"], "by the default");
     }
 
     #[test]

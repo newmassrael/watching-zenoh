@@ -16,7 +16,7 @@ use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::parse_frame_payload;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::push_build::{build_push_aliased, build_push_literal};
-use wz_session_core::shared_key_ids::{KeyIds, LinkKeys, SharedKeyIds};
+use wz_session_core::shared_key_ids::{KeyIds, LinkKeys};
 use wz_session_core::wire_key::WireKey;
 
 const WIRE_CLIENT: u8 = 0b10;
@@ -39,7 +39,7 @@ fn face(peer: u8, keyed: bool) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDri
     if keyed {
         let ids =
             KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary");
-        actions.install_link_keys(LinkKeys::new(Some(Arc::new(ids)), KeyWireForm::Declared, 8));
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Declared, 8));
     }
     (actions, sink)
 }
@@ -440,18 +440,18 @@ fn an_interest_by_a_dictionary_id_on_a_face_without_it_is_answered_with_none() {
 
 /// The dictionary of these tests, one value every face that holds it shares, as the faces of one
 /// session do.
-fn dictionary() -> SharedKeyIds {
-    Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+fn dictionary() -> KeyIds {
+    KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary")
 }
 
 /// A client face whose remote is `peer`, whose link holds `ids` under `form`.
 fn keyed_face(
     peer: u8,
-    ids: &SharedKeyIds,
+    ids: &KeyIds,
     form: KeyWireForm,
 ) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     let (actions, sink) = face(peer, false);
-    actions.install_link_keys(LinkKeys::new(Some(Arc::clone(ids)), form, 8));
+    actions.install_link_keys(LinkKeys::new(Some(ids.clone()), form, 8));
     (actions, sink)
 }
 
@@ -572,7 +572,7 @@ fn each_face_of_a_fan_out_is_sent_the_put_in_its_own_form() {
 /// entries otherwise, and the keys each was sent.
 fn fanned_to_two_under_shared(same: bool) -> (usize, Vec<Wire>, Vec<Wire>) {
     let ids = dictionary();
-    let other = if same { Arc::clone(&ids) } else { dictionary() };
+    let other = if same { ids.clone() } else { dictionary() };
     let (a, _) = face(0xAA, false);
     let (b, sink_b) = keyed_face(0xBB, &ids, KeyWireForm::Shared);
     let (c, sink_c) = keyed_face(0xCC, &other, KeyWireForm::Shared);

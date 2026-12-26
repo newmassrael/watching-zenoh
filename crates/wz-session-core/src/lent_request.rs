@@ -187,7 +187,7 @@ impl RequestWriter<'_> {
             .saturating_add(usize::from(carried.attachment.is_some()));
         let consolidation = query
             .consolidation
-            .map(|mode| self.form.numbering.byte(mode));
+            .map(crate::query_mode::ConsolidationMode::wire_byte);
         let mut header = QUERY_HEADER;
         if consolidation.is_some() {
             header |= QUERY_FLAG_C;
@@ -239,7 +239,7 @@ fn write_body(out: &mut Layout<'_>, carried: &CarriedQuery<'_>, mut left: usize)
     if let Some(info) = carried.source_info {
         left = left.saturating_sub(1);
         out.byte(chained(body_eid::SOURCE_INFO, left));
-        out.zbuf(info.bytes());
+        out.source(info);
     }
     if let Some(attachment) = carried.attachment {
         out.byte(body_eid::QUERY_ATTACHMENT);
@@ -267,7 +267,6 @@ mod tests {
     /// query states, the target among them.
     const FORM: QueryForm = QueryForm {
         target: RequestTarget::Carry,
-        numbering: crate::policy::ConsolidationNumbering::AutoAtZero,
     };
 
     /// The bytes the owned path writes for `parts`.
@@ -385,23 +384,17 @@ mod tests {
         assert!(compared > 0);
     }
 
-    /// A get numbers its consolidation as the writing session's form states
-    /// (`consolidation-numbering`): `auto-at-zero` one higher than `none-at-zero`, which has no
-    /// AUTO on the wire. The query body is last, so its header (consolidation alone) and the mode's
-    /// byte end the message on both paths. Turned red by a writer that numbers in another column
-    /// than its form's, or by the two paths numbering apart.
+    /// A get's consolidation is written as the protocol numbers it. The query body is last, so its
+    /// header (consolidation alone) and the mode's byte end the message on both paths. Turned red
+    /// by a writer that numbers as zenoh-pico's API enum does, or by the two paths numbering apart.
     #[test]
-    fn a_gets_consolidation_is_written_in_its_forms_numbering() {
-        use crate::policy::ConsolidationNumbering::{AutoAtZero, NoneAtZero};
+    fn a_gets_consolidation_is_written_as_the_protocol_numbers_it() {
         let cases = [
-            (AutoAtZero, ConsolidationMode::None, 1u8),
-            (AutoAtZero, ConsolidationMode::Monotonic, 2),
-            (AutoAtZero, ConsolidationMode::Latest, 3),
-            (NoneAtZero, ConsolidationMode::None, 0),
-            (NoneAtZero, ConsolidationMode::Monotonic, 1),
-            (NoneAtZero, ConsolidationMode::Latest, 2),
+            (ConsolidationMode::None, 1u8),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ];
-        for (numbering, mode, byte) in cases {
+        for (mode, byte) in cases {
             let parts = GetParts {
                 rid: 7,
                 key: WireKey::literal("demo/**").expect("a literal"),
@@ -410,13 +403,8 @@ mod tests {
                     ..QueryParts::PLAIN
                 },
             };
-            let form = QueryForm { numbering, ..FORM };
-            let lent = lent_bytes_in(parts, form).expect("written");
-            assert_eq!(
-                lent,
-                owned_bytes_in(&parts, form).expect("built"),
-                "{parts:?}"
-            );
+            let lent = lent_bytes_in(parts, FORM).expect("written");
+            assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
             assert_eq!(
                 lent.get(lent.len() - 2..),
                 Some(&[0x23, byte][..]),
@@ -441,7 +429,6 @@ mod tests {
         }
         let omits = QueryForm {
             target: RequestTarget::Omit,
-            ..FORM
         };
         assert_eq!(
             FORM.target,
