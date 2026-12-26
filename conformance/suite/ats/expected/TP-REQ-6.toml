@@ -7,20 +7,11 @@ wz-pico = "pass"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
-wz-zenoh-c = "inconc"
-
-[[why]]
-libraries = ["wz-zenoh-c"]
-text = '''
-wz's library writes the key expressions of its declarations whole, which says the same as an id it
-declared before them, so there is no id of its own to ask with.
-'''
-sources = [
-    '`commons/zenoh-protocol/src/core/wire_expr.rs` @ `pub const EMPTY_EXPR_ID: ExprId = 0;`',
-]
+wz-zenoh-c = "pass"
 
 [faults]
 DeclaresWhole = "pass"
+NamesAtUse = "pass"
 LosesNamed = "fail"
 GivesNothing = "fail"
 NamesWhole = "inconc"

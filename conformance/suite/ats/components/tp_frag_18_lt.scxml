@@ -16,6 +16,8 @@
   that a Frame holds, which ends what is read. No Fragments of consecutive numbers up to one whose M
   is clear may hold more bytes than the one message has: those of a message given up have then become
   the beginning of the next one. Where no message was given up in the middle the hold is made again.
+  A client that ends the link with a message cut refuses the puts after it, and nothing may follow
+  what was read of that message, which no Fragment ended.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -84,6 +86,8 @@
     <data id="joined" sce:type="bool" expr="false"/>
     <data id="followed" sce:type="bool" expr="false"/>
     <data id="ended" sce:type="bool" expr="false"/>
+    <data id="refused" sce:type="bool" expr="false"/>
+    <data id="gone" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -321,6 +325,12 @@
                 target="marking">
       <sce:stop-timer timer="t_answer"/>
     </transition>
+    <!-- A put is refused here once the link has ended with a message cut. -->
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="reading">
+      <sce:stop-timer timer="t_answer"/>
+      <assign location="refused" expr="true"/>
+    </transition>
     <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
@@ -341,6 +351,12 @@
                 target="reading">
       <sce:stop-timer timer="t_answer"/>
     </transition>
+    <!-- A put is refused here once the link has ended with a message cut. -->
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="reading">
+      <sce:stop-timer timer="t_answer"/>
+      <assign location="refused" expr="true"/>
+    </transition>
     <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester did not put'"/>
@@ -360,6 +376,11 @@
                       reason="'the Fragments of a message given up are followed by those of the next with no number missing'"/>
     </transition>
     <transition cond="ended &amp;&amp; followed" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <!-- What was read last of the message given up is no end of one, and the link carries no more. -->
+    <transition cond="gone &amp;&amp; refused &amp;&amp; (run &gt; 0 || !cut)" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="pass"/>
     </transition>
@@ -406,6 +427,9 @@
           </if>
         </if>
       </foreach>
+    </transition>
+    <transition sce:receive="ac">
+      <assign location="gone" expr="true"/>
     </transition>
     <transition sce:timeout="t_answer" target="resetting">
       <sce:setverdict value="inconclusive" reason="'the puts after the hold did not come'"/>
