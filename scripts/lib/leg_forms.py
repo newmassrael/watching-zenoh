@@ -264,7 +264,7 @@ class Form:
     words: tuple[str, ...] = ()
     #: the words of the program that makes the build, where cargo's words are its to say (`shipped_forms`)
     run: tuple[str, ...] = ()
-    #: the package's library and programs alone, by its default features (`land_compiles.py`)
+    #: the package's library and programs alone, by its default features or, of a `label`, by `words` (`land_compiles.py`)
     plain: bool = False
 
     @property
@@ -283,7 +283,7 @@ class Form:
         """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
         if self.plain:
-            return [self.verb, "--manifest-path", manifest, "-p", self.package]
+            return [self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
         if self.words:
             return ([self.verb, "--manifest-path", manifest, "-p", self.package, *self.words]
                     + (["--", "-D", "warnings"] if self.lint else []))
@@ -300,7 +300,7 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -317,9 +317,9 @@ class Form:
     def unit_id(self) -> str:
         """The form's name as a unit of `LAND_SET` and as a row of deploy/red-lanes.json: its
         package and the CRC of its command, so two forms of one package never share it. A `plain` one is of another set
-        and is its package's only one there."""
+        and named there by its package, and by its label where it has one."""
         if self.plain:
-            return f"{COMPILE_UNIT}:{self.package}"
+            return f"{COMPILE_UNIT}:{self.package}" + (f".{self.label}" if self.label else "")
         return f"{FORM_UNIT}:{self.package}.{zlib.crc32(self.command().encode()):08x}"
 
 
