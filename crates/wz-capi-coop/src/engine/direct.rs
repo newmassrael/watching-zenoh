@@ -1880,9 +1880,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // A group's member is answered from the session's tables whatever the face answers.
             #[cfg(feature = "group")]
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
-            // A link whose session answers no peer's Interest (a build without `interest-answer`,
-            // or the session's policy of that name off) drops it unread, the session not taken,
-            // as zenoh-pico's unicast session answers none.
+            // One the session judged or kept the key interests of and answers no more of: the walk
+            // passes every other of a link that answers none (`Self::passes_interests`).
             RecordKind::Interest if !self.engine.answers_link_interests() => return false,
             // A link's Interest is answered under the face's send place, which is taken before the
             // session's lock.
@@ -2793,6 +2792,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             true
         }
+    }
+
+    // A link whose session answers no peer's Interest (a build without `interest-answer`, or the
+    // session's policy of that name off) drops it, as zenoh-pico's unicast session does once it has
+    // read one (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`). One the
+    // session judges, or keeps the key interests of, is handed.
+    #[inline(always)]
+    fn passes_interests(&self) -> bool {
+        if self.engine.answers_link_interests() {
+            return false;
+        }
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        #[cfg(feature = "interceptors")]
+        if self.judges() {
+            return false;
+        }
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if self.records.answer.keeps_peer_key_interests() {
+            return false;
+        }
+        #[cfg(test)]
+        self.engine
+            .takes
+            .interests_passed
+            .fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// A Request of a link that owes answers stays where it lies in a session that keeps none: the

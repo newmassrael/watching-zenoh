@@ -4005,6 +4005,8 @@ pub(crate) struct Takes {
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
     pub(crate) record_hands: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
+    /// The Interests the read passed, handed to nobody (`DirectSink::passes_interests`).
+    pub(crate) interests_passed: core::sync::atomic::AtomicUsize,
     /// The most takes of the session's lock one record's hand made, by kind as
     /// [`Self::record_hands`] counts them, the holds that hand out the gets it ended apart
     /// (`direct`).
