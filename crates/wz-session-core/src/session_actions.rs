@@ -112,7 +112,7 @@ use crate::wire::ResponseOwned;
 use crate::action_trace::ActionTrace;
 use crate::close_reason::CloseReason;
 #[cfg(wz_ext_chains)]
-use crate::ext_chain::ExtChainBuf;
+use crate::ext_chain::{ExtChainBuf, OneDrop};
 // The union of its readers' gates: the lend-only control sends (`holds_answer`,
 // `send_init_lent`, `send_open_lent`), the owned encoders (`encode_init_with_role`,
 // `encode_open_with_role`) and the staged chains (`ext_chain_slot`, gated as
@@ -820,16 +820,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// (e.g. mid-handshake auth-step rotation can rewrite the
     /// OpenSyn chain without touching the InitSyn record).
     ///
+    /// One body drops each of them (`OneDrop`): laid out in place, it was four.
+    ///
     /// Absent from a build that stages no handshake extension (`ext_chain`): each of its
     /// handshake messages carries what its parameters and facts name, written from them.
     #[cfg(wz_ext_chains)]
-    init_syn_ext: R::Mutex<ExtChainBuf>,
-    #[cfg(wz_ext_chains)]
-    init_ack_ext: R::Mutex<ExtChainBuf>,
-    #[cfg(wz_ext_chains)]
-    open_syn_ext: R::Mutex<ExtChainBuf>,
-    #[cfg(wz_ext_chains)]
-    open_ack_ext: R::Mutex<ExtChainBuf>,
+    ext_chains: [OneDrop<R::Mutex<ExtChainBuf>>; ExtChainRole::ALL.len()],
     /// R3b — the Z_EXT_AUTH dispatch (`session-extauth`). Holds the negotiated
     /// auth methods (usrpwd, ...) and mux/demuxes their per-stage sub-exts into
     /// the four handshake ext chains above. Default empty (no auth ext, admits
@@ -4959,13 +4955,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // citation and the foreign-interop failure mode this
                 // closes.
                 #[cfg(wz_ext_chains)]
-                init_syn_ext => |field| unsafe { Self::init_ext_chain(field, true) },
-                #[cfg(wz_ext_chains)]
-                init_ack_ext => |field| unsafe { Self::init_ext_chain(field, true) },
-                #[cfg(wz_ext_chains)]
-                open_syn_ext => |field| unsafe { Self::init_ext_chain(field, false) },
-                #[cfg(wz_ext_chains)]
-                open_ack_ext => |field| unsafe { Self::init_ext_chain(field, false) },
+                ext_chains => |field: *mut [OneDrop<R::Mutex<ExtChainBuf>>; ExtChainRole::ALL.len()]| {
+                    let first = field.cast::<R::Mutex<ExtChainBuf>>();
+                    for role in ExtChainRole::ALL {
+                        let patch = matches!(role, ExtChainRole::InitSyn | ExtChainRole::InitAck);
+                        // SAFETY: each role is an index of the field's array, whose places are
+                        // valid for writes, hold no live value and are laid as the mutex they keep
+                        // (`OneDrop` is `repr(transparent)`).
+                        unsafe { Self::init_ext_chain(first.add(role as usize), patch) }
+                    }
+                },
             }
         );
     }
@@ -7500,12 +7499,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     #[cfg(wz_ext_chains)]
     fn ext_chain_slot(&self, role: ExtChainRole) -> &R::Mutex<ExtChainBuf> {
+        let [init_syn, init_ack, open_syn, open_ack] = &self.ext_chains;
         match role {
-            ExtChainRole::InitSyn => &self.init_syn_ext,
-            ExtChainRole::InitAck => &self.init_ack_ext,
-            ExtChainRole::OpenSyn => &self.open_syn_ext,
-            ExtChainRole::OpenAck => &self.open_ack_ext,
+            ExtChainRole::InitSyn => init_syn,
+            ExtChainRole::InitAck => init_ack,
+            ExtChainRole::OpenSyn => open_syn,
+            ExtChainRole::OpenAck => open_ack,
         }
+        .get()
     }
 
     /// R3b — install the configured Z_EXT_AUTH dispatch. The AP layer builds it
@@ -8514,18 +8515,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// stage has run. Reads only the staged chains, no wire capture.
     #[cfg(all(feature = "transport-multilink", wz_ext_chains))]
     pub fn staged_multilink_ext_count(&self) -> usize {
-        let count_in = |slot: &R::Mutex<ExtChainBuf>| {
-            R::with_mutex_mut(slot, |chain| {
-                chain
-                    .iter()
-                    .filter(|e| e.ext_id() == crate::extmultilink::MULTILINK_EXT_ID)
-                    .count()
+        ExtChainRole::ALL
+            .into_iter()
+            .map(|role| {
+                R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
+                    chain
+                        .iter()
+                        .filter(|e| e.ext_id() == crate::extmultilink::MULTILINK_EXT_ID)
+                        .count()
+                })
             })
-        };
-        count_in(&self.init_syn_ext)
-            .saturating_add(count_in(&self.init_ack_ext))
-            .saturating_add(count_in(&self.open_syn_ext))
-            .saturating_add(count_in(&self.open_ack_ext))
+            .sum()
     }
 
     /// Emit a LINK-ONLY close (`FLAG_T_CLOSE_S` = 0) on THIS binding's link with
@@ -9178,7 +9178,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn advertised_patch(&self) -> u8 {
         #[cfg(wz_ext_chains)]
         {
-            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+            R::with_mutex_mut(self.ext_chain_slot(ExtChainRole::InitSyn), |chain| {
                 crate::extpatch::peer_patch_in(chain.iter())
             })
         }
@@ -9203,7 +9203,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let entry = (level != crate::extpatch::NO_PATCH)
                 .then(|| crate::extpatch::encode_patch_ext_at(level));
-            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+            R::with_mutex_mut(self.ext_chain_slot(ExtChainRole::InitSyn), |chain| {
                 #[cfg(not(feature = "session-fixed-storage"))]
                 {
                     chain.retain(|staged| {
