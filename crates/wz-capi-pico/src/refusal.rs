@@ -84,10 +84,11 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         // A filter pico has no room for is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, and one on a session that
         // is closed is the generic error: its Interest is not registered on a closed session, and
         // the filter reads the Interest id 0 it is handed back as a failure
-        // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (filter->_interest_id == 0) {`). A key the
-        // session must declare first is refused before the filter, by the key's own door.
+        // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (filter->_interest_id == 0) {`), as it does
+        // where a link fails the Interest's send. A key the session must declare first is refused
+        // before the filter, by the key's own door.
         Door::WriteFilter => match refusal {
-            Refusal::Closed => Z_ERR_GENERIC,
+            Refusal::Closed | Refusal::ExceedsCapacity => Z_ERR_GENERIC,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
         // pico registers a key's declaration, and a token, under the session's lock taken only
@@ -255,6 +256,7 @@ mod tests {
         assert_eq!(at(Refusal::KeyTooLong), Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(at(Refusal::NoEntityId), Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert_eq!(at(Refusal::Closed), Z_ERR_GENERIC);
+        assert_eq!(at(Refusal::ExceedsCapacity), Z_ERR_GENERIC);
         assert_eq!(at(Refusal::NotBuilt), ZEXT_ERR_UNSUPPORTED);
     }
 

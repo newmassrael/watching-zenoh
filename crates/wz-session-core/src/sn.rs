@@ -471,7 +471,7 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
     /// The bit of `(priority, reliable)`'s channel in a set of a place's channels: one of two for
     /// a place that sends on one conduit, and two a conduit, at most eight, for one that sends on
     /// each.
-    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    #[cfg(any(test, all(feature = "transport-fragmentation", wz_data_send)))]
     #[inline(always)]
     pub fn channel(&self, priority: crate::qos::Priority, reliable: bool) -> u16 {
         let row = Self::row(self.counts.as_ref().len(), priority);
@@ -1225,6 +1225,52 @@ mod tests {
         assert_eq!(every.count(Priority::DEFAULT, false), 11);
     }
 
+    /// A place of a conduit for each priority numbers each by its own row, whatever priorities the
+    /// build sends on: the row is read off how many the place has. Turned red by a row that is one
+    /// for every priority.
+    #[test]
+    fn a_place_of_every_conduit_keeps_a_count_for_each_priority() {
+        use crate::qos::Priority;
+        let mut every = PlaceSn::<[[Sn; 2]; Priority::NUM]>::new(0, 0x7F);
+        let priorities = [
+            Priority::Control,
+            Priority::RealTime,
+            Priority::InteractiveHigh,
+            Priority::InteractiveLow,
+            Priority::DataHigh,
+            Priority::Data,
+            Priority::DataLow,
+            Priority::Background,
+        ];
+        for (taken, priority) in (0..).zip(priorities) {
+            for _ in 0..taken {
+                every.mint(priority, true);
+            }
+        }
+        for (taken, priority) in (0..).zip(priorities) {
+            assert_eq!(every.count(priority, true), taken, "{priority:?}");
+            assert_eq!(every.count(priority, false), 0, "{priority:?}");
+        }
+    }
+
+    /// Each channel a place sends on has a bit of its own: the two of a place of one conduit
+    /// whatever the priority named, and two a conduit where it has one for each. Turned red by a
+    /// bit two channels share, or by one that is no channel's.
+    #[test]
+    fn each_channel_of_a_place_has_a_bit_of_its_own() {
+        use crate::qos::Priority;
+        let one = ConduitSn::new(0, 0x7F);
+        for priority in [Priority::DEFAULT, Priority::Background] {
+            assert_eq!(one.channel(priority, false), 0b01);
+            assert_eq!(one.channel(priority, true), 0b10);
+        }
+        let every = PlaceSn::<[[Sn; 2]; Priority::NUM]>::new(0, 0x7F);
+        assert_eq!(every.channel(Priority::Control, false), 1);
+        assert_eq!(every.channel(Priority::RealTime, false), 1 << 2);
+        assert_eq!(every.channel(Priority::Data, true), 1 << 11);
+        assert_eq!(every.channel(Priority::Background, true), 1 << 15);
+    }
+
     /// A count steps past its word and what it takes is still its position on the ring: a 28-bit
     /// ring wraps to 0 where the count crosses 2^32, and the channel steps on from there. Turned
     /// red by a take that masks after stepping, or one that moves the other channel.
@@ -1687,6 +1733,68 @@ mod tests {
         assert!(
             !words.first_since_seed(seed, Priority::DEFAULT, true, 50, 40),
             "a frame of the other channel came before it"
+        );
+    }
+
+    /// The shortest gap there is, of one number, is first since the seed as a long one is, and the
+    /// number right after the seed is no gap. Turned red by a bound one off.
+    #[test]
+    fn a_gap_of_one_number_after_the_seed_is_first_since_it() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let seed = decrement(mask, 10);
+        let words = RxConduitWords::<core::cell::Cell<u64>>::new(mask);
+        words.seed(10);
+        assert!(!words.first_since_seed(seed, Priority::DEFAULT, true, 10, 0));
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 11),
+            RxAdmit::Gap { missing: 1 }
+        );
+        assert!(words.first_since_seed(seed, Priority::DEFAULT, true, 11, 1));
+    }
+
+    /// A gap on the best effort channel is judged by the reliable one beside it as the reverse is:
+    /// the CONTROL is the gap with that channel at the seed, and one after a reliable frame is not
+    /// the first. Turned red by a read that takes the reliable channel as moved whichever moved.
+    #[test]
+    fn a_best_effort_gap_is_first_only_while_the_reliable_channel_stands() {
+        use crate::qos::Priority;
+        let mask = mask_from_res(0x02);
+        let seed = decrement(mask, 10);
+        for (reliable_first, first) in [(false, true), (true, false)] {
+            let words = RxConduitWords::<core::cell::Cell<u64>>::new(mask);
+            words.seed(10);
+            if reliable_first {
+                assert_eq!(
+                    words.admit_judged(Priority::DEFAULT, true, 10),
+                    RxAdmit::Accept
+                );
+            }
+            assert_eq!(
+                words.admit_judged(Priority::DEFAULT, false, 50),
+                RxAdmit::Gap { missing: 40 }
+            );
+            assert_eq!(
+                words.first_since_seed(seed, Priority::DEFAULT, false, 50, 40),
+                first
+            );
+        }
+    }
+
+    /// A build reacts to a gap where `reliable-gap-reconnect` may be another value than `off`, and
+    /// reads the end of a peer's declarations there or for `lose-link`. Turned red by a build that
+    /// leaves either out, or takes it in, against what its policies allow.
+    #[test]
+    fn a_build_reacts_to_gaps_where_its_policy_allows_a_value_that_does() {
+        use crate::policy::ReliableGapReconnect as Mode;
+        use crate::policy_binding::PolicyValue;
+        let reacts = Mode::ALL
+            .iter()
+            .any(|&mode| mode != Mode::Off && Mode::DOMAIN.contains(mode));
+        assert_eq!(GAPS_ARE_REACTED_TO, reacts);
+        assert_eq!(
+            PEER_SYNC_IS_READ,
+            reacts || cfg!(feature = "declaration-sync-lose-link")
         );
     }
 

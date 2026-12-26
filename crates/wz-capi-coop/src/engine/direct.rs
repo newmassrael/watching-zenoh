@@ -95,7 +95,7 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
-use wz_session_core::session_tables::DeclaredRow;
+use wz_session_core::session_tables::told::Owed;
 
 #[cfg(any(wz_plans, wz_transmit_hold))]
 use wz_runtime_coop::faces::hold_written;
@@ -7282,7 +7282,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The face is not moved from `at` until it is dropped there.
+    /// without being dropped. The face is not moved from `at` until it is dropped there. The bytes
+    /// of the room of its link's session (`Self::session`) are zero, or as a face made there before
+    /// left them: they are kept as they lie, and the session made there reads which
+    /// (`kernel_params`).
     // Out of line where the rows are made by two callers, the open's and a row made again later
     // (`make_face_row`): one body rather than a copy of the row's fields in each, measured 532 B
     // less in the peer image. A build with neither listen nor group makes the dial role's row
@@ -8027,7 +8030,7 @@ where
     // The join's parameters, written in the kernel's place of the row, which the last join's
     // session left holding nothing.
     // SAFETY: the row's place holds no session (above), and is this join's alone while the look
-    // that makes it holds the place.
+    // that makes it holds the place; its bytes are zero or a session's (`DirectFace::init_at`).
     let params = params.write(&state.engine, unsafe {
         kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
     });
@@ -16623,11 +16626,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read, made due when it was left owing, writes it after. An operation's write, the one that
     /// waits, is told where the place holds no link (`Self::wrote_off_link`). What is owed still
     /// stands in the face's word, which the walk's end reads with whether a holder is to be waited
-    /// for (`Self::waits_holder`). Whether the link refused `whole`, the declaration the operation
-    /// fails whole, which is the operation's to take back.
+    /// for (`Self::waits_holder`). Whether the link refused `whole`, the change whose refusal is the
+    /// operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
-    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<DeclaredRow>) -> bool {
+    pub(super) fn write_told_of(&self, at: usize, wait: bool, whole: Option<Owed>) -> bool {
         let Some(face) = self.direct.get(at) else {
             return false;
         };
@@ -16691,13 +16694,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `Self::write_told_of` writes one under a take of its own: the places are tried alone, since
     /// another thread may wait for the session's lock inside one. The faces whose place another
     /// send holds, and those owed a topology list, which are written once the take is let go of, and
-    /// whether a link refused `whole`, the declaration the operation fails whole.
+    /// whether a link refused `whole`, the change whose refusal is the operation's answer.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_told_decided(
         &self,
         core: &mut EngineState<L, C, Abi>,
-        whole: Option<DeclaredRow>,
+        whole: Option<Owed>,
     ) -> (super::ToldFaces, bool) {
         #[cfg(test)]
         self.takes.owed_walks.fetch_add(1, Ordering::Relaxed);
@@ -17868,7 +17871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // there on the way.
         let key = state.engine.link_key()?;
         // SAFETY: the room holds no session (above), and the row's place is this making's alone
-        // while the caller holds it.
+        // while the caller holds it; its bytes are zero or a session's (`DirectFace::init_at`).
         let params = state.engine.link_params(key, unsafe {
             kernel_params::<FaceRec<C, L, Abi>>(face.session.place())
         });
@@ -18527,7 +18530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The decision `planning` made is done: the rows it declares, `made`, told to the faces, then
     /// the session's lock let go of, then its legs written (`Self::write_plan`), then its slot
-    /// given back: whether a write refused the declaration the operation fails whole
+    /// given back: whether a write refused the change whose refusal is the operation's answer
     /// (`Made::whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -18549,7 +18552,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
-            // The operation takes back what a link refused, so what it left owed is not written.
+            // The operation takes back a declaration a link refused, so what it left owed is not
+            // written, and the reader writes what is left after a refused retraction.
             if !refused {
                 (waits, refused) = self.write_told_decided(core, whole);
             }
