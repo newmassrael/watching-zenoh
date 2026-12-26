@@ -80,15 +80,22 @@ where
 {
     fn send_to(&self, actions: &LinkActions<C, SinkOf<L>>) -> bool {
         match self {
+            // An answer's refusal is its own to keep, and not the face's.
             #[cfg(feature = "queryable")]
-            Self::Reply(reply) => reply.on_link(actions),
+            Self::Reply(reply) => {
+                reply.on_link(actions);
+                true
+            }
             #[cfg(feature = "queryable")]
-            Self::End(end) => end.on_link(actions),
+            Self::End(end) => {
+                end.on_link(actions);
+                true
+            }
             #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
-            Self::Lease(lease) => return lease.send_to(actions),
+            Self::Lease(lease) => lease.send_to(actions),
             #[cfg(feature = "lease-beside-read")]
-            Self::Paced(paced) => return paced.send_to(actions),
-            Self::KeepAlive(_) => return ControlMsg::KeepAlive.send_to(actions),
+            Self::Paced(paced) => paced.send_to(actions),
+            Self::KeepAlive(_) => ControlMsg::KeepAlive.send_to(actions),
             #[cfg(any(
                 all(feature = "query", not(wz_request_after_take)),
                 all(
@@ -99,11 +106,8 @@ where
                     any(feature = "threads", feature = "listen", feature = "group")
                 )
             ))]
-            Self::Through(send) => return send.send_to(actions),
+            Self::Through(send) => send.send_to(actions),
         }
-        // An answer's refusal is its own to keep, and not the face's.
-        #[cfg(feature = "queryable")]
-        true
     }
 
     #[cfg(all(feature = "query", not(wz_request_after_take)))]
