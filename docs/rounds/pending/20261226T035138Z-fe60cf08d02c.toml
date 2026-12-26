@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A line that two features hold together is compiled by no default build and by few of the forms an author builds: the C interface had not compiled for hours in every form with a path's receive task and a session its program drives, and the set that compiles what a landing put together asks for a default build alone. That set now builds the interface's library with every feature its manifest's host set holds at once, whenever what it is made of moved. It stands for the library's default build, whose crates it compiles, and is asked for at most once in 75 minutes, so the day's builds stay under the 30 core-minutes the set was turned on for.
+'''
+changes = '''
+- scripts/lib/land_compiles.py, scripts/lib/leg_forms.py: the build of the declared host set, by its label
+- scripts/lib/postsubmit_forms.py: when it is asked for, and how many builds a day are not red
+- bx.toml, docs/agent-reference.md: what the set asks
+'''
+verification = '''
+- land_compiles.py --selftest 38 cases, postsubmit_forms.py --selftest 262 cases, leg_forms.py --selftest: rc 0
+- the build it asks for, run twice by hand: exit 0, 40 and 68 core-seconds
+- the static gates of the lane: rc 0; land_preflight.py --tip: rc 0
+- not run: the plan over this repository in bx, and any turn of the set
+'''
+carry = '''
+- None.
+'''
