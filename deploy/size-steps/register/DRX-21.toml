@@ -1,0 +1,13 @@
+title = "a key every node holds is told to no one"
+design = "docs/size/steps/decl-untold.md"
+section = "1"
+status = "branch"
+branch = "drx-key-told-once-1226"
+change = "Ia9f66805e4dd8635addfb28ecac144e3c0f8f592"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SD-12"]
+# A step for instructions: a build without the dictionary holds the question of a filter that asks nothing alone.
+estimate = [-128, 64]
+deletes = ["the dictionary's lookup at the send of a key's declaration and of its retraction", "the telling of a matching listener's row"]

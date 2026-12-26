@@ -127,7 +127,7 @@ pub(crate) fn declare_token(
     existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
-    crate::door::declare_by(
+    crate::door::declare_part(
         &TOKEN_FACTS,
         session.engine(),
         session.handle.ext.entity_keys(),
@@ -138,7 +138,6 @@ pub(crate) fn declare_token(
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
         core::ptr::null(),
-        false,
     )
     .map(|(row, _)| row)
 }
@@ -420,7 +419,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
-    crate::door::declare_by(
+    crate::door::declare_part(
         &LIVELINESS_SUBSCRIBER_FACTS,
         engine,
         keys,
@@ -433,7 +432,6 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         ))),
         wz_session_core::link_restriction::EntityLinks::ANY,
         crate::keyexpr::row_owner(engine),
-        false,
     )
     .map(|(row, _)| row)
 }

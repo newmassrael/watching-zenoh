@@ -1709,7 +1709,7 @@ impl LinkKeys {
     /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
     /// it announced itself as: under `shared`, to a peer that is no router.
     #[cfg(feature = "shared-key-ids")]
-    fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
+    pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
         let names = self.form() == KeyWireForm::Shared && !peer_is_router;
         self.ids.as_deref().filter(|_| names)
     }

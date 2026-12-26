@@ -119,7 +119,7 @@ fn receiver(sim: &Sim, sender: &Member) -> Member {
 /// An all-or-none put longer than the group's link holds goes on to the end of its chain once the
 /// group took its first frame, past the put's own deadline, and the member hears it whole and
 /// once. CONTROL: the put waited until the group's socket had room again. Turned red by a put whose
-/// deadline cuts the chain it began on a group, which the member never hears.
+/// deadline is still its own once it began a chain on a group (`SendWait::go_to_the_end`).
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_begun_all_or_none_put_goes_on_to_its_end_on_a_group() {
@@ -185,8 +185,8 @@ fn an_all_or_none_put_a_group_takes_no_more_of_is_cut_and_the_group_goes_on() {
 
 /// An all-or-none put on a group whose link was lost answers the loss, as every put on it does,
 /// and leaves nowhere. CONTROL: the same put before the loss, which the group's stack is handed.
-/// Turned red by a lost group that takes no part in the put (`GroupTx::promise_put`,
-/// `Session::no_group_part`), under which the caller is told of a put dropped for want of room.
+/// Turned red by a lost group that takes no part in the put (`Session::no_group_part`), under which
+/// the caller is never told of the loss.
 #[cfg(feature = "app-transport")]
 #[test]
 fn an_all_or_none_put_on_a_lost_group_answers_the_loss() {
@@ -212,6 +212,86 @@ fn an_all_or_none_put_on_a_lost_group_answers_the_loss() {
             put_all_or_none(&member, "lab/lost", b"v") == Err(FanoutError::LinkLost)
         });
         assert_eq!(sent(), at_the_cut, "nothing left");
+        wz_capi_port::SessionDrive::close(&*member);
+    });
+}
+
+/// An all-or-none put of a session in two groups, the link of one of which was lost, answers the
+/// loss and is not sent to the other either, while the lost link's row still stands and once a step
+/// let go of it. CONTROL: the same put before the loss is sent to both. Turned red by a lost group
+/// that takes no part in the asking (`GroupTx::promise_put`).
+#[cfg(all(feature = "app-transport", feature = "multicast-beside-unicast"))]
+#[test]
+fn an_all_or_none_put_a_lost_group_ends_is_sent_to_no_other_group() {
+    use std::sync::Arc;
+
+    use wz_capi_port::group::GroupJoin;
+    use wz_capi_port::WireKey;
+    use wz_session_core::app_link_table::ProgramEvent;
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+
+    use super::super::group_stack::{member_config, Network, Turns, GROUP};
+
+    /// The second group, on a port of its own.
+    const SECOND: &str = "udp/239.7.7.7:7448#iface=lan7";
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = member_config(1, GROUP);
+        let first = config.groups[0].clone();
+        let second = GroupJoin {
+            endpoint: SECOND.to_owned(),
+            slot: LinkSlot::group(1),
+            ..first.clone()
+        };
+        let member = turns
+            .open_under(
+                &network,
+                1,
+                config.joining(vec![first, second]),
+                super::atomic_policy(),
+            )
+            .expect("the member joins both");
+        let sent = || network.datagrams.lock().unwrap().len();
+        turns.until("both groups to be up", || network.beacons_of(1) > 1);
+        let before = sent();
+        assert_eq!(put_all_or_none(&member, "lab/lost", b"v"), Ok(0));
+        assert_eq!(sent(), before + 2, "CONTROL: both groups took the put");
+        network.refusals.store(usize::MAX, Ordering::SeqCst);
+        let (link, transport) = {
+            let joined = network.joined.lock().unwrap();
+            let last = joined.last().expect("two groups were joined");
+            // SAFETY: the member's session stands, and its transport with it.
+            let transport = unsafe { last.transport.hold() };
+            (last.link, transport.expect("the member's transport"))
+        };
+        transport
+            .event(link, ProgramEvent::Closed)
+            .expect("the group's link is lost");
+        // A plain put meets the end on the lost link, before any step has read it.
+        let plain = || {
+            let plain = PublishOptions::put().with_locality(Locality::Remote);
+            let before = sent();
+            let _ = member.publish_on_wire_all("lab/lost", &WireKey::literal(), b"v", &plain);
+            assert_eq!(sent(), before + 1, "CONTROL: the other group is up");
+        };
+        plain();
+        for stepped in [false, true] {
+            if stepped {
+                turns.turn();
+            }
+            let before = sent();
+            assert_eq!(
+                put_all_or_none(&member, "lab/lost", b"v"),
+                Err(FanoutError::LinkLost),
+                "stepped {stepped}"
+            );
+            assert_eq!(sent(), before, "stepped {stepped}: the other is sent it");
+        }
+        plain();
         wz_capi_port::SessionDrive::close(&*member);
     });
 }
@@ -242,9 +322,8 @@ mod beside_a_face {
     /// An all-or-none put to a face and a group whose socket is full reaches neither, whether the
     /// group's link keeps what the socket refuses, its own queue full too, or keeps nothing, and is
     /// answered as a put dropped. Once the group has room the next reaches both, which is the
-    /// CONTROL that the group was all that held it back. Turned red by a group sent the put beside
-    /// the promises and not under one (`Session::promise_groups`), under which the face hears the
-    /// first.
+    /// CONTROL that the group was all that held it back. Turned red by a group whose want of room is
+    /// read as no part in the put (`Session::promise_groups`), under which the face hears the first.
     #[test]
     fn an_all_or_none_put_to_a_full_group_reaches_no_face_either() {
         each_seed(|seed| {
@@ -293,9 +372,9 @@ mod beside_a_face {
     }
 
     /// An all-or-none put that leaves in fragments reaches the face and the group, each whole and
-    /// once: of two batches, and longer than either link holds. Turned red by a group promised the
-    /// room of one frame of a chain its link has none more for, or sent the put twice, once beside
-    /// the promises.
+    /// once: of two batches, and longer than either link holds. Turned red by a chain given up where
+    /// the group's link has no more room for it, or by a group sent the put again by the pass after
+    /// the one that sent it (`LinkLeg::send_under_promise_at`).
     #[test]
     fn an_all_or_none_put_in_fragments_reaches_the_face_and_the_group_once() {
         each_seed(|seed| {
@@ -321,8 +400,7 @@ mod beside_a_face {
 
     /// The room the group's socket promised an all-or-none put is taken by another sender before
     /// the group is sent it: the put waits for the socket and reaches the group all the same, as it
-    /// left on the face by then. CONTROL: the clock ran on for the wait. Turned red by a send that
-    /// gives the datagram up where its socket is full, under which the face alone hears the put.
+    /// left on the face by then. CONTROL: the clock ran on for the wait.
     #[test]
     fn an_all_or_none_put_whose_groups_room_was_taken_since_waits_for_it() {
         const FULL_US: u64 = 5_000;
@@ -520,9 +598,10 @@ mod searches {
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
     /// put asked first and whether the room it was promised was taken since. CONTROL: some schedule
     /// sent it whole, and, on a link that keeps what a full socket refuses and so is full as the
-    /// puts begin, some sent none of it. Turned red by a send that gives the rest of a begun
-    /// put up where the socket is full (`GroupTx::send_promised_put`), or by a put begun on a group
-    /// that promised it nothing (`GroupTx::promise_put`).
+    /// puts begin, some sent none of it. Turned red by a promised send the socket is not told to
+    /// hold (`DatagramSocket::hold_next_send`), under which the search meets a schedule that does
+    /// not end, or by a put begun on a group that promised it nothing (`GroupTx::promise_put`),
+    /// under which no schedule sends none of it.
     #[test]
     fn an_all_or_none_put_beside_another_reaches_the_group_whole_or_not_at_all() {
         const KEEPS: &[bool] = if cfg!(feature = "multicast-send-hold") {

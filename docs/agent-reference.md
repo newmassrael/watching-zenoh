@@ -153,7 +153,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   folder's HEAD, as `refs/bx-land/main/items/<id>`,
   prints `LAND_ITEM=<id>` and ends without waiting, so a session keeps more
   than one item open (an item whose generated code nobody made yet prints
-  `LAND_MAKING=<commit>` and is submitted by itself once it is made); one integrator, a systemd user unit
+  `LAND_MAKING=<commit>` and is submitted by itself once it is made, unless
+  `land.sh --cancel <commit>` takes it back); one integrator, a systemd user unit
   `bx-land@<key>.service` over its own clone, merges it onto `main`, files
   the ledger round its descriptor carries (`file-round`, placed on a machine
   that holds the pinned ledger CLI, with the number the store gives it on that

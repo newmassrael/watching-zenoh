@@ -46,8 +46,8 @@ pub struct zext_session_step_report_t {
     /// How long the session can go unstepped, in milliseconds of its clock (its time base's when
     /// the config named one): 0 with input held for the next step, `UINT32_MAX` with nothing due.
     pub next_due_ms: u32,
-    /// Datagrams the session did not send since the last report, made on a thread other than the
-    /// drive thread of a session the application drives.
+    /// The datagrams its transport counted lost since the last report
+    /// (`AppTransport::count_send_not_made`), in a session the application drives.
     pub sends_not_made: u32,
     /// Writes (puts, deletes, gets) refused since the last report for want of a link up, in a
     /// session the application drives.

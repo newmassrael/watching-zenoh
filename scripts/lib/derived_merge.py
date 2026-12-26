@@ -1412,7 +1412,12 @@ def hook_scripts(root: pathlib.Path) -> list[str]:
 def _imported(text: str) -> tuple[str, ...]:
     """The modules the python source `text` imports, by the first part of their names."""
     out: list[str] = []
-    for node in ast.walk(ast.parse(text)):
+    # The statements alone: an import is one, and the expressions are most of a tree.
+    todo: list[ast.AST] = [ast.parse(text)]
+    while todo:
+        node = todo.pop()
+        for held in ("body", "orelse", "finalbody", "handlers", "cases"):
+            todo += getattr(node, held, ())
         if isinstance(node, ast.Import):
             out += [a.name.partition(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:

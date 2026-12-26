@@ -371,11 +371,12 @@ link-expiry = ["session-unicast", "secure-stream"]
 # its links carry none of it.
 fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 
-# A datagram link over a group's send socket keeps the datagram that socket had no room for in its
-# ring, behind which every later frame waits, and offers it again once its session tells it a time
-# (`stream_link::paced`): the queue is the one a link that paces its fragments keeps them in, so
-# the feature brings `fragment-pacing`. Off by default: without it the socket holds its sender
-# until it takes the datagram, as zenoh-pico's does.
+# A datagram link keeps the datagram its socket had no room for in its ring, behind which every
+# later frame waits, and offers it again once its session tells it a time (`stream_link::paced`):
+# the queue is the one a link that paces its fragments keeps them in, so the feature brings
+# `fragment-pacing`. A group's link keeps one where its session asks it, and a unicast link over
+# the program's transport always (`app-link`, which names this). Off by default: without it the
+# socket holds its sender until it takes the datagram, as zenoh-pico's does.
 multicast-send-hold = ["fragment-pacing"]
 
 # A session whose close tells each link's peer with a Close, over stream links whose ring holds one
@@ -666,8 +667,16 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # of this engine over the program's own network stack, and the session shell's links over them.
 # The transport object and its table are the session core's (`app-link`); the links are the heap
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
-# frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
-app-link = ["session-unicast", "alloc", "keeps-rest", "placed-reads", "wz-session-core/app-link"]
+# frame stays in the link's send ring (`keeps-rest`, a datagram's `multicast-send-hold`), the one
+# place it is kept.
+app-link = [
+    "session-unicast",
+    "alloc",
+    "keeps-rest",
+    "multicast-send-hold",
+    "placed-reads",
+    "wz-session-core/app-link",
+]
 # `app-link-lend`: a place of a stream's storage lent to the program's stack to receive into, which
 # the session's link reads where it lies.
 app-link-lend = ["app-link", "wz-session-core/app-link-lend"]

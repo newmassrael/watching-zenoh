@@ -1,0 +1,12 @@
+title = "a document read before is not read again"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 1,900 instructions of a second session's prepare in the plain cell and 4,235 under a
+# profile, estimated; the profile's needs the dictionary kept as well.
+estimate = [0, 250]
+deletes = ["the second reading of a document a session of the process was opened with"]
+after = ["OD-6"]

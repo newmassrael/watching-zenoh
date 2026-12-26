@@ -1,0 +1,11 @@
+title = "a refusal of the open makes its code behind one cold door"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# For the code lines of an open. How many it takes is not known; tried on read_open_in first.
+estimate = [-300, 0]
+deletes = ["the codes and the letting go spelled out at each refusal of read_open_in"]
+after = ["OD-9"]

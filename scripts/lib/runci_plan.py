@@ -1434,6 +1434,11 @@ def selftest() -> int:
     assert kc["M"].packages == ["zlib1g-dev"] and kc["M"].tools == [], (
         f"a lane that names the provisioner in a comment asks {kc['M'].packages} and {kc['M'].tools}")
     cases += 1
+    # Red if an arming whose `cargo` is on the next line asks a machine for nothing.
+    one_line, continued = (lane_asks(f"layer_g() {{\n    env WZ_PROTOC_REQUIRE=1{join}cargo test -p x\n}}\nrun_layer G layer_g || overall=1\n",
+                                     {}, {}, {}, doors=())["G"] for join in (" ", " \\\n        "))
+    assert one_line.needs == ["protoc"] and continued == one_line, (one_line, continued)
+    cases += 1
     # Red if a tree that arms a flag this census no longer has cannot be read (an older commit's
     # unit, read for a comparison), or reads as one that arms nothing.
     gone = lane_asks("layer_g() {\n    WZ_GONE_PROBE_REQUIRE=1 cargo test -p x\n}\nrun_layer G layer_g || overall=1\n",

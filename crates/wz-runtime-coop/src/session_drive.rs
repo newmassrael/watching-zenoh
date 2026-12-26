@@ -2989,8 +2989,13 @@ impl<D, F: FnOnce(D)> KeepDial<D> for F {
 }
 
 /// The listener `listen` hands its keeper ([`SessionLinks::listen_in`]), for a caller that takes it
-/// by value.
-#[cfg(feature = "alloc")]
+/// by value: the links over the program's transport (`app_link`) and those over either of two stacks
+/// (`either_links`), in the builds that hold one of them.
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "session-slot"),
+    any(feature = "app-link", target_has_atomic = "ptr")
+))]
 pub(crate) fn listener_of<L>(
     listen: impl FnOnce(&mut dyn FnMut(L) -> Result<(), LinkOpenError>) -> Result<(), LinkOpenError>,
 ) -> Result<L, LinkOpenError> {

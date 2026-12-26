@@ -1,0 +1,21 @@
+title = "a config's policies composed as they are stated"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.10"
+status = "branch"
+branch = "open-composed-config-1226"
+change = "If33a9b95037381ed22bedb12dcaac04d6bba2841"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 330 instructions of a session's prepare in the plain cell and 1,250 under a profile,
+# estimated of the body that goes. Measured with OD-6 at 65c63f53d6f on 5b62c45df8a in one thread:
+# the plain cell 608 less for the first session and 607 for the second, the profile 3,821 and 1,746.
+# The images are measured with OD-6, which holds the sum of both.
+estimate = [-800, 300]
+deletes = [
+    "compose_snapshots, resolve_placed_into and PlacedLayers, the composition at an open",
+    "PolicySet::admit, admit_once and admit_at",
+    "write_policy_set, write_limit_set and write_placed_limits",
+    "the open's refusal of a statement no door keeps",
+]
+adds = ["StatedPolicies", "Profile::each_over", "PolicyEntry::carry", "LimitSet::write_over"]

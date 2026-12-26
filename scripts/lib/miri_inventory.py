@@ -67,7 +67,8 @@ features make the test's `cfg` hold) is left to that unit.
 
 A module of unsafe code that is not left out by rule and whose tests the lane runs none of (it has
 none, or none has a form) is unread. Which they are is counted (`counted`), and a landing that adds
-one is refused (`held_counts.py`); the check of one tree says the number and holds it to nothing. The
+one is refused (`held_counts.py`); the check of one tree says the number and holds it to nothing. A
+source that is not read is refused by both. The
 way down is a test of the module the lane can form, or
 the unsafe code moved into a kernel crate whose tests the lane runs, or deleted.
 
@@ -94,9 +95,6 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lane_graph import TomlError, read_toml  # noqa: E402
 from tree_counts import NO_BASE, Counts, Keep, anew, merged as counts_of_parts, tallied  # noqa: E402
-
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": ("Cargo.toml", "crates/**")}
 
 ROOT = Path(__file__).resolve().parents[2]
 

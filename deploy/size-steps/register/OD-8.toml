@@ -1,0 +1,11 @@
+title = "the reader of a document keeps no rows of its keys' texts"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The frame of apply_document, 2,208 B, to about 320, estimated.
+estimate = [-300, 0]
+deletes = ["DocumentKeys' rows of texts", "the row of listener entries on the reader's frame"]
+after = ["OD-6"]

@@ -336,6 +336,18 @@ when = "The LT sends a Close of reason unresponsive (0x06) with S set, and keeps
 then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
 
 [[purpose]]
+id = "TP-CLOSE-4"
+asks = [
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on", "The reason changes nothing of this."] },
+    { of = "B-CLOSE-1", words = ["S (bit 5, ... clear, only the link)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason generic (0x00) with S clear, and keeps its end of the link open."
+then = "The implementation ends the link, and sends no Frame, Fragment or KeepAlive on it after the Close it read: a Close at most."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },

@@ -70,8 +70,32 @@ use wz_session_core::face_table::FaceKind;
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
 /// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
-#[cfg(wz_prepared_puts)]
+#[cfg(all(wz_prepared_puts, not(wz_rows_apart)))]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
+/// [`PreparedPuts`], their slots among the engine's late rows (`table_rows`).
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type PreparedPuts =
+    wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }, PreparedSlots>;
+/// The slots of the prepared puts, where the open's plan laid them out.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type PreparedSlots =
+    PlacedRef<wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>>;
+/// The bytes those slots take in the arena.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+const PREPARED_SPAN: usize = {
+    type Slots = wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>;
+    const fn empty_at_zero<T: wz_session_core::bounded::ZeroEmpty>() {}
+    empty_at_zero::<Slots>();
+    let bytes = wz_session_core::bounded::Arena::span(core::mem::size_of::<Slots>());
+    assert!(
+        bytes.is_some(),
+        "the prepared puts' slots pass the address space"
+    );
+    match bytes {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+};
 use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
@@ -239,6 +263,7 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
+use wz_session_core::session_tables::told::ToldFace;
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::SharedKeyIds;
@@ -334,9 +359,10 @@ mod direct;
 #[cfg(feature = "interest-answer")]
 mod link_writer;
 // The face's row's acts that a module beside `direct` takes: a group's where its place is taken
-// apart from the session's lock, the router's, and a send's wait that reads the one its link states.
+// apart from the session's lock and where a get is asked on it, the router's, and a send's wait that
+// reads the one its link states.
 #[cfg(any(
-    all(feature = "group", not(wz_one_lock)),
+    all(feature = "group", any(feature = "query", not(wz_one_lock))),
     feature = "router",
     all(feature = "link-times", wz_send_waits, not(wz_one_link))
 ))]
@@ -3500,9 +3526,10 @@ pub struct Session<
     /// handed to the next holder each filter's plain way, which every hold that moved what they are
     /// read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads with
     /// nothing of it held (`Session::way_of`). These and `prepared` are the engine's last fields,
-    /// a row for each filter the build may declare: the open writes none of them, as each is empty
+    /// a row for each filter the build may declare: the open writes no row of them, as each is empty
     /// at the zero bytes the image is taken with, so the pages they span are first touched by a
-    /// filter, and every field the open writes lies before them.
+    /// filter, and every field the open writes lies before them, but for the handle `prepared`
+    /// reaches its rows by where they lie apart (`table_rows`).
     verdicts: FilterVerdicts,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
@@ -4791,6 +4818,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn init_lock_at(
         at: NonNull<Self>,
         #[cfg(any(feature = "listen", feature = "group"))] due: direct::SessionDue<L, C, Abi>,
+        #[cfg(all(wz_prepared_puts, wz_rows_apart))] slots: PreparedSlots,
     ) {
         // SAFETY: the caller's contract, for each field but the state, each written once; the lock
         // holds no value (`()`), so the place it hands back needs no write.
@@ -4800,8 +4828,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at.as_ptr()).verdicts));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             left_empty(addr_of_mut!((*at.as_ptr()).ways));
-            #[cfg(wz_prepared_puts)]
+            #[cfg(all(wz_prepared_puts, not(wz_rows_apart)))]
             left_empty(addr_of_mut!((*at.as_ptr()).prepared));
+            #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+            addr_of_mut!((*at.as_ptr()).prepared).write(PreparedPuts::over(slots));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             #[cfg(all(test, feature = "std"))]
@@ -8809,6 +8839,20 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     fn facts(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
         face.facts.standing().filter(|_| Self::up(face).is_some())
     }
+
+    /// The face as a declaration's row is asked whether it is told to it: its link, and how that
+    /// link names keys to its peer.
+    #[inline(always)]
+    fn told_face(face: &FaceLocked<C, L, Abi>) -> ToldFace {
+        let told = ToldFace::of(link_sets::face_link(&face.row));
+        #[cfg(feature = "shared-key-ids")]
+        let told = told.naming(
+            face.facts
+                .get()
+                .is_some_and(|facts| facts.names_by_shared_ids),
+        );
+        told
+    }
 }
 
 /// What a face's link said of its peer when it came up, copied into the face's row by the one
@@ -8821,6 +8865,10 @@ struct UpFacts {
     peer: Option<SessionZid>,
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
+    /// Whether the link names keys to its peer by the ids every node holds
+    /// (`SessionLinkActions::names_by_shared_ids`): such a peer is told no key of those.
+    #[cfg(feature = "shared-key-ids")]
+    names_by_shared_ids: bool,
     /// Whether the link's peer is a client this session holds south of it
     /// (`SessionLinkActions::holds_client_south`), told a subscriber only as it asks.
     #[cfg(feature = "interest-answer")]
@@ -8949,6 +8997,8 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: actions.names_by_shared_ids(),
             #[cfg(feature = "interest-answer")]
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]
@@ -11850,15 +11900,10 @@ impl RuntimeTables {
 /// are told of a link, the gates it puts the link behind, and what the link's task hands its reads
 /// to.
 struct LinkMaking<'a, Abi: EngineCallbacks> {
-    /// The plane the session's queryables answer through, which a link's dispatch reads.
-    #[cfg(feature = "queryable")]
-    plane: &'a Placed<QueryPlane<Abi>>,
     /// The key ids every node of the deployment shares, which the session was opened with.
     #[cfg(feature = "shared-key-ids")]
     key_ids: &'a Option<SharedKeyIds>,
-    /// The borrow of the session's state held by its lifetime alone, in a build where no field
-    /// reads the plane.
-    #[cfg(not(feature = "queryable"))]
+    /// The borrow of the session's state and its callbacks, which a build may read no field of.
     lent: core::marker::PhantomData<&'a Abi>,
     /// The face whose link is made, by its place and id: what the link's records are dispatched
     /// to, its set found in its record by the face table.
@@ -12005,12 +12050,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
             // The face's record holds its set before its link is made.
             self.face,
             actions.clone(),
-            // SAFETY: the records are held beside the link's session in the engine's face, which
-            // lets them go before the session's state, which owns the plane.
-            #[cfg(feature = "queryable")]
-            unsafe {
-                self.plane.share()
-            },
         ));
         (written, LinkSession { actions })
     }
@@ -13755,7 +13794,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             None
         };
         if retraction.is_some() {
-            self.retract(gone.row, retraction, gone.links, legs);
+            self.retract(gone.row, retraction, gone.links.into(), legs);
         }
         if let Some(key) = gone.key.as_ref() {
             self.tell_key_gone(key, legs);
@@ -13782,7 +13821,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     {
         if key.told {
             let gone = Delta::KeyexprGone(key.id);
-            self.retract(DeclaredRow::of(key.handle), Some(gone), key.links, legs);
+            self.retract(DeclaredRow::of(key.handle), Some(gone), key.on, legs);
         }
     }
 
@@ -16770,6 +16809,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 engine_at,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 due,
+                #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+                engine_rows.prepared,
             )
         };
         // Each field of the state, of its transport and of its session is written above, by the
@@ -23514,11 +23555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sink = ListenerRow::listening(sink);
             let watching =
                 tables_mut(&mut core.app).declare_matching(on, sink, &mut refused_call)?;
-            // The listener's row holds a place in the replay's order that tells nothing, counted
-            // by each face as it is declared, so the places after it stay where the faces count
-            // them; then a listener on a key asks its own Interest of each link from its row, and
-            // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), false, legs);
+            // The listener's row tells no peer anything: one on a key asks its own Interest of
+            // each link from that Interest's row, and one on a filter asks nothing.
             if let Some(opened) = watching.interest {
                 core.announce(DeclaredRow::of(opened), false, legs);
             }
@@ -25534,7 +25572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ToldChange::Again => core.announce_again(declared, legs),
                     ToldChange::Withdrawn(facts) => {
                         let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                        core.retract(declared, gone, changed.links, legs);
+                        core.retract(declared, gone, changed.links.into(), legs);
                         // The faces' writer finds the retraction each face it was told to is owed;
                         // the router speaks for the session on the faces where it is made.
                         #[cfg(feature = "router")]
@@ -29269,6 +29307,8 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
+            #[cfg(feature = "shared-key-ids")]
+            names_by_shared_ids: false,
             #[cfg(feature = "interest-answer")]
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space", feature = "router"))]

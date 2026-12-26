@@ -8392,8 +8392,11 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
             "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
-            "    pub(crate) fn held_at(self) -> HeldAt {",
-            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    pub(crate) const fn held_at(self) -> HeldAt {",
+            "        match HELD_AT.split_at_checked(self as usize) {",
+            "            Some((_, [held, ..])) => *held,",
+            "            _ => HeldAt::NONE,",
+            "        }",
             "    }", "}", "",
             "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
             "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
@@ -14321,7 +14324,7 @@ Close early.
            and "=> WireMode::NAMES" not in rpolicies
            and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
                "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
-           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "        match HELD_AT.split_at_checked(self as usize) {\n" in rpolicies
            and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing

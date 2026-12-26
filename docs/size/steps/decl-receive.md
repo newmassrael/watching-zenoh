@@ -1465,3 +1465,21 @@ declared on counts one more.
 What goes: the count of the entities of the listeners' kind and the reading of what a filter is owed (`listeners_owed`).
 A build without the feature judges no such bound and holds none of this, so no cell of the default profiles moves by it.
 Memory: none.
+
+## 17. An answer reads the kinds it was asked: DRX-16
+
+An Interest names the kinds of declaration it asks for. The walk that answers it read every row a peer may be told of, the key
+expressions and the four kinds of entities and the write filters, and what was handed a row then dropped one of a kind not asked. The
+walk is told the kinds now and goes past a table not asked without reading a row there. Each table keeps its place in the order, so
+an answer that stopped for want of room goes on from where it was, and the kinds reach the wire in the order they did.
+
+| an Interest for one kind | before | after |
+|---|---|---|
+| the tables of what a peer is told | each read to its end | the asked one read, each other passed by one test |
+| a row of a kind not asked | read, its key lent, dropped by the answer | not read |
+| a face that came up | every table read | the same: its walk asks nothing of the kinds |
+
+What goes: the answer's own test of the kind it was handed, the group's (`MemberAsk::names`) and the link's, and the group's test
+for key expressions. Memory: none.
+
+Not measured.

@@ -956,21 +956,45 @@ fn declare_mixed(session: &HandedSession) {
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`). Turned red by an
 /// answer that walks the one table of entities in its slot order, the order declared
-/// (`entity_pass` read by no step of `SessionTables::next_declared`).
+/// (`told_pass` read by no step of `SessionTables::next_declared`). One for some of the kinds is
+/// answered with those alone, whole or as an AGGREGATE, which is told once for each kind asked.
+/// Turned red by a kind the answer's walk reads though it was not asked for (`answer_link`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
     feature = "liveliness"
 ))]
 #[test]
-fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_it() {
-    const ASKED: u64 = 7;
-    let every_kind = InterestAsk {
-        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
-        current: true,
-        future: false,
-        aggregate: false,
-    };
+fn a_current_interest_is_answered_by_the_kinds_it_asks_one_after_another_as_zenoh_pico_answers_it()
+{
+    let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+    let asks: [(InterestKinds, bool, &[&str]); 6] = [
+        (
+            kinds,
+            false,
+            &[
+                "subscriber",
+                "subscriber",
+                "queryable",
+                "queryable",
+                "token",
+                "final",
+            ],
+        ),
+        (InterestKinds::TOKENS, false, &["token", "final"]),
+        (
+            InterestKinds::QUERYABLES,
+            false,
+            &["queryable", "queryable", "final"],
+        ),
+        (
+            InterestKinds::SUBSCRIBERS | InterestKinds::TOKENS,
+            false,
+            &["subscriber", "subscriber", "token", "final"],
+        ),
+        (kinds, true, &["subscriber", "queryable", "token", "final"]),
+        (InterestKinds::QUERYABLES, true, &["queryable", "final"]),
+    ];
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let asker = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc6, WhatAmI::Peer, CatchAll::None);
@@ -991,23 +1015,25 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
         });
         declare_mixed(&session);
         sim.turns_to_rest();
-        let before = asker.seen(|s| s.declaration_order.len());
-        asker.send(Command::Ask(ASKED, every_kind, "mixed/*"));
-        sim.turns_until("the DeclareFinal of the Interest", || {
-            asker.seen(|s| s.interest_finals.contains(&ASKED))
-        });
-        assert_eq!(
-            asker.seen(|s| s.declaration_order[before..].to_vec()),
-            [
-                "subscriber",
-                "subscriber",
-                "queryable",
-                "queryable",
-                "token",
-                "final"
-            ],
-            "the kinds of the answer, in the order they reached the wire"
-        );
+        for (asked, (kinds, aggregate, answered)) in (7u64..).zip(asks) {
+            let ask = InterestAsk {
+                kinds,
+                current: true,
+                future: false,
+                aggregate,
+            };
+            let before = asker.seen(|s| s.declaration_order.len());
+            asker.send(Command::Ask(asked, ask, "mixed/*"));
+            sim.turns_until("the DeclareFinal of the Interest", || {
+                asker.seen(|s| s.interest_finals.contains(&asked))
+            });
+            assert_eq!(
+                asker.seen(|s| s.declaration_order[before..].to_vec()),
+                answered,
+                "the kinds of the answer to {kinds:?}, an AGGREGATE {aggregate}, in the order they \
+                 reached the wire"
+            );
+        }
     });
 }
 
@@ -1017,7 +1043,7 @@ fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_i
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`), by the one walk an
 /// Interest's answer takes. Turned red by a push that walks the one table of entities in its slot
-/// order, the order declared (`entity_pass` read by no step of `SessionTables::next_declared`).
+/// order, the order declared (`told_pass` read by no step of `SessionTables::next_declared`).
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",

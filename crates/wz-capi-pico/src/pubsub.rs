@@ -6285,6 +6285,8 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
+// Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
+#[inline(never)]
 pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
@@ -6332,7 +6334,7 @@ fn publisher_ask<'k>(
     )
 }
 
-/// Declare a publisher on `keyexpr` of `session` by its door's body ([`crate::door::declare_read`]),
+/// Declare a publisher on `keyexpr` of `session` as its door does ([`crate::door::declare_part`]),
 /// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
 /// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
 /// composite took for its own key. Its owner retracts it on the session's engine.
@@ -6351,27 +6353,29 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let mut block = core::mem::MaybeUninit::<crate::write_filter::FilterHandle>::uninit();
-    // SAFETY: the caller's, for a publisher's options; a declaration that answers `Z_OK` wrote the
-    // block whole.
-    unsafe {
-        crate::door::declare_read(
-            &PUBLISHER_FACTS,
-            PUBLISHER_MOVES,
-            session.handle,
-            keyexpr,
-            None,
-            (links, None),
-            core::ptr::null_mut(),
+    let keys = session.handle.ext.entity_keys();
+    // SAFETY: the caller's, for a publisher's options.
+    let ask = unsafe {
+        publisher_asks(
             options.cast(),
             encoding.map(OwnedEncoding::view),
-            block.as_mut_ptr().cast(),
-            false,
-            #[cfg(feature = "publisher-metadata")]
-            crate::door::Stated::NONE,
-        )?;
-        Ok(block.assume_init().into_entity())
-    }
+            session.handle,
+            None,
+        )
+    }?;
+    crate::door::declare_part(
+        &PUBLISHER_FACTS,
+        session.engine(),
+        keys,
+        Some(session.mode()),
+        keyexpr,
+        None,
+        PUBLISHER_FACTS.announced_on_callers(keys),
+        ask,
+        links,
+        crate::keyexpr::row_owner(session.engine()),
+    )
+    .map(WriteFilter::declared)
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'

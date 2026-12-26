@@ -1,0 +1,11 @@
+title = "a row of a key list read by the shape of the row before"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 3,000 instructions and 90 mispredicts of a first session's prepare under a profile, estimated.
+estimate = [0, 200]
+deletes = ["the reading of a member's name a byte class at a time in a row like the one before"]
+after = ["OD-6"]

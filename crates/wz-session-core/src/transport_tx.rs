@@ -754,8 +754,9 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
     /// of, and is made again of each link placed after it.
     writer_only: R::Flag,
-    /// Whether the link paces its fragments by the time the session tells it
-    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]): set where the link is established.
+    /// Whether the link keeps frames it writes by the time the session tells it
+    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]): set where the link is placed, and
+    /// again where it is established.
     #[cfg(feature = "fragment-pacing")]
     paced: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
@@ -1008,6 +1009,15 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 }
 
+/// Whether the link in `place`, just placed, keeps frames before its session's policy says
+/// whether it paces: one that keeps what its socket had no room for, the messages of its handshake
+/// among them.
+#[cfg(feature = "fragment-pacing")]
+fn keeps_frames<R: SessionRuntime>(place: &R::LinkPlace) -> bool {
+    R::hold_link(place)
+        .is_some_and(|link| crate::link::BoxedLinkDriver::pace_fragments(&*link, None))
+}
+
 impl<R: SessionRuntime> LinkTx<R> {
     /// The transmit half of a link over `driver` that is not established: its send gate closed,
     /// its line silent, its batches bare, no shared-memory handoff and no slot lent. `stats_slot`
@@ -1033,13 +1043,15 @@ impl<R: SessionRuntime> LinkTx<R> {
         #[cfg(feature = "transport-stats")] stats_slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
         let facts = crate::link_facts::PlacedFacts::placed_in(&place);
+        #[cfg(feature = "fragment-pacing")]
+        let paced = keeps_frames::<R>(&place);
         Self {
             place,
             facts,
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "fragment-pacing")]
-            paced: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            paced: <R::Flag as crate::runtime_cell::FlagCell>::new(paced),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
@@ -1316,6 +1328,8 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// is sent on the link, its send gate closed.
     pub fn place_facts(&self) {
         self.facts.place_in(&self.place);
+        #[cfg(feature = "fragment-pacing")]
+        self.set_paced(keeps_frames::<R>(&self.place));
     }
 
     /// Ask the link this half sends by to leave every data frame to its own writer, and remember
@@ -1331,15 +1345,16 @@ impl<R: SessionRuntime> LinkTx<R> {
         }
     }
 
-    /// Whether the link paces its fragments by the time its session tells it: what the link
-    /// answered where it was established ([`crate::link::BoxedLinkDriver::pace_fragments`]).
+    /// Whether the link keeps frames it writes by the time its session tells it: what the link
+    /// answered where it was placed, and again, by the session's policy, where it was established
+    /// ([`crate::link::BoxedLinkDriver::pace_fragments`]).
     #[cfg(feature = "fragment-pacing")]
     #[inline]
     pub fn is_paced(&self) -> bool {
         crate::runtime_cell::FlagCell::load(&self.paced, core::sync::atomic::Ordering::Acquire)
     }
 
-    /// Note whether the link established in this half's place paces its fragments.
+    /// Note whether the link in this half's place keeps frames it writes by the time it is told.
     #[cfg(feature = "fragment-pacing")]
     pub(crate) fn set_paced(&self, paced: bool) {
         crate::runtime_cell::FlagCell::store(

@@ -34,6 +34,10 @@ use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
+// What a session sends on a datagram link whose program's stack is full.
+#[cfg(feature = "udp-listen")]
+mod datagrams;
+
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
 
@@ -87,12 +91,13 @@ struct Net {
 impl Net {
     /// The far end of the dial `link` of `session`, accepted on the port of the session that
     /// listens: whether that session took it.
-    fn joins(&self, session: usize, link: LinkHandle) -> bool {
+    fn joins(&self, session: usize, link: LinkHandle, kind: AppLinkKind) -> bool {
         let port = self.port.lock().unwrap().expect("the session listens");
-        let Ok(accepted) = self
-            .transport(SUBJECT)
-            .accepted(port, "tcp/198.51.100.3:50000")
-        else {
+        let from = match kind {
+            AppLinkKind::Datagram => "udp/198.51.100.3:50000",
+            _ => "tcp/198.51.100.3:50000",
+        };
+        let Ok(accepted) = self.transport(SUBJECT).accepted(port, from) else {
             return false;
         };
         let mut far = self.far.lock().unwrap();
@@ -181,6 +186,7 @@ impl Net {
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -190,6 +196,7 @@ impl Net {
 
     /// Take every write of `session`'s again, and say so of each of its links.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -227,17 +234,17 @@ impl AppPort for End {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
         let Self(net, session) = self;
         match kind {
-            AppLinkKind::StreamListen => {
+            AppLinkKind::StreamListen | AppLinkKind::DatagramListen => {
                 *net.port.lock().unwrap() = Some(link);
                 ProgramOpen::Up
             }
-            AppLinkKind::StreamDial => {
+            AppLinkKind::StreamDial | AppLinkKind::Datagram => {
                 let mut late = net.late.lock().unwrap();
                 if late.0 {
                     late.1 = Some((*session, link));
                     return ProgramOpen::Pending;
                 }
-                if net.joins(*session, link) {
+                if net.joins(*session, link, kind) {
                     ProgramOpen::Up
                 } else {
                     ProgramOpen::Refused
@@ -410,6 +417,8 @@ impl Drop for Driven {
 /// The session a test reports on and the peers that dialled it, every link up and every session at
 /// rest.
 struct World {
+    /// Where the session reported on listens.
+    at: &'static str,
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
@@ -458,11 +467,36 @@ impl World {
 
     /// As [`Self::with_room`], the reads of the session reported on bounded at `idle_wait_ms`.
     fn of(
-        [peers, room]: [usize; 2],
+        peers_and_room: [usize; 2],
         limits: SessionLimits,
         policy: SessionPolicy,
         owner_waits: bool,
         moves: impl Fn() -> Option<crate::ClockMovesWord>,
+        idle_wait_ms: u32,
+    ) -> Self {
+        let mut world = Self::listening(
+            AT,
+            peers_and_room[1],
+            limits,
+            policy,
+            owner_waits,
+            moves(),
+            idle_wait_ms,
+        );
+        for _ in 0..peers_and_room[0] {
+            world.joins(moves());
+        }
+        world
+    }
+
+    /// The session reported on alone, listening at `at` with room for `room` peers.
+    fn listening(
+        at: &'static str,
+        room: usize,
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        clock_moves: Option<crate::ClockMovesWord>,
         idle_wait_ms: u32,
     ) -> Self {
         let sim = Sim::new(SEED);
@@ -475,26 +509,23 @@ impl World {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: room + 1,
-                    clock_moves: moves(),
+                    clock_moves,
                     idle_wait_ms,
                     ..config
                 })
                 .under(limits)
-                .listen([AT]),
+                .listen([at]),
             policy,
             owner_waits,
         );
-        let mut world = Self {
+        Self {
+            at,
             net,
             subject,
             peers: Vec::new(),
             clock: sim.clock(),
             sim,
-        };
-        for _ in 0..peers {
-            world.joins(moves());
         }
-        world
     }
 
     /// One more peer dials the session reported on, whose link comes up.
@@ -519,7 +550,7 @@ impl World {
                     clock_moves,
                     ..config
                 })
-                .dial([AT]),
+                .dial([self.at]),
             SessionPolicy::defaults(),
             true,
         ));
@@ -1800,7 +1831,10 @@ fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     let (came, _) = counted(peer, STEPS);
     assert_eq!(came, [0; 3], "waits, holds and rows in {STEPS} steps");
     assert_eq!(peer.engine.faces_up(), 0, "CONTROL: the link is down");
-    assert!(world.net.joins(session, link), "the far end is taken");
+    assert!(
+        world.net.joins(session, link, AppLinkKind::StreamDial),
+        "the far end is taken"
+    );
     let _ = world
         .net
         .transport(PEER)
