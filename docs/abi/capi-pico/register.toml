@@ -2664,6 +2664,19 @@ build states for each kind of entity, and a build that links none refuses it.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note, and named this change among those the ruling covers: no original names a whole key where it declared the key by an id, and every peer finds the entity by its id; a build that needs that form states it for each kind of entity. The ruling adds no public function.
 '''
 
+[[revision]]
+revision = 147
+major = 1
+records = ["entity-link-table-brings-the-key-set"]
+summary = '''
+A library with the capability `entity-link-table` has `key-set-closed` too, so zext_config_set_key_set is
+there wherever zext_config_set_link_sets is. A library built with the first and not the second took the
+sets and then refused, with ZEXT_ERR_CONFIG_INVALID_VALUE, every z_open of a config that held any, since
+only an entity of a closed key set names a set and the program had no call to state one. A build that
+asks for the first and turns the second off is refused when it is made.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a call whose every use fails at the open is not offered. The ruling adds no public function.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

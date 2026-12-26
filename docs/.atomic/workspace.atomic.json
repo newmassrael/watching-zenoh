@@ -12536,6 +12536,48 @@
       "carry_forward_bullets": [
         "The peak of both sessions after this step is to be measured, single-threaded and by phase"
       ]
+    },
+    "Round 7872": {
+      "decision_summary": "Defect fix. A library built with entity-link-table and without key-set-closed took the sets zext_config_set_link_sets lent a config and then refused every z_open of it: only an entity of a closed key set names a set, and the program had no call to state one. The capability now implies key-set-closed, as it implies switch-doors, so a build that asks for the table has the key set whose rows name its sets, and one that turns the key set off is refused when its configuration is merged, by the name of the symbol it set.",
+      "changes_bullets": [
+        "deploy/wz-config.toml, deploy/Kconfig.capabilities, crates/wz-capi-pico/Cargo.toml: entity-link-table implies key-set-closed",
+        "crates/wz-capi-pico/src/link_table.rs: the arms of a build with a table and no key set are gone, with the test that held one",
+        "crates/wz-capi-port/include/zext/links.h: a library with the call takes a closed key set",
+        "docs/abi/pending: one record of change meaning"
+      ],
+      "verification_bullets": [
+        "the table's tests passed in a build that names entity-link-table alone (4) and in the form that opens sessions (11)",
+        "clippy of wz-capi-pico in the default form and in the sessions' form, exit 0",
+        "clippy of the form that names entity-link-table alone fails on main's own lint (struct update has no effect: publication.rs, door.rs), which this change does not touch",
+        "images not measured: each judged form has both capabilities or neither",
+        "forms not run: the other feature sets of wz-capi-pico"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 7873": {
+      "decision_summary": "Eight landings of two days broke forms of main that were told of hours later. Asked again of each landing, the choice of forms had taken seven of the eight; what was late was their turn, a turn being one bundle of up to 600 forms that bx runs shortest first, so the third by rank was answered two hours in. A turn of the forms now takes the first 40 by rank and 40 of those that wait, the one whose last answer is oldest first, and whatever is past the 40 is among them, so a turn is short and none waits for ever. The choice itself takes three shapes it missed or put last: a call through a trait whose import is taken out of some forms, a place that writes out a struct the change gives a field, and the widest build of a changed package that depends on another changed one.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: the calls through a trait whose import moved, the places that write out a grown struct, the widest build of a changed dependent",
+        "scripts/lib/postsubmit_forms.py: the 40 forms a turn takes of what its landings ask for, and the forms that wait, each by its own last answer"
+      ],
+      "verification_bullets": [
+        "leg_forms.py --selftest: rc 0, and red with the trait's calls left out or the grown structs left out",
+        "postsubmit_forms.py --selftest: 267 cases, rc 0",
+        "the choice asked again of the eight landings: the broken form's rank is 3, 5, 6, 14, 8, 14, 43 and 12",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: a turn of the forms' set in bx"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
