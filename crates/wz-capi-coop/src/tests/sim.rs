@@ -1210,6 +1210,13 @@ impl NetState {
         self.streams.get(&id).is_some_and(|end| end.shut)
     }
 
+    /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
+    fn takes_no_more(&self, id: usize) -> bool {
+        self.streams
+            .get(&id)
+            .is_some_and(|end| end.shut || end.ended)
+    }
+
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
     fn shut_end(&self, on: WaitOn) -> bool {
         matches!(on, WaitOn::Socket(id) if self.shut(id))
@@ -1918,7 +1925,7 @@ pub(super) fn unbound_streams() {
 #[cfg(all(
     feature = "threads",
     any(
-        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(feature = "push", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3187,20 +3194,20 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
-    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
-    // shutdown came before the wait or inside it.
+    // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
+    // ends at once, as a host's stack wakes it for the write that fails, whether the end came before
+    // the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let (room, shut) = {
+        let ends = || {
             let state = self.net.state();
-            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+            state.has_room(WaitOn::Socket(self.id)) || state.takes_no_more(self.id)
         };
-        if room || shut {
+        if ends() {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
-            let state = self.net.state();
-            if state.has_room(WaitOn::Socket(self.id)) || state.shut(self.id) {
+            if ends() {
                 return (true, 0);
             }
         }
