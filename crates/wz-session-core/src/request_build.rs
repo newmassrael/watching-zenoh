@@ -1985,8 +1985,8 @@ mod tests {
             let bare = QueryBuilder::new().build().expect("a body");
             let expected = if PARAMETERS_RIDE { direct } else { bare };
             assert_eq!(
-                built.as_borrowed().encode_to_vec(),
-                expected.as_borrowed().encode_to_vec()
+                built.try_as_borrowed().expect("a view").encode_to_vec(),
+                expected.try_as_borrowed().expect("a view").encode_to_vec()
             );
         }
     }

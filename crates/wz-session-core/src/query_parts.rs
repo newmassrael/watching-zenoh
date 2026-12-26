@@ -385,7 +385,7 @@ impl GetParts<'_> {
         {
             return Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
         }
-        crate::request_build::build_request_query_of(self.rid, self.key, &self.query, form)
+        crate::request_build::build_request_query_of(self.rid, self.key, self.query, form)
     }
 }
 
