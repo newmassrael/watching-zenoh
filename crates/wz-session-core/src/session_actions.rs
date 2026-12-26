@@ -6721,7 +6721,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         self.link.tx.transport_available.close();
-        let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
+        let peer = self.with_facts(|facts| {
+            let handshake = &facts.handshake;
+            #[cfg(feature = "transport-fragmentation")]
+            self.link
+                .tx
+                .settle_markers(handshake.fragmentation_markers());
+            handshake.inbound_peer_init_caps
+        });
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
         let (_, best_effort) = self.class_budget(peer, crate::reliability::Reliability::BestEffort);
         // The reliable class's batch is the link's negotiated one.

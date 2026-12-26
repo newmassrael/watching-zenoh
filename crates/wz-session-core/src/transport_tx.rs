@@ -759,6 +759,11 @@ pub struct LinkTx<R: SessionRuntime> {
     /// again where it is established.
     #[cfg(feature = "fragment-pacing")]
     paced: R::Flag,
+    /// Whether the link's peer reads the start and stop markers of a chain of fragments: settled
+    /// with [`Self::limits`], and published as they are. Clear on a group's link, whose members
+    /// announce it one by one.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    reads_markers: R::Flag,
     /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
     /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
@@ -1052,6 +1057,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "fragment-pacing")]
             paced: <R::Flag as crate::runtime_cell::FlagCell>::new(paced),
+            #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+            reads_markers: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
@@ -1376,6 +1383,25 @@ impl<R: SessionRuntime> LinkTx<R> {
         if let Some(link) = self.hold() {
             crate::link::BoxedLinkDriver::tx_writer_only(&*link);
         }
+    }
+
+    /// Whether the link's peer reads the start and stop markers of a chain of fragments.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    pub(crate) fn reads_markers(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(
+            &self.reads_markers,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+    }
+
+    /// Settle whether the link's peer reads the markers of a chain, at its establishment.
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+    pub(crate) fn settle_markers(&self, reads: bool) {
+        crate::runtime_cell::FlagCell::store(
+            &self.reads_markers,
+            reads,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Whether this link's batches are compressed (its `compresses`).
