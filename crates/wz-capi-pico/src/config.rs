@@ -1329,19 +1329,13 @@ pub(crate) struct ConfigState {
     /// from this config uses for every link in place of the system's sockets.
     #[cfg(feature = "app-transport")]
     pub(crate) transport: Option<wz_session_core::app_transport::TransportHold>,
-    /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
-    /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
-    /// the open hands the engine.
-    #[cfg(feature = "key-wire-forms")]
-    pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
-    /// What each link the session opens states apart from the session's, by its endpoint
-    /// (`zext_config_set_link_settings`), which the open hands the engine.
-    #[cfg(feature = "link-settings")]
-    pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
-    /// The groups the session joins beside what the keys open, in the order the program added
-    /// them (`zext_config_group`), which the open composes with the document's.
-    #[cfg(feature = "session-groups")]
-    pub(crate) groups: crate::session_groups::StatedGroups,
+    /// The tables doors of their own write (`crate::config_beside`), none until one does.
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    pub(crate) beside: crate::config_beside::BesideStated,
     /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
@@ -1501,12 +1495,12 @@ impl ConfigState {
             addr_of_mut!((*at).policies).write(Default::default());
             #[cfg(feature = "app-transport")]
             addr_of_mut!((*at).transport).write(None);
-            #[cfg(feature = "key-wire-forms")]
-            addr_of_mut!((*at).key_ids).write(Default::default());
-            #[cfg(feature = "link-settings")]
-            addr_of_mut!((*at).link_settings).write(Default::default());
-            #[cfg(feature = "session-groups")]
-            addr_of_mut!((*at).groups).write(Default::default());
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            addr_of_mut!((*at).beside).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(feature = "entropy-source")]
@@ -1533,12 +1527,12 @@ impl ConfigState {
             policies,
             #[cfg(feature = "app-transport")]
             transport,
-            #[cfg(feature = "key-wire-forms")]
-            key_ids,
-            #[cfg(feature = "link-settings")]
-            link_settings,
-            #[cfg(feature = "session-groups")]
-            groups,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            beside,
             #[cfg(feature = "time-base")]
             time_base,
             #[cfg(feature = "entropy-source")]
@@ -1562,12 +1556,12 @@ impl ConfigState {
         addr_of_mut!((*at).policies).write(policies.clone());
         #[cfg(feature = "app-transport")]
         addr_of_mut!((*at).transport).write(transport.clone());
-        #[cfg(feature = "key-wire-forms")]
-        addr_of_mut!((*at).key_ids).write(key_ids.clone());
-        #[cfg(feature = "link-settings")]
-        addr_of_mut!((*at).link_settings).write(link_settings.clone());
-        #[cfg(feature = "session-groups")]
-        addr_of_mut!((*at).groups).write(groups.clone());
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "link-settings",
+            feature = "session-groups"
+        ))]
+        addr_of_mut!((*at).beside).write(beside.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(feature = "entropy-source")]
@@ -1947,7 +1941,7 @@ mod tests {
         let mut stated = Stated::OPENING;
         assert_eq!(
             crate::session::resolve_open(state, stated.at()),
-            Ok(crate::session::opening_policy())
+            Ok(&crate::session::OPENING_POLICY)
         );
         assert_eq!(stated, expected);
     }
@@ -1973,7 +1967,7 @@ mod tests {
             let mut stated = Stated::OPENING;
             assert_eq!(
                 crate::session::resolve_open(state, stated.at()),
-                Ok(crate::session::opening_policy()),
+                Ok(&crate::session::OPENING_POLICY),
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");

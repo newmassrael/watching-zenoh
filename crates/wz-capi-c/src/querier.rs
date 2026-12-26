@@ -768,7 +768,7 @@ pub unsafe extern "C" fn z_internal_querier_null(this_: *mut z_owned_querier_t) 
 /// The owner a querier's gets are asked for: its handle, which stays where it is from its
 /// declaration to its undeclaration.
 fn owner_of(held: &QuerierState) -> wz_capi_port::GetsOwner {
-    wz_capi_port::GetsOwner::of_place(held)
+    wz_capi_port::GetsOwner::of_querier(held)
 }
 
 /// End every get the querier asked that is still pending, as upstream's undeclaration removes

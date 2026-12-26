@@ -1,11 +1,25 @@
-title = "the door's four layers of a declaration as one body"
+title = "the door's layers of a declaration as one body, a row of either table written by one"
 design = "docs/size/steps/one-declaration-take.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "declare-door-1226"
+change = "I161bd8b5eca7bbb3310823cebf32366d1e134c1c"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-declaration-1225"
-# Step 4 of 4 of the replacement ODT.
+# Step 4 of 5 of the replacement ODT, read at 03939951fe1 over 48bbff801b9, static RAM 0 in each.
+# A subscriber's row is written by 229 instructions over 23 code lines, 286 over 27 before, counted
+# along the path in the nostd image, callees not counted. The bytes are the kind asked twice in the
+# one body that writes a row, a counting loop for each table, and the ask of an entity held twice in a
+# library with composites. ODT-5 is to pay them.
 estimate = [-600, 0]
-deletes = ["door::declare_stated", "door::declare_entity", "door::declare_read", "door::declare_by"]
+measured = ["nostd=+176", "pdef=+248", "api=+632", "ship=+580"]
+deletes = [
+    "door::declare_on",
+    "door::declare_read",
+    "SessionTables::write_listener",
+    "SessionTables::put_entity_filter",
+    "EntityHandle::into_entity",
+]
+adds = ["SessionTables::write_row", "door::declare_part", "door::refused_code"]
 after = ["ODT-3"]

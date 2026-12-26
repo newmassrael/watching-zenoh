@@ -195,8 +195,7 @@ fn door_answer<'a, R>(
         } else {
             AnswerParts::keyed_del(keyexpr)
         };
-        // Sent as its options state it: no clock stamps it where they state no timestamp.
-        answer.auto_stamp = false;
+        answer.auto_stamp = true;
         answer.timestamp = timestamp.map(TimestampParts::of);
         answer.source_info = source_info;
         answer.attachment = attachment.map(ReplyRun::of);
@@ -1361,7 +1360,7 @@ impl PlainQueryable {
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
-        let (row, _) = crate::door::declare_by(
+        let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
             session.engine(),
             session.handle.ext.entity_keys(),
@@ -1377,7 +1376,6 @@ impl PlainQueryable {
             ))),
             links,
             core::ptr::null(),
-            false,
         )?;
         Ok(Self { row })
     }
@@ -1956,6 +1954,10 @@ pub(crate) mod tests {
             &mut self,
             parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            assert!(
+                parts.wants_stamp(),
+                "a program's bare answer is the node's to stamp"
+            );
             // The ABI's answers are keyed; a QoS is what each was sent at.
             if parts.key.is_some() {
                 self.seen.push(parts.qos);

@@ -352,6 +352,17 @@ when = "The LT sends Pushes on a/c, a/b/c, a/b/b/c and a/b/d."
 then = "The UT indicates the samples on a/c, a/b/c and a/b/b/c, and none on a/b/d."
 
 [[purpose]]
+id = "TP-KE-2"
+asks = [
+    { of = "B-KE-3", words = ["A key expression ... it matches", 'and "$*" within a chunk matches any text within that chunk'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b$*c/d."
+when = "The LT sends Pushes on a/bc/d, a/bxc/d, a/bcxc/d and a/b/c/d."
+then = "The UT indicates the samples on a/bc/d, a/bxc/d and a/bcxc/d, and none on a/b/c/d."
+
+[[purpose]]
 id = "TP-ROUTE-1"
 asks = [
     { of = "B-ROUTE-1", words = ["A router ... it came from."] },
@@ -391,3 +402,50 @@ primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared subscribers on b/*, c/* and d/*, has undeclared the one on b/* by its id alone, and the one on c/* by its id with the wire expression extension of c/*."
 when = "lt1 sends a Push on b/x, one on c/x and one on d/x."
 then = "lt2 reads the Push on d/x, and before it neither of the others."
+
+[[purpose]]
+id = "TP-ROUTE-4"
+asks = [
+    { of = "B-ROUTE-1", words = ["A router that receives ... intersects the Push's"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a subscriber on b/*."
+when = "lt1 sends a Push on b/x, then another one."
+then = "lt2 and lt3 each read the first Push once before they read the second."
+
+[[purpose]]
+id = "TP-ROUTE-5"
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... all of them (all)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a queryable on q/*, complete."
+when = "lt1 sends a Request on q/1 with target all; lt2 answers the Request it reads with one Response and its ResponseFinal, and lt3 does so once lt1 has read the Response of lt2."
+then = "lt1 reads the ResponseFinal of its request id after both Responses."
+
+[[purpose]]
+id = "TP-ROUTE-6"
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... as its target says:", "those that declared themselves ... (all complete)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "2 all complete"] },
+    { of = "B-KE-3", words = ["one includes another when every key of the other is in it."] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable on q/**, complete; lt3 has declared one on q/1, complete, one on q/**, not complete, and a subscriber on b/*."
+when = "lt1 sends a Request on q/* with target all complete, which lt2 answers; once it has ended, lt1 sends a Push on b/x."
+then = "lt2 reads the Request; lt3 reads the Push on b/x, and before it no Request."
+
+[[purpose]]
+id = "TP-ROUTE-7"
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... by B-INT-2", "and never a face's own declarations back to it."] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a subscriber on b/*, and lt1 one on b/x."
+when = "lt1 sends an Interest of mode current and future for the subscribers that match b/**."
+then = "lt1 reads the declaration of a subscriber on b/* with the id of its Interest, and none of one on b/x, before the final declaration of that id."

@@ -52,7 +52,7 @@ pub enum EitherLinks<A, B> {
     Right(B),
     /// Both stacks, the first the system's sockets and the second the program's transport
     /// (`link-settings`): a link opens over the one its endpoint states
-    /// (`SessionLinks::begin_dial_on`, `SessionLinks::open_listener_on`,
+    /// (`SessionLinks::begin_dial_on`, `SessionLinks::listen_on_in`,
     /// `SessionLinks::open_group_on`), and one stated for neither over the config's, the
     /// program's transport, which the session is handed.
     #[cfg(feature = "link-settings")]
@@ -714,8 +714,17 @@ where
         on_side!(EitherListener, self, listener => listener.local())
     }
 
+    // Each stack's in a frame of its own, for the stack: a link one takes off its port is not made
+    // over the room the other makes its links in.
     fn accept_in(&self, place: &mut dyn BodyPlace<P>) -> Taken {
-        on_side!(EitherListener, self, listener => listener.accept_in(place))
+        #[inline(never)]
+        fn off<P: LinkBody<N>, N: CountKind>(
+            listener: &impl LinkListener<P, N>,
+            place: &mut dyn BodyPlace<P>,
+        ) -> Taken {
+            listener.accept_in(place)
+        }
+        on_side!(EitherListener, self, listener => off(listener, place))
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -793,6 +802,27 @@ where
         Err(links) => {
             links.begin_initiator_for(to, peer, |dial| keep.keep(EitherDial::Right(dial)), place)
         }
+    }
+}
+
+/// Listen on `at` for `endpoint` over the stack `on` names, the first of two or the second, its
+/// listener handed to `keep` as the side it is on: the one body of every port two stacks open, as
+/// [`begin_on_side`] is of every dial.
+#[cfg(feature = "alloc")]
+fn listen_on_side<N, A, B>(
+    on: Result<&A, &B>,
+    at: Locator,
+    endpoint: &str,
+    keep: impl FnOnce(EitherListener<A::Listener, B::Listener>) -> Result<(), LinkOpenError>,
+) -> Result<(), LinkOpenError>
+where
+    N: CountKind,
+    A: SessionLinks<N>,
+    B: SessionLinks<N, Body = A::Body>,
+{
+    match on {
+        Ok(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Left(port))),
+        Err(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Right(port))),
     }
 }
 
@@ -1184,19 +1214,22 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Left(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            Self::Right(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+    }
+
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-        }
+            Self::Both(both) => Err(&both.program),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     fn open_group(
@@ -1311,23 +1344,20 @@ where
     }
 
     #[cfg(feature = "link-settings")]
-    fn open_listener_on(
+    fn listen_on_in(
         &self,
         at: Locator,
         endpoint: &str,
         carrier: LinkCarrier,
-    ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-            Self::Both(both) => both
-                .system
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            _ => self.open_listener_for(at, endpoint),
-        }
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
+            Self::Both(both) => Ok(&both.system),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     #[cfg(feature = "link-settings")]
@@ -3184,15 +3214,30 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Program),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Program,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Config),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Config,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::System),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::System,
+                    keep
+                )),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
