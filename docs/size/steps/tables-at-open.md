@@ -1048,9 +1048,41 @@ lets it go (`Prepared`'s drop), and no second one for a session half made.
 pico session's `place_in` past its first half.
 
 **What it does not do yet.** Both halves run inside the call that opens, one after the other, so the
-two hand over what one frame held: a cost of this step alone. The steps after it make the dial role's
-face where the links open, and then run the whole second half at the start. The three are judged
-together: the sum of the prepare and the start does not grow over the tree before this step.
+two hand over what one frame held: a cost of this step alone. The steps after it run the whole second
+half at the start (6.15), and then make the dial role's face where the links open. The three are
+judged together: the sum of the prepare and the start does not grow over the tree before this step.
+
+**Sizes and instructions: not measured at the step's tip.** They are filed in its row when read.
+
+### 6.15 The second half at the session's first door
+
+Step `ALLOC-start-builds`, of the cell `open-close`, step 2 of the three. An open that prepares a
+session and starts it later pays for what may refuse and for nothing else.
+
+- **`Prepared::park`** leaves what `prepare_over` took where the session's runtime will lie, in the
+  session's own memory, and hands out the holder the session will have. Until the tables are made the
+  session counts no holder, so a weak holder of it finds nothing. The node's clock and the closed key
+  set are not among it: each is written where the engine keeps it, once.
+- **`Session::build_parked`** runs `build_over` over what was parked. It refuses nothing and takes no
+  memory, as 6.14 holds it to.
+- **The first door makes them.** The place of a pico session's handle says that the session is
+  prepared, and every door reads that place: the start, a declaration, a question of the session's
+  state, a close. The first of them makes the tables, one door where two threads come at once, and the
+  rest find the place holding its handle by the one read they made before.
+- An open that starts its session itself makes them in its own call, as before.
+
+What an open states of a session it does not start (that the program drives it, that its links wait
+for the start or for the first step, its closed set of keys) is stated on what was prepared, and the
+build writes it with the tables.
+
+**What it deletes.** The doors that stated those on a session made: `Session::hold_key_set` and the
+drive's `hold_links_to_first_step`, `hold_links_to_start` and `driven_by_program`. The second holder
+of the engine a pico session kept for its connectivity listeners, and the drop that let them go: the
+release of the session and its close do.
+
+**What stays until step `B2` of the declarations.** The declarations an open is handed as an array go
+through the ordinary doors, so an open with such an array makes the tables inside its prepare. The
+step that has a declaration judged and written, to be told by the build, takes that branch out.
 
 **Sizes and instructions: not measured at the step's tip.** They are filed in its row when read.
 
@@ -1069,7 +1101,7 @@ together: the sum of the prepare and the start does not grow over the tree befor
 6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
    step 4 into its one rule.
 7. **ALLOC-two-steps** (6.14): the open's two halves, the first of three steps that move the second to
-   the start.
+   the start. **ALLOC-start-builds** (6.15): the second half at the session's first door.
 8. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how

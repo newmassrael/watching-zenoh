@@ -80,6 +80,12 @@ pub fn encode_document(
     }
 }
 
+/// The refusal document of `error`, for a door that hands back no document when it
+/// succeeds: a schema that was read, a message that was planned.
+pub fn refusal_document(error: &EncodeError) -> String {
+    refusal(&envelope(PROTO_ENCODE), error)
+}
+
 fn refusal(head: &str, error: &EncodeError) -> String {
     let mut out = format!("{{{head},\"ok\":false");
     push_refusal(error, "", &mut out);

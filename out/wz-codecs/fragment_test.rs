@@ -1,3 +1,6 @@
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 07988ddf68b29e100d6e43836c83f5ee4002ea2502d739a900c3e3427216366f
+// source: fragment.scxml
 
 
 // SCE Forge: Auto-generated codec test-vector sidecar (RFC §synth-5-B)

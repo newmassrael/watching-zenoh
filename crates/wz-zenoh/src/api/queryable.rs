@@ -58,7 +58,7 @@ use crate::api::{
 
 /// What a query is answered with, in the types of this crate.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) enum Answer {
     /// A sample, of kind put or delete, on the key it carries.
     Sample(Sample),

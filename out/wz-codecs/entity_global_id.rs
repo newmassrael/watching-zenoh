@@ -1,8 +1,16 @@
-// SCE-MAP: entity_global_id:14 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 226e2dd285f7d68f8c102d43cff262045288ab67ae3583e17845abce1ca149d7
+// source: entity_global_id.scxml
+// SCE-MAP: entity_global_id.scxml:14 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x226e2dd285f7d68f;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -168,7 +176,7 @@ unsafe impl<S: EntityGlobalIdStated> ::sce_forge_runtime::table::TableType for E
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x226e2dd285f7d68f,
                 codec: "entity_global_id",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -550,7 +558,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for EntityGlobalIdParts<'a
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x226e2dd285f7d68f,
                 codec: "entity_global_id",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -651,8 +659,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for EntityGlobalIdWalk {
 
 impl<'f, H: EntityGlobalIdHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for EntityGlobalIdWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        EntityGlobalIdView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        EntityGlobalIdView::read_into_with(_r, _out, _h);
     }
 }
 

@@ -1825,7 +1825,6 @@
 "feature zenoh atomic-publish" = "unclassified"
 "feature zenoh declaration-watch" = "unclassified"
 "feature zenoh engine-coop" = "unclassified"
-"feature zenoh engine-tokio" = "unclassified"
 "feature zenoh internal" = "unclassified"
 "feature zenoh link-history-gate" = "unclassified"
 "feature zenoh link-restriction" = "unclassified"
