@@ -11669,6 +11669,25 @@
         "the seconds of a submission that moves a generator's input, before and after, are to be read from the landings' records",
         "an item stacked on one ahead that changes the same inputs is derived again by the integrator in its turn"
       ]
+    },
+    "Round 7830": {
+      "decision_summary": "TP-CLOSE-4 sends a Close whose flag S is clear, which closes the link it came on alone, and for the reason generic. The implementation must end the link and send nothing of a session on it afterwards, a Close at most. The case had been written with the limits of an establishment and left out, because zenoh-pico's upper tester could end at the reset that follows the link's end. The reset closes the session first now. All six libraries pass the case.",
+      "changes_bullets": [
+        "TP-CLOSE-4: the case, its component and configuration, the template send_close_link, the expected verdicts and the records.",
+        "The fault KeepsLinkAlone of the made implementation, which takes such a Close for none.",
+        "unasked.toml: the rows of B-CLOSE-1 \"clear, only the link\" and of B-CLOSE-5 \"The reason changes nothing of this.\" go."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite tests: 165 passed; -p wz-conformance-run tests: 74 passed; the records: 4 passed.",
+        "The live run of every case on six libraries: 2 passed.",
+        "clippy -D warnings of both crates; the static gates; land_preflight.py --tip exits 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No configuration has a session of two links, so no case sees the other link go on."
+      ]
     }
   },
   "inventory_entries": {
