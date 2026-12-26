@@ -349,7 +349,7 @@ fn a_close_read_behind_the_sample_that_keeps_the_hold_waits_for_the_let_go() {
 
 /// The peer's Close read behind the declaration whose matching listener keeps the hold stays with
 /// the link too: the listener is told as its declaration ends, before the step asks whether it reads
-/// on. The CONTROL is the listener's first verdict, told by its own declaration. Turned red by a
+/// on. The CONTROL is the listener told nothing before the peer declares. Turned red by a
 /// status left untold until the hold of the declarations is let go of, which for a Close is as its
 /// answer is written.
 #[cfg(all(wz_transmit_hold, feature = "push"))]
@@ -381,7 +381,7 @@ fn a_close_read_behind_the_declaration_whose_listener_keeps_the_hold_waits_for_t
             )
             .expect("a row is free");
         sim.rest(&engine);
-        assert_eq!(*told.lock().unwrap(), [false], "CONTROL: no peer matches");
+        assert!(told.lock().unwrap().is_empty(), "CONTROL: no peer matches");
         router.send(Command::DeclareSubscriber(1, "demo/in"));
         router.send(Command::Close);
         sim.turn();
@@ -389,7 +389,7 @@ fn a_close_read_behind_the_declaration_whose_listener_keeps_the_hold_waits_for_t
             step_until_refused(&sim, &engine),
             wz_capi_port::StepRefused::ReadUnderWay
         );
-        assert_eq!(*told.lock().unwrap(), [false, true]);
+        assert_eq!(*told.lock().unwrap(), [true]);
         assert_eq!(engine.faces_up(), 1, "the Close is not taken yet");
         assert_eq!(SessionDrive::hold_transmit(&*engine, false, 0), Ok(()));
         // The one link of a session that dials no other ends it.
