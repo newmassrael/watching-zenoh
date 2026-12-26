@@ -1439,7 +1439,7 @@ impl Pools {
     }
 
     /// Whether `place` lies in the memory of the pools, their slots or their arena.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "config-document"))]
     fn lies_in(&self, place: NonNull<u8>) -> bool {
         (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize)
             < self.table.bytes()
@@ -1447,7 +1447,7 @@ impl Pools {
     }
 
     /// Whether `place` lies in the payload arena.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "config-document"))]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
         self.arena.as_ref().is_some_and(|arena| arena.holds(place))
     }
@@ -1668,6 +1668,10 @@ impl Context {
     /// `context` heads a block laid by [`Reserved::lay`] that no reservation holds any longer,
     /// and nothing uses the block after.
     unsafe fn let_go(context: NonNull<Self>) {
+        // A document kept in a config's slot goes with the slots. Another context reserved meanwhile
+        // lies elsewhere, and what it keeps is at most read again.
+        #[cfg(feature = "config-document")]
+        crate::config::forget_kept_document();
         // SAFETY: the caller's: a laid context, read before it is dropped.
         let origin = unsafe { context.as_ref().origin };
         // SAFETY: the caller's: the context is dropped once, where it lies.
@@ -2640,7 +2644,7 @@ mod test_runner {
 }
 
 /// Whether `place` lies in the pools reserved now.
-#[cfg(test)]
+#[cfg(any(test, feature = "config-document"))]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
 }
