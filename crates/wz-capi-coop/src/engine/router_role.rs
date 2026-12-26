@@ -1800,7 +1800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 heard_before(
                     app,
                     faces,
-                    registry::KnownTokens::of_faces(row.key().as_str(), row.links()),
+                    registry::KnownTokens::of_faces(row.key().asked(), row.links()),
                 ),
             );
         }
