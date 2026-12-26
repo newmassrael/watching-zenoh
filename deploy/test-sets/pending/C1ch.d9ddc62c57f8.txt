@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1ch the Router, named :: wz-capi-c|src/lib.rs|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named" = ""
+"C1ch the lease's Close, named :: wz-capi-c|src/lib.rs|session::coop_engine::tests::lease_expiry_closes_exactly_where_the_library_names_it" = ""
