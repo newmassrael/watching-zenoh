@@ -294,8 +294,8 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         }
     }
 
-    /// Whether an offer may answer [`PlaceOffer::Full`]: where none does, nobody asks how long the
-    /// batch may be waited for.
+    /// Whether an offer may answer [`PlaceOffer::Full`]: a build whose one lender's never does keeps
+    /// no wait of a batch.
     const OFFERS_FULL: bool = true;
 
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
@@ -749,7 +749,9 @@ struct PlaceState {
     /// ([`PlaceState::pushed`]).
     lost: bool,
     /// Whether the link may be waited on for a batch a write left to its sender to send
-    /// ([`SendPlace::write_riding`]), as the write asked it of the message's deadline.
+    /// ([`SendPlace::write_riding`]), as the write asked it of the message's deadline: not kept
+    /// where the one lender's offer is never [`PlaceOffer::Full`].
+    #[cfg(any(not(wz_ring_place), test))]
     waits: bool,
     /// The lane of the batch where it is one message of the lean transport, which nothing joins:
     /// a lean peer reads one message a batch.
@@ -1002,6 +1004,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 head: None,
                 open: false,
                 lost: false,
+                #[cfg(any(not(wz_ring_place), test))]
                 waits: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
@@ -1648,7 +1651,13 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     {
         let Self { lend, state, .. } = self;
         let io = &mut IoOf { lend, wire };
-        let may_wait = L::OFFERS_FULL && state.waits;
+        #[cfg(any(not(wz_ring_place), test))]
+        let may_wait = state.waits;
+        #[cfg(not(any(not(wz_ring_place), test)))]
+        let may_wait = const {
+            assert!(!L::OFFERS_FULL, "this build keeps no wait of its batches");
+            false
+        };
         let given_up = state.send_batch(io, may_wait, rides.messages());
         state.pushed(io, given_up)
     }
@@ -2203,9 +2212,12 @@ impl PlaceState {
         let leaves = message.express || !in_window || !io.lend.keeps_open();
         if leaves {
             self.open = false;
-            if L::OFFERS_FULL {
+            #[cfg(any(not(wz_ring_place), test))]
+            {
                 self.waits = may_wait();
             }
+            #[cfg(not(any(not(wz_ring_place), test)))]
+            let _ = may_wait;
             return PushOutcome::Pushed;
         }
         self.pushed(io, false)
