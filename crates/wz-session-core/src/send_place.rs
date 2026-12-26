@@ -294,6 +294,10 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         }
     }
 
+    /// Whether an offer may answer [`PlaceOffer::Full`]: where none does, nobody asks how long the
+    /// batch may be waited for.
+    const OFFERS_FULL: bool = true;
+
     /// Offer the first `len` bytes of the claimed batch, a frame of `reliable`'s channel on
     /// `priority`'s conduit, to `wire`: [`PlaceOffer::Full`] leaves the claim, and every other
     /// answer ends it.
@@ -2197,7 +2201,7 @@ impl PlaceState {
         let leaves = message.express || !in_window || !io.lend.keeps_open();
         if leaves {
             self.open = false;
-            self.filled = Some(may_wait());
+            self.filled = Some(L::OFFERS_FULL && may_wait());
             return PushOutcome::Pushed;
         }
         self.pushed(io, false)

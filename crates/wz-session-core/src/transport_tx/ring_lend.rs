@@ -202,6 +202,9 @@ impl BatchBytes for RingLend {
 }
 
 impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
+    // The ring held the frame's room before the record was lent.
+    const OFFERS_FULL: bool = false;
+
     fn claim(&mut self, wire: &LinkWire<'r, 'a, R>, want: usize, what: BatchFor) -> bool {
         self.lend(wire, want, what, None) == Reserved::Claimed
     }

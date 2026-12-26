@@ -12423,35 +12423,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.answer_push(pass, message, &route, pushed)
     }
 
-    /// Answer a push of `message` made in `pass` by `route`.
-    #[cfg(wz_data_send)]
-    #[inline(always)]
-    fn answer_push(
-        &self,
-        pass: DispatchPass,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-        route: &crate::transport_tx::TxRoute<'_, R>,
-        pushed: crate::transport_tx::Pushed,
-    ) -> Result<Dispatched, SendWireError> {
-        use crate::transport_tx::Pushed;
-        use crate::tx_deadline::PushOutcome;
-        let stage = Self::stage_made(pass.stage);
-        #[cfg(feature = "alloc")]
-        if stage.probes() && matches!(pushed, Pushed::NotTaken) {
-            return Ok(Dispatched::NoRoom);
-        }
-        let conduit = message.outbound.conduit;
-        let priority = self.conduit_priority(conduit.priority);
-        // Told once, whatever came of the push.
-        let sent = matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)));
-        self.tell_pushed(sent, priority, conduit.rides);
-        if sent {
-            self.count_pushed(stage, route, conduit, priority, message.count);
-            return Ok(Dispatched::Sent);
-        }
-        self.answer_unpushed(pass, message, route, pushed)
-    }
-
     /// The stage a send asked at `stage` is made at, a group's mark read before.
     #[cfg(wz_data_send)]
     #[inline(always)]
@@ -12570,13 +12541,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = (stage, route, conduit, priority, count);
     }
 
-    /// Answer a push of `message`, made in `pass` by `route`, that did not end with it on its
-    /// link's queue.
-    // Out of line: no message its link takes comes here.
+    /// Answer a push of `message` made in `pass` by `route`, telling the link's writer of it and
+    /// counting it.
+    // In line: one body answers the pushes of a kind of session, the one that made them or the one
+    // that sent the batch they filled.
     #[cfg(wz_data_send)]
-    #[cold]
-    #[inline(never)]
-    fn answer_unpushed(
+    #[inline(always)]
+    fn answer_push(
         &self,
         pass: DispatchPass,
         message: &crate::transport_tx::OutboundMessage<'_>,
@@ -12594,8 +12565,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let probing = stage.probes();
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
+        #[cfg(feature = "alloc")]
+        if probing && held_dropped {
+            return Ok(Dispatched::NoRoom);
+        }
         let conduit = message.outbound.conduit;
         let priority = self.conduit_priority(conduit.priority);
+        // Told once, whatever came of the push.
+        let sent = matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)));
+        self.tell_pushed(sent, priority, conduit.rides);
         #[cfg(any(feature = "transport-stats", feature = "link-loss-count"))]
         let wire_reliability =
             crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
