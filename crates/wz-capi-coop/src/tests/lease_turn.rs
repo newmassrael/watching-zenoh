@@ -153,6 +153,33 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
     });
 }
 
+/// The thread of the turns, on a session whose program supplies its time, sends the keep-alives as
+/// that time passes and not as the host's does: the program moves its time some leases on while the
+/// host's moves a few milliseconds, and the peer hears the session in each tick of it, so its lease
+/// of the session never runs out. Every schedule of the program's words beside the thread's reads
+/// of the time and its waits is searched. Turned red by a thread that waits on the host's clock
+/// (`LeaseTask::start` with `HostTime` for every session), or a wait that reads the time before it
+/// lowers the word (`ProgramTime::wait`).
+#[cfg(all(feature = "time-base", feature = "model"))]
+#[test]
+fn the_threads_turns_keep_the_programs_time() {
+    super::sim::every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let time = sim.program_time();
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            lease_ms: LEASE_MS,
+            lease_beside_read: Some(LeaseBesideRead),
+            clock_moves: Some(time.clone()),
+            ..config
+        }));
+        let first = engine.lease_turn().expect("the session is open");
+        let drive = SimEngine::into_drive(engine);
+        let task = drive.start_lease_task().expect("the host gives a thread");
+        sim.heard_in_program_time(&time, first.next_in_us / 1000);
+        task.stop();
+    });
+}
+
 /// A turn of the keep-alives, put by the world's schedule between the read that told a face the
 /// listener's declarations and the program's next declaration, reaches what the read recorded, and
 /// the declaration after it still reaches the peer: in a build that keeps them for a reopen

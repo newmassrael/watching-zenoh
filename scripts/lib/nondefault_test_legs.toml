@@ -3129,11 +3129,14 @@
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
-# a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
-# its read refuses the turn.
+# a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to its
+# read refuses the turn; and the thread that makes the turns keeps the time a program supplies
+# (`time-base`), searched (`model`).
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
 "wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 model" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 time-base" = ""
 
 # The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
 # world's redialled link (`tests::link_accessors::`) and two ends over loopback
@@ -3658,7 +3661,8 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
-# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.
+# alone, in the form whose threads own faces and in `link-tasks` alone, whose do not; the second
+# searches (`model`) the task's turns on the time a program supplies (`time-base`) too.
 "wz-capi-coop:tests::path_lease:::269711be" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::269711be link-tasks" = ""
 "wz-capi-coop:tests::path_lease:::269711be listen" = ""
@@ -3667,6 +3671,8 @@
 "wz-capi-coop:tests::path_lease:::269711be wz-session-core/limits-zenoh" = ""
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
+"wz-capi-coop:tests::path_lease:::714e0762 model" = ""
+"wz-capi-coop:tests::path_lease:::714e0762 time-base" = ""
 
 # Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
 # `tx-lend-only` where each face has its own send place, as the C library builds it, its puts
