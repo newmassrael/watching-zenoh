@@ -24,7 +24,7 @@ use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
 
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t};
-use crate::config::{config_state, ConfigState};
+use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
         // SAFETY: checked non-null above.
         unsafe { *out_requirement = crate::string::null_string() };
         // SAFETY: the caller's contract; the config is only read.
-        let Some(cfg) = (unsafe { config_state(config.cast_mut()) }) else {
+        let Some(cfg) = (unsafe { crate::config::config_state(config.cast_mut()) }) else {
             return Z_ENULL;
         };
         let (text, code) = match plan_of(cfg) {

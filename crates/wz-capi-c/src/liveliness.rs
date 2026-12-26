@@ -652,7 +652,7 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::abi::z_loaned_sample_t;
+    use crate::abi::{z_loaned_sample_t, z_owned_closure_sample_t};
 
     /// How many puts, deletes and drops the C closure below saw.
     static PUTS: AtomicUsize = AtomicUsize::new(0);

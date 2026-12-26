@@ -3352,10 +3352,8 @@ mod tests {
             links: wz_session_core::face::FaceLinks::one(link),
             closed_whole: false,
         };
-        let listener = EventClosure::new(
-            CClosure::new(std::ptr::null_mut(), Some(record), None),
-            false,
-        );
+        let call: z_closure_link_event_callback_t = Some(record);
+        let listener = EventClosure::new(CClosure::new(std::ptr::null_mut(), call, None), false);
         deliver_link_event(&listener, FaceEventKind::Down, &face);
         assert_eq!(TOLD.load(Ordering::SeqCst), 1, "a lost link is told");
         face.closed_whole = true;

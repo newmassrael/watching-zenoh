@@ -33,11 +33,12 @@ macro_rules! lets_its_closure_go {
         // SAFETY: the closure is a live local moved in; every other argument is null, which the
         // door reads as one that is not there.
         let answered = unsafe { $call };
-        assert_eq!(answered, Z_ENULL, stringify!($call));
-        assert_eq!(dropped.load(SeqCst), 1, stringify!($call));
+        let call = stringify!($call);
+        assert_eq!(answered, Z_ENULL, "{call}");
+        assert_eq!(dropped.load(SeqCst), 1, "{call}");
         assert!(
             closure.drop.is_none() && closure.context.is_null(),
-            stringify!($call)
+            "{call}"
         );
     }};
 }
@@ -263,11 +264,12 @@ macro_rules! takes_its_config {
             Z_OK
         );
         let $config = (&mut config as *mut crate::abi::z_owned_config_t).cast();
+        let call = stringify!($call);
         // SAFETY: the config is live, and every null is an argument not there.
-        assert_eq!(unsafe { $call }, Z_ENULL, stringify!($call));
+        assert_eq!(unsafe { $call }, Z_ENULL, "{call}");
         // SAFETY: the slot, as the door left it.
         let held = unsafe { crate::config::z_internal_config_check(&config) };
-        assert!(!held, stringify!($call));
+        assert!(!held, "{call}");
     }};
 }
 
@@ -322,12 +324,13 @@ mod buffers {
             Self(provider)
         }
 
-        /// The provider's one buffer, which it has when none is out.
+        /// The provider's one buffer, which it has when none is out: one let go of comes back as the
+        /// provider collects it, which this allocation asks of it.
         fn buffer(&self) -> z_owned_shm_mut_t {
             // SAFETY: a zeroed result is one the door overwrites; the provider is live.
             let got = unsafe {
                 let mut got: z_buf_layout_alloc_result_t = std::mem::zeroed();
-                z_shm_provider_alloc(&mut got, z_shm_provider_loan(&self.0), ROOM);
+                z_shm_provider_alloc_gc(&mut got, z_shm_provider_loan(&self.0), ROOM);
                 got
             };
             assert_eq!(got.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK, "none is out");
@@ -342,10 +345,9 @@ mod buffers {
             assert!(!frozen.handle.is_null());
             frozen
         }
-    }
 
-    impl Drop for OneAtATime {
-        fn drop(&mut self) {
+        /// Asserts that the buffer is back, and lets the provider go.
+        fn has_its_buffer(mut self) {
             let mut last = self.buffer();
             // SAFETY: both are this value's, dropped once.
             unsafe {
@@ -363,6 +365,7 @@ mod buffers {
         // SAFETY: a live local moved in.
         unsafe { z_shm_from_mut(null_mut(), (&mut buffer as *mut z_owned_shm_mut_t).cast()) };
         assert!(buffer.handle.is_null());
+        provider.has_its_buffer();
     }
 
     /// A buffer unfrozen to nowhere goes back to its provider, and is not handed back as one that
@@ -377,6 +380,7 @@ mod buffers {
         let answered = unsafe { z_shm_mut_try_from_immut(null_mut(), moved, &mut refused) };
         assert_eq!(answered, Z_ENULL);
         assert!(buffer.handle.is_null() && refused.handle.is_null());
+        provider.has_its_buffer();
     }
 
     /// A buffer made a payload nowhere goes back to its provider.
@@ -388,6 +392,7 @@ mod buffers {
         // SAFETY: a live local moved in.
         assert_eq!(unsafe { z_bytes_from_shm(null_mut(), moved) }, Z_ENULL);
         assert!(buffer.handle.is_null());
+        provider.has_its_buffer();
     }
 
     /// A client added to no list is taken.
