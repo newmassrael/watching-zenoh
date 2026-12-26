@@ -2810,7 +2810,7 @@ def filing_findings() -> list[str]:
     # As bx runs the action: with the filing's own interpreter, since another finds kconfiglib through bx.toml, and
     # with the action's name, by which a tool holds itself to no budget and reads no table of them.
     status, reads, started, said = audit.audit_arm(tree, FILING_PROGRAM, "--filing-reads", str(python),
-                                                   {tool_memory.ACTION_ENV: FILING_ACTION})
+                                                   {tool_memory.ACTION_ENV: FILING_ACTION}, looks=True)
     if status != 0:
         return [f"what a filing reads could not be read: {said.strip()[-400:]}"]
     script = "\n".join(line for line in (ROOT / FILING_SCRIPT).read_text(encoding="utf-8").splitlines()
