@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A fragment chain whose link finds no room for its next fragment is cut in its middle. The number of the
+fragment that did not leave was given to the next frame of the channel, so a peer below patch level 1,
+which reads no start marker, appended the next chain to the part it had staged of the cut one: zenoh and
+zenoh-pico both take a fragment whose number follows the one before. Two puts of one key and one length
+then read as one put of a value neither carried.
+
+Toward such a peer the number is now taken and leaves on nothing, as zenoh-pico's own sender numbers a
+fragment before it writes it. Where the build sends the stop fragment it goes on the number after, which
+empties what the peer staged, so the next chain is read whole. Toward a peer that reads the markers the
+number is still the next frame's: a number missing would make zenoh-pico drop the next chain's first
+fragment, and would end a link whose peer reconnects at a gap of the reliable channel. A group's members
+each have a level of their own and one may not have been heard, so a group's cut takes the number.
+'''
+changes = '''
+- send_place.rs: cut_chain takes the number of the unsent fragment where the link's peer reads no marker
+- transport_tx.rs, session_actions.rs: a link keeps whether its peer reads the markers, settled at its establishment
+- link_place.rs: a session's sends ask the link their conduit routes to; a group keeps the default answer, no
+'''
+verification = '''
+- a_peer_that_reads_no_start_marker_joins_no_two_chains was red before the fix with and without tx-fragment-credit
+- a_cut_takes_the_number_a_peer_that_reads_no_markers_is_to_miss reads the numbers of both kinds of peer
+- tests::group::cut in wz-capi-coop reads a group's stop marker one number past the unsent fragment
+'''
+carry = '''
+- without tx-fragment-credit a peer below patch level 1 loses the next chain with the cut one, as behind zenoh-pico's sender
+'''
