@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One thread keeps a declared id's name by its place, as a list's
+'''
+changes = '''
+- A kept name says by a bit that its place is the declared id itself
+- The text is read off the peer's row in the hold that begins the call
+- A turn of declared ids tells each key once, not once a message
+'''
+verification = '''
+- Tests: one thread 25, both lists 27, read team 25, core 33 passed
+- Clippy exit 0: engine in three forms, core in two
+- Land preflight on the tip: rc 0; image sizes and counts not measured
+'''
+carry = '''
+- The default's eight gathered cells still lack L1 lines after this
+'''

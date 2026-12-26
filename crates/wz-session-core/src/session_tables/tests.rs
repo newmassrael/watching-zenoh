@@ -1864,7 +1864,12 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
         .unwrap();
     let alone = |tables: &LatchedTables, key: &str| {
         let planned = tables.read_plan(key, &KeyPlan::default());
-        let call = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let (at, call) = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+        let (_, row) = tables.next_entity(&mut { at }).expect("the row's place");
+        assert_eq!(
+            core::ptr::NonNull::from(row.callback()).cast(),
+            call.place()
+        );
         let n = call.call();
         assert!(!ended(call), "a live row's call");
         Some(n)
@@ -12381,7 +12386,7 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
     let alone = |tables: &LatchedTables| {
         let read = tables.read_plan("a/c", &plan);
         let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
-        call.map(|call| (call.call(), ended(call)))
+        call.map(|(_, call)| (call.call(), ended(call)))
     };
     assert_eq!(alone(&tables), None, "the pin asks the gate");
     assert_eq!(
