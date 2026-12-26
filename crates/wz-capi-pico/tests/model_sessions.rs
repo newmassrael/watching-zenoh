@@ -1093,6 +1093,12 @@ mod models {
     /// The most tails put before the link refuses one: past what the peer's buffers of a link hold.
     const MOST_TAILS: usize = 256;
 
+    /// What the listening session's program keeps in its stack of what the session has no room for:
+    /// one batch and its length, as zenoh-pico leaves in its socket what comes while its read task
+    /// is in a callback. The bytes a callback reads are the link's still, so a queue of one batch
+    /// has no room for a second while it runs.
+    const STACK_BYTES: usize = <PicoUnicastBatchBytes as LimitSpec>::DEFAULT + 2;
+
     /// The bytes of tail `at`: each byte says where it stands and in which tail, so a chain cut
     /// short, or joined of two, is no tail.
     fn tail(at: usize) -> Vec<u8> {
@@ -1148,6 +1154,7 @@ mod models {
     fn puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends() {
         model::check_with(LONG, || {
             let streams = Streams::new();
+            streams.keep_refused(STACK_BYTES);
             // SAFETY: every object is the test's own, alive while it is used; the context is
             // leaked.
             unsafe {
@@ -1225,6 +1232,11 @@ mod models {
                     );
                 }
                 drop(heard);
+                assert_eq!(
+                    streams.kept_refused(),
+                    0,
+                    "bytes the peer's session refused were never handed in again"
+                );
                 let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 close(listener);
             }

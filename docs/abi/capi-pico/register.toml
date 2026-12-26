@@ -2677,6 +2677,16 @@ asks for the first and turns the second off is refused when it is made.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a call whose every use fails at the open is not offered. The ruling adds no public function.
 '''
 
+[[revision]]
+revision = 148
+major = 1
+records = ["encoding-name"]
+summary = '''
+zext_encoding_name, in the encoding-parts capability: the text of an encoding's id in the library's
+table, a static NUL-terminated string, for a program that reads the text alone. NULL for an id the
+table does not name. The encoding must not be NULL. A door added, nothing changed.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

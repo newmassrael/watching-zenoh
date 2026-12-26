@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The indication of a sample the subscriber `subscriber` received: a Put of `payload` on
+  `keyexpr`, of the encoding `encoding`. What else a sample carries is no matter of this template.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="sample_encoded_of"
+       sce:type="record:TmpUpper">
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <datamodel>
+    <data id="subscriber" sce:type="uint64" sce:direction="in"/>
+    <data id="keyexpr" sce:type="string[1024]" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+    <data id="encoding" sce:type="string[255]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:union-match field="pdu" variant="indication">
+      <sce:record-match>
+        <sce:any-value field="at_ns"/>
+        <sce:union-match field="report" variant="SAMPLE">
+          <sce:record-match>
+            <sce:specific field="subscriber" param="subscriber"/>
+            <sce:specific field="sample_kind" value="put"/>
+            <sce:specific field="keyexpr" param="keyexpr"/>
+            <sce:specific field="payload" param="payload"/>
+            <sce:specific field="encoding" param="encoding"/>
+            <sce:any-value-or-none field="attachment"/>
+            <sce:any-value-or-none field="timestamp_time"/>
+            <sce:any-value-or-none field="timestamp_id"/>
+            <sce:any-value-or-none field="priority"/>
+          </sce:record-match>
+        </sce:union-match>
+      </sce:record-match>
+    </sce:union-match>
+  </sce:record-match>
+</scxml>

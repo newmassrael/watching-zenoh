@@ -1,0 +1,15 @@
+title = "a dictionary's keys in the order of their lengths, their bytes read where the lengths are one"
+design = "docs/size/steps/key-ids-one-block.md"
+section = "3"
+status = "branch"
+branch = "dictionary-order-1226"
+change = "I158a6885ef97732593383ff8e6754d4efc9237d0"
+families = ["open-close"]
+cases = ["*"]
+owner = "fix-replay-1223"
+# A key's place among 24 is read at 347 instructions; about 170 are left where most lengths differ, ESTIMATED: the
+# length lies in the row compared, so a key's text is read for the rows of its own length alone.
+# A list written in the order of its keys was placed at its end each time and now is not: at most 900 instructions
+# of the first reading of 24 rows, ESTIMATED.
+deletes = ["the order of the keys by their bytes", "the look at the last key before the search"]
+after = ["KI-4"]

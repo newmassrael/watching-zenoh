@@ -7080,6 +7080,8 @@ mod link_congestion_tests {
         let actions =
             super::new_session_actions(link, params, crate::runtime_impl::TokioTime::new())
                 .expect("the heap has room");
+        actions
+            .fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
         actions.enter_established();
         actions
     }
