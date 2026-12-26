@@ -2176,7 +2176,8 @@ pub(crate) struct OpenConfig<'cfg> {
     /// Every connect locator the config states, in the order pico's open reads them, the last
     /// inserted first ([`crate::config::KeyValues`]); none for a config that states none.
     pub(crate) connect: crate::config::KeyValues<'cfg>,
-    /// How many `connect` holds.
+    /// How many `connect` holds. A client build, whose session is of one kind however many it
+    /// dials, holds one for any.
     pub(crate) dials: usize,
     pub(crate) listen: Option<&'cfg str>,
     /// The link of the listen locator, a list's first, where it is a `udp/` one or a group's
@@ -2718,7 +2719,11 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
     };
     Ok(OpenConfig {
         connect,
-        dials: connect.count(),
+        dials: if cfg!(feature = "peer") {
+            connect.count()
+        } else {
+            usize::from(!connect.is_empty())
+        },
         listen,
         link,
         #[cfg(not(feature = "listen-set"))]

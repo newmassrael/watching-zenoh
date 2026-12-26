@@ -1297,7 +1297,6 @@ impl<'a> KeyValues<'a> {
     }
 
     /// Whether the key holds no value.
-    #[cfg(test)]
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()
     }
