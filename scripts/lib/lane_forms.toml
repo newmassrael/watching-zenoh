@@ -117,10 +117,11 @@
 "forms loopback-metadata pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-qos" = "pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos"
 "forms loopback-metadata pubsub-timestamp.pubsub-source-info.pubsub-attachment.pubsub-qos" = "pubsub-timestamp,pubsub-source-info,pubsub-attachment,pubsub-qos"
 
-# The client with the answering end and the admin space, which is a queryable, and without (C1co).
+# The client with the answering end, the admin space, which is a queryable, and the destination a get
+# names, which its session's own queryables answer, and without any (C1co).
 "forms pico-client-answering" = "the client with and without the answering end"
 "forms pico-client-answering none" = ""
-"forms pico-client-answering queryable" = "queryable,admin-space"
+"forms pico-client-answering queryable" = "queryable,admin-space,locality-options-query"
 
 # The session core as the pico C ABI image (deploy/zephyr-capi-pico) resolves it on each Phase W
 # triple, which G.18 builds.
