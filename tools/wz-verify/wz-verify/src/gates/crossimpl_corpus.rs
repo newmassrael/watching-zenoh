@@ -85,6 +85,12 @@ const FOREIGN_ROOTS: &[(&str, &str)] = &[
     // twice-and-diff legs compile a probe against and link it to. It is the resolver the one above
     // calls, not one that calls it, so the helper graph does not carry the class to it.
     ("zenoh_c_oracle", "zenoh-c-lib"),
+    // The conformance suite's register of its upper testers: programs, some built above zenoh-pico's
+    // library, zenoh's crate and zenoh-c's, that a test starts by the fixture a row names. The
+    // register is what every such test reads, and which library a run is above is its data and no
+    // name here, so the class names none and no proof kind takes it: such a test says what it grades
+    // (`none -- ..`), and a claim of an implementation's proof from it is refused (A4-7).
+    ("UpperTesterFile", "upper-tester"),
 ];
 
 /// The functions that resolve a wz binary (external, not foreign), and its package.
@@ -1930,6 +1936,29 @@ mod tests {
         assert_eq!(names, ["RUN", "SIZES", "before", "demo"]);
         assert!(chunks["RUN"].contains("demo: demo"));
         assert!(!chunks["before"].contains("demo"), "{}", chunks["before"]);
+    }
+
+    /// A test that starts the conformance suite's upper testers through a sibling module reaches
+    /// an implementation of upstream's and spawns; one of the same file that does not, neither.
+    /// Red if the suite's register is no root, or is one of every test of a file that names it.
+    #[test]
+    fn crossimpl_corpus_reaches_upstream_through_the_suites_upper_testers() {
+        let holds = "use wz_conformance_suite::upper::UpperTesterFile;\npub fn holds() { let file = UpperTesterFile::committed(); }\n";
+        let test = "use super::upper::holds;\n#[test]\n#[ignore = \"links a library\"]\nfn a() { holds(); }\n\n#[test]\nfn b() {}\n";
+        let corpus = Corpus::in_memory([
+            (LIB_RS, LIB),
+            ("crates/wz-integration-tests/tests/files/upper.rs", holds),
+            ("crates/wz-integration-tests/tests/files/t.rs", test),
+        ]);
+        let files = scan_all(&corpus).unwrap();
+        let of = files.iter().find(|f| f.path.ends_with("t.rs")).unwrap();
+        let read: Vec<_> = of
+            .tests
+            .iter()
+            .map(|t| (t.name.as_str(), t.classes.len(), t.spawns_external))
+            .collect();
+        assert_eq!(read, [("a", 1, true), ("b", 0, false)]);
+        assert!(of.classes.contains("upper-tester"));
     }
 
     #[test]

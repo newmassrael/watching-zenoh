@@ -189,6 +189,12 @@ FOREIGN_ROOTS = {
     # twice-and-diff legs compile a probe against and link it to. It is the resolver the one above
     # calls, not one that calls it, so the helper graph does not carry the class to it.
     "zenoh_c_oracle": "zenoh-c-lib",
+    # The conformance suite's register of its upper testers: programs, some built above zenoh-pico's
+    # library, zenoh's crate and zenoh-c's, that a test starts by the fixture a row names. The
+    # register is what every such test reads, and which library a run is above is its data and no
+    # name here, so the class names none and no proof kind takes it: such a test says what it grades
+    # (`none -- ..`), and a claim of an implementation's proof from it is refused (A4-7).
+    "UpperTesterFile": "upper-tester",
 }
 # A wz binary is EXTERNAL (needs #[ignore]) but not FOREIGN (cannot witness parity).
 # The package each root resolves to is what Layer A4's containment arm needs: the

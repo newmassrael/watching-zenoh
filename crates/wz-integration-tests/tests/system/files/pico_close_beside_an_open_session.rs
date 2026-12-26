@@ -77,7 +77,6 @@ int main(int argc, char **argv) {
 /// bytes the link still takes after it, and the peer hears the put sent before the close. Turned
 /// red by a close that waits for its peer beside an open session, which lets go of the link before
 /// it returns, so the peer's bytes are answered with a reset; and by one that lets go at once.
-// wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the single-threaded wz-capi-pico cdylib of its fixture; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
