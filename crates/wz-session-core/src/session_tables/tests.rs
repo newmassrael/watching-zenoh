@@ -16309,6 +16309,8 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
 /// kind no write goes to (`SessionTables::held_back_reached`), or a held-back key that leaves
 /// the count where it was (`SessionTables::declare_keyexpr_on`,
 /// `SessionTables::untell_keyexprs`).
+// The observer's tables, which ask it, are compiled with the storage profile.
+#[cfg(feature = "storage-profile")]
 #[test]
 fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     use crate::declare::remote::DeclKind;
