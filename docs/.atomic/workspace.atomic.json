@@ -13366,6 +13366,66 @@
         "the instructions saved are estimates until the official cells are read on this commit",
         "the frame of read_more_rows holds 112 bytes more on a 64-bit machine"
       ]
+    },
+    "Round 7912": {
+      "decision_summary": "A get's request leaves by one pass over its faces, its link lent once in it. Five bodies were each entered once a question, and the pass stood twice in the image.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: Session::request_pass is the first pass and every later one; own_after_take is held in the issue",
+        "crates/wz-capi-coop/src/engine/direct.rs: a face's row lends its link by one door, told whether it waits",
+        "crates/wz-runtime-coop/src/faces.rs: FaceSite::lend_where, which try_lend calls, with a test of an empty, a free and a held place",
+        "docs/size/steps/session2-stack.md: section 9.20"
+      ],
+      "verification_bullets": [
+        "the tip is 585df84aca1",
+        "wz-capi-coop tests:: with the full set of features: 1,828 passed, 0 failed, 10 ignored, read before the pass was renamed",
+        "wz-capi-coop tests:: of the one-thread form whose faces have a send place each, at the tip: 1,002 passed, 6 ignored",
+        "wz-runtime-coop faces:: with the listener, at the tip: 152 passed",
+        "an empty place answered as a held one was seen red by the new test",
+        "clippy rc 0: wz-capi-coop with all features, wz-runtime-coop with the listener",
+        "the static gates 0; land_preflight rc 0",
+        "not run: the images, the instructions and the lines of the cells"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images of S2G-1 and of S2W-1 are to be read and written in their register rows."
+      ]
+    },
+    "Round 7913": {
+      "decision_summary": "A verification lane installs the pinned nightly without letting rustup update itself. A toolchain install also looks for a newer rustup and replaces the one it runs from, so a lane on a shared machine changed the machine's own tool, and where it had no right to it failed at its first step: the first run of Layer Vcov by its own program ended there. The installs of the verification lanes and of the fuzz build now refuse the update, as Layer Z's install of the nightly its rustdoc comparison reads already did.",
+      "changes_bullets": [
+        "scripts/lib/verify-units.sh: toolchain(), which every V lane reads, installs with --no-self-update",
+        "scripts/fuzz.sh: the same"
+      ],
+      "verification_bullets": [
+        "the static gates of the tip pass; no lane was run",
+        "the failure is read from the log of Layer Vcov on a shared machine, which ended at the downloaded rustup-init"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the hosted workflows install their toolchains with the update allowed, on machines that end with the job"
+      ]
+    },
+    "Round 7914": {
+      "decision_summary": "The set land-compiles asked for no build in ten turns in a row that landed engine changes together: the widest build stood for the library's and was not due. Between two of the widest the library that ships is asked for now, once what it is made of moved. It is called for by the files and not by the range, so what one turn puts off a later one asks for. The pace follows from the one number the owner sets, the core-minutes of a day.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: CORE_MINUTES = 30 gives the widest each 96 min, the library midway, and 35 builds a day before the line is red",
+        "scripts/lib/land_compiles.py, bx.toml: what is asked for between two of the widest is said"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest (275 cases), land_compiles.py --selftest (38 cases): rc 0",
+        "the static gates of the lane: rc 0; land_preflight.py --tip: rc 0",
+        "not run: the plan over bx's own account; the core-seconds are of runs by hand, two of each build"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
