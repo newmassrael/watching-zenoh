@@ -5286,71 +5286,108 @@ impl<
             };
         };
         let life = &place.life;
-        // What the node's reading asks: the face's number, and whether the dial role's face stands
-        // by.
-        #[cfg(feature = "listen")]
-        let (id, phase) = (place.id, life.phase());
+        let Some(wire) = place.link.wire() else {
+            return FaceNews {
+                role,
+                input: self.read_linkless(faces, at, role, now_us, texts, hold),
+                closed_by_peer: false,
+            };
+        };
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
-        // A face that holds no link reads the departure of the one it lost, which the dial role's
-        // face waits for before it dials again where its departures are held for watchers.
-        let mut closed_by_peer = false;
-        // Whether the read ends a handshake this end closed for a reason no second dial answers
-        // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
+        let read = life.read_link(now_us, || wire.established(), || wire.over());
+        // A handshake this end closed for a reason no second dial answers (`Refusal::retries`),
+        // of a link the open waits on, ends the open's retry: a session that goes on without the
         // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
-        let mut refused = false;
-        let read = place.link.wire().map(|wire| {
-            let read = life.read_link(now_us, || wire.established(), || wire.over());
-            refused = read.over
-                && !life.rests_when_unreached()
-                && wire
-                    .close_reason()
-                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
-            // Asked only where the build may take a peer's Close as final.
-            closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
-                && read.input == LinkInput::Ended
-                && wire.closed_by_peer();
-            read
-        });
+        let refused = read.over
+            && !life.rests_when_unreached()
+            && wire
+                .close_reason()
+                .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
+        // Asked only where the build may take a peer's Close as final.
+        let closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
+            && read.input == LinkInput::Ended
+            && wire.closed_by_peer();
+        drop(wire);
+        #[cfg(feature = "listen")]
+        let (id, phase) = (place.id, life.phase());
         if refused {
             place.life.end_retry();
         }
+        // A link that did nothing the life reads is judged by no node.
+        #[cfg(feature = "listen")]
+        let input = if read.over || read.input != LinkInput::Tick {
+            self.read_node(faces, at, id, role, phase, read)
+        } else {
+            read.input
+        };
+        #[cfg(not(feature = "listen"))]
+        let input = read.input;
+        FaceNews {
+            role,
+            input,
+            closed_by_peer,
+        }
+    }
+
+    /// What the face at `at` holds where it holds no link in its handshake or up: the answer of its
+    /// dial, asked only while its link is that dial, which has no wire (`Self::put_dial`); a link
+    /// made as its dial began, held for its handshake while its life still dials
+    /// (`Self::put_begun`), which is the dial's answer; that the node its dial role stood by for is
+    /// free; and the departure of the link it lost, which the dial role's face waits for before it
+    /// dials again where its departures are held for watchers. A life stands by with its link let go
+    /// of (`Held` of `sources/session/unicast_link.scxml`), so only here is a stand-by read.
+    // Out of line and cold: a face is read here while it has no link, and at each step after it has
+    // one.
+    #[cold]
+    #[inline(never)]
+    fn read_linkless<P: FacePlaces<K, N>, Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        role: LinkRole,
+        now_us: u64,
+        texts: &EndpointTexts<Q>,
+        hold: &mut H,
+    ) -> LinkInput {
+        let Some(place) = faces.face_mut(at) else {
+            return LinkInput::Tick;
+        };
+        let phase = place.life.phase();
         let dialled = match place.link {
-            // A dial is asked only while its face's link is that dial, which has no wire
-            // (`Self::put_dial`).
             Link::Dialing => self.answer_dial(place, Some(now_us), texts, hold),
-            // A link made as its dial began, held for its handshake while its life still dials
-            // (`Self::put_begun`), is the dial's answer.
-            Link::Made(_) if matches!(place.life.phase(), LinkPhase::Dialing { .. }) => {
+            Link::Made(_) if matches!(phase, LinkPhase::Dialing { .. }) => {
                 Some(LinkInput::DialMade)
             }
             _ => None,
         };
         if let Some(input) = dialled {
-            return FaceNews {
-                role,
-                input,
-                closed_by_peer: false,
-            };
+            return input;
         }
-        let LinkRead { input, over } = match read {
-            Some(read) => read,
-            #[cfg(feature = "connectivity")]
-            None => LinkRead {
-                input: K::read_departure(place),
-                over: false,
-            },
-            #[cfg(not(feature = "connectivity"))]
-            None => LinkRead::NOTHING,
-        };
         #[cfg(feature = "listen")]
-        let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
+        if role == LinkRole::Dial && phase == LinkPhase::Held && P::shares_nodes() {
+            let id = place.id;
+            let stands_by = self
+                .stood_by
+                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id));
+            if !stands_by {
+                return if self.unreached {
+                    LinkInput::NodeUnreached
+                } else {
+                    LinkInput::NodeFree
+                };
+            }
+            return LinkInput::Tick;
+        }
         #[cfg(not(feature = "listen"))]
-        let _ = over;
-        FaceNews {
-            role,
-            input,
-            closed_by_peer,
+        let _ = role;
+        #[cfg(feature = "connectivity")]
+        {
+            K::read_departure(place)
+        }
+        #[cfg(not(feature = "connectivity"))]
+        {
+            LinkInput::Tick
         }
     }
 
@@ -5617,18 +5654,6 @@ impl<
                     }
                 }
             }
-        }
-        if role == LinkRole::Dial
-            && phase == LinkPhase::Held
-            && !self
-                .stood_by
-                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
-        {
-            return if self.unreached {
-                LinkInput::NodeUnreached
-            } else {
-                LinkInput::NodeFree
-            };
         }
         input
     }
