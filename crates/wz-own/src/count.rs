@@ -50,6 +50,26 @@ impl DynCount {
         }
     }
 
+    /// Count no holder until [`Self::begin`], for a value whose first holder is handed out before
+    /// the value is made: a take while a holder is left ([`Owed::retain_live`](crate::Owed)) is
+    /// refused until then, as it is of a value that is gone.
+    ///
+    /// # Safety
+    /// The count is as [`Self::new`] made it, of a first holder that is not cloned, dropped or read
+    /// through before [`Self::begin`] is called.
+    pub unsafe fn hold_back(&self) {
+        self.count.store(0, Ordering::Relaxed);
+    }
+
+    /// Count the first holder of a count held back ([`Self::hold_back`]), its value made: whoever
+    /// takes a holder from here on reads the value whole.
+    ///
+    /// # Safety
+    /// The count was held back, and this is called once, after the value was made.
+    pub unsafe fn begin(&self) {
+        self.count.store(1, Ordering::Release);
+    }
+
     /// How many holders the value has now.
     pub fn holders(&self) -> usize {
         self.count.load(Ordering::Relaxed)
@@ -214,6 +234,28 @@ mod tests {
             2,
             "CONTROL: a holder is left, so one is taken"
         );
+    }
+
+    /// A count held back lets no holder be taken until it begins, and is then a count of one: its
+    /// release is the last. Turned red by a `hold_back` that leaves the first holder counted (the
+    /// take before the value is made succeeds), or a `begin` that counts none or two (the last does
+    /// not run at the one release).
+    #[test]
+    fn a_count_held_back_lets_no_holder_be_taken_until_it_begins() {
+        let before = lasts();
+        let count = count_of(1);
+        // SAFETY: the count is new, and its first holder is this test, which uses it below alone.
+        unsafe { count.hold_back() };
+        assert!(!count.retain_live(), "nothing to hold yet");
+        assert_eq!(count.holders(), 0);
+        // SAFETY: held back just above, and begun once.
+        unsafe { count.begin() };
+        assert!(count.retain_live(), "CONTROL: a holder is taken once begun");
+        for _ in 0..2 {
+            // SAFETY: the first holder's count and the one just taken, each given back once.
+            unsafe { DynCount::release(NonNull::from(&count)) };
+        }
+        assert_eq!(lasts(), before + 1, "the last ran once");
     }
 
     /// The last release runs `last` once, and a release that leaves a holder runs nothing.
