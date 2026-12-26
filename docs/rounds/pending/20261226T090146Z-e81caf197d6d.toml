@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The walk of a face's debts hands each change back, and one loop writes it
+
+What a face is owed was written by a walk that was handed a sink and called it over its own frame,
+so the link's send ran below the walk. The walk now answers the next change and is told what came
+of it, and the loop that calls it sends. The deepest call of a declaration loses the walk's frame.
+'''
+changes = '''
+- OwedWalk in place of write_owed and its sink: next gives the change, wrote takes what came of it, ends says what is left
+- A row told ahead and a face's debts go through that one loop; both forms of write_face are deleted
+- The walk's own tests hold what it did: order, a refused key, a change that goes apart from its key
+'''
+verification = '''
+- 11 tests of the walk, 47, 91 and 22 of the engine in three feature forms, exit 0; clippy with all targets in five forms, exit 0
+- Sizes against its merge base, with the step before it: the four images as after that step, byte for byte; none of them compiles the walk
+- The stack is not measured yet
+'''
+carry = '''
+- The peak of both sessions after this step is to be measured, single-threaded and by phase
+'''
