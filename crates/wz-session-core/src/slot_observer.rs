@@ -4220,8 +4220,7 @@ mod tests {
                     &NoOtherPeers,
                     TakenAhead {
                         queries: taken,
-                        tokens: false,
-                        declares: false,
+                        ..Default::default()
                     },
                     &crate::declare_reply_sink::Unanswered,
                     &written,
@@ -4275,8 +4274,7 @@ mod tests {
                     &NoOtherPeers,
                     TakenAhead {
                         queries: taken,
-                        tokens: false,
-                        declares: false,
+                        ..Default::default()
                     },
                     &crate::declare_reply_sink::Unanswered,
                     &written,
@@ -4943,9 +4941,8 @@ mod tests {
                     event,
                     &NoOtherPeers,
                     TakenAhead {
-                        queries: false,
                         tokens: taken,
-                        declares: false,
+                        ..Default::default()
                     },
                     &crate::declare_reply_sink::Unanswered,
                     &crate::declare_reply_sink::Unanswered,

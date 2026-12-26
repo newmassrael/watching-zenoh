@@ -10027,10 +10027,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_err();
         }
         if ended {
-            let why = self.lock_called().0.engine.ended_by.take();
-            return Err(dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial));
+            return Err(self.why_the_open_ended(partial));
         }
         Ok(())
+    }
+
+    /// Why the session ended while its open read (`Self::read_until_open`), as its open answers it.
+    // Out of line, for the stack: the reads of the open run over its frame, which holds no refusal.
+    #[cold]
+    #[inline(never)]
+    fn why_the_open_ended(&self, partial: bool) -> OpenError {
+        let why = self.lock_called().0.engine.ended_by.take();
+        dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial)
     }
 
     /// Whether the open still waits for a group (`Groups::groups_open`): none in a session that
@@ -14934,24 +14942,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The look ended the session, why the last endpoint came to no link kept: the
             // face's life is due no more, and the link it brought up is owed nothing.
-            Err(SessionEndedBy(refusal)) => {
-                face.words.read.due.life.clear();
-                self.end_with_links();
-                #[cfg(feature = "group")]
-                let refusal = if grouped {
-                    refusal.map(|why| group_refusal(face.at(), why))
-                } else {
-                    refusal
-                };
-                let why = walk_ended(refusal);
-                // Of an opening the session's steps make, what its open would have answered.
-                let why =
-                    if held::RETURNS && self.links_held.load(Ordering::Relaxed) == held::OPENING {
-                        dial_refusal(why, core.fails_on_its_dials())
-                    } else {
-                        why
-                    };
-                core.engine.ended_by = Some(why);
+            Err(by) => {
+                self.end_at_look(face, core, by);
                 (replays, brought_up) = (false, false);
                 ended = true;
             }
@@ -15003,6 +14995,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "listen")]
             settled,
         }
+    }
+
+    /// The session ended at a look of `face`'s life, `by` why the last endpoint came to no link kept:
+    /// its links go with it, and what its open answers or its program reads of it is kept.
+    // Out of line, for the stack: a refusal and what it is told as lie in this frame, and not under
+    // the dial and the replay a look makes.
+    #[cold]
+    #[inline(never)]
+    fn end_at_look(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
+        by: SessionEndedBy,
+    ) {
+        let SessionEndedBy(refusal) = by;
+        face.words.read.due.life.clear();
+        self.end_with_links();
+        #[cfg(feature = "group")]
+        let refusal = if face.words.read.marks.kind() == RowKind::Group {
+            refusal.map(|why| group_refusal(face.at(), why))
+        } else {
+            refusal
+        };
+        let why = walk_ended(refusal);
+        // Of an opening the session's steps make, what its open would have answered.
+        let why = if held::RETURNS && self.links_held.load(Ordering::Relaxed) == held::OPENING {
+            dial_refusal(why, core.fails_on_its_dials())
+        } else {
+            why
+        };
+        core.engine.ended_by = Some(why);
     }
 
     /// Have `face`'s life looked at no later than `at_us`: its row's entry, which a wait reads
