@@ -466,8 +466,8 @@ on a finding.
   wz's headers are written in wz's default names and packaged in the package's (`copy_text_named`),
   so a header names wz's header by the name the package gives it. A header, an example and a
   configuration document each hold the text of the package's threading arm alone (`copy_packaged`,
-  `capi_headers.arm_text`), and `--check` refuses one that names the other arm (`carried_texts`,
-  `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
+  `capi_headers.arm_text`), and `--check` refuses one that names an arm, apart from a text that arm's
+  packages alone carry (`carried_texts`, `capi_headers.arm_findings`). `--dll-repro` builds the DLL twice
   and holds the two to the same bytes, and `--compare-builds` holds two `--build` outputs to each
   other.
 * The package DLL tells a reader nothing of how it is made (owner, 2026-12-15): it holds no
@@ -5455,10 +5455,10 @@ def check(notes: pathlib.Path | None) -> int:
     """`--check`: the texts a package carries of its source, with the usage notes and the written
     part of the release notes of the directory `notes` its maker gives when it is not None, staged
     and held as `staged_text_findings` holds them, those of its source held to naming no threading
-    arm but the package's (`capi_headers.arm_findings`), and the rows of this lane's cases held to the
-    toolchain the lane builds with (`off_pin_findings`). No build and no Windows host: a text that
-    would refuse every package, or a row no run of the lane can grade, is found where the change that
-    wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
+    arm, or no other than the one whose packages alone carry them (`capi_headers.arm_findings`), and the
+    rows of this lane's cases held to the toolchain the lane builds with (`off_pin_findings`). No build
+    and no Windows host: a text that would refuse every package, or a row no run of the lane can grade,
+    is found where the change that wrote it lands. One line a finding, with the stagings it is found in; exit 1 when any."""
     found, stagings = staged_text_findings(notes, revision_summaries(abi_register.corrected_register(ROOT)))
     for finding, where in found.items():
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
@@ -5468,8 +5468,8 @@ def check(notes: pathlib.Path | None) -> int:
     other_arm = capi_headers.arm_findings(ROOT, texts)
     for finding in other_arm:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: the {len(texts)} texts of its source, each naming no threading arm but the "
-          f"package's: {'FAIL' if other_arm else 'OK'}")
+    print(f"  pico-package check: the {len(texts)} texts of its source, each naming no threading arm but one "
+          f"whose packages alone carry it: {'FAIL' if other_arm else 'OK'}")
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
@@ -10571,7 +10571,8 @@ def selftest() -> int:
             expect(f"a text whose mark is refused is not packaged, and is named ({err})",
                    "armed.h cannot be packaged" in str(err))
         # Red where a text of the package is copied by another door than its arm's, or is one the
-        # check of the arms is not given.
+        # check of the arms is not given. Each arm by a sentence of its block in session.h.
+        said = {True: "The library's read task makes them on its thread", False: "No task reads a session"}
         carried = carried_texts()
         for multi, word in THREAD_WORDS.items():
             staged_arm = pathlib.Path(tmp) / f"staged-{multi}"
@@ -10582,7 +10583,8 @@ def selftest() -> int:
                      if re.search(rf"{re.escape(THREAD_WORDS[not multi])}|{capi_headers.MARK.pattern}",
                                   path.read_text(encoding="utf-8"))]
             expect(f"the texts of a package of the {word} library hold that arm's text alone, and no mark ({wrong})",
-                   wrong == [] and word in (staged_arm / "include" / EXT_DIR.name / "session.h").read_text(encoding="utf-8"))
+                   wrong == [] and [sentence in (staged_arm / "include" / EXT_DIR.name / "session.h").read_text(encoding="utf-8")
+                                    for sentence in (said[multi], said[not multi])] == [True, False])
             named_as = {fixed.src.relative_to(ROOT): pathlib.PurePath(fixed.rel).name for fixed in FIXED_FILES}
             read = {named_as.get(rel, rel.name) for rel, arms in carried.items() if word in arms}
             unjudged = sorted({path.name for path in own} - read)

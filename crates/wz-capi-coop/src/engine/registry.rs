@@ -512,7 +512,8 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::reply::lend_response(record, spaces, room)
+        // A build that answers queries takes each reply as what it says (`DirectSink::takes_asks`).
+        wz_session_core::reply::lend_response(record, spaces, room, cfg!(feature = "queryable"))
     }
 
     /// The owned projection of the Response `record` lends, which the lent form does not
@@ -1569,8 +1570,8 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
 }
 
 /// The sink of the application layer's own matching watches, which this engine registers none
-/// in: its matching listeners are rows of the session's tables, read after the lock's turns
-/// (`SessionTables::next_matching_change`), so no value of it is ever made and its watch lists
+/// in: its matching listeners are rows of the session's tables, read as a hold judges their
+/// filters (`SessionTables::matching_moved`), so no value of it is ever made and its watch lists
 /// stay empty.
 pub(super) enum NoWatch {}
 
@@ -2180,15 +2181,17 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 
     #[cfg(feature = "key-matching-listener")]
     fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        // The router's own tables answer once it speaks for the session, by the same policy.
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            #[cfg(test)]
+            self.looks.set(self.looks.get() + 1);
+            return routed.matches(plane, key);
+        }
         // The subscribers are counted one way under either value.
         let (true, Plane::Queryables { complete_required }) = (self.includes, plane) else {
             return self.declares(plane, key);
         };
-        // The router's own tables answer by its rule once it speaks for the session.
-        #[cfg(feature = "router")]
-        if self.routed.is_some() {
-            return self.declares(plane, key);
-        }
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         let mut declared = false;
@@ -2719,47 +2722,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         put_off.put_off();
         owed.put_off = put_off;
         true
-    }
-
-    /// A linked client's Interest of face `face`, lent where its frame lies, which the session
-    /// answers none of: its FUTURE half kept, as `Self::step_link_answer` keeps one, and
-    /// nothing answered, for the router the session may make to hold with the face
-    /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
-    /// table no longer holds keeps nothing.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keep_client_interest(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        use wz_session_core::wireexpr_resolve::ComposeRoom;
-        let Some(interest) = record.interest() else {
-            return;
-        };
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let app: &mut App<Abi> = app;
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        ) else {
-            return;
-        };
-        set.peer.subscribers_mut().take_link_interest(
-            &mut app.tables,
-            interest,
-            record.sender(),
-            true,
-            wz_session_core::pubsub::OnLinkInterest::new(&mut |_, _| false),
-            app.room.buffer(&mut Default::default()),
-        );
     }
 
     /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions

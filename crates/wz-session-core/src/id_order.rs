@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The order a table's ids are found by: the places of its rows, a byte each, the shorter id first
-//! and those of one length by their bytes. The build makes it of the table, and a reader halves it.
+//! and those of one length by their bytes. The build makes it of the table and keeps where the ids
+//! of each length begin, so a reader halves the few rows whose id is as long as the one it asks for.
 
 use core::cmp::Ordering;
 
@@ -22,13 +23,64 @@ const fn comes_before(id: &[u8], other: &[u8]) -> bool {
     false
 }
 
+/// One more than the longest id an order is made of.
+const LENGTHS: usize = 48;
+
+/// The places of a table's `N` rows in the order of their ids.
+pub(crate) struct IdOrder<const N: usize> {
+    places: [u8; N],
+    /// How many ids are shorter than each length: where those of it begin in `places`.
+    shorter: [u8; LENGTHS],
+}
+
+impl<const N: usize> IdOrder<N> {
+    /// The order of `ids`. One id twice, more ids than a byte counts and an id with no length past
+    /// its own in [`LENGTHS`] fail to compile.
+    pub(crate) const fn of(ids: &[&[u8]; N]) -> Self {
+        let mut shorter = [0u8; LENGTHS];
+        let mut room: &mut [u8] = &mut shorter;
+        let mut len = 0usize;
+        while let [slot, after @ ..] = room {
+            let mut count = 0u8;
+            let mut rest: &[&[u8]] = ids;
+            while let [id, tail @ ..] = rest {
+                assert!(
+                    id.len() < LENGTHS.saturating_sub(1),
+                    "an id is longer than an order has room for"
+                );
+                if id.len() < len {
+                    count = count.saturating_add(1);
+                }
+                rest = tail;
+            }
+            *slot = count;
+            len = len.saturating_add(1);
+            room = after;
+        }
+        Self {
+            places: order_of(ids),
+            shorter,
+        }
+    }
+
+    /// The places of the rows whose id is `len` bytes long, in the order of those ids' bytes.
+    #[inline]
+    pub(crate) fn of_length(&self, len: usize) -> &[u8] {
+        let past = self.shorter.get(len.wrapping_add(1));
+        let Some((from, to)) = self.shorter.get(len).zip(past) else {
+            return &[];
+        };
+        let run = usize::from(*from)..usize::from(*to);
+        self.places.get(run).unwrap_or_default()
+    }
+}
+
 /// The places of `ids` in their order. Each is that of the least id past the one before it, so the
-/// order holds as it is made; more ids than a byte has places for, or one id twice, fails to
-/// compile.
-pub(crate) const fn order_of<const N: usize>(ids: &[&[u8]; N]) -> [u8; N] {
+/// order holds as it is made; more ids than a byte counts, or one id twice, fails to compile.
+const fn order_of<const N: usize>(ids: &[&[u8]; N]) -> [u8; N] {
     assert!(
-        N <= 1 << u8::BITS,
-        "a row's place is past what a byte holds"
+        N <= u8::MAX as usize,
+        "a table has more rows than a byte counts"
     );
     let mut order = [0u8; N];
     let mut room: &mut [u8] = &mut order;
@@ -107,6 +159,28 @@ mod tests {
         }
         assert_eq!(halve(&[], |_| Some(Ordering::Equal)), None);
         assert_eq!(halve(&ORDER, |_| None), None, "a place with no row");
+    }
+
+    /// The rows of each length are found together, in the order of their ids' bytes, and a length no
+    /// row has, one of none and one past every id have none. Turned red by a run that begins at the
+    /// rows of the length before, or takes those of the one after.
+    #[test]
+    fn the_rows_of_a_length_are_found_together() {
+        const IDS: [&[u8]; 5] = [b"bb", b"a", b"dddd", b"ba", b"c"];
+        const ORDER: IdOrder<5> = IdOrder::of(&IDS);
+        for (len, places) in [
+            (0, &[][..]),
+            (1, &[1, 4]),
+            (2, &[3, 0]),
+            (3, &[]),
+            (4, &[2]),
+            (5, &[]),
+            (LENGTHS - 1, &[]),
+            (LENGTHS, &[]),
+            (usize::MAX, &[]),
+        ] {
+            assert_eq!(ORDER.of_length(len), places, "{len}");
+        }
     }
 
     /// One id twice has no order.

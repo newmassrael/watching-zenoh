@@ -52,7 +52,7 @@ pub enum EitherLinks<A, B> {
     Right(B),
     /// Both stacks, the first the system's sockets and the second the program's transport
     /// (`link-settings`): a link opens over the one its endpoint states
-    /// (`SessionLinks::begin_dial_on`, `SessionLinks::open_listener_on`,
+    /// (`SessionLinks::begin_dial_on`, `SessionLinks::listen_on_in`,
     /// `SessionLinks::open_group_on`), and one stated for neither over the config's, the
     /// program's transport, which the session is handed.
     #[cfg(feature = "link-settings")]
@@ -714,8 +714,17 @@ where
         on_side!(EitherListener, self, listener => listener.local())
     }
 
+    // Each stack's in a frame of its own, for the stack: a link one takes off its port is not made
+    // over the room the other makes its links in.
     fn accept_in(&self, place: &mut dyn BodyPlace<P>) -> Taken {
-        on_side!(EitherListener, self, listener => listener.accept_in(place))
+        #[inline(never)]
+        fn off<P: LinkBody<N>, N: CountKind>(
+            listener: &impl LinkListener<P, N>,
+            place: &mut dyn BodyPlace<P>,
+        ) -> Taken {
+            listener.accept_in(place)
+        }
+        on_side!(EitherListener, self, listener => off(listener, place))
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -793,6 +802,27 @@ where
         Err(links) => {
             links.begin_initiator_for(to, peer, |dial| keep.keep(EitherDial::Right(dial)), place)
         }
+    }
+}
+
+/// Listen on `at` for `endpoint` over the stack `on` names, the first of two or the second, its
+/// listener handed to `keep` as the side it is on: the one body of every port two stacks open, as
+/// [`begin_on_side`] is of every dial.
+#[cfg(feature = "alloc")]
+fn listen_on_side<N, A, B>(
+    on: Result<&A, &B>,
+    at: Locator,
+    endpoint: &str,
+    keep: impl FnOnce(EitherListener<A::Listener, B::Listener>) -> Result<(), LinkOpenError>,
+) -> Result<(), LinkOpenError>
+where
+    N: CountKind,
+    A: SessionLinks<N>,
+    B: SessionLinks<N, Body = A::Body>,
+{
+    match on {
+        Ok(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Left(port))),
+        Err(links) => links.listen_in(at, endpoint, |port| keep(EitherListener::Right(port))),
     }
 }
 
@@ -1184,19 +1214,22 @@ where
         at: Locator,
         endpoint: &str,
     ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Left(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            Self::Right(links) => links
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
+        crate::session_drive::listener_of(|keep| self.listen_in(at, endpoint, keep))
+    }
+
+    fn listen_in(
+        &self,
+        at: Locator,
+        endpoint: &str,
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-        }
+            Self::Both(both) => Err(&both.program),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     fn open_group(
@@ -1311,23 +1344,20 @@ where
     }
 
     #[cfg(feature = "link-settings")]
-    fn open_listener_on(
+    fn listen_on_in(
         &self,
         at: Locator,
         endpoint: &str,
         carrier: LinkCarrier,
-    ) -> Result<Self::Listener, LinkOpenError> {
-        match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
-                .program
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Right),
-            Self::Both(both) => both
-                .system
-                .open_listener_for(at, endpoint)
-                .map(EitherListener::Left),
-            _ => self.open_listener_for(at, endpoint),
-        }
+        keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
+    ) -> Result<(), LinkOpenError> {
+        let on = match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
+            Self::Both(both) => Ok(&both.system),
+        };
+        listen_on_side(on, at, endpoint, keep)
     }
 
     #[cfg(feature = "link-settings")]
@@ -1379,7 +1409,7 @@ mod tests {
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc};
     use crate::session_drive::{
-        AfterUnit, Dialled, HeapBody, HeldDial, OnUnit, OpenedLink, SessionDatagramLink,
+        AfterUnit, Dialled, HeapBody, HeldDial, HeldUnit, OpenedLink, SessionDatagramLink,
     };
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
@@ -1389,15 +1419,18 @@ mod tests {
     /// A link that sends through, lends its tag as the one datagram it reads, and holds input
     /// exactly when the first stack opened it, so a test reads which stack's link it was handed
     /// through any handle on it.
-    struct Held(u8);
+    struct Held([u8; 1]);
     impl SessionDatagramLink for Held {
         fn service(&self) {}
-        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-            f(&[self.0]);
-            true
+        fn next_unit(&self) -> Option<HeldUnit> {
+            // SAFETY: the tag is the link's, never written.
+            Some(unsafe { HeldUnit::at(&self.0, 0) })
+        }
+        fn unit_over(&self, _unit: HeldUnit, _after: AfterUnit) -> bool {
+            self.holds_input()
         }
         fn holds_input(&self) -> bool {
-            self.0 == LEFT
+            self.0 == [LEFT]
         }
     }
     impl BoxedLinkDriver for Held {
@@ -1411,7 +1444,7 @@ mod tests {
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the
     /// table of the session's link.
     fn made(tag: u8) -> OpenedLink<OwnedHeapLink> {
-        let whole = CellRc::try_boxed(Held(tag)).expect("the heap has room");
+        let whole = CellRc::try_boxed(Held([tag])).expect("the heap has room");
         let Ok(opened) = crate::ip_link::owned_behind_tables(whole) else {
             panic!("a link made just now has one handle");
         };
@@ -1729,7 +1762,7 @@ mod tests {
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
             First::dials(to)?;
-            HeapBody::write(place, Held(LEFT))
+            HeapBody::write(place, Held([LEFT]))
         }
         fn begin_initiator_in(
             &self,
@@ -1766,7 +1799,7 @@ mod tests {
             if !core::mem::replace(&mut self.0, false) {
                 return None;
             }
-            Some(HeapBody::write(place, Held(LEFT)))
+            Some(HeapBody::write(place, Held([LEFT])))
         }
     }
 
@@ -1806,7 +1839,7 @@ mod tests {
             _port: u16,
             place: &mut dyn BodyPlace<HeapBody>,
         ) -> Result<(), LinkOpenError> {
-            HeapBody::write(place, Held(RIGHT))
+            HeapBody::write(place, Held([RIGHT]))
         }
         fn open_initiator_in(
             &self,
@@ -1831,7 +1864,7 @@ mod tests {
             if !self.1.replace(false) {
                 return Taken::Nothing;
             }
-            Taken::written(HeapBody::write(place, Held(RIGHT)))
+            Taken::written(HeapBody::write(place, Held([RIGHT])))
         }
         fn links_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(7))
@@ -1900,14 +1933,6 @@ mod tests {
                     tag = Some(*only);
                 }
             }));
-            let mut thin = None;
-            assert!(opened
-                .pump()
-                .lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
-                    thin = bytes.first().copied();
-                    AfterUnit::Passed
-                })));
-            assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }
         let dialled = left()
@@ -3189,15 +3214,30 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Program),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Program,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::Config),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::Config,
+                    keep
+                )),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, "", LinkCarrier::System),
+                crate::session_drive::listener_of(|keep| links.listen_on_in(
+                    at,
+                    "",
+                    LinkCarrier::System,
+                    keep
+                )),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(

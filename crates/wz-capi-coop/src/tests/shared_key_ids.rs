@@ -16,6 +16,7 @@ use wz_capi_port::FilteredPut;
 use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeyWireForm, RetractionNaming, SessionPolicy};
 use wz_session_core::policy_binding::PolicyValue;
@@ -869,8 +870,40 @@ fn a_reply_under_the_declared_form_names_its_key_whole() {
     });
 }
 
+/// What a link does of the shared key ids once it is made takes no memory of the heap, whatever
+/// its peer asks: the queries it notes past the most it keeps, a reply named by one, the end of
+/// each, and the declarations and retractions of the dictionary's keys it is not sent. Turned red
+/// by a table of the noted queries or of the withheld declarations that grows.
 #[test]
-fn the_session_declares_no_key_expression_under_an_id_of_the_dictionary() {
+fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
+    use wz_session_core::shared_key_ids::{LinkKeys, ReplyKey};
+    let most = SessionLimits::defaults().link_noted_requests();
+    let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, most);
+    let queries = u32::try_from(most + 3).expect("the build's rows fit in 32 bits");
+    let (mut mirrored, mut withheld) = (0, 0);
+    let allocations = super::redial_heap::counted(|| {
+        for rid in 0..queries {
+            keys.note_request(rid, 43, Some("/x"), true, false);
+        }
+        for rid in 0..queries {
+            mirrored += usize::from(keys.reply_key(rid, "lab/q/x") != ReplyKey::Literal);
+            keys.forget_request(rid);
+        }
+        for (id, key) in [(40, "lab/rig"), (41, "lab/rig/alpha"), (43, "lab/q")] {
+            withheld += usize::from(keys.withholds_declaration(id, key, false));
+            withheld += usize::from(keys.withholds_retraction(id, false));
+        }
+    });
+    assert_eq!(allocations, 0, "no memory of the heap");
+    assert_eq!(
+        (mirrored, withheld),
+        (most, 6),
+        "CONTROL: the newest queries are kept and the dictionary's declarations withheld"
+    );
+}
+
+#[test]
+fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let held = Arc::new(KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid"));
@@ -878,6 +911,11 @@ fn the_session_declares_no_key_expression_under_an_id_of_the_dictionary() {
         let id = |hold: wz_capi_port::KeyHold| crate::tests::held_mapping(&hold);
         assert_eq!(with.acquire_keyexpr("lab/x").map(id), Ok(3));
         assert_eq!(with.acquire_keyexpr("lab/y").map(id), Ok(4));
+        assert_eq!(
+            with.acquire_keyexpr("lab/two").map(id),
+            Ok(2),
+            "but the key the dictionary numbers so"
+        );
         let (without, _) = listener(&sim, None, KeyWireForm::Declared);
         assert_eq!(
             without.acquire_keyexpr("lab/x").map(id),
@@ -986,9 +1024,9 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec
 
 /// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
 /// declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a link
-/// that declares or retracts a key of the dictionary to a peer that holds it
-/// (`SessionLinkActions::send_declare_keyexpr`, `send_undeclare_kexpr`).
+/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a session
+/// that tells a peer that holds the dictionary a key of it, or that it went
+/// (`ToldFace::hears`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
@@ -1009,6 +1047,38 @@ fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
             "CONTROL: upstream's form declares both"
         );
         assert_eq!(retracted, [held, outside]);
+    });
+}
+
+/// A key of the dictionary held and let go of on a `shared` link to a peer walks no face for what
+/// it is owed: the peer is told nothing of it, so its going owes the peer nothing. The CONTROL is
+/// a key outside the dictionary, whose retraction is owed. Turned red by a face marked as told a
+/// key its peer holds already (`Replays::hand_declared`).
+#[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+#[test]
+fn a_key_every_peer_holds_owes_no_face_anything() {
+    use std::sync::atomic::Ordering::Relaxed;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+        let engine = open_keyed(
+            &sim,
+            sim.config(),
+            Some(dictionary()),
+            policy_of(KeyWireForm::Shared),
+        )
+        .expect("the session opens");
+        sim.rest(&engine);
+        let walks_of = |key: &str| {
+            let before = engine.takes.owed_walks.load(Relaxed);
+            engine
+                .acquire_keyexpr(key)
+                .expect("a session with ids left declares")
+                .release(&*engine);
+            engine.takes.owed_walks.load(Relaxed) - before
+        };
+        assert_eq!(walks_of(ASKED), 0, "seed {seed:#x}");
+        assert!(walks_of("lab/mark") > 0, "CONTROL (seed {seed:#x})");
     });
 }
 

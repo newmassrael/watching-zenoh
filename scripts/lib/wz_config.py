@@ -3300,9 +3300,18 @@ def validate_limits(limits: list[dict]) -> list[str]:
 
 POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+# Who does what a policy says once a session's router speaks for it: one of the words, or the
+# values the router does as. `any` is the router in one way whatever the value.
+ON_NODE_KEY = "on_node"
+ON_NODE_WORDS = ("session", "router", "any")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
+               "original_default", "defect", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis",
+               ON_NODE_KEY}
+
+# The crates whose sources are the router: a policy one of them reads is the router's
+# (`router_policy_findings`).
+ROUTER_CRATES = ("wz-router-core", "wz-routing-graph", "wz-node-time")
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3333,6 +3342,76 @@ def policy_binding_problems(pid: str, pol: dict) -> list[str]:
     elif mutability is not None and "boundary" in pol:
         out.append(f"{where}: `boundary` is stated only by a 'quiescent' policy; its `mutability` "
                    f"is {mutability!r}")
+    return out
+
+
+def on_node_problems(pid: str, pol: dict) -> list[str]:
+    """Who does what a policy says once the session's router speaks for it (`on_node`): the
+    session, the router, the router in one way whatever the value, or the values the router does
+    as, some of the policy's and not all of them. Every policy states it: one that did
+    not would be a value a node was told and does not run."""
+    where = f"policy `{pid}`"
+    if ON_NODE_KEY not in pol:
+        return [f"{where}: it states no `{ON_NODE_KEY}`, who does what it says once the session's "
+                f"router speaks for it: one of {', '.join(ON_NODE_WORDS)}, or the values the "
+                "router does as"]
+    said = pol[ON_NODE_KEY]
+    if isinstance(said, str):
+        return [] if said in ON_NODE_WORDS else [
+            f"{where}: `{ON_NODE_KEY}` is {said!r}, one of {', '.join(ON_NODE_WORDS)} or a list"]
+    values = policy_values(pol)
+    if (not isinstance(said, list) or not said or len(set(map(str, said))) != len(said)
+            or any(v not in values for v in said)):
+        return [f"{where}: `{ON_NODE_KEY}` lists values of the policy, each once: {', '.join(values)}"]
+    if len(said) == len(values):
+        return [f"{where}: `{ON_NODE_KEY}` lists every value, which is `any`"]
+    return []
+
+
+def on_node_bits(pol: dict) -> int:
+    """The values of `pol` a session may run and become a node, a bit for each by its place."""
+    said = pol[ON_NODE_KEY]
+    values = policy_values(pol)
+    return sum(1 << at for at, value in enumerate(values) if isinstance(said, str) or value in said)
+
+
+def router_sources() -> dict[str, str]:
+    """What each source of the router (`ROUTER_CRATES`) but its tests says outside its comments."""
+    out: dict[str, str] = {}
+    for crate in ROUTER_CRATES:
+        for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+            rel = path.relative_to(ROOT)
+            if "tests" in path.stem or path.stem.startswith("test_") or "tests" in rel.parts:
+                continue
+            out[str(rel)] = re.sub(r"(?m)^\s*//.*$", "", path.read_text(encoding="utf-8"))
+    return out
+
+
+def policy_forms(text: str) -> dict[str, set[str]]:
+    """The accessors each form of the session core's `policy.rs` reads off a snapshot at once
+    (`ErrForm::of`), so what takes a form reads each of them."""
+    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of\(policy: &SessionPolicy\)"
+                        r" -> Self \{([\s\S]*?)\n    \}", text)
+    return {form[1]: set(re.findall(r"policy\.(\w+)\(\)", form[2])) for form in forms}
+
+
+def router_policy_findings(policies: list[dict], sources: dict[str, str],
+                           forms: dict[str, set[str]]) -> list[str]:
+    """Each policy's `on_node` against what the router's sources read: a policy that is the
+    router's is read there, by its accessor, by its type or in a form of several (`forms`), and one
+    that is not is read nowhere in it."""
+    out: list[str] = []
+    for pol in policies:
+        pid = pol["id"]
+        held_in = "".join(rf"|\b{form}::of\(" for form, read in forms.items() if snake(pid) in read)
+        reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b{held_in}")
+        readers = [name for name, text in sources.items() if reads.search(text)]
+        if pol[ON_NODE_KEY] == "router" and not readers:
+            out.append(f"policy `{pid}`: `{ON_NODE_KEY}` is 'router', and no source of "
+                       f"{', '.join(ROUTER_CRATES)} reads it")
+        elif pol[ON_NODE_KEY] != "router" and readers:
+            out.append(f"policy `{pid}`: {', '.join(readers)} reads it, so its `{ON_NODE_KEY}` is "
+                       f"'router', not {pol[ON_NODE_KEY]!r}")
     return out
 
 
@@ -3727,6 +3806,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
         out += package_item_problems(pid, pol)
+        out += on_node_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -8312,8 +8392,11 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
             "    }", "",
             "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
-            "    pub(crate) fn held_at(self) -> HeldAt {",
-            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    pub(crate) const fn held_at(self) -> HeldAt {",
+            "        match HELD_AT.split_at_checked(self as usize) {",
+            "            Some((_, [held, ..])) => *held,",
+            "            _ => HeldAt::NONE,",
+            "        }",
             "    }", "}", "",
             "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
             "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
@@ -8321,6 +8404,25 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "/// compiler specializes that reader and writer into, a body of code for each policy."]
     out += per_policy_table_rust(pols, "static HELD_AT: [HeldAt; POLICY_COUNT] =",
                                  lambda pol: f"field_held!({camel(pol['id'])}, {snake(pol['id'])})")
+    out += ["",
+            "/// The values of each policy a session may run and become a node, a bit for each by its place",
+            "/// among the policy's values, in the order of [`SnapshotField`]: every value but where the router",
+            "/// does as some of them alone (`on_node` of the declaration), which",
+            "/// [`SessionPolicy::kept_from_node`] reads."]
+    out += per_policy_table_rust(pols, "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] =",
+                                 lambda pol: f"{on_node_bits(pol):#b}")
+    # A policy of a capability the build leaves out runs its first value and has no row.
+    alone = [pol for pol in pols if carrier_feature(pol) is not None and not on_node_bits(pol) & 1]
+    out += ["",
+            "/// The policies the build has no row of, as it does not carry their capability, whose one value",
+            "/// keeps a session from becoming a node."]
+    if alone:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &["]
+        for pol in alone:
+            out += [f'    #[cfg(not(feature = "{carrier_feature(pol)}"))]', f'    "{pol["id"]}",']
+        out += ["];"]
+    else:
+        out += ["pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];"]
     out += ["", "/// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`]."]
     out += per_policy_table_rust(pols, "const NAME_PARTS: [&str; POLICY_COUNT] =",
                                  lambda pol: f"{camel(pol['id'])}::NAMES")
@@ -11313,6 +11415,9 @@ def cmd_check() -> int:
                     decl["caps"], manifest_package(ROOT / "crates" / crate / "Cargo.toml"),
                     path.parent.name, manifest_features(path))
         findings += host_reach_findings(*host_graph())
+        findings += router_policy_findings(
+            decl["policies"], router_sources(),
+            policy_forms((ROOT / "crates/wz-session-core/src/policy.rs").read_text(encoding="utf-8")))
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -11595,6 +11700,7 @@ binding = "live"
 mutability = "quiescent"
 boundary = "the next time the link opens"
 wire = "visible"
+on_node = "session"
 since = 3
 help = '''
 How the wire is set.
@@ -11610,6 +11716,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = ["on"]
 since = 3
 help = '''
 Flush early.
@@ -13437,6 +13544,33 @@ def cmd_selftest() -> int:
            policy_refused('boundary = "the next time the link opens"\n', "", "states its `boundary`"))
     expect("a live policy that changes at once, with no boundary, validates",
            validate_decl(read_decl_toml(with_policy.replace(quiescent, 'mutability = "hot"\n'))) == [])
+    # Who does what a policy says once the session's router speaks for it (`on_node`).
+    expect("a policy that does not say who does it on a node is refused",
+           policy_refused('on_node = "session"\n', "", "policy `wire-mode`: it states no `on_node`"))
+    expect("a word that says no one is refused",
+           policy_refused('on_node = "session"', 'on_node = "nobody"', "`on_node` is 'nobody'"))
+    expect("a list of what a node does as names values of the policy, each once and not all",
+           policy_refused('on_node = ["on"]', 'on_node = ["loud"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["on", "on"]', "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', "on_node = []", "`on_node` lists values")
+           and policy_refused('on_node = ["on"]', 'on_node = ["off", "on"]', "which is `any`"))
+    rpolicies = emit_rust_policies(pdecl)
+    expect("each policy's row says which of its values a session becomes a node with",
+           "pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [0b111, 0b10];\n" in rpolicies)
+    on_router = [{**p, ON_NODE_KEY: "router"} for p in pdecl["policies"]]
+    reads_both = {"a.rs": "if policy.eager_flush() {}\nuse x::policy::WireMode;\n"}
+    expect("a policy is the router's exactly where the router's sources read it",
+           router_policy_findings(on_router, reads_both, {}) == []
+           and router_policy_findings(pdecl["policies"], {"a.rs": "fn other() {}"}, {}) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn eager_flush_of() {}"}, {})) == 2
+           and len(router_policy_findings(pdecl["policies"], reads_both, {})) == 2)
+    forms = policy_forms("impl Other {\n    pub const fn new() -> Self {\n    }\n}\n\n"
+                         "impl BothForm {\n    pub const fn of(policy: &SessionPolicy) -> Self {\n"
+                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n")
+    expect("a form read off a snapshot at once reads each policy it holds",
+           forms == {"BothForm": {"eager_flush", "wire_mode"}}
+           and router_policy_findings(on_router, {"a.rs": "let f = BothForm::of(&p);"}, forms) == []
+           and len(router_policy_findings(on_router, {"a.rs": "fn f(f: BothForm) {}"}, forms)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).
     carried_bare = with_policy.replace('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
                                        'kconfig = "WZ_POLICY_EAGER_FLUSH"\ncapability = "a"\n')
@@ -13451,6 +13585,11 @@ def cmd_selftest() -> int:
         '\n[policy.original_default]\nzenoh-pico = "on"\nzenoh = "off"\n')
     expect("a bool policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(carried_text)) == [])
+    expect("a policy of a capability the build leaves out keeps every session off a node where its "
+           "first value does",
+           "pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];\n" in rpolicies
+           and '= &[\n    #[cfg(not(feature = "carries-a"))]\n    "eager-flush",\n];\n' in
+               emit_rust_policies(decl_of(read_decl_toml(carried_text))))
     expect("a policy that turns on a capability the declaration does not have is refused",
            any("`capability` is 'zz', which names no declared capability" in p
                for p in validate_decl(read_decl_toml(carried_text.replace('capability = "a"',
@@ -13495,6 +13634,7 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
+on_node = "any"
 since = 3
 help = '''
 Close early.
@@ -14184,7 +14324,7 @@ Close early.
            and "=> WireMode::NAMES" not in rpolicies
            and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
                "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
-           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "        match HELD_AT.split_at_checked(self as usize) {\n" in rpolicies
            and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing

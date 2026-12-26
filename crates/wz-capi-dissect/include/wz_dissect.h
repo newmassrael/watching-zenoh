@@ -9246,10 +9246,10 @@ int wz_dissect_pcap_local_options_of_link_type(
  *
  * WHAT IT COUNTS ONCE A CEILING HAS TRIMMED (census revision 25). Every
  * message the planes have folded since they began, the trimmed ones included,
- * as this handle's field documents and end-to-end judge read them: a record
- * whose declaration a ceiling took keeps its key, where a census of what is
- * held would call it unresolved for a reason that is the ceiling's and not the
- * traffic's. The document is the one a container function writes over a capture
+ * as this handle's field documents and end-to-end judge read them. A record
+ * whose declaration a ceiling took keeps its key, here and in every document of
+ * what is held: what a message a ceiling takes declared of the key ids is kept
+ * when the message goes, whether a call had read it or not. The document is the one a container function writes over a capture
  * that kept every one of those messages; until a list is trimmed it is the
  * container function's for the same packets. Its "observed" object says what it
  * covers:

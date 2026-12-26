@@ -1083,10 +1083,6 @@ wz-runtime-tokio:face_pump::tests:::02dad6f1 66 wz-runtime-tokio:1518e00e
 wz-runtime-tokio:lifecycle_seal:::feee384c 39 wz-runtime-tokio:5f4757e9
 wz-runtime-tokio:multicast_glue:4c31cf14 51 wz-runtime-tokio:05ba8304
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 53 wz-runtime-tokio:4bf74d27
-wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa 36 wz-runtime-tokio:f8d7dc85
-wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb 51 wz-runtime-tokio:e8b78544
-wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc 16 wz-runtime-tokio:d5444f7e
-wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e 60 wz-runtime-tokio:11a5be8a
 wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 40 wz-runtime-tokio:4f60a7a1
 wz-session-control:*:ffffffff 8 wz-session-control:18fc5fc4
 wz-session-control:change::tests:::643275c1 8 wz-session-control:56aea337

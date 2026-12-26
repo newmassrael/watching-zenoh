@@ -8,6 +8,17 @@
 //! sent under the same promises, every face of the set or none, each pass judged by
 //! `wz_session_core::atomic_tx::Rooms::decide_set`.
 //!
+//! Every link the publish reaches, a group's among them, is asked for room before any is sent it,
+//! and it is sent to all of them or to none. A link that keeps frames holds the records it promised
+//! from every other sender. A socket that keeps nothing, a datagram link's or a group's, promises
+//! what it takes at that moment, and before the write another put, a keep-alive or another session
+//! on the same socket may take that room: the send made under the promise then waits in the socket
+//! until it is taken, so the link is sent the publish late and is not left out. No lock is kept over
+//! the asking and the sending for it. The first frame of a chain counts as begun, and the rest goes
+//! on to its end whatever the publish's own deadline. Where a link takes nothing of a begun chain
+//! for a whole lease, a peer's link is given up, and on a group the rest is cut, counted a drop and
+//! answered `FanoutError::Expired`, the group staying open.
+//!
 //! Upstream has no such form: its router sends a publish to each face on its own terms. The
 //! form is wz's, and a session whose policy does not admit it refuses it by name.
 
@@ -52,6 +63,18 @@ impl Promised {
     /// that sends no owned message under a promise, which makes none to hold.
     pub(in crate::engine) fn owned(push: OwnedPush) -> Option<Self> {
         <OwnedPushes as Presence>::record(Box::new(push)).map(Self::Owned)
+    }
+
+    /// The Push is sent to a group, `over` where the wait for its room is spent
+    /// (`FramesRoom::on_group`).
+    #[cfg(all(wz_atomic_tx, feature = "group"))]
+    pub(in crate::engine) fn on_group(&mut self, over: bool) {
+        match self {
+            Self::Parts(room) => room.on_group(over),
+            Self::Owned(owned) => <OwnedPushes as Presence>::read_mut(owned)
+                .room
+                .on_group(over),
+        }
     }
 }
 

@@ -270,6 +270,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_names_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -463,7 +464,8 @@ fn main() {
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
-    if pushes && (face_places || send_lock) {
+    let prepared_puts = pushes && (face_places || send_lock);
+    if prepared_puts {
         println!("cargo:rustc-cfg=wz_prepared_puts");
         // Such a put may name the nodes it goes to and ask what became of it on each link, both
         // read off what each face tells with no lock: its node, which a face tells in a build that
@@ -781,14 +783,6 @@ fn main() {
     if face_set_lends {
         println!("cargo:rustc-cfg=wz_face_set_lends");
     }
-    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face) and the synced event. A Push reads its
-    // peer's class and link in the lend that finds its face.
-    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
-    {
-        println!("cargo:rustc-cfg=wz_face_set_reads");
-    }
     // What is handed to the program's subscribers past a walk's pin: a sample, and a token's
     // news (`liveliness`), which stop at the session's close.
     // A sample handed to the subscribers a fan reaches (`Walk::Sample`): a Push's, and a sample a
@@ -837,19 +831,45 @@ fn main() {
             pushes_apart = true;
         }
     }
+    // A link's read keeps the keys its peer's ids name, each with the row it reached: with their texts
+    // where a team's threads would meet on the session's lock for them, and else, in a build whose peers
+    // name keys by a list every node holds, by where each lies, those its peer declared with them
+    // (`src/engine/push/repeats.rs`).
+    let listed = set("CARGO_FEATURE_STATIC_KEY_IDS") || set("CARGO_FEATURE_SHARED_KEY_IDS");
+    let names_placed = push_runs && listed && !pushes_apart;
+    if pushes_apart || names_placed {
+        println!("cargo:rustc-cfg=wz_names_kept");
+    }
+    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
+    // (`get-legs-by-face`; a count of Finals reads no face), the synced event, and the text of a name
+    // kept by where it lies.
+    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
+        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
+        || names_placed
+    {
+        println!("cargo:rustc-cfg=wz_face_set_reads");
+    }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
-    // marks of the faces' owners.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans, the
+    // marks of the faces' owners and the slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables = plans
+    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
+    let row_tables = plans
         || pushes_apart
         || owes_answers
-        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
+    if row_tables {
+        println!("cargo:rustc-cfg=wz_row_tables");
+    }
+    let engine_tables = row_tables
+        || owners
+        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
+        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {

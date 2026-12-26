@@ -125,6 +125,7 @@ that has no list judges nothing: the list is born in the range.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import pathlib
 import os
@@ -140,6 +141,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+#: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
+#: each held to the other, so a change of either is judged before it lands.
+ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/*",
+                         "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
@@ -196,6 +201,10 @@ _DIVERGES = re.compile(
     r"|\bpico\b[^.]{0,80}\b(diverg\w*|departs?|differs?|not follow(ed)?|bug|defect\w*|quirk)\b"
     r"|where (zenoh-)?pico\b|pico-faithful", re.I)
 _COMMENT = re.compile(r"\s*//[/!]?\s?(.*)")
+#: Lines that hold a comment and nothing else, one after another.
+_COMMENT_RUN = re.compile(r"^[^\S\n]*//.*(?:\n[^\S\n]*//.*)*", re.M)
+#: What a source holds wherever a paragraph of it names a cell, over two lines too.
+_CELL_WRITTEN = re.compile(r"cell[\s/!]+\x60")
 _CELL_NAMED = re.compile(r"\bcell \x60([A-Za-z_]\w* \d+ [a-z0-9-]+)\x60")
 #: The sources whose comments are read.
 COMMENTED = "crates"
@@ -209,6 +218,8 @@ _HOLDS = re.compile(r'\bJudgedCell::named\(\s*(?:"([^"\\]*)"\s*,?\s*\))?')
 #: another file is missed.
 _RUNS_WZ = re.compile(r'\bwz_capi_pico_cdylib(_of)?\(|\bwz_cdylib\(|"wz_capi_pico"')
 _RUNS_PICO = re.compile(r"\bzenoh_pico_(shared_library|library_dir)\(|\bpico_library\(")
+#: What every form of _RUNS_PICO holds, asked first of a source: few hold one.
+_PICO_CALLS = ("zenoh_pico_shared_library(", "zenoh_pico_library_dir(", "pico_library(")
 _JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 
 
@@ -343,32 +354,42 @@ def comment_paragraphs(text: str) -> list[tuple[int, str]]:
     """The paragraphs of the line comments of the Rust source `text`, each with the line it begins
     at: a run of comment lines a blank one or a line of code ends."""
     out: list[tuple[int, str]] = []
-    at, held = 0, []
-    for number, line in enumerate([*text.splitlines(), ""], 1):
-        m = _COMMENT.fullmatch(line)
-        if m and m[1].strip():
-            at = at if held else number
-            held.append(m[1].strip())
-        elif held:
-            out.append((at, " ".join(held)))
-            held = []
+    first, counted = 1, 0
+    for run in _COMMENT_RUN.finditer(text):
+        first += text.count("\n", counted, run.start())
+        counted = run.start()
+        at, held = 0, []
+        for number, line in enumerate([*run[0].split("\n"), ""], first):
+            m = _COMMENT.fullmatch(line)
+            if m and m[1].strip():
+                at = at if held else number
+                held.append(m[1].strip())
+            elif held:
+                out.append((at, " ".join(held)))
+                held = []
     return out
 
 
 def cells_named(text: str) -> list[tuple[int, str]]:
     """The cell each comment of the Rust source `text` names, with the line its paragraph begins at."""
+    if _CELL_WRITTEN.search(text) is None:
+        return []  # most sources, and their paragraphs are not read
     return [(at, key) for at, said in comment_paragraphs(text) for key in _CELL_NAMED.findall(said)]
 
 
 def judging_comments(text: str) -> list[tuple[int, str]]:
     """The paragraphs of comments of `text` that say zenoh-pico and wz differ and name no cell."""
+    if "pico" not in text.lower():
+        return []  # every form of _DIVERGES names pico
     return [(at, said) for at, said in comment_paragraphs(text)
-            if _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
+            if "pico" in said.lower() and _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
 
 
 def cells_held(text: str) -> list[tuple[int, str | None]]:
     """The cells in which the code of the Rust source `text` holds two answers, each with its line, and
     None where the name is no literal. A comment holds nothing."""
+    if "JudgedCell" not in text:
+        return []
     code = "\n".join("" if _COMMENT.fullmatch(line) else line for line in text.splitlines())
     return [(code.count("\n", 0, m.start()) + 1, m[1]) for m in _HOLDS.finditer(code)]
 
@@ -389,6 +410,8 @@ def held_findings(path: str, text: str, rows: dict[str, str]) -> list[str]:
 def judges_by_itself(text: str) -> bool:
     """Whether the Rust source `text` has a test that runs the two libraries and judges them by
     neither the doors nor the table."""
+    if "#[test]" not in text or not any(call in text for call in _PICO_CALLS):
+        return False
     code = "\n".join(line for line in text.splitlines() if not _COMMENT.fullmatch(line))
     return ("#[test]" in code and _RUNS_WZ.search(code) is not None and _RUNS_PICO.search(code) is not None
             and _JUDGES.search(code) is None)
@@ -651,11 +674,15 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
 
 
 def tree_reader(root: pathlib.Path) -> Reader:
+    @functools.cache  # many rows cite one file
     def read(path: str) -> str | None:
         target = root / path
-        # A path that leaves the tree reads nothing, whatever place the tree has.
+        # A path that leaves the tree reads nothing, whatever place the tree has. zenoh-pico's place in a
+        # checkout made beside a clone is a link to the clone's (git_tree.link_submodules), so a path of it
+        # is held to where that leads.
+        within = root / PICO_PIN if path.startswith(PICO_ROOT) else root
         try:
-            target.resolve().relative_to(root.resolve())
+            target.resolve().relative_to(within.resolve())
         except ValueError:
             return None
         if not target.is_file():
@@ -2509,6 +2536,19 @@ def selftest() -> int:
         failures.append(f"the tree's reference and tables do not load: {found[0]}")
     else:
         read = tree_reader(ROOT)
+        with tempfile.TemporaryDirectory(prefix="pico-differential-") as tmp:
+            beside = pathlib.Path(tmp) / "tree"
+            (beside / PICO_PIN).parent.mkdir(parents=True)
+            (pathlib.Path(tmp) / "held").mkdir()
+            for at in ("held/api.h", "outside"):
+                (pathlib.Path(tmp) / at).write_text("a text", encoding="utf-8")
+            (beside / PICO_PIN).symlink_to(pathlib.Path(tmp) / "held", target_is_directory=True)
+            there = tree_reader(beside)
+            if there(PICO_ROOT + "api.h") != "a text":
+                failures.append("a file of zenoh-pico was not read where its place is a link to another checkout's")
+            for gone in ("../outside", PICO_ROOT + "../outside"):
+                if there(gone) is not None:
+                    failures.append(f"the path {gone}, which leaves the tree, was read")
         _, moved = load(ROOT, lambda _root: "0" * 40)
         if not any("draw it again at the pin" in line for line in moved):
             failures.append("a reference drawn at another pin than the tree's did not turn the check red")
