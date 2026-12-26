@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A payload, a slice and a key told a length no object has, one past half the address space, is refused where it is given, and every length up to it is counted whole. Such a length was taken with Z_OK and cut, and the bytes past the caller's were read by whoever read the value.
+'''
+changes = '''
+- a chain and a standing payload share one mark bit, so the count has every bit an object's length needs
+- a writer whose pieces would come past the length refuses the piece and keeps what it held
+- the canonize and from_substr doors read nothing of a key of such a length
+'''
+verification = '''
+- 121 named tests of wz-capi-pico in the default form, 125 with object-pool
+- clippy: 2 forms (default and that one); forms not run: the others of this crate
+'''
+carry = '''
+- None.
+'''
