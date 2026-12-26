@@ -1236,10 +1236,10 @@ pub(crate) unsafe fn marshal_sample(
 }
 
 /// [`marshal_sample`] of a stretch of samples of one key (`SampleCallback::hand_each`): one marshal
-/// over `sample`, a cell of its own lent for each sample `next` writes over it, and the thread
-/// marked inside a callback once for the stretch. A view an accessor wrote of one sample is
-/// forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is written of the
-/// sample it is asked of.
+/// over `sample`, whose key alone is read of it, a cell of its own lent for each sample `next` writes
+/// over it, and the thread marked inside a callback once for the stretch. A view an accessor wrote of
+/// one sample is forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is
+/// written of the sample it is asked of.
 ///
 /// # Safety
 /// [`marshal_sample`]'s, for every sample of the stretch.
@@ -1255,18 +1255,17 @@ pub(crate) unsafe fn marshal_samples<'s>(
     let at: *mut SampleRef<'s> = sample;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
     let marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
-    crate::ffi::InCallback::run(|| loop {
-        // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
-        // cell of the one before.
-        let mut cell = marshal.cell();
-        // SAFETY: the caller's; the marshal outlives the call.
-        unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
-        // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
-        // through the marshal returned.
-        if !next.next(unsafe { &mut *at }) {
-            break;
+    // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
+    // through the marshal returned.
+    crate::ffi::InCallback::run(|| {
+        while next.next(unsafe { &mut *at }) {
+            // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
+            // cell of the one before.
+            let mut cell = marshal.cell();
+            // SAFETY: the caller's; the marshal outlives the call.
+            unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
+            marshal.forget_views();
         }
-        marshal.forget_views();
     });
 }
 
@@ -6353,7 +6352,6 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let keys = session.handle.ext.entity_keys();
     // SAFETY: the caller's, for a publisher's options.
     let ask = unsafe {
         publisher_asks(
@@ -6363,19 +6361,8 @@ pub(crate) unsafe fn declare_publisher_part(
             None,
         )
     }?;
-    crate::door::declare_part(
-        &PUBLISHER_FACTS,
-        session.engine(),
-        keys,
-        Some(session.mode()),
-        keyexpr,
-        None,
-        PUBLISHER_FACTS.announced_on_callers(keys),
-        ask,
-        links,
-        crate::keyexpr::row_owner(session.engine()),
-    )
-    .map(WriteFilter::declared)
+    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+        .map(WriteFilter::declared)
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
@@ -7233,7 +7220,7 @@ mod tests {
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
     /// callback through one marshal, its payload read anew for each, the thread marked inside a
-    /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
+    /// callback once for the stretch; a stretch whose step writes no sample hands none.
     /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
     /// whose payload view is not written again.
     #[test]
@@ -7245,11 +7232,11 @@ mod tests {
         let payloads: [&[u8]; 3] = [b"one", b"two-two", b"3"];
         let mut sample = SampleRef::new(
             "demo/run",
-            payloads[0],
+            b"unsaid",
             SampleKind::Put,
             Reliability::Reliable,
         );
-        let mut at = 1;
+        let mut at = 0;
         let marks = crate::ffi::InCallback::marks();
         let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
@@ -7274,11 +7261,8 @@ mod tests {
         // SAFETY: the vector the sink's context points at, emptied through that pointer: a borrow
         // of it by name would end the pointer the sink calls with.
         unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
-        let mut alone =
-            SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
-        sink.hand_each(&mut alone, true, By::step(|_| false));
-        assert_eq!(read.len(), 1, "the first sample is handed alone");
-        assert_eq!(read[0].0, b"alone");
+        sink.hand_each(&mut sample, true, By::step(|_| false));
+        assert!(read.is_empty(), "none is written");
         drop(sink);
     }
 
@@ -7319,8 +7303,7 @@ mod tests {
         let context = core::ptr::from_mut(&mut read).cast::<c_void>();
         let sink = subscriber_sink(CClosure::uncounted(context, Some(read_each), None), None);
         let mut sample = SampleRef::new("demo/run", b"v", SampleKind::Put, Reliability::Reliable);
-        (sample.timestamp, sample.encoding, sample.attachment) = each[0];
-        let mut at = 1;
+        let mut at = 0;
         let rest = By::step(|sample| {
             let Some(parts) = each.get(at) else {
                 return false;

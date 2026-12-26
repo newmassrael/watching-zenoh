@@ -254,27 +254,23 @@ impl RepeatedPush {
         sample
     }
 
-    /// Write what the record at the front of `rest`, which [repeats](Self::repeated_by) the Push kept,
-    /// says of its own to `sample`, the Push's ([`Self::sample`]), its payload named as its range of
-    /// `frame` where `rest` lies in one: what the records behind it are read by, and the bytes of
-    /// `rest` after it. `None` where its body is no whole read of what a repeat
-    /// says, `sample` then saying nothing to go by.
+    /// What the records at the front of `rest` are read by, the first of them and those behind it
+    /// ([`FrameRepeat::next`]), where the first [repeats](Self::repeated_by) the Push kept: what each says
+    /// alike is written to `sample`, the Push's ([`Self::sample`]). `None` where no repeat is read after
+    /// the first's header, `sample` then saying nothing to go by.
     #[inline(always)]
-    pub fn first<'s, 'f: 's>(
+    pub fn reads<'s, 'f: 's>(
         &self,
         rest: &'f [u8],
         frame: UnitFrame<'f>,
         sample: &mut SampleRef<'s>,
-    ) -> Option<(FrameRepeat<'f>, &'f [u8])> {
-        let repeat = FrameRepeat::of(self.front_len, rest, frame, sample)?;
-        let behind = repeat.behind(rest, sample)?;
-        sample.lie_in(frame);
-        Some((repeat, behind))
+    ) -> Option<FrameRepeat<'f>> {
+        FrameRepeat::of(self.front_len, rest, frame, sample)
     }
 }
 
-/// The record of a frame that repeated a Push kept last, as the one behind it is read by
-/// ([`RepeatedPush::first`]).
+/// The first record of a frame that repeats a Push kept, as it and those behind it are read by
+/// ([`RepeatedPush::reads`]).
 #[derive(Clone, Copy)]
 pub struct FrameRepeat<'f> {
     /// The front, the body's header and an encoding behind it, as that record says them.
@@ -336,10 +332,11 @@ impl<'f> FrameRepeat<'f> {
         read_body(self.header, after, sample)
     }
 
-    /// Write what the record at the front of `rest` says of its own to `sample`, what the record before
-    /// it was handed as, where it begins as that one did up to its body's header and an encoding behind
-    /// it: the bytes of `rest` after it. One that repeats the Push kept under another header is read by
-    /// [`RepeatedPush::first`] again, to a sample that says nothing of the one before.
+    /// Write what the record at the front of `rest` says of its own to `sample`, which says what the first
+    /// one's bytes do or what the record before it was handed as, where it begins as the first did up to
+    /// its body's header and an encoding behind it: the bytes of `rest` after it. One that repeats the Push
+    /// kept under another header is read by [`RepeatedPush::reads`] again, to a sample that says nothing of
+    /// the one before.
     #[inline(always)]
     pub fn next<'s>(&self, rest: &'f [u8], sample: &mut SampleRef<'s>) -> Option<&'f [u8]>
     where
@@ -658,6 +655,19 @@ mod tests {
         }
     }
 
+    /// The first of the records at the front of `rest` read to `sample`: what it and those behind it are read
+    /// by, and the bytes after it.
+    fn first_of<'s, 'f: 's>(
+        kept: &'s RepeatedPush,
+        rest: &'f [u8],
+        frame: UnitFrame<'f>,
+        sample: &mut SampleRef<'s>,
+    ) -> Option<(FrameRepeat<'f>, &'f [u8])> {
+        let read = kept.reads(rest, frame, sample)?;
+        let behind = read.next(rest, sample)?;
+        Some((read, behind))
+    }
+
     /// The sample of the record at the front of `rest` where it repeats the Push `kept` keeps on
     /// `frame`, and the bytes after the record.
     fn next_of<'s, 'f: 's>(
@@ -669,7 +679,7 @@ mod tests {
             return None;
         }
         let mut sample = kept.sample();
-        let (_, behind) = kept.first(rest, UnitFrame::default(), &mut sample)?;
+        let (_, behind) = first_of(kept, rest, UnitFrame::default(), &mut sample)?;
         Some((sample, behind))
     }
 
@@ -691,7 +701,7 @@ mod tests {
         }
         *sample = kept.sample();
         let after;
-        (*last, after) = kept.first(rest, frame, sample)?;
+        (*last, after) = first_of(kept, rest, frame, sample)?;
         Some((true, after))
     }
 
@@ -1328,9 +1338,8 @@ mod tests {
         for first in &records {
             let kept = kept_of(first).expect("kept");
             let mut sample = kept.sample();
-            let (mut frame, mut rest) = kept
-                .first(&bytes, UnitFrame::default(), &mut sample)
-                .expect("a repeat");
+            let (mut frame, mut rest) =
+                first_of(&kept, &bytes, UnitFrame::default(), &mut sample).expect("a repeat");
             assert_says(&sample, turns[0]);
             for pair in turns.windows(2) {
                 let (before, wire) = (pair[0], pair[1]);
@@ -1360,9 +1369,8 @@ mod tests {
         let bytes = crate::link::RxBytes::lend(records.concat());
         for frame in [Some(&bytes), None] {
             let mut sample = kept.sample();
-            let (mut repeat, mut rest) = kept
-                .first(bytes.as_slice(), frame, &mut sample)
-                .expect("a repeat");
+            let (mut repeat, mut rest) =
+                first_of(&kept, bytes.as_slice(), frame, &mut sample).expect("a repeat");
             for (at, body) in bodies.iter().enumerate() {
                 if at != 0 {
                     (_, rest) =
@@ -1407,9 +1415,8 @@ mod tests {
             ] {
                 let bytes = [before, after].concat();
                 let mut sample = kept.sample();
-                let (mut frame, rest) = kept
-                    .first(&bytes, UnitFrame::default(), &mut sample)
-                    .expect("a repeat");
+                let (mut frame, rest) =
+                    first_of(&kept, &bytes, UnitFrame::default(), &mut sample).expect("a repeat");
                 assert_eq!(rest, after);
                 let next = read_on(&kept, &mut frame, rest, UnitFrame::default(), &mut sample);
                 // One of another header or of another encoding is read from the Push kept again.
