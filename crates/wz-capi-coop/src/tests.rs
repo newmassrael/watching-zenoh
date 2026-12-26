@@ -1800,9 +1800,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 if let Some((id, rest)) = gone
                                     .wire_expr
                                     .as_option()
-                                    .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
+                                    .map(wz_session_core::declare_ext_keyexpr::ExtKeyexpr::kept)
                                     .and_then(
-                                        wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
+                                        wz_session_core::declare_ext_keyexpr::ExtKeyexpr::parts,
                                     )
                                 {
                                     let rest = Some(rest).filter(|rest| !rest.is_empty());
@@ -8330,7 +8330,7 @@ mod in_place;
     any(feature = "query", all(feature = "advanced", feature = "ticker"))
 ))]
 mod joins_host;
-// The closed key set a session asks its declarations of (`Session::hold_key_set`).
+// The closed key set a session asks its declarations of (`Prepared::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
@@ -8750,7 +8750,7 @@ mod reader_room;
 #[cfg(all(feature = "push", feature = "listen", feature = "threads"))]
 mod mutual_room;
 // One program thread's declaration and put reach the wire in its order beside another thread.
-#[cfg(all(feature = "push", feature = "threads"))]
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
 mod program_order;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]

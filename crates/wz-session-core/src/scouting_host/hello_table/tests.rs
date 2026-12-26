@@ -215,7 +215,11 @@ fn a_hellos_chain_is_read_by_the_tables_rule() {
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert!(!table.stage(&wire, false), "zenoh-pico's until asked");
     table.read_chains_by(ScoutingExtRule::ReadPast, ChainRules::BUILD);
-    assert!(table.stage(&wire, false), "read past once asked");
+    assert_eq!(
+        table.stage(&wire, false),
+        cfg!(feature = "scouting-ext-read-past"),
+        "read past once asked, in a build that can"
+    );
 }
 
 /// A cleared table holds nothing and refuses nothing, its room is all its bytes again, and a

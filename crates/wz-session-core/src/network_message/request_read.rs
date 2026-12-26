@@ -28,8 +28,8 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
-    let read = hook.judged(cursor, |cursor, hook| {
-        RequestView::decode_with(cursor, &mut out.view, hook)
+    let read = hook.read(cursor, |reader, hook| {
+        RequestView::read_into_with(reader, &mut out.view, hook)
     });
     hook.admitted(read)
 }
@@ -292,38 +292,43 @@ mod tests {
         }
     }
 
-    /// The source info, the value and the attachment entries of the Request's Query's chain, as
-    /// the Query's view kept them; none for any other body.
+    /// The source its source info says, and the value and the attachment entries of a Query's
+    /// chain.
     #[cfg(all(feature = "storage-profile", feature = "request-query"))]
-    fn query_kept<'f>(
-        view: &RequestView<'f>,
-    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
+    type QueryExts<'f> = (
+        Option<crate::sample::SourceRef<'f>>,
+        Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+        Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
+    );
+
+    /// The source, the value and the attachment of the Request's Query's chain, as the Query's
+    /// view kept them; none for any other body.
+    #[cfg(all(feature = "storage-profile", feature = "request-query"))]
+    fn query_kept<'f>(view: &RequestView<'f>) -> QueryExts<'f> {
         match &view.body {
-            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => [
-                query.source_info.as_option().cloned(),
+            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => (
+                crate::sample::kept_source_info(query.source_info.as_option()),
                 query.value.as_option().cloned(),
                 query.attachment.as_option().cloned(),
-            ],
-            _ => [None, None, None],
+            ),
+            _ => (None, None, None),
         }
     }
 
     /// The same entries as walks of the Query's chain find them, each the last of its identity.
     #[cfg(all(feature = "storage-profile", feature = "request-query"))]
-    fn query_walked<'f>(
-        view: &RequestView<'f>,
-    ) -> [Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>; 3] {
-        use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE, SOURCE_INFO};
+    fn query_walked<'f>(view: &RequestView<'f>) -> QueryExts<'f> {
+        use crate::ext_header::body_eid::{QUERY_ATTACHMENT, QUERY_VALUE};
         use crate::ext_view::{last_by_eid_in, walked};
         let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) = &view.body else {
-            return [None, None, None];
+            return (None, None, None);
         };
         let chain = || walked(query.extensions.as_option().map(core::ops::Deref::deref));
-        [
-            last_by_eid_in(chain(), SOURCE_INFO),
+        (
+            crate::sample::extract_source_info_in(chain()),
             last_by_eid_in(chain(), QUERY_VALUE),
             last_by_eid_in(chain(), QUERY_ATTACHMENT),
-        ]
+        )
     }
 
     /// The target, the QoS and the timestamp stack's entries of the Request's own chain, as its

@@ -1,47 +1,42 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4954 (no register item) -- what a landing puts together for the first time, asked in one build whether it compiles.
+"""R4954 (no register item) -- what a landing changes is compiled before main takes it, and the widest build after it.
 
 The citation is the round that first compiled build shapes as units of a set (`scripts/lib/preflight_shapes.py`), whose
 runner these run by.
 
-## What is asked
+## What is compiled before a landing
 
-An item's author compiled the item's own commit, and main compiled as it stood. What neither has seen is a crate of the
-merged tree that is made of files of both. So the set `land-compiles` reads, of a range of main's landings, the packages of
-the repository's own workspace whose build is made of files that are neither those it was made of at the range's base nor
-those it was made of at any item's own commit (`joined`): the crates that changed and those that use them. An item that
-holds all of main, or that touches crates nothing else moved, asks for nothing.
+Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP` the set `land-compiles` asks for:
 
-Of those one build is asked for, whatever their number (`one_of`):
+- the library that ships (`LIBRARY`), where a file of a package it compiles moved, or what every package is built by: its build
+  is that of the session core, the engine and the C interface over it;
+- each package that changed and that no build asked for compiles, in the fewest builds that compile them all (`cover`): one that
+  uses another compiles it too. The programs of a package are compiled by its own build alone, so one that has any and
+  changed is asked for by itself.
 
-- the library that ships (`LIBRARY`) where it is one of them, since its build compiles the session core, the engine and the C
-  interface over it, and a main that has not compiled those is what this set is against;
-- else one that changed, that in whose build the most of those that changed are; and where none changed, as where a
-  crate uses two that two items changed, the least of them, which is where the two meet.
+A build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test is
+compiled, no lint is asked and nothing is run: those, and every other form, are `postsubmit-forms`'s after the landing. So is a
+package that did not change and uses one that did, where no build asked for compiles it.
 
-The packages it leaves are `postsubmit-forms`'s, which compiles every form of every package after the landing and lints it.
-The build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test is
-compiled, no lint is asked and nothing is run.
-
-## What is asked whoever wrote it
+## What is compiled after it
 
 A default build turns off most of what the C interface can do, and so do most of the forms an author builds, so a line two
 features hold together was compiled by nobody until the forms after the landing came to it: on 2026-12-26 a program's
 library in such a form had not compiled for hours, and no set had said so. So the interface is also built with every
-feature a host holds at once (`WIDE`, `wide_of`), whenever what it is made of moved, by one item or by two. After a landing it is
-asked for in place of the default build of the library, whose crates it compiles, and no more often than
-`postsubmit_forms.WIDE_SECS`: the landings between two are answered together.
+feature a host holds at once (`WIDE`, `wide_of`), once what it is made of moved, no more often than
+`postsubmit_forms.WIDE_SECS`: the landings between two answers are answered together.
 
 ## Who asks
 
-- `--ahead`, which is the command of `[land.ahead]` where bx.toml has one: beside the derive and the judge of a candidate (bx
-  RFC 0024, 4.5j and 4.5k). A unit that fails there returns the item, once bx has asked main the same and main passed. The
-  judge waits for nothing of it: one that ends first ends the set, and the candidate lands unanswered.
-- `[land] after`, once the candidate is on main (`postsubmit_forms.py --plan-compiles`), for what the first had no answer of.
+- Pre-push gate 1p, the hook's last, on the integrator's clone: it waits for every build, so a candidate one of whose builds failed is
+  returned and one whose builds were not measured holds the queue.
+- `[land.ahead]` of bx.toml, the same command word for word (`push_verdict_gate.py`): the integrator starts it beside the derive
+  and the hook (bx RFC 0024, 4.5j and 4.5k), so the gate finds the builds done or on their way. It passes nothing by itself.
+- `[land] after`, once the candidate is on main (`postsubmit_forms.py --plan-compiles`), for the widest build and what stands red.
 
-Both print the same unit with the same inputs, so a build one of them ran is not run by the other where bx kept it.
+Each prints the same unit with the same inputs, so a build one of them ran is not run by the other where bx kept it.
 
 ## The plan reads no build
 
@@ -138,8 +133,6 @@ class Made(NamedTuple):
     """What a tree makes the workspace's packages of."""
     #: By package, the digest of the files of its own.
     files: dict[str, str]
-    #: By member of the workspace, the packages its build compiles.
-    held: dict[str, frozenset[str]]
     #: By member, the digest of all its build is made of: the files of those packages, what the lock says of them, and the
     #: files `EVERY` package is built by.
     whole: dict[str, str]
@@ -162,19 +155,7 @@ def made_of(tree) -> Made:
                 left.extend(ws.edges[k] - ws.dev_only.get(k, frozenset()))
         held[key] = frozenset(seen)
     whole = {key: digest([every, sorted((k, ws.packages[k].checksum, files[k]) for k in seen)]) for key, seen in held.items()}
-    return Made(files, held, whole)
-
-
-def items_of(root: Path, base: str, tip: str) -> list[str]:
-    """The commits of the items merged on main's first parents after `base` up to `tip`."""
-    said = git(root, "rev-list", "--first-parent", "--parents", f"{base}..{tip}").decode().splitlines()
-    return [parent for line in said for parent in line.split()[2:]]
-
-
-def joined(tip: Made, others: Iterable[Made]) -> set[str]:
-    """The packages whose build at `tip` is made of files that no tree of `others` makes it of."""
-    others = list(others)
-    return {key for key, whole in tip.whole.items() if all(whole != other.whole.get(key) for other in others)}
+    return Made(files, whole)
 
 
 def forms_of(tree, ws: lane_graph.Workspace) -> dict[str, leg_forms.Form]:
@@ -184,25 +165,38 @@ def forms_of(tree, ws: lane_graph.Workspace) -> dict[str, leg_forms.Form]:
             for key, p in ws.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
 
 
-def one_of(tip: Made, others: Iterable[Made], packages: set[str], library: set[str]) -> str:
-    """The package of `packages` whose build is asked for in the name of them all."""
-    if shipped := sorted(library & packages):
-        return shipped[0]
-    others = list(others)
-    changed = {key for key in packages if any(tip.files[key] != other.files.get(key) for other in others)}
-    return min(changed or packages, key=lambda key: (-len(tip.held[key] & changed), len(tip.held[key]), key))
+def compiled(tree, ws: lane_graph.Workspace, key: str) -> frozenset[str]:
+    """The packages the plain build of the package `key` compiles."""
+    plain = lane_graph.Ask(frozenset(), True, frozenset({"lib", "bins"}), False)
+    return frozenset(lane_graph.feature_closure(tree, ws, {key: plain}))
+
+
+def has_programs(tree, package: lane_graph.Package) -> bool:
+    """Whether the package makes a program, or lays one out: a build of another package compiles none of it."""
+    return any(path == f"{d}/src/main.rs" or path.startswith(f"{d}/src/bin/") for d in package.dirs for path in tree.under(d)) \
+        or any("[[bin]]" in (tree.text(f"{d}/Cargo.toml") or "") for d in package.dirs)
+
+
+def cover(left: Iterable[str], builds: Callable[[str], frozenset[str]]) -> dict[str, frozenset[str]]:
+    """The fewest of the packages of `left` found whose `builds` hold them all, each with those it is asked for."""
+    rest, out = set(left), {}
+    held = {key: builds(key) & rest | {key} for key in rest}
+    while rest:
+        most = min(rest, key=lambda key: (-len(held[key] & rest), key))
+        out[most] = held[most] & rest
+        rest -= out[most]
+    return out
 
 
 class Asked(NamedTuple):
-    """What a range asks for: the items it merged, the packages it put together (`joined`), and the one build of them asked for,
-    or none, with those of the packages it compiles."""
-    items: list[str]
-    packages: set[str]
+    """What a range asks for: the packages that changed, and the builds asked for, by package, with those of the packages that
+    changed each is asked for."""
+    changed: set[str]
     builds: dict[str, frozenset[str]]
     forms: dict[str, leg_forms.Form]
     stamps: dict[str, str]
     tree: GitTree
-    #: the build of `WIDE`, asked for whatever the range put together
+    #: the build of `WIDE`, asked for whatever the range changed
     wide: leg_forms.Form
 
     def names(self) -> list[str]:
@@ -230,19 +224,29 @@ def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
 
 
 def asked_of(root: Path, base: str, tip: str) -> Asked:
-    """What the range `base`..`tip` of main, or of a candidate on it, asks for; nothing where no `base` is named, since nothing
-    says then what was put together."""
+    """What the range `base`..`tip` asks for; no build where no `base` is named, since nothing says then what changed."""
     tree = GitTree(root, tip)
     ws = workspace(tree)
     now, forms = made_of(tree), forms_of(tree, ws)
-    library = {key for key, form in forms.items() if form.package == LIBRARY}
+    library = next((key for key, form in forms.items() if form.package == LIBRARY), "")
     if not library:
         raise ValueError(f"no package of the host is named {LIBRARY}")
-    items = items_of(root, base, tip) if base else []
-    others = [made_of(GitTree(root, rev)) for rev in dict.fromkeys([base, *items])] if base else []
-    packages = joined(now, others) & set(forms) if base else set()
-    builds = {key: now.held[key] & packages for key in ([one_of(now, others, packages, library)] if packages else [])}
-    return Asked(items, packages, builds, forms, now.whole, tree, wide_of(tree, forms))
+    changed: set[str] = set()
+    builds: dict[str, frozenset[str]] = {}
+    if base:
+        old = GitTree(root, base)
+        was, old_ws = made_of(old), workspace(old)
+        changed = {key for key in forms if now.files[key] != was.files.get(key)}
+        shipped = compiled(tree, ws, library)
+        moved = [key for key in shipped if now.files[key] != was.files.get(key)
+                 or ws.packages[key].checksum != (old_ws.packages[key].checksum if key in old_ws.packages else None)]
+        if moved or any(tree.entries.get(path) != old.entries.get(path) for path in EVERY):
+            builds[library] = frozenset(changed & shipped)
+        left = {key for key in changed if key not in builds
+                and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
+        alone = {key for key in left if has_programs(tree, ws.packages[key])}
+        builds.update(cover(left, lambda key: compiled(tree, ws, key) - alone))
+    return Asked(changed, builds, forms, now.whole, tree, wide_of(tree, forms))
 
 
 def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = preflight.find_bx,
@@ -264,11 +268,10 @@ def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = prefligh
 
 
 def said(asked: Asked) -> str:
-    if not asked.packages:
-        return "0 package(s) are made of files no item nor main had together"
-    ((key, held),) = asked.builds.items()
-    return (f"{len(asked.packages)} package(s) are made of files no item nor main had together: {asked.forms[key].unit_id()} "
-            f"compiles {len(held)} of them, and the forms after the landing the rest")
+    if not asked.builds:
+        return "no package of the host changed, nor what the library that ships is built by"
+    return (f"{len(asked.changed)} package(s) changed, compiled in {len(asked.builds)} build(s): "
+            + ", ".join(asked.names()))
 
 
 def package_of(unit: str) -> str:
@@ -344,56 +347,57 @@ def selftest() -> int:
             return git(root, "commit-tree", *(word for p in parents for word in ("-p", p)), "-m", "Merge", f"{of}^{{tree}}",
                        env=FIXTURE_COMMIT_ENV).decode().strip()
 
-        def met(one: dict[str, str], two: dict[str, str], start: dict[str, str]) -> tuple[str, str, str, str]:
-            """Main at `start`, then with an item that made `one` of it, then with one cut from `start` that made `two`: those three
-            and the second item."""
+        def met(one: dict[str, str], two: dict[str, str], start: dict[str, str]) -> tuple[str, str, str]:
+            """Main at `start`, then with an item that made `one` of it, then with one cut from `start` that made `two`."""
             first = made(start)
             item, late = made({**start, **one}, first), made({**start, **two}, first)
             held = made({**start, **one}, first, item)
-            return first, held, made({**start, **one, **two}, held, late), late
+            return first, held, made({**start, **one, **two}, held, late)
 
-        def asks(one: dict[str, str], two: dict[str, str], start: dict[str, str] | None = None) -> dict[str, list[str]]:
-            """What the second landing of `met` asks for: the packages each of its builds is taken for."""
-            _, held, tip, _ = met(one, two, start or fixture_tree())
-            asked = asked_of(root, held, tip)
+        def asks(change: dict[str, str], start: dict[str, str] | None = None) -> dict[str, list[str]]:
+            """What a landing that made `change` asks for: by package of a build, the changed ones it is asked for."""
+            start = start or fixture_tree()
+            base = made(start)
+            asked = asked_of(root, base, made({**start, **change}, base))
             names = {key: form.package for key, form in asked.forms.items()}
             return {names[key]: sorted(names[k] for k in taken) for key, taken in asked.builds.items()}
 
         engine, app = {"engine/src/lib.rs": "//! new\n"}, {"app/src/lib.rs": "//! new\n"}
-        first, held, tip, late = met(engine, app, fixture_tree())
-        expect("the items of a range are what its merges brought", items_of(root, held, tip) == [late] and len(items_of(root, first, tip)) == 2)
-        # Red if what an author compiled is compiled again, which is every landing on a main that did not move.
-        expect("an item put on the main it was cut from asks for nothing", asked_of(root, first, held).packages == set())
-        expect("nor does a range of no base", asked_of(root, "", tip).packages == set() and len(asked_of(root, "", tip).forms) == len(USES))
-        expect("one that uses what another item changed is asked for", asks(engine, app) == {"app": ["app"]}, asks(engine, app))
-        # Red if a range of two landings leaves out what they put together, or asks for what one item changed alone.
+        first, held, tip = met(engine, app, fixture_tree())
         both = asked_of(root, first, tip)
-        expect("so is it of the range of both landings, and no more than it", both.names() == ["compile:app"], both.names())
-        expect("two items of packages that do not meet ask for nothing", asks(engine, {"tool/src/lib.rs": "//! new\n"}) == {})
-        more = {"engine/src/more.rs": "//! more\n"}
-        # Red if a landing asks for a build of each package it put together.
-        shipped = asks(engine, {**more, **app})
-        expect("where the shipped library is one of them it is the one build", shipped == {LIBRARY: ["engine", LIBRARY]}, shipped)
-        apart = asks({"tool/src/lib.rs": "//! new\n", **app}, {"other/src/lib.rs": "//! new\n", **engine})
-        expect("of those that changed and do not meet one is asked for", apart == {"app": ["app"]}, apart)
-        wide = asks({"tool/src/lib.rs": "//! new\n", "other/src/a.rs": "//! a\n"}, {"other/src/lib.rs": "//! new\n"})
-        expect("of those that do, the one that compiles the most of them", wide == {"tool": ["other", "tool"]}, wide)
-        between = asks(engine, {"other/src/lib.rs": "//! new\n"})
-        expect("a package neither item changed is asked for where it uses what both did", between == {"meet": ["meet"]}, between)
-        for name, one, two in (("tests", {"engine/tests/a.rs": "//! a\n"}, {"app/tests/b.rs": "//! b\n"}),
-                               ("examples", {"engine/examples/a.rs": "//! a\n"}, {"app/src/lib.rs": "//! new\n"}),
-                               ("pages of words", {"engine/README.md": "a\n"}, app), ("files of no package", {"docs/a.txt": "a\n"}, app)):
-            expect(f"{name} are not what a package is built of", asks(one, two) == {}, asks(one, two))
-        expect("a module named tests below the sources is", asks({"engine/src/tests/a.rs": "//! a\n"}, app) == {"app": ["app"]})
-        expect("so are its generated sources", asks({"out/engine/a.rs": "//! a\n"}, app) == {"app": ["app"]})
-        expect("so is its manifest", asks({"engine/Cargo.toml": fixture_tree()["engine/Cargo.toml"] + "# new\n"}, app) == {"app": ["app"]})
-        pinned = asks({"rust-toolchain.toml": "# new\n"}, {**app, "other/src/lib.rs": "//! new\n"})
-        expect("a file every package is built by is each one's", pinned == {"other": ["other"]}, pinned)
+        none_named = asked_of(root, "", tip)
+        expect("a range of no base asks for no build", (none_named.builds, none_named.changed) == ({}, set()) and len(none_named.forms) == len(USES))
+        expect("nor does one that moved nothing", asked_of(root, tip, tip).builds == {})
+        # Red if a change is asked for only where two items met: what its author did not compile then enters main.
+        expect("a package that changed is asked for, whoever else landed", asks(app) == {"app": ["app"]}, asks(app))
+        expect("the library is where a package it compiles did, and stands for that one", asks(engine) == {LIBRARY: ["engine"]}, asks(engine))
+        expect("a range of two landings asks for what both changed", both.names() == [f"compile:{LIBRARY}", "compile:app"], both.names())
+        # Red if a landing asks for a build of each package it changed, or for none of one no other compiles.
+        apart = asks({**app, "tool/src/lib.rs": "//! new\n", "other/src/lib.rs": "//! new\n"})
+        expect("one that compiles another that changed stands for it", apart == {"tool": ["other", "tool"], "app": ["app"]}, apart)
+        program = asks({**engine, "engine/src/main.rs": "fn main() {}\n"})
+        expect("one with a program is asked for though another compiles it", program == {LIBRARY: ["engine"], "engine": ["engine"]}, program)
+        named = {**fixture_tree(), "other/Cargo.toml": fixture_tree()["other/Cargo.toml"] + '\n[[bin]]\nname = "o"\npath = "src/o.rs"\n'}
+        program = asks({"tool/src/lib.rs": "//! new\n", "other/src/lib.rs": "//! new\n"}, named)
+        expect("and with one its manifest names", program == {"tool": ["tool"], "other": ["other"]}, program)
+        # Red if a build is taken to compile what its features leave out.
+        spare = {**fixture_tree(), f"{LIBRARY}/Cargo.toml": fixture_tree()[f"{LIBRARY}/Cargo.toml"].replace(
+            'engine = { path = "../engine" }', 'engine = { path = "../engine", optional = true }')}
+        expect("a package the library compiles only with a feature that is off is asked for by itself", asks(engine, spare) == {"engine": ["engine"]},
+               asks(engine, spare))
+        for name, change in (("tests", {"engine/tests/a.rs": "//! a\n"}), ("examples", {"engine/examples/a.rs": "//! a\n"}),
+                             ("pages of words", {"engine/README.md": "a\n"}), ("files of no package", {"docs/a.txt": "a\n"})):
+            expect(f"{name} are not what a package is built of", asks(change) == {}, asks(change))
+        expect("a module named tests below the sources is", asks({"app/src/tests/a.rs": "//! a\n"}) == {"app": ["app"]})
+        expect("so are its generated sources", asks({"out/app/a.rs": "//! a\n"}) == {"app": ["app"]})
+        expect("so is its manifest", asks({"app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + "# new\n"}) == {"app": ["app"]})
+        pinned = asks({"rust-toolchain.toml": "# new\n"})
+        expect("a file every package is built by asks for the library", pinned == {LIBRARY: []}, pinned)
         image = {**fixture_tree(), leg_forms.LAYERS: '[[form]]\nmanifest = "app/Cargo.toml"\ntarget = "thumbv7m-none-eabi"\n',
                  "app/Cargo.toml": fixture_tree()["app/Cargo.toml"] + '\n[lib]\ncrate-type = ["staticlib"]\n'}
-        expect("an image of a board is not built for the host", asks(engine, app, image) == {})
+        expect("an image of a board is not built for the host", asks(app, image) == {}, asks(app, image))
         try:
-            asks(engine, app, {path: text.replace(LIBRARY, "renamed") for path, text in fixture_tree().items()})
+            asks(app, {path: text.replace(LIBRARY, "renamed") for path, text in fixture_tree().items()})
             lost = ""
         except ValueError as err:
             lost = str(err)
@@ -407,7 +411,7 @@ def selftest() -> int:
         expect("the set names it among its builds and gives it the stamp of its package", "compile:wz-capi-pico.host" in both.every()
                and both.line(broad)["stamp"] == both.stamps[broad.key])
         try:
-            asks(engine, app, {path: text.replace('name = "host"', 'name = "hosted"') for path, text in fixture_tree().items()})
+            asks(app, {path: text.replace('name = "host"', 'name = "hosted"') for path, text in fixture_tree().items()})
             lost = ""
         except ValueError as err:
             lost = str(err)
@@ -419,7 +423,7 @@ def selftest() -> int:
         expect("a tree whose workspace is not read is an error, and no answer that nothing is asked",
                code == EXIT_USAGE and "could not be read" in err.getvalue(), err.getvalue())
 
-        first, held, tip, late = met(engine, app, fixture_tree())
+        first, held, tip = met(engine, app, fixture_tree())
         expect("the landing a package met is the one that changed what it is built of", met_at(root, tip, "app") == [held], met_at(root, tip, "app"))
         expect("a unit names its package, whichever build of it that is", {package_of(name) for name in both.every()} == set(USES))
         expect("a commit of the integrator's own after it says the same", met_at(root, made({**laid, "docs/r.txt": "r\n"}, tip), "app") == [held])
@@ -433,7 +437,7 @@ def selftest() -> int:
                words["app"] == ["check", "--manifest-path", "Cargo.toml", "-p", "app"], words)
         ran: list[list[str]] = []
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            none = ahead(root, first, held, lambda: "/bx", lambda _program, argv: ran.append(argv))
+            none = ahead(root, tip, tip, lambda: "/bx", lambda _program, argv: ran.append(argv))
             expect("nothing to ask starts no set", (none, ran) == (EXIT_OK, []))
             expect("no bx is no pass", ahead(root, held, tip, lambda: None) == EXIT_USAGE)
             lost = False
@@ -456,8 +460,15 @@ def selftest() -> int:
     # The tree's own manifest. Red if the set loses the features of a path's receive task or of a session its program drives:
     # the code of the two together is what no set had compiled.
     tree = GitTree(ROOT, "HEAD")
-    held = wide_of(tree, forms_of(tree, workspace(tree))).features
+    ws = workspace(tree)
+    held = wide_of(tree, forms_of(tree, ws)).features
     expect("the widest build of this tree holds the features whose code stood uncompiled", {"link-tasks", "config-drive"} <= set(held), held)
+    # Red if this tree's own packages cannot be asked for, which the hook would say of a candidate, or its library is read as one that
+    # compiles none of what it stands on.
+    (library,) = ws.find(LIBRARY)
+    names = {ws.packages[key].name for key in compiled(tree, ws, library)}
+    expect("the library of this tree is asked for with the packages below it", {LIBRARY, "wz-session-core", WIDE[0]} <= names, names)
+    expect("and a commit of it asks for nothing against itself", asked_of(ROOT, "HEAD", "HEAD").builds == {})
     print(f"land_compiles selftest: {cases} case(s) passed")
     return EXIT_OK
 

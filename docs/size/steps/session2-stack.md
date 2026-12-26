@@ -1444,3 +1444,41 @@ The issue reads whether the table has a row under the hold that takes the get, s
 or not as before: by the order of the two holds. No body goes, as a session with a queryable runs each of them. zenoh asks
 its own queryables by the same rule, those that match, and zenoh-pico makes the calls and hands the Final whether or not one
 stands.
+
+### 9.20 S2W-1: a get's request leaves by one pass
+
+One question of a session with one link, of the build where each face has a send place of its own
+(`wz_request_places`), read at dbbe7bbae9b as instructions a question **M**: `own_after_take` 60,
+its pass 143, the lend's call inside it 105, `GetSend::send_to` 41 and the call inside that 66, 415
+in five bodies on 40 lines. Each was entered once a question and lent the face at one of two places,
+so no body could hold the next.
+
+| body | before | after |
+|---|---|---|
+| `own_after_take` | a body of its own, its pass inlined and its later passes a second copy | held in the issue |
+| the pass | twice in the image: the first pass in `own_after_take`, the later ones behind their callback | `request_pass`, one body, which the first pass and the later ones call |
+| the lend | `lend_actions` for a wait and `try_lend_actions` for a try, the send behind each | `lend_actions_where`, told whether it waits: the send lies in the pass |
+| the set walked | copied from the take's before the first face | the take's own, a copy only of the faces found held |
+| `GetSend::send_to` | a call | held in the leg, its one caller in this build |
+
+What a pass does is unchanged: the faces whose place is free first, a wait for the last alone, a
+link of another generation than the take's passed over, the order of the lines, the later passes'
+waits. The register keeps the images; the instructions and the lines are the measuring lane's to
+read. The ways a send asks for room and names its chain (`RoomAsk`, the sender's name) are still set
+on the link and set back: S2W-2 passes them as values, with the dispatch's own reads.
+
+### 9.21 S2W-6: an asking session runs fewer lines of code
+
+Sixteen questions asked at once (`stream-query-to`, the threaded profile at 81988fb4501, link order
+one) touch 1,147 lines of code of the asking session, and the first cache of code holds 512, so its
+64 sets are all over their eight places: moving a body does not help, and a line no longer run does.
+A step here is stated in lines run.
+
+| body | lines run **M** | what goes | after **E** |
+|---|---:|---|---:|
+| `issue_order` | 91, of 3,756 bytes run: 41 of each line's 64 | the refusals, the querier's filter row, the rule's links and the rounds past the first are told cold, so they lie past what a plain get runs | 65 |
+| `issue_order`, the pending gets | the table's rows walked at every question: 17 steps and 9.5 rows a question, in 2 lines | a table of fewer rows than the kind's bound has room for it, and is not walked | 0 |
+| `RequestWriter::write_wire` | 23, of 891 bytes run | the envelope's list of three made and taken apart; the value, the source and the attachment of a Query are a body of their own | 16 |
+
+The querier's own row is still read where a querier asks, in a body past the rest. The count of a
+kind's gets is made as before once the table holds as many rows as the kind's bound.

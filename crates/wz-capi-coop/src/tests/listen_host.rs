@@ -3746,8 +3746,8 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
 /// (`GetSend::told` from the request's write), by a write that waits for the held place before it
-/// goes to the free one's peer (`Session::own_after_take`), or by a gone face's place left owed in the get's row,
-/// which keeps the get standing until its deadline.
+/// goes to the free one's peer (`Session::request_pass`), or by a gone face's place left owed in the get's
+/// row, which keeps the get standing until its deadline.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
@@ -3831,7 +3831,7 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
 /// A get's request goes to the face whose place comes free first while another's stays held,
 /// though both were held at its first pass and the free one comes later in the table. CONTROL:
 /// the first pass found both places held. Turned red by a pass after the first that waits for each
-/// held place in the order of the table (`Session::own_after_take` waiting while two are held),
+/// held place in the order of the table (`Session::request_pass` waiting while two are held),
 /// which waits on the first while the second is free.
 #[cfg(all(
     wz_request_after_take,
@@ -3905,7 +3905,7 @@ fn thread_cpu_us() -> u64 {
 /// A get's request that finds two places held for a second waits for them at a look's pace and
 /// spends far less of a CPU than the second on its tries: a tenth at most. CONTROL: it tried the
 /// places again while both were held. Turned red by a pass that tries the held places again with
-/// no pause between its tries (`Session::own_after_take` spinning alone).
+/// no pause between its tries (`Session::request_pass` spinning alone).
 #[cfg(all(
     unix,
     wz_request_after_take,

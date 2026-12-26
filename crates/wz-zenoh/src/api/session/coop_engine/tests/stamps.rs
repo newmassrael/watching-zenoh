@@ -24,8 +24,7 @@
 //! (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`),
 //! and a Put the node receives is stamped where it is bare and kept where it is not
 //! (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`). The sessions
-//! meet in the simulated world (`crate::api::sim_world`), each test under each seed of the run. The
-//! tokio engine's are `tests/system/files/stamps.rs`.
+//! meet in the simulated world (`crate::api::sim_world`), each test under each seed of the run.
 
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;

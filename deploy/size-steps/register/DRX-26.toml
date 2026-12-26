@@ -1,0 +1,13 @@
+title = "a token told its own planes alone"
+design = "docs/size/steps/decl-receive.md"
+section = "24"
+status = "branch"
+branch = "drx-token-path-1226"
+change = "Ic669a2fecf4b3b8fe35a719308ce2447e011347c"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-25"]
+# A step for instructions.
+estimate = [-96, 64]
+deletes = ["the token's arm among the other kinds' planes"]
