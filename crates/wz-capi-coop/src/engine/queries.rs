@@ -41,14 +41,16 @@ use super::pinned::{QueryFrom, Walk};
 /// kind (a link's actions; a group's records answer nothing under the session's lock). The records
 /// are the read's one type (`direct::ReadRecords`), so the walk is one body for every kind of face.
 impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
-    /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
+    /// The walk of the query `rid`, whose row is in `plane`, the session's, owes its Final, of
+    /// `qos`, and lets go of it.
     pub(super) fn owe_query_final(
         &self,
+        plane: &super::QueryPlane<Abi>,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
         let left = super::direct::keep_final(
-            self.plane,
+            plane,
             self.generation,
             self.face.at(),
             rid,
@@ -165,7 +167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        self.records.owe_query_final(rid, qos);
+        self.records.owe_query_final(&self.engine.plane, rid, qos);
     }
 
     fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
@@ -180,8 +182,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine
             .plane
             .with_holds(|holds| holds.forget(generation, rid));
-        self.records
-            .owe_query_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
+        self.records.owe_query_final(
+            &self.engine.plane,
+            rid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
     }
 
     /// The Request is answered with its Final alone: no callback runs for it, and its requester is
@@ -214,6 +219,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &ReadRecords<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
+        #[cfg(test)]
+        self.takes
+            .projected_queries
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if let Some(request) = wz_session_core::query::pinned::project_request(record) {
             self.hand_owned_query(held, records, &request);
         }
@@ -339,7 +348,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
         // own lock and the Final's send asks the session again.
         if !self.is_closed() {
-            records.owe_query_final(rid, qos);
+            records.owe_query_final(&self.plane, rid, qos);
         }
     }
 

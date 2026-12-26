@@ -6955,6 +6955,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_peer_whatami(|slot| *slot)
     }
 
+    /// Whether this link names keys to its peer by the ids every node holds
+    /// (`LinkKeys::names_by_ids`): such a peer is told no declaration of a key the dictionary
+    /// names. Settled once the handshake told the peer's role.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn names_by_shared_ids(&self) -> bool {
+        self.with_facts(|facts| {
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            facts.link_keys.names_by_ids(to_router).is_some()
+        })
+    }
+
     /// R311kd — the session's effective outbound frame budget: the
     /// negotiated-min batch size, zenoh-pico parity for
     /// `mtu = min(link MTU, negotiated batch_size)` where the
@@ -14338,9 +14349,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let NetworkMessage::Response(response) = msg {
             return self.open_shm_tx_response(response, reliable);
         }
-        // A Request's descriptors are read off the message; a build without it routes nothing
-        // else here.
-        #[cfg(feature = "codec-request")]
+        // A Request's descriptors are its Query's value, read off the message; a build that reads
+        // no Query body routes nothing else here.
+        #[cfg(feature = "request-query")]
         {
             let (descriptors, extensions, route): (
                 alloc::vec::Vec<&[u8]>,
@@ -14348,7 +14359,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Priority,
             ) = match msg {
                 NetworkMessage::Request(request) => match &request.body {
-                    #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
                         crate::request_build::query_value_shm_descriptors(query),
                         crate::held_list::HeldList::entries(&request.extensions).unwrap_or(&[]),
@@ -14360,7 +14370,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             };
             self.shm_tx_over(descriptors, extensions, route, reliable)
         }
-        #[cfg(not(feature = "codec-request"))]
+        #[cfg(not(feature = "request-query"))]
         {
             let _ = (msg, reliable);
             None
@@ -14415,7 +14425,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "session-extshm",
         any(
             feature = "codec-push",
-            feature = "codec-request",
+            feature = "request-query",
             feature = "codec-response"
         )
     ))]
@@ -16076,19 +16086,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
     /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
     /// withheld: the session records the declaration as it records any, so the key still resolves
-    /// by its id here and a replay to another peer judges it again.
+    /// by its id here and a replay to another peer judges it again. Asked by a link that keeps the
+    /// session's key expressions alone: a session that keeps them for its links hands a link no
+    /// declaration its peer holds already (`session_tables::told::ToldFace::hears`).
     #[cfg(feature = "declare-keyexpr")]
     fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs")))]
         {
             self.with_facts(|facts| {
                 let to_router = facts.handshake.peer_whatami == Some(0);
-                facts
-                    .link_keys
-                    .withholds_declaration(mapping_id, key, to_router)
+                facts.own_keyexprs.held().is_some()
+                    && facts
+                        .link_keys
+                        .withholds_declaration(mapping_id, key, to_router)
             })
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs"))))]
         {
             let _ = (mapping_id, key);
             false
@@ -16099,14 +16112,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::withholds_declaration`]).
     #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
     fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
-        #[cfg(feature = "shared-key-ids")]
+        #[cfg(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs")))]
         {
             self.with_facts(|facts| {
                 let to_router = facts.handshake.peer_whatami == Some(0);
-                facts.link_keys.withholds_retraction(mapping_id, to_router)
+                facts.own_keyexprs.held().is_some()
+                    && facts.link_keys.withholds_retraction(mapping_id, to_router)
             })
         }
-        #[cfg(not(feature = "shared-key-ids"))]
+        #[cfg(not(all(feature = "shared-key-ids", not(feature = "session-keeps-keyexprs"))))]
         {
             let _ = mapping_id;
             false
