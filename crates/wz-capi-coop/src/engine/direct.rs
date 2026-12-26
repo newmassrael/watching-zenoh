@@ -10356,13 +10356,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     const STEP_WORDS: usize = {
         let from = core::mem::offset_of!(Self, direct);
         let clock = core::mem::offset_of!(SessionDue<L, C, Abi>, clock);
-        let to = core::mem::offset_of!(Self, due) + clock + size_of::<C>();
+        let bytes = core::mem::offset_of!(Self, due)
+            .saturating_add(clock)
+            .saturating_add(size_of::<C>())
+            .saturating_sub(from);
         let table = size_of::<DirectRows<L, C, Abi>>();
         assert!(
-            to - from <= table + 48 + size_of::<C>(),
+            bytes <= table.saturating_add(48).saturating_add(size_of::<C>()),
             "a word a step does not read lies among those it reads"
         );
-        to - from
+        bytes
     };
 
     /// Where the words a step that finds nothing reads lie ([`Self::stands_quiet`]), each run as its
