@@ -5271,13 +5271,20 @@ mod tests {
     /// number is handed out once: the tests of a process run side by side, and a port that is free
     /// when one of them tries it is still free for another until the session of the first listens.
     fn unautoselected_port() -> u16 {
+        let held = unautoselected_listener();
+        held.local_addr().expect("a bound socket's address").port()
+    }
+
+    /// The socket that holds such a port, for a test that is the one to hold it: a port let go of and
+    /// bound again may be held by another in between.
+    fn unautoselected_listener() -> std::net::TcpListener {
         use std::sync::atomic::{AtomicU16, Ordering};
 
         static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
         let start = 20_000 + (std::process::id() % 8_000) as u16;
         (0..2_000)
             .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-            .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+            .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
             .expect("a free port below the ephemeral range")
     }
 
@@ -9128,8 +9135,8 @@ mod tests {
         /// on, as the endpoint taken at the open and let go of later.
         #[test]
         fn a_listener_that_binds_late_is_listened_on_from_then() {
-            let port = unautoselected_port();
-            let taken = std::net::TcpListener::bind(("127.0.0.1", port)).expect("a free port");
+            let taken = unautoselected_listener();
+            let port = taken.local_addr().expect("a bound socket's address").port();
             let session = open(
                 Config::from_json5(&format!(
                     r#"{{ id: "a1b2ea", mode: "peer",
