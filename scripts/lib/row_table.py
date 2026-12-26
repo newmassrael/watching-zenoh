@@ -214,8 +214,6 @@ LINE_TABLES = {
     "docs/deterministic-tests/python-system-layer.tsv": _COLUMNS,
     "docs/z8-examples-expected.tsv": _CELL,
     "docs/z8-expected.tsv": _CELL,
-    "scripts/lib/c1bnl_build_weights.tsv": _WORD,
-    "scripts/lib/c1bnl_leg_weights.tsv": _WORD,
     "scripts/lib/c1bzr_crate_weights.tsv": _WORD,
     "scripts/lib/c1cf_member_weights.tsv": _WORD,
     "scripts/lib/c1cn_census_weights.tsv": _WORD,
@@ -1361,7 +1359,7 @@ def selftest() -> int:
     # Red if a note each side added to the head is a conflict, or one of the two is lost.
     got = merge_tables(*headed, lines)
     expect("notes both sides added to the head are both kept", got == tsv(one, head="# h\n# mine\n# yours"), got)
-    weights = "scripts/lib/c1bnl_leg_weights.tsv"
+    weights = "scripts/lib/c1cn_census_weights.tsv"
     # Red if a table keyed by a row's first word is read by its first cell, whose rows hold no tab, or a
     # comment past the head leaves the row it stands above.
     got = merge_tables("# w\na:*:1 3\nc:*:2 4\n", "# w\na:*:1 3\nb:*:9 7  # b\nc:*:2 4\n",

@@ -65,8 +65,8 @@ The legs of `nondefault-tests-gate.sh --all-legs` were split the same way, by po
 45051019628 read its four shards at 869, 1,647, 810 and 995 s of legs, the second at 99 percent
 of its 1800 s budget with every leg green: it held the 543 s `wz-capture` leg and the 227 s
 `wz-runtime-tokio` one. They are planned here too, as items named by each leg's key (its
-package, filter and feature CRC, `--list-legs`), over `c1bnl_leg_weights.tsv`
-(`--weights`), under the same rule: the weights decide the balance, never which legs run.
+package, filter and feature CRC, `--list-legs`), over the layer's record of times
+(`nondefault_legs.key_weights`), under the same rule: the weights decide the balance, never which legs run.
 
 ## The cases of Layer C1cs
 
@@ -84,7 +84,6 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEIGHTS = HERE / "c1cn_census_weights.tsv"
-LEG_WEIGHTS = HERE / "c1bnl_leg_weights.tsv"
 CASE_WEIGHTS = HERE / "c1cs_case_weights.tsv"
 
 
@@ -308,7 +307,6 @@ def selftest() -> int:
         raise AssertionError(f"accepted {bad!r}")
     # The committed tables read.
     read_weights(WEIGHTS.read_text(encoding="utf-8"))
-    read_weights(LEG_WEIGHTS.read_text(encoding="utf-8"))
     read_weights(CASE_WEIGHTS.read_text(encoding="utf-8"))
     print("census-shard-plan selftest: OK")
     return 0

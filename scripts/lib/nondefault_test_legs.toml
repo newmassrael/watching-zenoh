@@ -6,7 +6,7 @@
 # `"<name> <token>" = ""` for each token of its feature list, so two changes that each add a token
 # to one leg meet in no line. Its feature list is its tokens in the order of their rows.
 #
-# `name` is the key `c1bnl_leg_weights.tsv` weighs the leg by: `<package>:<filter or *>:<word>`,
+# `name` is the key the leg's time is recorded by (deploy/test-sets/times): `<package>:<filter or *>:<word>`,
 # unique in the table. A leg keeps its name when its rows change. The legs that moved here kept the
 # key the gate derived for them, whose word is the CRC of the feature field they had.
 #

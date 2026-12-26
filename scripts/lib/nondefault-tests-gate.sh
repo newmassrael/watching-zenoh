@@ -734,11 +734,11 @@ for leg in "${LEGS[@]}"; do
     fi
 done
 
-# Each leg's KEY, the name its weight is kept by in `c1bnl_leg_weights.tsv`, which the weight of
-# its build key a hosted C1bnl shard is planned by sums (`nondefault_legs.py`): the leg's name in the
-# table. A position in the table is no name for a leg, and neither is its feature list: the name
-# stays when the leg's rows change, so a leg keeps its measured weight, and a leg whose name the
-# weights do not have is planned at the median and named, as an unmeasured census member is.
+# Each leg's KEY, the name its time is recorded by, which the weight of its build key a hosted
+# C1bnl shard is planned by sums (`nondefault_legs.py`): the leg's name in the table. A position in
+# the table is no name for a leg, and neither is its feature list: the name stays when the leg's
+# rows change, so a leg keeps its measured time, and a leg no run has timed is planned at the
+# median of its package's.
 LEG_KEYS=()
 leg_keys() {
     LEG_KEYS=("${LEG_NAMES[@]}")
@@ -747,8 +747,8 @@ leg_keys() {
 # A script that sources this one (`nondefault-tests-census.sh`) reads what is above, and runs nothing.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
-# The legs' keys, one a line in table order: what a shard plans, and the names
-# `c1bnl_leg_weights.tsv` is written in.
+# The legs' keys, one a line in table order: what a shard plans, and the names their times are
+# recorded by.
 if [[ "${1:-}" == "--list-legs" ]]; then
     leg_keys
     printf '%s\n' "${LEG_KEYS[@]}"
@@ -790,14 +790,27 @@ fi
 # reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
 # keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
 # and a new table diff line by line.
+#
+# The times a plan of shards weighs by are the file `WZ_LEGS_SECONDS` names, `<key> <seconds>` lines
+# (`test_sets.py --timed C1bnl`: the layer's record of times and its pending files folded). The record
+# moves with every run that files a time, so this gate reads it only through the file its caller
+# names, as the census does (`WZ_CENSUS_TIMES`): read here from the tree, each filing would move this
+# lane's digest and run the lane again for weights that judge nothing. Unset, every piece weighs one.
+legs_seconds=()
+if [[ -n "${WZ_LEGS_SECONDS:-}" ]]; then
+    if [[ ! -r "$WZ_LEGS_SECONDS" ]]; then
+        echo "nondefault-tests: FAIL -- WZ_LEGS_SECONDS=$WZ_LEGS_SECONDS names no file to read" >&2
+        exit 1
+    fi
+    legs_seconds=(--seconds "$WZ_LEGS_SECONDS")
+fi
 if [[ "${1:-}" == "--plan" ]]; then
     deferred=()
     plan_records="$(mktemp)" || exit 1
     trap 'rm -f -- "$plan_records"' EXIT
     emit_leg_records "$plan_records" 1 || exit 1
     python3 "$here/leg_run.py" plan --records "$plan_records" \
-        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
-        --build-weights "$here/c1bnl_build_weights.tsv"
+        --shards "${WZ_LEGS_SHARDS:-1}" "${legs_seconds[@]}"
     exit $?
 fi
 
@@ -820,8 +833,8 @@ esac
 # `scripts/lib/shard_matrix_binding.py` holds the workflow's list to the count.
 #
 # Which legs a shard runs is planned by their measured cost, as the census's members are
-# (`census_shard_plan.py`, heaviest first to the least loaded shard), over the weights of
-# `c1bnl_leg_weights.tsv`, keyed by each leg's key (`leg_keys`). It used to be the legs whose
+# (`census_shard_plan.py`, heaviest first to the least loaded shard), over the times above, keyed
+# by each leg's key (`leg_keys`). It used to be the legs whose
 # position was congruent to the shard, and a position says nothing about cost: run 45051019628
 # read its four shards at 869, 1647, 810 and 995 s of legs, the one with the 543 s `wz-capture`
 # leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
@@ -850,8 +863,7 @@ resolved="$(mktemp)" || exit 1
 trap 'rm -f -- "$records" "$resolved"' EXIT
 emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
-    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
-    --resolved "$resolved")
+    "${legs_seconds[@]}" --resolved "$resolved")
 # ONE BUILD (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
 # `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the legs `row_table.legs_by_part` puts in the part, run alone because the
 # change moved their inputs (`lane_digest.py` keys the part by their rows and their package's closure).
@@ -883,17 +895,8 @@ leg_runs() {
 }
 
 # The build keys of this shard, each built once in this process's target slot, then their legs.
-# `WZ_LEGS_TIMES_DIR` (relative to the checkout) names where the run writes its time lines as well,
-# one file a shard, which a hosted shard keeps whatever its verdict, so every run can refresh the
-# weight tables.
-times=()
-if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
-    times_dir="$WZ_LEGS_TIMES_DIR"
-    [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
-    times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
-fi
-# `WZ_LEGS_NAMES_DIR`, read the same way, names where the run writes the tests each leg lists, which the
-# census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
+# `WZ_LEGS_NAMES_DIR` (relative to the checkout) names where the run writes the tests each leg lists,
+# one file a shard, which the census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
 names=()
 if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
     names_dir="$WZ_LEGS_NAMES_DIR"
@@ -902,14 +905,15 @@ if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
 fi
 # The record of times is of the hosted machines alone: their shards are what the weights balance, and
 # a row a machine of the fleet for each leg would hold it to no use.
+tier=()
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     # shellcheck source=scripts/lib/host-tier.sh
     source "$here/host-tier.sh"
-    times+=(--timed-tier "$(wz_host_tier)")
+    tier=(--timed-tier "$(wz_host_tier)")
 fi
 python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
-    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" "${names[@]}" || rc=1
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${tier[@]}" "${names[@]}" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

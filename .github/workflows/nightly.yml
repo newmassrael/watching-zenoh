@@ -2277,7 +2277,7 @@ jobs:
   # its legs 1,647 s against 869, 810 and 995 for the other three: it held the 543 s
   # `wz-capture` leg and the 227 s `wz-runtime-tokio` one. The legs are now dealt by measured
   # cost, heaviest first to the least loaded shard (`census_shard_plan.py` over
-  # `c1bnl_leg_weights.tsv`, keyed by each leg's package, filter and feature CRC), which puts
+  # the measured seconds of each leg, keyed by its package, filter and feature CRC), which puts
   # about 1,110 s of that run's legs in each shard. PREDICTION, for the next run to judge: each
   # shard near 1,260 s with its own setup, 70 percent of the budget. The weights decide the
   # balance only; a leg added later is planned at the median and named in the log.
@@ -2301,7 +2301,11 @@ jobs:
   # slower, 78 percent. PREDICTION, for the next run to judge.
   # MEASURED, and the table outgrew twelve: run 51663364264 had six shards cancelled at 60 minutes and
   # the others at 38 to 58, so what the table costs was not measured either. Sixteen, until the times
-  # each shard keeps have weighed it.
+  # each shard says have weighed it.
+  #
+  # The seconds are the layer's record of times (deploy/test-sets/times), which every shard's log
+  # feeds whatever its verdict (`test_sets.py`, "Timings"); a leg none has timed is planned at the
+  # median of its package's.
   #
   # Each shard hands on the names its legs listed, which the census reads in place of building the
   # legs again (`nondefault-census-join`), whatever the shard's verdict.
@@ -2322,7 +2326,6 @@ jobs:
     env:
       WZ_LEGS_SHARDS: "16"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
-      WZ_LEGS_TIMES_DIR: target/c1bnl-times
       WZ_LEGS_NAMES_DIR: target/c1cn-leg-names
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -2421,6 +2424,10 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Weigh the legs' builds by the layer's time record
+        # By the tier a hosted runner's times are named by, as the census's units are weighed.
+        run: python3 -I scripts/lib/test_sets.py --timed C1bnl --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1bnl-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2438,21 +2445,12 @@ jobs:
       # job raises it, for the same reason.
       - name: Layer C1bnl — every leg of the non-default test table
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('nondefault-legs/C1bnl/{0}', matrix.shard)) }}
+        env:
+          WZ_LEGS_SECONDS: ${{ runner.temp }}/c1bnl-times
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
           bash scripts/run-ci.sh --layer C1bnl
-
-      # The time lines of every build and passed leg of the shard, kept whatever its verdict, so
-      # that `nondefault_legs.py weights-from-log` refreshes the weight tables from every run.
-      - name: Keep the times the shard measured
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: c1bnl-times-${{ strategy.job-index }}
-          path: target/c1bnl-times
-          retention-days: 14
-          if-no-files-found: ignore
 
       - name: Hand the names each leg listed to the census's join
         # `always()`: a leg that failed says what it holds, and a shard that was cancelled says it of the
