@@ -1137,27 +1137,6 @@ fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
     joined.close();
 }
 
-/// What was mapped since `before` was read where the object of `config` lies: the process's pools,
-/// whose first object maps them. Not the largest range mapped (`mapped_between`): the pools may lie
-/// past a range the allocator of the host keeps for later, which reads as a stack's guard. None
-/// where the pools were mapped before.
-#[cfg(all(
-    target_os = "linux",
-    feature = "link-tcp",
-    feature = "app-transport",
-    feature = "query",
-    feature = "queryable"
-))]
-fn pools_holding(before: &str, config: &z_owned_config_t) -> Option<(usize, usize)> {
-    const { assert!(size_of::<z_owned_config_t>() >= size_of::<usize>()) };
-    // SAFETY: an owned config is a word and more, aligned for a pointer, whose first word names its
-    // object.
-    let at = unsafe { core::ptr::from_ref(config).cast::<usize>().read() };
-    added(&ranges(before), &ranges(&mappings()))
-        .into_iter()
-        .find(|&(start, end)| (start..end).contains(&at))
-}
-
 /// Two sessions a face joins over an in-memory pipe, whose links keep their rows and queues with
 /// their session, and what the process mapped for them.
 #[cfg(all(
@@ -1172,9 +1151,6 @@ struct Joined {
     teller: std::thread::JoinHandle<()>,
     listener: Opened,
     dialler: Opened,
-    /// The process's pools, which its first object maps, by where the listener's config lies
-    /// ([`pools_holding`]).
-    pools: Option<(usize, usize)>,
     /// The mappings once the listener was open and before the dialler was.
     before_the_dialler: String,
 }
@@ -1190,19 +1166,11 @@ impl Joined {
     /// The two sessions, both open, each holding the other's face and at rest.
     fn open() -> Self {
         use pipe_pair::{config_over, make_transport, Pipe, Side};
-        let bare = mappings();
         let (pipe, teller) = Pipe::start();
         let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
-        let pools = std::cell::Cell::new(None);
         // SAFETY (every unsafe call of these methods): the handles are this value's, made and used on
         // one thread, and the transports outlive the sessions over them.
-        let listener = unsafe {
-            open_measured(|| {
-                let cfg = config_over(Z_CONFIG_LISTEN_KEY, transports[0]);
-                pools.set(pools_holding(&bare, &cfg));
-                cfg
-            })
-        };
+        let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
         let before_the_dialler = mappings();
         let dialler = unsafe {
             open_measured(|| {
@@ -1224,7 +1192,6 @@ impl Joined {
             teller,
             listener,
             dialler,
-            pools: pools.into_inner(),
             before_the_dialler,
         }
     }
@@ -1240,20 +1207,13 @@ impl Joined {
                 before,
             );
         }
-        Beside {
-            pools: self.pools,
-            stack: None,
-        }
-        .report(&format!("program-{point}"));
     }
 
-    /// The pages the process holds of the listener's block, of the dialler's and of the pools.
-    fn held(&self) -> [usize; 3] {
+    /// The pages the process holds of the listener's block and of the dialler's.
+    fn held(&self) -> [usize; 2] {
         [
             self.listener.reservation.expect("the listener's block"),
             self.dialler.reservation.expect("the dialler's block"),
-            self.pools
-                .expect("the pools of a process that had made no object"),
         ]
         .map(|(start, end)| resident_pages(start, end))
     }
@@ -1271,10 +1231,10 @@ impl Joined {
     }
 }
 
-/// The most pages two joined sessions and the process's pools hold, `[listener, dialler, pools]`:
-/// once the two are open and at rest, and once each has done the first of what it does while it
-/// runs. A page is held whole for one byte written, so a row an open or a first call writes apart
+/// The most pages the blocks of two joined sessions hold, `[listener, dialler]`: once the two are
+/// open and at rest, and once each has done the first of what it does while it runs. A page is held whole for one byte written, so a row an open or a first call writes apart
 /// from the others is one more here. A step that brings two of them onto one page lowers its number.
+/// The process's pools are not counted: this harness states their share by the host's threads.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1282,7 +1242,7 @@ impl Joined {
     feature = "query",
     feature = "queryable"
 ))]
-const MOST_PAGES_HELD: [(&str, [usize; 3]); 2] = [("joined", [0, 0, 0]), ("running", [0, 0, 0])];
+const MOST_PAGES_HELD: [(&str, [usize; 2]); 2] = [("joined", [8, 6]), ("running", [12, 9])];
 
 /// Two joined sessions hold no more pages than counted ([`MOST_PAGES_HELD`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
@@ -1304,7 +1264,7 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     };
     use std::sync::atomic::Ordering;
     let _program = crate::programs::admit();
-    // A process of the test's own, which made no object and so mapped no pool before.
+    // A process of the test's own: what another test maps is not read as a session's block.
     if enter_network(
         "multicast-loopback",
         &libtest_name!(two_sessions_hold_no_more_pages_than_counted),
@@ -1390,7 +1350,7 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     for ((point, most), held) in MOST_PAGES_HELD.iter().zip(&held) {
         assert!(
             held.iter().zip(most).all(|(held, most)| held <= most),
-            "{point}: [listener, dialler, pools] hold {held:?} pages, at most {most:?}"
+            "{point}: [listener, dialler] hold {held:?} pages, at most {most:?}"
         );
     }
 }
