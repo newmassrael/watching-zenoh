@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A plain link reads no config, no statement and no link it has not
+
+An endpoint is most often an address alone, in a session that states nothing of any link. Its making
+still read the empty config through every key's reader, and wrote each of the session's values over
+itself by a statement that said nothing. The name of a link that ends with its address is now read
+with no config, and a statement is read only where something is stated. A face is asked for its link
+first, and for its dial, a stand-by or a departure only where it has none.
+'''
+changes = '''
+- A link's text answers before a config span is read where it ends with its address
+- link_settings_of answers an Option, read by the link's making and by its life's times alike
+- What a statement says is written by two bodies of their own, which a plain link does not enter
+- read_face matches a face's link once; a quiet link is judged by no node
+- What a stand-by waits for is asked in one body, read_stand_by
+'''
+verification = '''
+- 222 tests of the faces, the link texts and the transport and 91 of the engine's listening and simulated links, exit 0
+- Clippy with all targets, exit 0: wz-runtime-coop with its full link set and with no listener, wz-session-core with link-times
+- Sizes against the merge base: nostd -32, pdef -92, api -176, ship -240, RAM +0 on all four
+'''
+carry = '''
+- The lines of the second session's first link after this step are to be counted; 28 lines of code are the estimate
+'''
