@@ -278,6 +278,7 @@ PROTO_ROOT = (
     b'syntax = "proto3";\npackage m;\nimport "common/stamp.proto";\n'
     b"message Root {\n  int32 id = 1;\n  common.Stamp at = 2;\n  map<string, int32> counts = 3;\n}\n"
 )
+PROTO_LENT = b'lent.proto\0syntax = "proto3";\nmessage Lent { bytes b = 1; repeated bytes r = 2; }\n'
 PROTO_STAMP = b'syntax = "proto3";\npackage common;\nmessage Stamp { int64 secs = 1; }\n'
 
 # (door, framing, first text, second text) of the `text` target.
@@ -442,6 +443,9 @@ def derived(target: str) -> list[bytes]:
         out = [
             b"\0m.Root\0" + b'{"id":150,"at":{"secs":"7"},"counts":{"a":1}}' + b"\0demo/temp\0" + two,
             b"\0m.Root\0" + b'{"id":"x"}' + b"\0demo/**\0" + two,
+            # Lent bytes, one run and both, which the doors that write in steps place.
+            b"\0Lent\0" + b'{"b":{"@lent":0}}' + b"\0demo/**\0" + PROTO_LENT,
+            b"\0Lent\0" + b'{"b":{"@lent":1},"r":["QQ==",{"@lent":0}]}' + b"\0demo/**\0" + PROTO_LENT,
         ]
         for path in sorted(PROTOS.glob("*.proto")):
             out.append(b"\0Leaf\0{}\0demo/**\0" + path.name.encode() + b"\0" + path.read_bytes())
