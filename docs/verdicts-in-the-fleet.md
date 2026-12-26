@@ -361,11 +361,14 @@ whose night job reaches GitHub's limit before its step. They are read from `lane
 them with no list to write it in. The lanes of class S are left out, since one run is no
 answer of theirs.
 
-**A turn.** The lanes that waited longest, one never judged first (of those the twelve above
-first, `REST_FIRST`), each whole, until 8 units
-moved since their last answer; between 01:00 and 07:00 in Korea 8 for each hour left. What
-moved is said by the lane's digest, and what was answered by bx's account, so no record of its
-own is kept. A red waits its turn as a pass does: it is asked for at once by its name.
+**A turn.** Lanes of which a unit moved since its last answer, each whole, until 8 units are
+taken; between 01:00 and 07:00 in Korea 8 for each hour left. Half are of the lanes that were
+answered once, those of tier `presubmit` first and then the one longest unanswered, since no
+landing waits for a lane and what one broke is found here; the others are of those that waited
+longest, one never judged first (of those the twelve above first, `REST_FIRST`). A unit of over
+an hour (`LONG`) would hold the next turn, so `[checks.postsubmit-long]` judges it, a day after its
+last answer. What moved is said by the lane's digest, and what was answered by bx's account, so
+no record of its own is kept. A red waits its turn as a pass does: it is asked for at once by its name.
 
 **The count.** The jobs of those lanes that ended lately took 15 hours of hosted machines
 together, by the median of each, and some 17 with those that did not. The jobs that

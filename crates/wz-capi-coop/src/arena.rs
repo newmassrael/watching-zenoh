@@ -29,7 +29,9 @@
 //!   queryables and tokens and the repeats of them (`SESSION_MAX_REMOTE_DECLS`) and, with
 //!   `interest-answer`, its subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`), each the
 //!   fewer of the session's value of its limit and what the faces could hold at the bound of each
-//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), each row
+//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), the
+//!   declarations with [`OWN_ROWS`] kept of a kind for each face and the rest shared
+//!   (`decl_rows`), each row
 //!   the place of its key in the key arena below. A face holds the rows its peer wrote and not the
 //!   most it could, as zenoh-pico takes each from its heap as it comes; a session of one face is
 //!   the same pools with one face's tables in them. One span more names where each kind's rows
@@ -55,7 +57,7 @@
 //!   binds no port and holds none;
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
 //!   table for the session of every chain its links and groups claim at once, as each claimant
-//!   declares (`chains_claimed`): a link's own buffers one for each reliability, a Router its slots
+//!   declares (`chains_claimed`): a link's own buffers one for each of its channels, a Router its slots
 //!   and the rejoined message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
 //!   `wz_runtime_coop::reassembly_rx`). A link that rejoins in its own buffers so finds one at
 //!   each message's first fragment, however many of the session's faces rejoin at once, as
@@ -145,7 +147,6 @@ use wz_runtime_coop::link_storage::PipelineBuffers;
 use wz_runtime_coop::reassembly_rx::HeapChains;
 #[cfg(not(feature = "grow-with-peers"))]
 use wz_runtime_coop::reassembly_rx::LentChainTable;
-use wz_runtime_coop::reassembly_rx::LENT_CHAINS;
 #[cfg(feature = "udp-listen")]
 use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram};
 use wz_runtime_coop::RuntimePlace;
@@ -154,6 +155,7 @@ use wz_session_core::bounded::{CellsAt, Laid};
 #[cfg(feature = "grow-with-peers")]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::sn::PEER_CHANNELS;
 
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
@@ -178,7 +180,7 @@ use wz_session_core::link::UDP_LINK_MTU;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::policy_binding::PolicyValue;
-use wz_session_core::row_pool::MAX_POOL_ROWS;
+use wz_session_core::row_pool::{MAX_POOL_ROWS, OWN_ROWS};
 use wz_session_core::session_tables::TableRows;
 
 #[cfg(wz_gossip_rows)]
@@ -524,6 +526,7 @@ pub enum ArenaPart {
     LinkBufferRoom,
     GossipNodes,
     GossipFaces,
+    GossipHeard,
     GossipOwed,
     LinkCells,
     /// The records of the ABI's tables of places ([`ArenaPlan::holding_places`]), one for each
@@ -615,6 +618,7 @@ impl ArenaPart {
             | Self::KeptRequests
             | Self::GossipNodes
             | Self::GossipFaces
+            | Self::GossipHeard
             | Self::GossipOwed
             | Self::PeerAliasPool
             | Self::PeerDeclarationPools
@@ -701,6 +705,7 @@ impl ArenaPart {
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
             Self::AbiPlaceRecords => (c"ABI place records", c""),
@@ -1823,6 +1828,7 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
     PeerPoolRows {
         aliases: pools.aliases.get(),
         remote_decls: pools.remote_decls.get(),
+        shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
     }
 }
@@ -1850,7 +1856,7 @@ pub struct TransportRows {
     reassembly_bytes: Count,
     /// How many such buffers, the table the session's open lays out: every chain its links and
     /// groups claim at once ([`chains_claimed`]), so a link that rejoins in its own buffers finds
-    /// one for each reliability at every message's first fragment.
+    /// one for each channel its peer sends on at every message's first fragment.
     reassembly_chains: Count,
     /// How many of them a session whose faces rejoin in Routers lends: its `REASSEMBLY_CHAINS`,
     /// up to the table ([`Self::lent_chains`]).
@@ -2078,7 +2084,7 @@ impl TransportRows {
     /// across the peers, so a session whose peers all fragment at once rejoins a message of each.
     /// `REASSEMBLY_CHAINS` bounds the buffers an open lends. Refused where the allocator has no
     /// room for the table's count, the one thing taken now.
-    /// A link that rejoins in its own buffers holds one for each reliability whatever the count, so
+    /// A link that rejoins in its own buffers holds one for each channel whatever the count, so
     /// only a session whose faces rejoin in Routers (`routers`) holds each to it.
     #[cfg(feature = "grow-with-peers")]
     pub(crate) fn growing_chains(
@@ -2089,10 +2095,10 @@ impl TransportRows {
         let each = if routers {
             face_chains(self.reassembly_chains.get())
         } else {
-            LENT_CHAINS
+            PEER_CHANNELS
         };
         #[cfg(not(feature = "reassembly-router"))]
-        let each = LENT_CHAINS;
+        let each = PEER_CHANNELS;
         HeapChains::try_growing(usize::MAX, each).ok_or(ArenaRefused::NoMemory {
             bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
         })
@@ -2314,6 +2320,7 @@ impl SessionRows {
         peer_pools: PeerPoolRows {
             aliases: Count::NONE,
             remote_decls: Count::NONE,
+            shared_decls: Count::NONE,
             interests: Count::NONE,
         },
         #[cfg(wz_owes_answers)]
@@ -3265,6 +3272,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
             remote_decls: self.held(pools.remote_decls),
+            shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
         };
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
@@ -3274,7 +3282,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let aliases = self.sized(pools.alias_bytes());
             let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
             // The bytes of the pools whose slots lie beside one another past their own rows' are
-            // the declarations', whose pools are three of the four.
+            // the declarations'.
             let whole = self.sized(pools.laid_bytes(ROWS_BESIDE));
             let apart = self.sized(pools.laid_bytes(false));
             let declarations = self
@@ -3337,6 +3345,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 ArenaPart::GossipFaces,
                 faces,
                 core::mem::size_of::<gossip_rows::FaceRowOf>(),
+            );
+            self.put(
+                ArenaPart::GossipHeard,
+                wz_router_core::heard_again::HEARD,
+                core::mem::size_of::<wz_router_core::heard_again::HeardCell>(),
             );
             self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
         }
@@ -4045,7 +4058,7 @@ const fn reassembly_chains_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, 
 
 /// The chain buffers of a session whose links and groups claim `claimed` at once
 /// ([`chains_claimed`]), `None` past the address space. The table is every claim, so a link that
-/// rejoins in its own buffers takes one for each reliability at a message's first fragment and
+/// rejoins in its own buffers takes one for each channel at a message's first fragment and
 /// never finds the table empty, as zenoh-pico allocates a peer's buffer at that fragment and fails
 /// only where the allocator does (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 /// `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`); the faces of a session read at once each
@@ -4629,6 +4642,17 @@ const fn pool_rows(
         ALIAS_LIMITS.face,
         limits.max_peer_keyexpr_aliases(),
     ));
+    let (remote_decls, shared_decls) = tried!(decl_rows(
+        faces,
+        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.face,
+            limits.max_remote_decls()
+        )),
+        tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.session,
+            limits.session_max_remote_decls(),
+        )),
+    ));
     Ok(PeerPoolRows {
         aliases: tried!(rows_within(
             faces_aliases(faces, groups, face_aliases.1),
@@ -4639,17 +4663,8 @@ const fn pool_rows(
                 limits.session_max_peer_keyexpr_aliases(),
             )),
         )),
-        remote_decls: tried!(kind_rows(
-            faces,
-            tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.face,
-                limits.max_remote_decls()
-            )),
-            tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.session,
-                limits.session_max_remote_decls(),
-            )),
-        )),
+        remote_decls,
+        shared_decls,
         interests: tried!(kind_rows(
             faces,
             tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
@@ -4736,6 +4751,50 @@ pub(crate) const fn kind_rows(
     rows_within(face.1.saturating_mul(faces), faces, face, session)
 }
 
+/// How many faces' bounds of one kind the pool of the peers' declarations holds, the rows kept for
+/// each face among them: a session of many faces reserves no more past the kept rows than one of a
+/// few, and one that raises a face's bound raises what its faces share with it.
+const SHARED_DECL_FACES: usize = 4;
+
+/// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
+/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them. A
+/// face alone may then hold its bound of a kind, and faces together what they were kept and, with
+/// that, [`SHARED_DECL_FACES`] such bounds at most, or the session's limit where that is less.
+/// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+pub(crate) const fn decl_rows(
+    faces: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let every_kind = PeerPoolRows {
+        remote_decls: kept,
+        ..NO_POOL_ROWS
+    }
+    .decl_rows();
+    tried!(rows_within(
+        every_kind,
+        faces,
+        face,
+        (session.0, usize::MAX)
+    ));
+    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let most = if session.1 < bounds {
+        session.1
+    } else {
+        bounds
+    };
+    let within = if most < MAX_POOL_ROWS {
+        most
+    } else {
+        MAX_POOL_ROWS
+    };
+    let left = within.saturating_sub(every_kind);
+    let past = face.1.saturating_sub(own).saturating_mul(faces);
+    Ok((kept, if past < left { past } else { left }))
+}
+
 /// [`kind_rows`] of `faces` faces that hold `all` rows together at most.
 const fn rows_within(
     all: usize,
@@ -4797,15 +4856,15 @@ const fn faces_admitted(limits: LaidLimits<'_>) -> Result<usize, ArenaRefused> {
 pub(crate) const TAKES_FACES: bool = cfg!(any(feature = "listen", feature = "group"));
 
 /// The most chains one face's stage holds open at once over a table that lends `pool` buffers:
-/// the pool, up to the chains a stage holds at once (`LENT_CHAINS`, a link's own buffers one for
-/// each reliability), so one face never holds the whole of a pool larger than that. A Routers'
-/// pool is one more than those by default, for the rejoined message a face's read keeps out of the
+/// the pool, up to the chains of a link's own buffers (`PEER_CHANNELS`) or of a Router's slots, which
+/// its staging bounds them at, so one face never holds the whole of a pool larger than that. A
+/// Routers' pool is one more than its slots by default, for the rejoined message a face's read keeps out of the
 /// pool while it reads it where it lies (`SESSION_CHAIN_BUFFERS` of
 /// `wz_runtime_coop::reassembly_rx`); a pool a session lowers bounds the chains themselves, so a
 /// session that states one rejoins one chain at a time.
 #[cfg(any(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
 const fn face_chains(pool: usize) -> usize {
-    least(pool, LENT_CHAINS)
+    least(pool, PEER_CHANNELS)
 }
 
 /// The inbound links in their handshake at once that `limits` admit: the session's
@@ -4970,7 +5029,8 @@ pub fn ports_of(config: &CoopConfig) -> usize {
 }
 
 /// The rows a session's gossip is lent where it is held in rows (`wz_gossip_rows`): its node rows,
-/// its face rows and the bytes of the span it owes in. All zero for a session that does not
+/// its face rows and the bytes of the span it owes in, beside the ring of what it heard, which is of
+/// one size ([`wz_router_core::heard_again::HEARD`]). All zero for a session that does not
 /// gossip.
 #[cfg(wz_gossip_rows)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5533,6 +5593,7 @@ const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     aliases: 0,
     remote_decls: 0,
+    shared_decls: 0,
     interests: 0,
 };
 

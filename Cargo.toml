@@ -91,15 +91,8 @@ members = [
     # cbindgen output, so it IS the ABI, and the claim under test is that a program
     # built against UPSTREAM's header links this cdylib.
     "crates/wz-capi-c",
-    # R311y498 (§5.27) — the ABI-NEUTRAL session model both C ABI crates sit on:
-    # the face registry, the declaration SSOT replayed per face, and the drive
-    # thread. Extracted from wz-capi-pico when the zenoh-c ABI arrived, because the
-    # alternative was duplicating the race-free close and the drop-outside-the-lock
-    # discipline — the two things a second copy would get wrong invisibly.
-    "crates/wz-capi-core",
     # The port between a C ABI and the engine that runs its sessions: the vocabulary both name,
-    # independent of any engine, so the pico C ABI over the cooperative engine names the same
-    # types the tokio engine (`wz-capi-core`) does (docs/capi-pico-on-coop-engine.md).
+    # independent of any engine (docs/capi-pico-on-coop-engine.md).
     "crates/wz-capi-port",
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.

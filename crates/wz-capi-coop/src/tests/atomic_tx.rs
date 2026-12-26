@@ -427,7 +427,7 @@ fn an_all_or_none_put_longer_than_a_links_ring_reaches_every_face() {
 /// first write, until three of the put's waits are over, goes on to the end of the chain: it is
 /// answered as sent, both clients hear it whole, and a put after it reaches both. CONTROL: the
 /// second link's room came back only then. Turned red by a put whose deadline cuts a chain it
-/// began (`SendWait::to_the_end` waiting as `SendWait::of` does), which the client whose link
+/// began (`SendWait::go_to_the_end` waiting as `SendWait::of` does), which the client whose link
 /// stalled never hears.
 #[test]
 fn a_begun_all_or_none_put_outlasts_its_deadline() {

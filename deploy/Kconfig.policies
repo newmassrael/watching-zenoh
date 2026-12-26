@@ -432,8 +432,10 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  reopened and the sync is redone, and a jump after that is accepted. `always`
 	  treats every forward jump on the reliable channel as a lost link. The frame
 	  that showed the jump is dropped, and the supervisor of a reconnecting session
-	  opens the session again and redoes the declaration sync. A frame that does not
-	  advance the number is dropped as before, and the best-effort channels are not
+	  opens the session again and redoes the declaration sync. One number left out
+	  before a fragment that carries nothing is no loss under any value: a sender
+	  that dropped the rest of a message for want of room tells its peer so. A frame
+	  that does not advance the number is dropped as before, and the best-effort channels are not
 	  affected. Only the tokio engine
 	  reconnects, so another engine ends the link and leaves it to the application.
 	  The tokio and cooperative engines report the end of the peer's declarations;
@@ -1548,49 +1550,6 @@ config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `drop` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-choice WZ_POLICY_STALE_SN_CHAIN
-	prompt "stale-sn-chain"
-	default WZ_POLICY_STALE_SN_CHAIN_END
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  What a node does with the message it is rejoining from fragments on a channel
-	  when a Frame or a Fragment arrives on that channel whose sequence number does
-	  not follow the channel's last: a duplicate, or one older than the last. The
-	  stale Frame or Fragment is dropped under both values, unicast and in a group.
-	  `end` drops the message being rejoined with it, as zenoh-pico clears its
-	  buffer on an out-of-order message, so the fragments that follow it in order are
-	  dropped until the next First. `keep` leaves the message as it was, as zenoh
-	  does, and the next fragment in order goes on rejoining it.
-	  A build without the zenoh-session-rules capability has only end.
-	  Upstream: Drops a Frame or a Fragment whose sequence number does not follow
-	  its channel's last and leaves the message being rejoined on that channel as it
-	  was, so the fragment that follows it in order completes it.
-
-config WZ_POLICY_STALE_SN_CHAIN_END
-	bool "end"
-
-config WZ_POLICY_STALE_SN_CHAIN_KEEP
-	bool "keep"
-
-endchoice
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END
-	bool "stale-sn-chain allows end" if !WZ_POLICY_STALE_SN_CHAIN_END
-	default y
-	help
-	  Whether `end` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP
-	bool "stale-sn-chain allows keep" if !WZ_POLICY_STALE_SN_CHAIN_KEEP
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `keep` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

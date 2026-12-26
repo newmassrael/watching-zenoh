@@ -249,6 +249,9 @@ pub(super) struct Held {
 pub(super) enum HeldBody {
     /// A message of the destination's own.
     Message(NetworkMessage),
+    /// The node's links, sent behind the data the destination holds
+    /// ([`OnTables::send_links_behind_data`]).
+    LinksBehindData(NetworkMessage),
     /// A fan-out's Push, as the bytes it was encoded to once for every destination that holds it.
     Shared(HeldShare),
 }
@@ -258,16 +261,17 @@ impl HeldBody {
     /// a destination is gated where it was when it held messages.
     fn cost(&self) -> usize {
         match self {
-            Self::Message(msg) => message_cost(msg),
+            Self::Message(msg) | Self::LinksBehindData(msg) => message_cost(msg),
             Self::Shared(share) => entry_cost(share.payload),
         }
     }
 
-    /// The lane the entry waits in: a share is a Push, which is data.
+    /// The lane the entry waits in: a share is a Push, which is data, and links sent behind data wait
+    /// with it.
     fn lane(&self) -> Lane {
         match self {
             Self::Message(msg) => Lane::of(msg),
-            Self::Shared(_) => Lane::Data,
+            Self::Shared(_) | Self::LinksBehindData(_) => Lane::Data,
         }
     }
 
@@ -1078,6 +1082,34 @@ impl<
     }
 }
 
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterEngine,
+        C: TablesHold<Tables<F, L>>,
+    > OnTables<'_, T, F, L, C>
+{
+    /// Send `list`, the node's links, to destination `dest` behind the data it was sent and the data
+    /// held for it, where a link-state message goes past what is held: `dest` routes what it reads
+    /// after the list otherwise than what it reads before it.
+    pub(super) fn send_links_behind_data(&self, dest: FaceId, list: NetworkMessage) {
+        let state = self.tables.faces.get(&dest);
+        match state.map(|state| state.runtime) {
+            Some(face) if behind_held(face, Lane::Data) => {
+                self.hold_and_recheck(
+                    dest,
+                    face,
+                    HeldBody::LinksBehindData(list),
+                    true,
+                    false,
+                    Priority::DEFAULT,
+                );
+            }
+            _ => self.send_one_to_face(dest, list),
+        }
+    }
+}
+
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Send a chain of fragments to the destination whose runtime is `runtime` off the router's
     /// threads.
@@ -1420,7 +1452,7 @@ impl<
         priority: Priority,
     ) -> Offered {
         let msg = match body {
-            HeldBody::Message(msg) => msg,
+            HeldBody::Message(msg) | HeldBody::LinksBehindData(msg) => msg,
             HeldBody::Shared(share) => match face.actions.try_send_encoded_push_qos(
                 share.spliced(),
                 reliable,

@@ -6334,16 +6334,19 @@ mod last_holder_tests {
         let refused = |declare: &dyn Fn(*const ze_advanced_publisher_options_t) -> ZResult| {
             let mut encoding = z_owned_encoding_t::null_value();
             // SAFETY: a live encoding block and a NUL-terminated text.
-            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr()) };
             assert_eq!(made, Z_OK);
-            assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+            assert!(!crate::encoding::spent(&encoding), "CONTROL: it holds one");
             // SAFETY: a zeroed options value the default writes over.
             let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: a live options value.
             unsafe { ze_advanced_publisher_options_default(&mut options) };
             options.publisher_options.encoding = core::ptr::from_mut(&mut encoding).cast();
             let code = declare(&options);
-            assert!(encoding.handle.is_null(), "taken by the refusal {code}");
+            assert!(
+                crate::encoding::spent(&encoding),
+                "taken by the refusal {code}"
+            );
             code
         };
         // SAFETY: a null session, handle and key; live options.

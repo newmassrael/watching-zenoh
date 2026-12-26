@@ -308,8 +308,9 @@ impl LimitSpec for MaxPendingQueries {
     const DRIVEN: Option<Driven> = Some(Driven::Local);
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_QUERIES);
-    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
-    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_opened_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DEFAULT: Quota = Quota::opened(Self::CAPACITY, caps::MAX_PENDING_QUERIES_UNRAISED);
 }
 
 const _: LimitDomain = MaxPendingQueries::DOMAIN;

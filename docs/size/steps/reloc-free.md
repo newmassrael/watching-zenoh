@@ -729,8 +729,8 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
    `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
    while their faces are given, and two wide again. A test of the C ABI that widened the
-   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
-   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   process's pool once its listener had started (gone since, its fact held in the engine's own
+   tests) named the width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
    fixed at the first start is a process's, which a test beside it in one process could fix first.
    Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
    none taken off), the places past the width are taken off. Estimated from the layout, measured
@@ -1453,6 +1453,17 @@ the whole line is gone.
   the word goes when the place is taken by anything else. No memory is added but the word. A text
   with no room is not kept. 1,900 instructions of the plain cell. OD-7's reader is the one reader of
   the rows.
+- **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
+  pass: it searched the text for the list its reader had just read, moved the place of each key, and
+  wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a
+  profile (M). The dictionary's place now takes the document whole in place of its list, the keys'
+  places counted from the document's start, and past it one copied record of what it states and the
+  numbers of the limits stated. The process looks for a dictionary once and names one once. Only a
+  dictionary in the pool's place keeps its document: one of the heap would take more memory for it.
+  The pool has one place, so while one document is kept, a second, other one is read each time.
+  The open judges the key forms by the statements themselves, and asks for group rows only of a
+  config that states one. At least 1,250 instructions and 72 lines of LL of a first session, and
+  about 500 instructions of a second, are what it owes (E).
 - **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
   place in the table and an offset in the text (8 B), and the listener entries one checked slice
   read again where they are written. `apply_document` 2,208 B to about 320.

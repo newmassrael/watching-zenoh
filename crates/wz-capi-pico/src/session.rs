@@ -1258,68 +1258,12 @@ const _: () = assert!(
 );
 
 /// The handle at `val`, while its place still holds it: a copy of the owned session kept past
-/// `z_session_drop`, while the place stands, finds it vacant. The first to ask of a prepared
-/// session has its tables made ([`held_prepared`]).
+/// `z_session_drop`, while the place stands, finds it vacant.
 ///
 /// # Safety
 /// `val` is the `_val` of an owned session [`z_open`] made, whose memory still stands.
 unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
-    let held = SessionPlace::held(val as *const SessionPlace);
-    #[cfg(feature = "open-declared")]
-    if held.is_none() {
-        return held_prepared(val as *mut SessionPlace);
-    }
-    held
-}
-
-/// Keeps the makers of prepared sessions' tables out of one another ([`held_prepared`]). One lock
-/// of the process and not a word of each session's: a session's tables are made once in its life.
-/// Only a build more than one thread enters has it: on a chip this lock keeps the interrupts out,
-/// and the making of every table is long for that.
-#[cfg(all(feature = "open-declared", feature = "multi-thread"))]
-static TABLES_MADE: wz_platform::sync::Lock<()> = wz_platform::sync::Lock::new(());
-
-/// The handle of a prepared session, its tables made by the first door that comes to it, its start
-/// among them, and by one door where two come at once; `None` for a place that holds none. Out of
-/// line, so a door that finds the place holding its handle pays the read of its word alone.
-///
-/// # Safety
-/// As [`held_at`]'s, for the place at `_val`.
-#[cfg(feature = "open-declared")]
-#[cold]
-#[inline(never)]
-unsafe fn held_prepared<'a>(place: *mut SessionPlace) -> Option<&'a PicoSessionHandle> {
-    let make_once = || {
-        if SessionPlace::prepared(place) {
-            make_tables(place);
-        }
-    };
-    // A vacant place asks no lock; a prepared one is read again under it, as another door may have
-    // made the tables meanwhile.
-    #[cfg(feature = "multi-thread")]
-    if SessionPlace::prepared(place) {
-        TABLES_MADE.with(|()| make_once());
-    }
-    #[cfg(not(feature = "multi-thread"))]
-    make_once();
-    SessionPlace::held(place)
-}
-
-/// Make every table of the session prepared at `place` and have the place hold its handle: the one
-/// body that makes them, whether the open, the start or another door comes first. Nothing here
-/// refuses, takes memory or calls the program. Never inlined, for the stack: its frame has returned
-/// before any link is opened.
-///
-/// # Safety
-/// `place` is the place an open made a handle in ([`place_in`]), prepared; no other thread is in
-/// this call for it or lets it go meanwhile.
-#[inline(never)]
-unsafe fn make_tables(place: *mut SessionPlace) {
-    SessionPlace::hold(place, |handle| {
-        // SAFETY: the open parked the session behind this holder, which nothing used since: every
-        // other way to it asks the place, which holds nothing until this returns.
-        unsafe { Engine::build_parked(engine_held(handle)) }
-    });
+    SessionPlace::held(val as *const SessionPlace)
 }
 
 /// Let go of the handle at `val`, which closes its session. The place is vacant to every reader
@@ -2136,7 +2080,10 @@ fn read_open_in<'r, 'cfg>(
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    if let Some(tables) = &mut tables {
+    if let Some(tables) = tables
+        .as_mut()
+        .filter(|_| crate::session_groups::states_a_row(cfg))
+    {
         tables.groups = or_refuse!(
             crate::session_groups::admit_at_open(cfg, group, stated.limits, |endpoint| {
                 crate::session_groups::rides_program(cfg, endpoint)
@@ -7003,7 +6950,9 @@ pub(crate) mod open_ahead_tests {
 
     /// The session of each kind of open lies in the block taken before its config was read: one that
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
-    /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
+    /// one that looks its node up. A group's first buffer holds one datagram, so where the open holds more
+    /// beside its config than that its member is given no block ahead and reads its config once, apart
+    /// (`Session::take_ahead`). Turned red by a guess that names another kind than the open does, by
     /// rows counted under other limits than the open's, or by a count of the links' queues that is not
     /// the open's: each reads every config twice.
     #[cfg(feature = "link-tcp")]
@@ -7029,7 +6978,21 @@ pub(crate) mod open_ahead_tests {
                 lies(&[PEER, LISTENS, DIALS]);
             }
             #[cfg(feature = "multicast-transport")]
-            lies(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]);
+            {
+                const JOINS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+                #[cfg(feature = "raweth-transport")]
+                let datagram = usize::from(wz_session_core::raweth_link::TAGGED_FRAME_BUDGET);
+                #[cfg(not(feature = "raweth-transport"))]
+                let datagram = wz_session_core::link::UDP_LINK_MTU;
+                let slot = opening_limits().pico_multicast_batch_bytes().min(datagram);
+                let buffer = slot * wz_session_core::caps::LINK_TX_BATCHES;
+                let held = size_of::<OpenRoom>();
+                assert_eq!(
+                    placed(&[PEER, JOINS]),
+                    (None, vec![held <= buffer]),
+                    "an open that holds {held} bytes over a buffer of {buffer}"
+                );
+            }
         }
     }
 
@@ -7459,7 +7422,7 @@ unsafe fn assemble_read(
             Err(ref refused) => return Err(purpose.refused(refused)),
         };
     // Nothing of the open refuses from here: what follows states on the session what its tables are
-    // made with, once this frame has returned (`make_tables`).
+    // made with.
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     if let Some(catalogue) = cfg.key_set {
@@ -7512,10 +7475,10 @@ unsafe fn assemble_read(
         });
     }
     let own = prepared.own();
-    // SAFETY: the holder goes into the handle, which nothing reads through before the session's
-    // tables are made: its place holds nothing until then (`make_tables`), and is let go of by
-    // `release_handle` alone, which has them made first.
-    let drive = wz_capi_coop::Session::into_drive(unsafe { prepared.park() });
+    // The tables are made here for a session that waits for its start too: made at the first door
+    // that came to one, every door of every session would ask whether they are, a program's step of
+    // it among them, on each turn.
+    let drive = wz_capi_coop::Session::into_drive(prepared.build().engine);
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -7605,11 +7568,6 @@ unsafe fn steps_past_place(
     opening: &Opening,
     before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<(), OpenShort> {
-    // The session's tables, which a session left prepared has made by the first door that comes to
-    // it: its start, or a declaration below.
-    if !opening.starts_later() {
-        make_tables((*zs)._val as *mut SessionPlace);
-    }
     // What `before` declares goes into the session before any link of it is opened, so each
     // link's first replay carries it.
     if let Some(hooks) = before.as_mut() {
@@ -8774,7 +8732,7 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
 // stopped the session reads nothing and sends no keep-alive; the lease pair is a
 // literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
-// The same gate answers all of it: see `wz_capi_core::drive::ReadGate`. pico declares
+// The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
 //

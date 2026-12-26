@@ -65,9 +65,13 @@ pub mod gossip;
 #[cfg(all(test, any(feature = "gossip", feature = "routing-peer")))]
 mod test_heap;
 
-// What each gateway of a peer has handled of the peer's lists, which its new links wait for.
+// The order in which a peer hands over from the gateways it is linked to to a new one.
 #[cfg(any(feature = "gossip", feature = "routing-peer"))]
-pub mod handled_lists;
+pub mod gateway_handover;
+
+// The publications a peer heard of late, by which it knows one that comes again by another link.
+#[cfg(any(feature = "gossip", feature = "routing-peer"))]
+pub mod heard_again;
 
 // The hashers of the tables, by who chooses the keys they hash.
 #[cfg(feature = "routing-peer")]

@@ -145,7 +145,7 @@ fourth face's first fragment, and the face form closes its session there (`Rejoi
 which the preset's contract does not allow.
 
 Decision: the session's table holds every chain its links and groups claim at once
-(`chains_claimed`: a link's own buffers one for each reliability, a member row's pair, a Router's
+(`chains_claimed`: a link's own buffers one for each channel (section 9), a member row's, a Router's
 slots and its kept message where the build may hold one), and the plan is refused rather than
 laid out short of it. A link that rejoins in its own buffers so never finds the table empty:
 `Rejoin::NoBuffer` in the face form is left to a staging that has no table, and on use, to a
@@ -159,3 +159,24 @@ the fragment staged into it. Its free list hands back the buffer given back last
 host makes resident follow the chains open at once, not the faces. The reservation grows back to
 section 1's reckoning (a buffer for each claim of each face the session may hold); the door's
 reassembly row reports it, its basis the faces and the group members.
+
+## 9. A buffer for each priority (2026-12-26)
+
+A session of zenoh's QoS transport numbers the frames of each priority apart, so the fragments of
+two priorities may interleave on one link. One buffer for a reliability lost a message there: the
+second priority's first fragment found the first's message under way and ended it. zenoh keeps a
+buffer in each priority's channel (`io/zenoh-transport/src/common/priority.rs` @
+`pub(crate) defrag: DefragBuffer,`).
+
+Decision: a link's own buffers, and a group member's, are one for each channel its peer numbers
+its fragments on (`wz_session_core::sn::PEER_CHANNELS`, `face_rejoin::PeerRejoin`): each
+reliability of each priority in a build with `transport-qos`, 16; each reliability in one without,
+2, as before. The most messages one link holds under way is then 16 or 2, each at most the
+session's `transport/link/rx/max_message_size`; a channel holds one message, so no fragment asks
+for one more, and a message past its length is dropped at its last fragment. A buffer is claimed at
+a message's first fragment as before. A table an open lends holds the larger count of a QoS build
+by section 8's rule; a build whose chains grow with its peers lends none.
+
+A session whose faces rejoin in Routers (`reassembly-router` on) keeps its quota of two chains a
+face: its chains are keyed by their priority, so two interleave, and a third is refused, as the
+policy states.

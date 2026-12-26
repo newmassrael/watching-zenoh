@@ -2115,7 +2115,7 @@ def selftest() -> int:
     assert 'tokio = { version = "1.47", default-features = false, features = ["io-std", "time"] }' in examples, examples
     assert f'zenoh = {{ version = "={TAG}", default-features = false }}' in examples, examples
     assert "zenoh-ext" not in examples.split("[dependencies]")[1].split("[build-dependencies]")[0], examples
-    assert "wz-capi-core" not in examples and "[patch.crates-io]" in examples, examples
+    assert "[patch.crates-io]" in examples, examples
     assert 'which = "7.0.2"' in examples and 'lto = "fat"' in examples, examples
     assert examples.count("[[example]]") == len(PARITY_EXAMPLES) + len(WZ_PARITY_PROGRAMS), examples
     assert all((WZ_PARITY_SOURCES / f"{n}.rs").is_file() for n in WZ_PARITY_PROGRAMS), WZ_PARITY_SOURCES

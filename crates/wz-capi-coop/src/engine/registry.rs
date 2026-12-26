@@ -111,8 +111,7 @@ use core::ptr::NonNull;
 /// A face of the session, named for as long as the session holds it.
 pub(super) type FaceId = u64;
 
-/// The dial role's face, as `wz-capi-core`'s registry names it: accepted faces take the ids
-/// beneath it.
+/// The dial role's face: accepted faces take the ids beneath it.
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
@@ -2926,6 +2925,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         Some((set, &self.state.app.tables))
     }
 
+    /// Have the next query of face `face` asked by `proven`, the zid the link it came in on proved
+    /// (`QueryPeer::set_requester`). Said ahead of each query, as a face several links carry has
+    /// one set of tables and each link proves its own peer or none.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn ask_as(
+        &mut self,
+        face: HeldFace,
+        proven: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    ) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.peer.queries.set_requester(proven);
+        }
+    }
+
     /// The query of the Request of face `face` that `record` lends, read over the frame, the face's
     /// peer and `room` under one lookup of the face, for a read that hands it to each queryable it
     /// reaches with the session let go of (`queries`), the Request arriving at `finals`. `None`
@@ -4212,6 +4225,7 @@ mod tests {
             PeerPoolRows {
                 aliases: 16,
                 remote_decls: 16,
+                shared_decls: 0,
                 interests: 16,
             },
         )
@@ -4334,6 +4348,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(1, pools);
@@ -4353,6 +4368,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let stride =
@@ -4416,6 +4432,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(3, pools);
@@ -4491,7 +4508,7 @@ mod tests {
             made.source
                 .pool_counts()
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used
         };
         assert_eq!(
@@ -4690,8 +4707,13 @@ mod tests {
                 "face {id} holds its peer's tokens"
             );
         }
-        let tokens_used =
-            |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
+        let tokens_used = |made: &Sets| {
+            made.source
+                .pool_counts()
+                .expect("shared pools")
+                .declarations
+                .used
+        };
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             held.state.departed.lose_tokens(&mut held.state.faces, id);
