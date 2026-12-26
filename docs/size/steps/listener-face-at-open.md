@@ -1597,3 +1597,39 @@ The state an open writes ends at about 4,600 B once the slots are gone. Where th
 tables' (a build whose block is not the system's pages) nothing moves and the puts hold their slots.
 None of these is a step of the first cache: the lines two sessions both map to the same set go from
 ten to nine with the first of them, which is the estimate and not a measurement.
+
+### 8.21 The lines of a step, and of a face
+
+What a warm call costs a session of several is the lines it reads that the other sessions' calls
+turned out: a cache of 32 KiB holds 512 lines in 64 sets of eight, and each session's block starts
+at a page, so the line at one offset of every session lies in one set. Three rules lay the words
+out, and none of them takes a byte:
+
+1. **A structure is laid out as declared, its hot end against its neighbour's.** In the compiler's
+   order the fields fall by alignment, so a word read at every step lies among those an open writes
+   once. The parts of a face's row (`peer_row`, "Lines"), of its link's actions and send place, and
+   of the read's record declare what a step reads, then what a send reads, then the rest, and two
+   parts that lie beside each other turn those ends to each other. An assertion beside each holds
+   how far the hot end reaches.
+2. **What a step that finds nothing reads is one run after the session's state** (`Session`, from
+   `direct` to `due`): the faces' table, the reading the dues count from, the rooms, what the last
+   look left, the marks of a move and of the close, the wait's bound and the clock: 48 bytes and the
+   table's and the clock's own on a 64-bit host, held by `Session::STEP_WORDS`. The face's words are one run too: the counts of its
+   link's writes, its due, its marks and what it owes.
+3. **No two of those lines lie in one set.** Where the row lies is the open's plan's to say, so no
+   constant of the build holds this: `the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache`
+   reads the runs off an open session (`Session::step_words`) in the build's own layout and counts
+   their lines and their sets.
+
+What an order cannot reach: the tables a face's lock guards, which stand by their own bounds, and
+the words of a face's due, which a step reads once for each face. Every writer of a due or of a
+write left owed with nothing of the session held would have to say that it moved it
+(`Stirred::stir`) for the step to read the session's run alone, whatever its faces. Those writers
+are a send that brings the batch's due forward, a request to close and a link's end asked from
+another thread; the first writes in the core, which holds no handle of the session.
+
+Starting each session's block a few lines further into its page ("colouring") keeps the same
+offsets of several sessions in different sets. It takes no page where the block's size leaves a
+tail in its last page longer than the offset, and no word, as the block's start is its page's; past
+eight sessions it is the only way, since their equal lines overfill a set however few they are. The
+pool places the blocks, so the offset is the pool's to give.

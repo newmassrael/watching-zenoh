@@ -71,13 +71,10 @@ import io
 import itertools
 import json
 import os
-import queue
 import re
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import zlib
 from pathlib import Path
@@ -91,6 +88,7 @@ import lane_decl  # noqa: E402
 import leg_words  # noqa: E402
 import runci_plan  # noqa: E402
 import tool_memory  # noqa: E402
+from run_watch import IDLE_SECS, LOOK_SECS, Hung, Process, Still, call_watching, processes_of, waiting  # noqa: E402
 
 LANE = "C0"
 #: How the units are named, and how many hold the legs that are neither asked at once nor slow.
@@ -147,14 +145,6 @@ KEPT = "target/gates/{}.txt"
 GATE_LINES = 200
 #: How many of a unit's longest legs are printed.
 LONGEST = 10
-#: How long a unit stands still before it is ended, in seconds: bx ends one that says nothing for half an hour. The share
-#: of a core under which it stands still is above what the loops that wait for a leg take: a unit bx ended had used 16 s
-#: of CPU in half an hour. And how often it is looked at.
-IDLE_SECS, IDLE_SHARE, LOOK_SECS = 300.0, 0.02, 5.0
-#: How many of the commands a hung run waits in are said, and how much of each.
-ENDS_SAID, WORDS_OF_ONE = 3, 90
-#: The commands that wait for the run itself, so say nothing of why it stands still: its log's tee and a leg's reader.
-_WAITS_FOR_THE_RUN = re.compile(r"^tee |\bleg_output\.py --follow\b")
 _SAID = re.compile(r"^gates: (\d+) of \d+ red(?: in \d+ s[^:]*)?: (.*)$")
 _MORE = re.compile(r"^\+(\d+) more$")
 _CODED = re.compile(rf"^\+(\d+): ((?:[0-9a-z]{{{CODE_LENGTH}}} ?)+?)(?: \+(\d+) more)?$")
@@ -513,108 +503,6 @@ class LegLines:
             self._lines.append(line.rstrip())
         elif said.group(1) != leg_words.FAILED:
             self._lines = []
-
-
-class Process(NamedTuple):
-    """One process of a run: its parent, the CPU seconds it and the children it waited for used, and its command."""
-
-    parent: int
-    cpu: float
-    words: str
-
-
-def processes_of(root: int, proc: Path = Path("/proc")) -> dict[int, Process]:
-    """The process `root` and all it started, by their ids, as `proc` says them now."""
-    tick = os.sysconf("SC_CLK_TCK")
-    every: dict[int, Process] = {}
-    for entry in proc.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
-            command = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
-        except OSError:
-            continue
-        # The name, in parentheses, may hold a blank or a parenthesis of its own.
-        name, _, rest = stat.partition("(")[2].rpartition(")")
-        fields = rest.split()
-        words = [word.rpartition("/")[2] or word for word in command.split("\0") if word]
-        every[int(entry.name)] = Process(int(fields[1]), sum(map(int, fields[11:15])) / tick, " ".join(words) or name)
-    found = {pid: every[pid] for pid in [root] if pid in every}
-    grown = True
-    while grown:
-        more = {pid: one for pid, one in every.items() if pid not in found and one.parent in found}
-        found.update(more)
-        grown = bool(more)
-    return found
-
-
-def waiting(run: dict[int, Process]) -> str:
-    """What the processes of a run that stands still wait in: the commands of those that started none that still runs, and
-    those that wait for the run itself only where there is no other."""
-    parents = {one.parent for one in run.values()}
-    every = [run[pid].words for pid in sorted(run) if pid not in parents]
-    ends = list(dict.fromkeys(words[:WORDS_OF_ONE] for words in [w for w in every if not _WAITS_FOR_THE_RUN.search(w)] or every))
-    return "; ".join(ends[:ENDS_SAID]) + (f"; {len(ends) - ENDS_SAID} more" if len(ends) > ENDS_SAID else "")
-
-
-class Still:
-    """How long a run has stood still: since it last printed, or its processes last worked `IDLE_SHARE` of a core."""
-
-    def __init__(self, now: float, idle: float) -> None:
-        self.idle, self._from, self._cpu = idle, now, 0.0
-
-    def heard(self, now: float) -> None:
-        self._from, self._cpu = now, -1.0
-
-    def looked(self, now: float, cpu: float) -> bool:
-        """Whether the run, which has used `cpu` seconds in all, has stood still for `idle` seconds. Fewer than before is a
-        process that ended and was waited for by none of the run."""
-        if self._cpu < 0 or cpu < self._cpu or cpu - self._cpu > IDLE_SHARE * self.idle:
-            self._from, self._cpu = now if self._cpu >= 0 else self._from, cpu
-        return now - self._from >= self.idle
-
-
-class Hung(Exception):
-    """A run was ended for standing still; it says what its processes waited in."""
-
-
-def call_watching(argv: list[str], env: dict[str, str], feed: Callable[[str], None], idle: float, look: float,
-                  spent: Callable[[float], None] | None = None) -> int:
-    """Run `argv` as `runci_plan.call_feeding` does. One that stands still for `idle` seconds is ended, and `Hung` raised. With
-    `spent`, which is told the core-seconds of the run, it is one of several: what it prints is only given to `feed`."""
-    sys.stdout.flush()
-    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    assert child.stdout is not None
-    lines: queue.SimpleQueue[bytes] = queue.SimpleQueue()
-    # What a run leaves behind may hold its stream open, so the reader is not waited for.
-    threading.Thread(target=lambda out: [lines.put(line) for line in iter(out.readline, b"")] + [lines.put(b"")],
-                     args=(child.stdout,), daemon=True).start()
-    still = Still(time.monotonic(), idle)
-    while True:
-        try:
-            line = lines.get(timeout=look)
-        except queue.Empty:
-            run = processes_of(child.pid)
-            if not still.looked(time.monotonic(), sum(one.cpu for one in run.values())):
-                continue
-            for pid in run:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-            child.wait()
-            raise Hung(waiting(run)) from None
-        if not line and spent is not None:
-            _, status, used = os.wait4(child.pid, 0)
-            child.returncode = os.waitstatus_to_exitcode(status)
-            spent(used.ru_utime + used.ru_stime)
-            return child.returncode
-        if not line:
-            return child.wait()
-        if spent is None:
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-        still.heard(time.monotonic())
-        feed(line.decode("utf-8", "replace"))
 
 
 def hung_reds(legs: list[str], said: dict[str, str], shown: dict[str, str], ran: dict[str, float], waits: str) -> dict[str, str]:
@@ -982,6 +870,32 @@ def selftest() -> int:
             waits = str(err)
     expect("a run is read to its end and its exit handed back", (ended, heard) == (3, ["one\n", "two\n", "three\n"]), (ended, heard))
     expect("one that stands still is ended and says in what", waits == "sleep 61", waits)
+
+    def ended_for(script: str, idle: float, silent: float | None, beside: bool = False) -> tuple[str, list[str]]:
+        """Why a run of `script` was ended, or "" where it was not, and what it had said."""
+        wrote: list[str] = []
+        try:
+            call_watching(["bash", "-c", script], dict(os.environ), wrote.append, idle, 0.05, lambda _spent: None, cwd=Path("/"),
+                          silent=silent, beside=beside)
+        except Hung as err:
+            return err.why, wrote
+        return "", wrote
+
+    # Red if a run that works and never says so is waited for until bx ends it, if the name of a test begun on a line it did not
+    # end is lost, or if a run that waits for another's lock is ended while that one works.
+    busy = "while :; do :; done"
+    got = ended_for(f"pwd; printf 'test a::b ... '; {busy}", 60.0, 0.5)
+    expect("one that works in silence past what it is given is ended, and the line it had begun is read",
+           got == ("worked and said nothing for 0.5 s", ["/\n", "test a::b ... "]), got)
+    other = subprocess.Popen(["bash", "-c", busy])
+    try:
+        got = ended_for("sleep 1", 0.5, None, beside=True)
+        alone = ended_for("sleep 61", 0.5, None)
+    finally:
+        other.kill()
+        other.wait()
+    expect("one that waits while another run of this process works is not ended", got == ("", []), got)
+    expect("which is no sign of life of its own", alone[0].startswith("stood still for"), alone)
 
     said = {"a": "passed", "b": "failed", "c": "began", "d": "failed"}
     told = hung_reds(["a", "b", "c", "d", "e"], said, {"b": "b: FAIL"}, {"c": 320.4}, "sleep 61")

@@ -1337,12 +1337,10 @@ impl PlainQueryable {
     pub(crate) fn declare(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        complete: bool,
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
-        Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
+        Self::declare_as(session, keyexpr, false, sink, links)
     }
 
     /// Declare the queryable of a history cache on `keyexpr`, answered by `sink` and incomplete,
@@ -1355,16 +1353,14 @@ impl PlainQueryable {
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
-        Self::declare_as(session, keyexpr, None, false, true, sink, links)
+        Self::declare_as(session, keyexpr, true, sink, links)
     }
 
-    /// Declare a queryable on `keyexpr` answered by `sink` on the links of `links`, a history
-    /// cache's with `history`.
+    /// Declare an incomplete queryable on `keyexpr` answered by `sink` on the links of `links`, a
+    /// history cache's with `history`.
     fn declare_as(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        complete: bool,
         history: bool,
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
@@ -1373,20 +1369,16 @@ impl PlainQueryable {
         // the default origin.
         let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
-            session.engine(),
-            session.handle.ext.entity_keys(),
-            Some(session.mode()),
+            session.parts(),
             keyexpr,
-            existing,
-            false,
+            None,
             crate::session::RowAsk::Listener(&mut Some(crate::session::Order::queryable(
                 crate::locality::default_locality!("local-queryable"),
-                complete,
+                false,
                 history,
                 sink,
             ))),
             links,
-            core::ptr::null(),
         )?;
         Ok(Self { row })
     }
