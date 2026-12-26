@@ -744,6 +744,9 @@ struct PlaceState {
     /// Whether the link failed a batch since a push or a flush last began: what it answers
     /// ([`PlaceState::pushed`]).
     lost: bool,
+    /// A batch a write left to its sender to send ([`SendPlace::write_riding`]), and whether its
+    /// link may be waited on for it, as the write asked it of the message's deadline.
+    filled: Option<bool>,
     /// The lane of the batch where it is one message of the lean transport, which nothing joins:
     /// a lean peer reads one message a batch.
     #[cfg(feature = "transport-lowlatency")]
@@ -995,6 +998,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 head: None,
                 open: false,
                 lost: false,
+                filled: None,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
                 #[cfg(wz_place_keeps)]
@@ -1612,23 +1616,24 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         self.push_to::<true, _, _>(wire, message, body, ride, deadline)
     }
 
-    /// Whether the place holds a batch a write filled ([`Self::write_riding`]), which nothing holds
-    /// open and its link did not refuse.
+    /// Whether the place holds a batch a write left to its sender ([`Self::write_riding`]).
     #[inline(always)]
     pub fn filled(&self) -> bool {
-        self.state.len != 0 && !self.state.open && !self.state.held()
+        self.state.filled.is_some()
     }
 
     /// Send the batch a write filled ([`Self::write_riding`]), whose message its body lays out as
     /// `rides` says: what the push would have answered. A batch its wire has no room to begin is
-    /// kept where the place keeps one, and is given up otherwise.
+    /// kept where the place keeps one, waited for where the message's deadline had a wait, and
+    /// given up otherwise.
     pub fn send_filled<W: PlaceWire + ?Sized>(&mut self, wire: &W, rides: Rides) -> PushOutcome
     where
         L: BatchLend<W>,
     {
         let Self { lend, state, .. } = self;
         let io = &mut IoOf { lend, wire };
-        let given_up = state.send_batch(io, false, rides.messages());
+        let may_wait = state.filled.take().unwrap_or(false);
+        let given_up = state.send_batch(io, may_wait, rides.messages());
         state.pushed(io, given_up)
     }
 
@@ -2205,6 +2210,7 @@ impl PlaceState {
         let leaves = message.express || !in_window || !io.lend.keeps_open();
         if BEHIND && leaves {
             self.open = false;
+            self.filled = Some(may_wait());
             return PushOutcome::Pushed;
         }
         let given_up = leaves && self.send_batch(io, may_wait(), message.rides.messages());
@@ -6336,42 +6342,44 @@ mod tests {
     /// wire until the sender does, and then answered as the push of it is, whether the link takes
     /// the batch, fails it or has no room for it. One a window holds is its window's, and an
     /// express one leaves nothing in the window: its batch is its sender's. The CONTROL is the push.
-    /// Turned red by a batch sent in the write, one of a window called filled, or an answer read
-    /// off anything but the send.
+    /// Turned red by a batch sent in the write, one of a window called filled, an answer read off
+    /// anything but the send, or a send that does not wait where the write's deadline did.
     #[test]
     fn a_batch_a_write_filled_leaves_as_its_sender_sends_it() {
-        let written = |place: &mut Place, socket: &Socket, message, ride| {
+        let written = |place: &mut Place, socket: &Socket, message: PlaceMessage, ride| {
             let body = body(b"ab");
-            let mut deadline = PushDeadline::new(false, &waits(0));
+            let mut deadline = PushDeadline::new(message.droppable, &waits(0));
             place.write_riding(socket, message, WireWriter::new(&body), ride, &mut deadline)
         };
-        for (room, fails) in [(8, false), (8, true), (0, false)] {
+        let (blocks, drops) = (message(true, false), message(true, true));
+        for (room, fails, message, answers) in [
+            (8, false, blocks, PushOutcome::Pushed),
+            (8, true, blocks, PushOutcome::Lost),
+            (0, false, drops, PushOutcome::Congested),
+            // Waited for: the wait the write asked of its deadline is the send's.
+            (0, false, blocks, PushOutcome::Pushed),
+        ] {
             let link = || {
                 let socket = Socket::with_room(room);
                 socket.fail.set(fails);
+                socket.frees.set(1);
                 socket
             };
             let (behind, at_once) = (link(), link());
-            let mut place = place(64, false);
+            let mut batch = place(64, false);
             assert_eq!(
-                written(&mut place, &behind, message(true, false), ALONE),
+                written(&mut batch, &behind, message, ALONE),
                 Ok(PushOutcome::Pushed)
             );
-            assert!(place.filled());
+            assert!(batch.filled());
             assert!(behind.lanes.borrow().is_empty(), "nothing offered yet");
-            let answer = place.send_filled(&behind, Rides::Alone);
-            assert!(!place.filled(), "its batch is done with");
-            assert_eq!(
-                answer,
-                push(
-                    &mut super::tests::place(64, false),
-                    &at_once,
-                    message(true, false),
-                    b"ab"
-                ),
-                "room {room}, fails {fails}"
-            );
+            let answer = batch.send_filled(&behind, Rides::Alone);
+            assert!(!batch.filled(), "its batch is done with");
+            assert_eq!(answer, answers);
+            let mut control = place(64, false);
+            assert_eq!(push(&mut control, &at_once, message, b"ab"), answers);
             assert_eq!(behind.seen(), at_once.seen());
+            assert_eq!(behind.waits.get(), at_once.waits.get());
         }
         let windowed = PlaceRide {
             in_window: true,
