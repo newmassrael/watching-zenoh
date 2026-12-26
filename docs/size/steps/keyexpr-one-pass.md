@@ -60,8 +60,8 @@ a refusal, in either dialect (`KeyexprDialect`), on any storage policy:
 
 The relations keep theirs too: `@` chunks are reached only by an equal chunk and `**` does not
 cross one; each wildcard switch makes its token a literal chunk; two keys of more than 63 chunks
-each with `**` on both sides are refused; on the fixed backing a key deeper than
-`MAX_KEYEXPR_CHUNKS` is refused.
+each with `**` on both sides are refused, until kx-M2 answers them; on the fixed backing a key deeper
+than `MAX_KEYEXPR_CHUNKS` is refused.
 
 ## 3. Step kx-C1: the canonical form in one pass over the text
 
