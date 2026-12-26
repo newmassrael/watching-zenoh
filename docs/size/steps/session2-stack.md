@@ -1519,3 +1519,22 @@ more by the retirement. The walk passes every get that stands before the ended o
 A claim of more than one get (a sweep of deadlines, a face lost) walks as before. The handle of the
 get that ended last is one word of the tables beside the claim's word. A get that left between its
 end and its take is found by no one: the handle's generation is not its slot's any more.
+
+### 9.24 S2W-8: the faces a get is asked of are kept once
+
+A get written after its take kept the faces it was asked of six times: the set the take read, a set
+owed built from it one place at a time, a copy of that, and three planes of notes, one of which was
+a bit set for each link that took the request. The issue then folded the planes back into the set.
+Where every link takes the request the six say one thing.
+
+| what | before | after |
+|---|---|---|
+| a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
+| the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
+| a key named by a declaration | asked of each face in that walk (`names_on`) | asked once of every face (`names_everywhere`), as a put asks it |
+| the fold after the write | made of every get | made where a face was noted |
+
+A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
+a session closed while the request waited. It is noted lost before the try that may be its last. A
+build that sends the request under its take, or under the session's send lock, notes every face
+lost before the first is asked, and each link that takes the request clears its own.

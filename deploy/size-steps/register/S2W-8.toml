@@ -1,0 +1,18 @@
+title = "the faces a get is asked of are kept once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.24"
+status = "branch"
+branch = "s2w8-1226"
+change = "I9d597bda8047b13bd37eb2a46b199694096bfec0"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Repays, with S2R-8, what S2V-1 added. The images are read after the step and recorded here; the
+# lines are the measuring lane's.
+deletes = [
+    "LegNote::Took, a bit set for each link that took a get's request",
+    "the walk of a get's faces after its take, a bit owed for each",
+    "the fold of the notes of an issue every link took",
+]
+adds = ["LegNotes::any", "LegNotes::lose", "GetSend::not_yet", "GetSend::none_yet"]
+after = ["S2R-11"]
