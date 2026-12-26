@@ -4,22 +4,26 @@
 //! The keeper of the clock: it runs the program, moves the clock while every thread of it waits,
 //! and ends with the program's own status.
 
+use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::memory::Memory;
-use crate::stillness::{Thread, Watch};
+use crate::stillness::{Image, Moving, Watch};
 
 /// What every process on the clock loads.
 const SHIM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shim.so"));
 
 /// The name the kernel gives the loaded library in a process's map.
 const SHIM_NAME: &str = "wz-test-clock-shim";
+
+/// How often the keeper says why the clock stands still: words for whoever reads the log.
+const SAID_EVERY: Duration = Duration::from_secs(10);
 
 /// The variable that says where the clock's memory is.
 const MEMORY: &str = "WZ_TEST_CLOCK";
@@ -81,56 +85,71 @@ fn host_time(clock: libc::clockid_t) -> io::Result<i64> {
     Ok(at.tv_sec * 1_000_000_000 + at.tv_nsec)
 }
 
-/// The first of the threads' processes that does not have the clock: one whose program is linked
-/// without the C library, or was started without this process's environment.
-fn process_without(threads: &[Thread]) -> Option<String> {
-    let mut processes: Vec<i32> = threads.iter().map(|thread| thread.process).collect();
-    processes.dedup();
-    processes.into_iter().find_map(|process| {
-        // One that has ended has no map and no clock to miss.
-        let map = std::fs::read_to_string(format!("/proc/{process}/maps")).ok()?;
-        if map.is_empty() || map.contains(SHIM_NAME) {
-            return None;
-        }
-        let program = std::fs::read_link(format!("/proc/{process}/exe"));
-        let program = program.map(|path| path.display().to_string());
-        Some(program.unwrap_or_else(|_| format!("process {process}")))
-    })
+/// Whether `process` loads the clock's library. One that has ended has no map, and no clock to miss.
+fn has_the_clock(process: i32) -> bool {
+    let map = std::fs::read_to_string(format!("/proc/{process}/maps")).unwrap_or_default();
+    map.is_empty() || map.contains(SHIM_NAME)
+}
+
+fn program_of(process: i32) -> String {
+    let program = std::fs::read_link(format!("/proc/{process}/exe"));
+    let program = program.map(|path| path.display().to_string());
+    program.unwrap_or_else(|_| format!("process {process}"))
 }
 
 struct Keeper {
     memory: &'static Memory,
     watch: Watch,
     signal: libc::c_int,
+    /// The programs found to load the clock's library.
+    on_the_clock: HashSet<(i32, Image)>,
+}
+
+/// What a look at the program found.
+enum Found {
+    /// A wait whose time came was ended.
+    Moved,
+    Moving(Moving),
+    /// Every thread waits, and none for a time.
+    WaitsForNoTime,
 }
 
 impl Keeper {
-    /// Ends the wait whose time is next, where every thread waits; whether it did.
-    fn moves(&self) -> Result<bool, Unkept> {
+    /// Ends the wait whose time is next, where every thread waits.
+    fn look(&mut self) -> Result<Found, Unkept> {
         if let Some(call) = self.memory.refusal() {
             return Err(Unkept(format!(
                 "the program calls {call}, which this clock does not keep"
             )));
         }
-        let Some(threads) = self.watch.still()? else {
-            return Ok(false);
+        let threads = match self.watch.still()? {
+            Ok(threads) => threads,
+            Err(moving) => return Ok(Found::Moving(moving)),
         };
-        if let Some(program) = process_without(&threads) {
-            return Err(Unkept(format!(
-                "{program} is not on the clock: it does not load the C library, or was started \
-                 without the environment of the process that started it"
-            )));
+        for thread in &threads {
+            let program = (thread.process, thread.image);
+            if self.on_the_clock.contains(&program) {
+                continue;
+            }
+            if !has_the_clock(thread.process) {
+                return Err(Unkept(format!(
+                    "{} is not on the clock: it does not load the C library, or was started \
+                     without the environment of the process that started it",
+                    program_of(thread.process)
+                )));
+            }
+            self.on_the_clock.insert(program);
         }
         self.memory
             .forget_all_but(|tid| threads.iter().any(|thread| thread.tid == tid));
         let Some(tid) = self.memory.move_to_next() else {
-            return Ok(false);
+            return Ok(Found::WaitsForNoTime);
         };
         let of = threads.iter().find(|thread| thread.tid == tid);
         let process = of.expect("the places of the others are free").process;
         // SAFETY: a signal to one thread of a process this one started.
         done(unsafe { libc::syscall(libc::SYS_tgkill, process, tid, self.signal) } as libc::c_int)?;
-        Ok(true)
+        Ok(Found::Moved)
     }
 
     /// The status of `program` once it ended. Every other process that ended is let go of.
@@ -171,11 +190,12 @@ pub fn run(program: OsString, arguments: Vec<OsString>) -> Result<ExitStatus, Un
     let (memory_file, memory_path) = file_in_memory("wz-test-clock-memory")?;
     let now = host_time(libc::CLOCK_MONOTONIC)?;
     let wall = host_time(libc::CLOCK_REALTIME)? - now;
-    let keeper = Keeper {
+    let mut keeper = Keeper {
         memory: Memory::over(&memory_file, now, wall)?,
         watch: Watch::on(keep_to_one_processor()?)?,
         // As the shim has it.
         signal: libc::SIGRTMAX() - 3,
+        on_the_clock: HashSet::new(),
     };
     // SAFETY: a process whose parent ended is this one's child from here on. No pointer is given.
     done(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) })?;
@@ -201,17 +221,33 @@ pub fn run(program: OsString, arguments: Vec<OsString>) -> Result<ExitStatus, Un
     let child = child.id() as i32;
 
     let mut look = FIRST_LOOK;
+    let mut stood_since = Instant::now();
     let ended = loop {
         match keeper.end_of(child) {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {}
             Err(error) => break Err(error.into()),
         }
-        look = match keeper.moves() {
-            Ok(true) => FIRST_LOOK,
-            Ok(false) => LAST_LOOK.min(look * 2),
+        let found = match keeper.look() {
+            Ok(found) => found,
             Err(unkept) => break Err(unkept),
         };
+        let why = match found {
+            Found::Moved => {
+                look = FIRST_LOOK;
+                stood_since = Instant::now();
+                std::thread::sleep(look);
+                continue;
+            }
+            Found::Moving(moving) => moving.to_string(),
+            Found::WaitsForNoTime => "every thread waits, and none for a time".to_owned(),
+        };
+        if stood_since.elapsed() >= SAID_EVERY {
+            // The form a test's own wait has, whose last word is read where a run is ended.
+            eprintln!("WAITING: wz-test-clock: the clock stands, {why}");
+            stood_since = Instant::now();
+        }
+        look = LAST_LOOK.min(look * 2);
         std::thread::sleep(look);
     };
     keeper.end_all();

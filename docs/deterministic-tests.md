@@ -1047,6 +1047,7 @@ and no verdict:
   its parent's environment.
 
 A program that waits for one outside, which is on the host's clock, has its deadline come at once. One
-that reads the time over and over without a wait never sees it move, and hangs. The processor's own
+that reads the time over and over without a wait never sees it move, and hangs; every ten seconds the
+clock stands, it says which thread runs. The processor's own
 time (`CLOCK_THREAD_CPUTIME_ID`) stays the host's. The program sees one processor.
 

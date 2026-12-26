@@ -17,39 +17,87 @@
 //!   thread asleep already;
 //! - no packet is queued for the kernel's receive on that processor;
 //! - no TCP socket of the processes waits for its peer's acknowledgement: until it comes the kernel
-//!   may hold back what the program wrote;
-//! - no thread ran while all this was read: each has the switches it had before.
+//!   may hold back what the program wrote. The table of them is long to read, so it is read again
+//!   only where a segment was sent since none of them did;
+//! - no thread ran while all this was read: each was given the processor as often as before.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::net::UdpSocket;
 
-/// A thread, and how often the processor was taken from it.
+/// A thread on the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub process: i32,
     pub tid: i32,
-    switches: u64,
+    pub image: Image,
+    /// How often it was given the processor.
+    runs: u64,
 }
 
-/// What `/proc/<pid>/task/<tid>/status` says of a thread.
+/// Where a process's program and its environment lie, which a process that takes another program
+/// has anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Image([u64; 3]);
+
+/// What the kernel says of a thread that runs, or of what is on its way to one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moving {
+    /// This thread runs, or takes memory or a file from the host.
+    Thread(String),
+    /// A thread ran, or ended, while the others were read.
+    Threads,
+    Packet,
+    Acknowledgement,
+}
+
+impl fmt::Display for Moving {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Moving::Thread(which) => write!(out, "{which} runs"),
+            Moving::Threads => write!(out, "threads run"),
+            Moving::Packet => write!(out, "a packet is queued for the kernel's receive"),
+            Moving::Acknowledgement => write!(out, "a socket waits for an acknowledgement"),
+        }
+    }
+}
+
+/// What `/proc/<pid>/task/<tid>/stat` says of a thread.
 #[derive(Debug, PartialEq, Eq)]
-struct Status {
+struct Stat {
+    name: String,
     state: char,
-    switches: u64,
+    image: Image,
 }
 
-fn status_of(text: &str) -> Option<Status> {
-    let field = |name: &str| {
-        let line = text.lines().find_map(|line| line.strip_prefix(name))?;
-        line.split_whitespace().next()
-    };
-    let count = |name: &str| field(name)?.parse::<u64>().ok();
-    Some(Status {
-        state: field("State:")?.chars().next()?,
-        switches: count("voluntary_ctxt_switches:")? + count("nonvoluntary_ctxt_switches:")?,
+fn stat_of(text: &str) -> Option<Stat> {
+    // The name may hold any character, a bracket too.
+    let (name, fields) = text.rsplit_once(") ")?;
+    let (_, name) = name.split_once(" (")?;
+    // The first of them is the third of the file's.
+    let fields: Vec<&str> = fields.split_whitespace().collect();
+    let number = |field: usize| fields.get(field - 3)?.parse().ok();
+    Some(Stat {
+        name: name.to_owned(),
+        state: fields.first()?.chars().next()?,
+        image: Image([number(26)?, number(50)?, number(51)?]),
     })
+}
+
+/// How often a thread was given the processor, of its `schedstat`.
+fn runs_of(text: &str) -> Option<u64> {
+    text.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// The TCP segments sent in this network, of `/proc/net/snmp`.
+fn segments_sent(text: &str) -> Option<u64> {
+    let mut rows = text.lines().filter_map(|line| line.strip_prefix("Tcp:"));
+    let (names, values) = (rows.next()?, rows.next()?);
+    let mut columns = names.split_whitespace().zip(values.split_whitespace());
+    columns.find(|(name, _)| *name == "OutSegs")?.1.parse().ok()
 }
 
 /// Whether the text of a thread's `syscall` file is of one that waits in a system call.
@@ -89,21 +137,35 @@ fn read_of_a_living(path: String) -> io::Result<Option<String>> {
     }
 }
 
-/// The status of the thread `of`, a directory of `/proc`; none of one that has ended.
-fn status_at(of: &str) -> io::Result<Option<Status>> {
-    let Some(text) = read_of_a_living(format!("{of}/status"))? else {
-        return Ok(None);
-    };
-    let unread = || io::Error::other(format!("{of}/status is not read: {text}"));
-    status_of(&text).ok_or_else(unread).map(Some)
+/// What a file that is there but does not read as it should is told as.
+fn unread(path: &str, text: &str) -> io::Error {
+    io::Error::other(format!("{path} is not read: {text}"))
 }
 
-/// Whether the thread `of`, whose status was `status`, waits in a system call. The kernel refuses to
-/// say it of a thread that is ending or taking another program, which runs.
-fn waits_at(of: &str, status: &Status) -> io::Result<bool> {
+/// The state of the thread `of`, a directory of `/proc`; none of one that has ended.
+fn stat_at(of: &str) -> io::Result<Option<Stat>> {
+    let path = format!("{of}/stat");
+    let Some(text) = read_of_a_living(path.clone())? else {
+        return Ok(None);
+    };
+    stat_of(&text).ok_or_else(|| unread(&path, &text)).map(Some)
+}
+
+/// How often the thread `of` was given the processor; none of one that has ended.
+fn runs_at(of: &str) -> io::Result<Option<u64>> {
+    let path = format!("{of}/schedstat");
+    let Some(text) = read_of_a_living(path.clone())? else {
+        return Ok(None);
+    };
+    runs_of(&text).ok_or_else(|| unread(&path, &text)).map(Some)
+}
+
+/// Whether the thread `of`, given the processor `runs` times, waits in a system call. The kernel
+/// refuses to say it of a thread that is ending or taking another program, which runs.
+fn waits_at(of: &str, runs: u64) -> io::Result<bool> {
     match read_of_a_living(format!("{of}/syscall")) {
         Ok(call) => Ok(call.is_some_and(|call| waits_in_a_call(&call))),
-        Err(error) if status_at(of)?.as_ref() == Some(status) => Err(error),
+        Err(error) if runs_at(of)? == Some(runs) => Err(error),
         Err(_) => Ok(false),
     }
 }
@@ -134,6 +196,8 @@ pub struct Watch {
     processor: usize,
     /// A socket that sends to itself. What it sends is taken after every packet queued before it.
     fence: UdpSocket,
+    /// The segments that had been sent when no socket waited for an acknowledgement.
+    settled_at: Cell<Option<u64>>,
 }
 
 impl Watch {
@@ -146,9 +210,15 @@ impl Watch {
             keeper,
             processor,
             fence,
+            settled_at: Cell::new(None),
         };
         if watch.packets_queued()?.is_none() {
             let missing = "/proc/net/softnet_stat does not tell the processors apart";
+            return Err(io::Error::new(io::ErrorKind::Unsupported, missing));
+        }
+        // One that keeps no count says 0 of every thread, and this one runs.
+        if runs_at(&format!("/proc/{keeper}/task/{keeper}"))?.is_none_or(|runs| runs == 0) {
+            let missing = "/proc/<pid>/schedstat does not count how often a thread ran";
             return Err(io::Error::new(io::ErrorKind::Unsupported, missing));
         }
         // A kernel without the file would have every process pass for one without children.
@@ -178,43 +248,50 @@ impl Watch {
         Ok(found)
     }
 
-    /// The threads of `processes`, or none where one of them does not wait.
-    fn all_waiting(&self, processes: &[i32]) -> io::Result<Option<Vec<Thread>>> {
+    /// The threads of `processes`, where every one of them waits.
+    fn all_waiting(&self, processes: &[i32]) -> io::Result<Result<Vec<Thread>, Moving>> {
         let mut threads = Vec::new();
         for &process in processes {
             for tid in numbers_in(format!("/proc/{process}/task"))? {
                 let of = format!("/proc/{process}/task/{tid}");
-                let Some(status) = status_at(&of)? else {
-                    return Ok(None);
+                let (Some(runs), Some(stat)) = (runs_at(&of)?, stat_at(&of)?) else {
+                    return Ok(Err(Moving::Threads));
                 };
-                let Status { state, switches } = status;
-                let has_ended = matches!(state, 'Z' | 'X');
-                if !has_ended && (state != 'S' || !waits_at(&of, &status)?) {
-                    return Ok(None);
+                let has_ended = matches!(stat.state, 'Z' | 'X');
+                if !has_ended && (stat.state != 'S' || !waits_at(&of, runs)?) {
+                    let which = format!("thread {tid} ({}) of process {process}", stat.name);
+                    return Ok(Err(Moving::Thread(which)));
                 }
                 threads.push(Thread {
                     process,
                     tid,
-                    switches,
+                    image: stat.image,
+                    runs,
                 });
             }
         }
-        Ok(Some(threads))
+        Ok(Ok(threads))
     }
 
     /// Whether a socket of `processes`, or one a process has let go of, waits for its peer's
     /// acknowledgement.
     fn awaits_an_acknowledgement(&self, processes: &[i32]) -> io::Result<bool> {
+        let sent = fs::read_to_string("/proc/net/snmp")?;
+        let sent = segments_sent(&sent).ok_or_else(|| unread("/proc/net/snmp", &sent))?;
+        // What waits for an acknowledgement was sent, and nothing was since none did.
+        if self.settled_at.get() == Some(sent) {
+            return Ok(false);
+        }
         let mut waiting = Vec::new();
         for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
             let table = read_of_a_living(table.to_owned())?.unwrap_or_default();
             waiting.extend(unacknowledged(&table));
         }
-        if waiting.is_empty() || waiting.contains(&0) {
-            return Ok(!waiting.is_empty());
+        if waiting.contains(&0) {
+            return Ok(true);
         }
         let waiting: HashSet<String> = waiting.iter().map(|i| format!("socket:[{i}]")).collect();
-        for process in processes {
+        for process in processes.iter().filter(|_| !waiting.is_empty()) {
             for fd in numbers_in(format!("/proc/{process}/fd"))? {
                 let of = fs::read_link(format!("/proc/{process}/fd/{fd}"));
                 if of.is_ok_and(|of| of.to_str().is_some_and(|of| waiting.contains(of))) {
@@ -222,22 +299,30 @@ impl Watch {
                 }
             }
         }
+        self.settled_at.set(Some(sent));
         Ok(false)
     }
 
     /// The threads on the clock, where every one of them waits and nothing is on its way to one.
-    pub fn still(&self) -> io::Result<Option<Vec<Thread>>> {
+    pub fn still(&self) -> io::Result<Result<Vec<Thread>, Moving>> {
         let processes = self.processes()?;
-        let Some(threads) = self.all_waiting(&processes)? else {
-            return Ok(None);
+        let threads = match self.all_waiting(&processes)? {
+            Ok(threads) => threads,
+            Err(moving) => return Ok(Err(moving)),
         };
         self.fence.send(&[0])?;
         self.fence.recv(&mut [0])?;
-        if self.packets_queued()? != Some(0) || self.awaits_an_acknowledgement(&processes)? {
-            return Ok(None);
+        if self.packets_queued()? != Some(0) {
+            return Ok(Err(Moving::Packet));
+        }
+        if self.awaits_an_acknowledgement(&processes)? {
+            return Ok(Err(Moving::Acknowledgement));
         }
         let after = self.all_waiting(&self.processes()?)?;
-        Ok(after.filter(|after| *after == threads))
+        if after.as_ref() != Ok(&threads) {
+            return Ok(Err(Moving::Threads));
+        }
+        Ok(after)
     }
 }
 
@@ -246,15 +331,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_status_gives_the_state_and_every_switch() {
-        let text = "Name:\tx\nState:\tS (sleeping)\nvoluntary_ctxt_switches:\t7\n\
-                    nonvoluntary_ctxt_switches:\t2\n";
-        let status = Status {
-            state: 'S',
-            switches: 9,
+    fn a_threads_state_is_read_past_a_name_with_brackets() {
+        let after_the_state: String = (4..=52).map(|field| format!(" {field}")).collect();
+        let text = format!("77 (a) S (b) R{after_the_state}\n");
+        let stat = Stat {
+            name: "a) S (b".to_owned(),
+            state: 'R',
+            image: Image([26, 50, 51]),
         };
-        assert_eq!(status_of(text), Some(status));
-        assert_eq!(status_of("State:\tS (sleeping)\n"), None);
+        assert_eq!(stat_of(&text), Some(stat));
+        assert_eq!(stat_of("77 (a) S 1 2\n"), None);
+    }
+
+    #[test]
+    fn a_threads_runs_are_the_last_of_the_three() {
+        assert_eq!(runs_of("81204 9 12\n"), Some(12));
+        assert_eq!(runs_of("81204 9\n"), None);
+    }
+
+    #[test]
+    fn the_segments_sent_are_found_by_their_name() {
+        let text = "Ip: Forwarding OutSegs\nIp: 1 5\nTcp: InSegs OutSegs InErrs\nTcp: 7 8 9\n";
+        assert_eq!(segments_sent(text), Some(8));
+        assert_eq!(segments_sent("Tcp: InSegs\nTcp: 7\n"), None);
     }
 
     /// Turned red by a thread on its way to sleep, or one stopped at a page, read as one that waits.
