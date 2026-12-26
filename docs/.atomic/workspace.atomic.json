@@ -14363,6 +14363,80 @@
         "an encoding that is null, moved into a publisher's put, falls back to the publisher's own, where zenoh-pico sends the default",
         "a put that states zenoh/bytes writes the default encoding out, which zenoh and zenoh-pico leave unsaid"
       ]
+    },
+    "Round 7958": {
+      "decision_summary": "A put that no link took, because every link its decision found was lost first, is decided again, whatever the put states. An all-or-none put and a put to a set of nodes were still told as sent there: a face whose link went after the decision counted as one that takes no part. Now one reading, made once at the put's end, says that its links went before any took it, and the put is made again, so its caller hears what a put begun after the loss hears: the link lost for a client under `send-without-link = refuse`, the nodes unreached for a set, sent under `accept`. The reading each leg made of a lost link is gone. In the pico C library's form each face is written once, under the send lock, so there the write that finds no link answers it, by the byte of the policy the open fixed, and nothing is made again. zenoh-pico's client fails such a put (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`).",
+      "changes_bullets": [
+        "crates/wz-capi-coop/build.rs: two cfgs name the forms whose put is made again and the form whose one write finds the link lost",
+        "crates/wz-capi-coop/src/engine/push/put.rs: Session::lost_first reads the loss at the end of every put, and each leg's own reading of it is removed",
+        "crates/wz-capi-coop/src/engine.rs: Session::write_lane alone reads fails_unwritten for a lost link, in the pico form, and Session::without_link and Session::past_no_link are removed",
+        "crates/wz-capi-coop/src/engine/image_layout.rs: the byte is laid in the builds that read it",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::none_stands reads the faces' facts with no lock, and the walk's reading of a missing link is removed",
+        "crates/wz-capi-coop/src/engine/room_wait.rs: a wait can turn into one for every face or none after it is made, so a put has one wait from its start",
+        "crates/wz-capi-coop/src/tests/calls_beside_a_loss.rs: four more tests, of the all-or-none put, the put to a set of nodes and a put that its link is lost beside at any point",
+        "scripts/lib/nondefault_test_legs.toml: the legs of these tests carry the promised puts, and one more runs the send-lock form that waits with nothing held"
+      ],
+      "verification_bullets": [
+        "calls_beside_a_loss passes in six forms on the merged tip: the pico C library's and the default (4 tests each), the pico form with every put it can state and the same with its waits made with nothing held (9 each), the listening form and the one lock (8 each)",
+        "red before the change: 3 of the new tests in the listening form, and in the pico form a put handed to no link beside the loss and a publisher's put, answered as sent",
+        "the 1297 unit tests of the pico C library's form pass on the merged tip, and the neighbouring tests of puts, steps, congestion, opens and listeners in two promised forms (173 each) before the last merge of main",
+        "clippy with all targets of wz-capi-coop in six forms, no warning; three of them again on the merged tip",
+        "images against main at the merge before the last, flash: nostd +0, pico default +0, pico API +0; RAM +0 in all three",
+        "after the merge of the gateway repair, whose put by an admission retry met this one's end of a put: two_gateways 8 tests and calls_beside_a_loss 8 in the router's form, and calls_beside_a_loss in the pico form, in it with every put and gossip, and in the listening form",
+        "clippy with all targets on that merge in the router's form with gossip and in the pico form, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the +80 bytes the pico default took and the +64 the pico API took for the first of these fixes are not paid back: the byte the open fixes and its read in the lane's write stay",
+        "a put to a set of nodes made again after its links were lost is answered the nodes unreached under both policies, as one begun after the loss is",
+        "the race of zenoh-pico itself was read in its code and not reproduced"
+      ]
+    },
+    "Round 7959": {
+      "decision_summary": "A blocking put on a full group now has a test that it ends at the no-progress window its session states, and a liveliness token and a queryable limited to one group slot have a test that they are announced on that group alone. Both facts were held only by tests of the tokio engine's session crate, which is to be deleted. The tests of the group slots now wait through the stall guard, with no deadline of their own.",
+      "changes_bullets": [
+        "group_congested.rs: the window a session states bounds a blocking put on a full group, and the close wait bounds it where none is stated",
+        "group.rs: a token and a queryable on the first group slot are announced on that group and not on the next",
+        "group.rs: the three waits of link_slots go through wz_host_test_support::stall::until in place of a five second deadline",
+        "nondefault_test_legs.toml: the lane's one build of the group slots turns liveliness on, so a leg runs the new test"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --lib --all-features, the two new tests by name: 3 passed",
+        "cargo test -p wz-capi-coop --lib with the seven features of the leg, link_s: 47 passed",
+        "cargo clippy -p wz-capi-coop --all-features --all-targets with -D warnings: clean",
+        "row_table.py --check and nondefault_feature_legs_gate.py --check: exit 0",
+        "land_preflight.py --tip: rc 0 onto main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine's session crate is still in the workspace; its deletion follows, each of its tests read against the one that holds its fact"
+      ]
+    },
+    "Round 7960": {
+      "decision_summary": "A session whose open made it apart from its start had its tables made by the first door that came to it, so every door of every session asked whether they were made, a step of the program among them, on every turn. The question cost a query sixteen instructions and moved no work to the start, as an open that declares does so before it. Every open now makes the tables where it prepared the session, and no door asks.",
+      "changes_bullets": [
+        "The handle of a session is read by one test of its place's word, as before the step that asked.",
+        "The body that made a prepared session's tables at its first door is gone, and the lock that kept two such doors apart.",
+        "The place of a handle says held or vacant again and has no third word.",
+        "The step's row and design carry what the first form read in bytes and instructions."
+      ],
+      "verification_bullets": [
+        "wz-capi-pico with config-drive, object-pool, open-declared and session-step, the tests of the session task door: 10 passed.",
+        "wz-capi-pico, the tests of the session's place: 3 passed, and of its session module: 120 passed, 3 ignored.",
+        "Clippy of wz-capi-pico, every target, in its default form, in the form above and in the widest host form: exit 0.",
+        "The static gates of the tip: exit 0.",
+        "Not run: the whole suites, the size of the images and the count of instructions after the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions of the turn, the query and the open are to be read again from the branch's fork to this tip."
+      ]
     }
   },
   "inventory_entries": {
