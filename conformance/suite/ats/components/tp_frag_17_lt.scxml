@@ -34,6 +34,8 @@
   <sce:import kind="test-template" src="../templates/send_fragment.scxml" as="SendFragment"/>
   <sce:import kind="test-template" src="../templates/send_push.scxml" as="SendPush"/>
   <sce:import kind="test-template" src="../templates/sample_of.scxml" as="SampleOf"/>
+  <sce:import kind="test-template" src="../templates/tmp_any.scxml" as="TmpAny"/>
+  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
   <sce:test-timer id="t_answer" duration="10s"/>
@@ -67,7 +69,7 @@
     <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="ut" target="done">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="done">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
     </transition>
@@ -85,11 +87,11 @@
     <transition sce:receive="link" sce:test-template="InitSyn" target="acking">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="link" target="closing">
+    <transition sce:receive="link" sce:test-template="BatchAny" target="closing">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the link opened with no InitSyn'"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive"
                       reason="'the upper tester answered the open before the link carried a batch'"/>
@@ -108,11 +110,11 @@
     <transition sce:receive="link" sce:test-template="OpenSynAny" target="accepting">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="link" target="closing">
+    <transition sce:receive="link" sce:test-template="BatchAny" target="closing">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the message after the InitAck is no OpenSyn'"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the open ended with no OpenSyn'"/>
     </transition>
@@ -129,7 +131,7 @@
                 target="declaring">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
     </transition>
@@ -148,7 +150,7 @@
                 target="sending">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the declaration made no subscriber'"/>
     </transition>
@@ -178,7 +180,7 @@
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
                       reason="'the first sample is not that of the first Frame'"/>
@@ -200,7 +202,7 @@
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
     </transition>
-    <transition sce:receive="ut" target="resetting">
+    <transition sce:receive="ut" sce:test-template="TmpAny" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
                       reason="'the sample after that of the Frame is not that of the message in Fragments'"/>
@@ -242,7 +244,7 @@
                 target="done">
       <sce:stop-timer timer="t_answer"/>
     </transition>
-    <transition sce:receive="ut"/>
+    <transition sce:receive="ut" sce:test-template="TmpAny"/>
     <transition sce:timeout="t_answer" target="done"/>
   </state>
   <final id="done"/>

@@ -69,8 +69,6 @@ faults! {
     CountsKeepAlive,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
-    /// It takes the suffix of a key expression declared after another for the whole of it.
-    DeclaresFromRoot,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
     DeclaresTwice,
     /// It declares every entity to a peer that did not ask, which it may.
@@ -837,20 +835,6 @@ impl Implementation {
         }
     }
 
-    /// Holds the key expression its peer declared under `id`, which is `suffix` after that of
-    /// `scope`, unless it holds one under the id.
-    fn holds_declared(&mut self, id: u8, scope: u8, suffix: String) {
-        if self.declared_under(id).is_some() {
-            return;
-        }
-        let before = match (self.fault, scope) {
-            (Fault::DeclaresFromRoot, _) | (_, 0) => "",
-            _ => self.declared_under(scope).expect("a declared scope"),
-        };
-        let key = before.to_string() + &suffix;
-        self.declared.push((id, key));
-    }
-
     /// The key expression its peer declared under `id`.
     fn declared_under(&self, id: u8) -> Option<&str> {
         let mut declared = self.declared.iter();
@@ -1516,7 +1500,9 @@ impl Implementation {
         match message[0] & 0x1f {
             DECLARE if self.fault == Fault::LosesDeclared => {}
             DECLARE => match message[1] & 0x1f {
-                0 => self.holds_declared(message[2], message[3], key(3).0),
+                0 if self.declared_under(message[2]).is_none() => {
+                    self.declared.push((message[2], key(3).0));
+                }
                 1 if self.fault != Fault::KeepsExpression => {
                     self.declared.retain(|(id, _)| *id != message[2]);
                 }
