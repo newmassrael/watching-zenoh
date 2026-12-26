@@ -22,6 +22,7 @@ use wz_session_core::caps;
 use wz_session_core::limit_binding::{LimitValue, Quota, UnlentRows};
 use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::row_pool::{MAX_POOL_ROWS, OWN_ROWS};
 
 use super::entity_tables::lowered;
 #[cfg(feature = "liveliness")]
@@ -30,7 +31,7 @@ use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
 use crate::arena::SessionArena;
 use crate::arena::{entity_rows, key_bytes, table_rows, EntityRows};
-use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
+use crate::arena::{AllocatorMemory, AnyMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
 use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenError};
 
 /// An address on the world's network nobody is bound at: an open that dialled it is told by the
@@ -55,7 +56,7 @@ impl ArenaMemory for NoMemory {
 fn open_dialling(
     sim: &Sim,
     limits: SessionLimits,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<EngineHold<SimEngine>, OpenError> {
     let config = sim.config().under(limits);
     sim.try_open_made_in(
@@ -155,8 +156,8 @@ fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
         empty, kept_by_none,
         "every other row holds something: {plan:?}"
     );
-    let mut session =
-        SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    let mut session = SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     assert_eq!(session.bytes(), reserved);
     for row in plan.rows() {
         let bytes = row.span().expect("within the address space");
@@ -335,15 +336,20 @@ fn an_open_whose_arena_the_memory_refuses_dials_nothing() {
             + crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES
             + wz_session_core::bounded::Arena::span(SessionLimits::defaults().key_arena_bytes())
                 .expect("the keys within the address space");
-        let refused = open_dialling(&sim, SessionLimits::defaults(), &NoMemory).err();
+        let refused =
+            open_dialling(&sim, SessionLimits::defaults(), AnyMemory::of(&NoMemory)).err();
         assert_eq!(
             refused,
             Some(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
         );
         assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "nothing was dialled");
 
-        let _opened = open_dialling(&sim, SessionLimits::defaults(), &AllocatorMemory)
-            .expect("CONTROL: the same open with memory opens");
+        let _opened = open_dialling(
+            &sim,
+            SessionLimits::defaults(),
+            AnyMemory::of(&AllocatorMemory),
+        )
+        .expect("CONTROL: the same open with memory opens");
         assert!(
             sim.addressed_to(STAND_IN_AT) > 0,
             "CONTROL: the network counts the dial"
@@ -367,7 +373,7 @@ fn an_open_whose_limit_is_over_the_builds_value_dials_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let refused = open_dialling(&sim, limits, &AllocatorMemory).err();
+        let refused = open_dialling(&sim, limits, AnyMemory::of(&AllocatorMemory)).err();
         assert_eq!(
             refused,
             Some(OpenError::Arena(ArenaRefused::Limit {
@@ -795,8 +801,8 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
             .and_then(wz_session_core::bounded::Arena::span),
         "the slots' row holds their links ahead of them"
     );
-    let session =
-        SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
+    let session = SessionArena::reserve(&listening, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     // SAFETY: the arena was reserved by `listening`, whose tables are made of it once.
     let laid = unsafe { session.laid(listening.head_bytes()) };
     let ports = listening.transport().ports_from(&laid);
@@ -828,8 +834,8 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
         dialling.rows().all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that listens on nothing lays out no row of the ports: {dialling:?}"
     );
-    let session =
-        SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
+    let session = SessionArena::reserve(&dialling, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     // SAFETY: the arena was reserved by `dialling`, whose tables are made of it once.
     let laid = unsafe { session.laid(dialling.head_bytes()) };
     let ports = dialling.transport().ports_from(&laid);
@@ -1124,7 +1130,8 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         .map(|row| (row.count, row.entry_bytes));
     assert_eq!(laid_rings.map_or(0, |(count, _)| count), rings);
     assert!(laid_rings.is_none_or(|(_, bytes)| bytes == ring));
-    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    let session = SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
     let laid = unsafe { session.laid(plan.head_bytes()) };
     let groups = plan.transport().groups_from(&laid);
@@ -1144,7 +1151,8 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
             .all(|row| !row.part().starts_with("link group ")),
         "a config that names no group plans no table of them: {none:?}"
     );
-    let session = SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
+    let session = SessionArena::reserve(&none, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     // SAFETY: the arena was reserved by `none`, whose tables are made of it once.
     let laid = unsafe { session.laid(none.head_bytes()) };
     let groups = none.transport().groups_from(&laid);
@@ -1801,7 +1809,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
             .expect("the build's own")
             .pending_queries,
         if cfg!(feature = "query") {
-            caps::MAX_PENDING_QUERIES
+            caps::MAX_PENDING_QUERIES_UNRAISED
         } else {
             0
         },
@@ -1963,12 +1971,13 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     let face = |each: usize, session: usize, sets: usize| (each * sets).min(session);
+    let own = caps::MAX_REMOTE_DECLS.min(OWN_ROWS);
     for (plan, sets) in [(&one, 1), (&four, 4)] {
         let pools = plan.peers().pools;
         assert_eq!(
             (pools.remote_decls, pools.aliases, pools.interests),
             (
-                face(caps::MAX_REMOTE_DECLS, caps::SESSION_MAX_REMOTE_DECLS, sets),
+                face(own, caps::SESSION_MAX_REMOTE_DECLS, sets),
                 face(
                     caps::MAX_PEER_KEYEXPR_ALIASES,
                     caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
@@ -2003,13 +2012,75 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
+/// The declarations' pool keeps sixteen rows of each kind for a face and shares the rest: a session
+/// of one face lends that face its bound of one kind, one of a few faces no more than the rest a
+/// session shares, one of many faces the kept rows alone, one that raises the face's bound more, and
+/// one of a lower limit of its own no more than that. Turned red by rows counted for each face past
+/// the kept ones, by a face alone that reaches less than its bound, or by a session's limit not read.
+#[test]
+fn the_declarations_pool_shares_what_no_face_was_kept() {
+    use crate::arena::decl_rows;
+    let rows = |faces, bound, session| {
+        decl_rows(
+            faces,
+            (ArenaLimit::MaxRemoteDecls, bound),
+            (ArenaLimit::SessionMaxRemoteDecls, session),
+        )
+    };
+    let unstated = caps::SESSION_MAX_REMOTE_DECLS;
+    if unstated < 64 * OWN_ROWS {
+        // The session's limit bounds a pool of many faces before their own rows do.
+        return;
+    }
+    assert_eq!(rows(1, 256, unstated), Ok((16, 240)), "its bound of a kind");
+    assert_eq!(rows(4, 256, unstated), Ok((64, 832)), "1,024 in all");
+    assert_eq!(rows(10, 256, unstated), Ok((160, 544)), "1,024 in all");
+    assert_eq!(
+        rows(64, 256, unstated),
+        Ok((1024, 0)),
+        "the kept rows alone"
+    );
+    assert_eq!(
+        rows(4, 16, unstated),
+        Ok((64, 0)),
+        "a bound no more than kept"
+    );
+    assert_eq!(
+        rows(2, 5, unstated),
+        Ok((10, 0)),
+        "a bound below the kept rows"
+    );
+    assert_eq!(
+        rows(4, 1_000, unstated),
+        Ok((64, 3_808)),
+        "four times a raised bound in all"
+    );
+    assert_eq!(
+        rows(1, MAX_POOL_ROWS, MAX_POOL_ROWS),
+        Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
+        "no more than a pool names"
+    );
+    assert_eq!(rows(4, 256, 500), Ok((64, 308)), "500 stated in all");
+    assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");
+    assert_eq!(
+        rows(2_000, 16, MAX_POOL_ROWS),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::SessionMaxRemoteDecls,
+            why: UnlentRows::OverCeiling {
+                value: 3 * 2_000 * OWN_ROWS,
+                ceiling: MAX_POOL_ROWS,
+            },
+        }),
+        "the three kinds lie in one pool"
+    );
+}
+
 /// A pool names its rows by `u16`: a count past `MAX_POOL_ROWS` refuses the open by the limit
 /// that set it, the session's for a pool of many faces and the face's for a pool of one, and a
 /// count at it is lent.
 #[test]
 fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
     use crate::arena::kind_rows;
-    use wz_session_core::row_pool::MAX_POOL_ROWS;
     let over = |limit| {
         Err(ArenaRefused::Limit {
             limit,
@@ -2502,7 +2573,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     };
     assert_eq!(
         (tables.pending_queries, tables.pending_snapshots),
-        (caps::MAX_PENDING_QUERIES, snapshots),
+        (caps::MAX_PENDING_QUERIES_UNRAISED, snapshots),
         "a row of the tables for each query and each snapshot pending at once, each kind its own"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
@@ -2718,7 +2789,8 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
         row(&plan, "link transmit slots").entry_bytes,
         LINK_TX_SLOTS * batch
     );
-    let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+    let session = SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory))
+        .expect("the host has the memory");
     // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
     let tables = plan
         .transport()
@@ -2780,8 +2852,8 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             Some(rows.tx_at.cells),
             "the transmit rings lie past the receive cells in the body, a batch of {batch}"
         );
-        let session =
-            SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
+        let session = SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory");
         // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
         let _tables = plan
             .transport()
@@ -3254,7 +3326,11 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         assert_eq!(
             (pools.remote_decls, pools.aliases, pools.interests),
             (
-                shared(caps::MAX_REMOTE_DECLS, "SESSION_MAX_REMOTE_DECLS", sets),
+                shared(
+                    caps::MAX_REMOTE_DECLS.min(OWN_ROWS),
+                    "SESSION_MAX_REMOTE_DECLS",
+                    sets
+                ),
                 shared(
                     caps::MAX_PEER_KEYEXPR_ALIASES,
                     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
@@ -3698,7 +3774,7 @@ fn an_open_refused_for_a_texts_row_takes_nothing() {
                 client_config().dial(vec![long.clone()]),
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: recorded,
+                    memory: AnyMemory::of(recorded),
                     plan: PlanFrom::config(),
                 },
             )
@@ -3733,7 +3809,7 @@ fn a_session_let_go_of_whole_gives_its_arena_back_once() {
                 sim.config(),
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: recorded,
+                    memory: AnyMemory::of(recorded),
                     plan: PlanFrom::config(),
                 },
             )
@@ -3782,7 +3858,7 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
                 }),
                 policy,
                 OpenStorage {
-                    memory: recorded,
+                    memory: AnyMemory::of(recorded),
                     plan: PlanFrom::config(),
                 },
             )
@@ -3833,7 +3909,7 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
         policy
             .select_zid_derivation(ZidDerivation::Random)
             .expect("a host build allows every value of the zid derivation");
-        let open = |memory: &'static dyn ArenaMemory| {
+        let open = |memory: AnyMemory| {
             sim.try_open_made_in(
                 Dry,
                 client_config()
@@ -3850,9 +3926,15 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
             )
             .err()
         };
-        assert_eq!(open(&NO_ROOM), Some(OpenError::EntropyUnavailable));
+        assert_eq!(
+            open(AnyMemory::of(&NO_ROOM)),
+            Some(OpenError::EntropyUnavailable)
+        );
         let recorded = Recorded::leaked();
-        assert_eq!(open(recorded), Some(OpenError::EntropyUnavailable));
+        assert_eq!(
+            open(AnyMemory::of(recorded)),
+            Some(OpenError::EntropyUnavailable)
+        );
         recorded.never_taken();
     });
 }
@@ -3952,7 +4034,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
             OpenStorage {
-                memory: recorded,
+                memory: AnyMemory::of(recorded),
                 plan: PlanFrom::config(),
             },
         )
@@ -4334,7 +4416,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
                 config,
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: &AllocatorMemory,
+                    memory: AnyMemory::of(&AllocatorMemory),
                     plan: PlanFrom::Regions { regions, at: 0 },
                 },
             )
@@ -4422,7 +4504,7 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
                 sim.config(),
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory,
+                    memory: AnyMemory::of(memory),
                     plan: PlanFrom::Regions {
                         regions: own,
                         at: 0,
@@ -4481,7 +4563,7 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
                 one_face(&sim),
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: &BLOCKS,
+                    memory: AnyMemory::of(&BLOCKS),
                     plan: PlanFrom::Regions {
                         regions: own,
                         at: 0,
@@ -4605,7 +4687,7 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
                 config,
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: &AllocatorMemory,
+                    memory: AnyMemory::of(&AllocatorMemory),
                     plan,
                 },
             )
@@ -4633,7 +4715,7 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
                     config,
                     SessionPolicy::defaults(),
                     OpenStorage {
-                        memory: &AllocatorMemory,
+                        memory: AnyMemory::of(&AllocatorMemory),
                         plan: PlanFrom::config(),
                     },
                 )
@@ -4687,7 +4769,7 @@ fn an_open_takes_the_region_laid_out_from_its_config_and_walks_any_other() {
                 config,
                 SessionPolicy::defaults(),
                 OpenStorage {
-                    memory: &AllocatorMemory,
+                    memory: AnyMemory::of(&AllocatorMemory),
                     plan: PlanFrom::Regions {
                         regions: set,
                         at: 0,
@@ -5210,7 +5292,7 @@ fn an_open_of_more_handles_than_the_address_space_holds_is_refused() {
             config(),
             SessionPolicy::defaults(),
             OpenStorage {
-                memory: &NoMemory,
+                memory: AnyMemory::of(&NoMemory),
                 plan: PlanFrom::config(),
             },
         )

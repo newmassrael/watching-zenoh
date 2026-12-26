@@ -15,7 +15,7 @@ use wz_conformance_suite::ats::{
     case_name, case_needs, executions, guard_duration, AtsFile, CaseNeeds, Execution,
 };
 use wz_conformance_suite::names::module_parameter;
-use wz_conformance_suite::structure::{End, LowerComponent, Structure};
+use wz_conformance_suite::structure::{End, FailSays, LowerComponent, Structure};
 use wz_conformance_suite::{resolve, AnswerKind, PicsAnswer, PicsProforma, Suite};
 
 /// An implementation's answers to the PICS proforma, by item.
@@ -42,6 +42,8 @@ pub struct CaseEntry {
     pub needs: Vec<String>,
     /// Whether the PICS selects it.
     pub selected: Selected,
+    /// What the verdict `fail` of it says of the implementation, by which a report counts it.
+    pub fail_says: FailSays,
 }
 
 /// One test link of a test case.
@@ -323,6 +325,7 @@ impl Catalog {
                 } else {
                     Selected::No(unmet)
                 },
+                fail_says: execution.purpose.fail_says(&self.suite),
             },
             parameters,
         })
@@ -602,6 +605,11 @@ pub(crate) mod tests {
                 _ => &[],
             };
             assert_eq!(unmet, expected, "{case:?}");
+            let fail_says = match case.id.as_str() {
+                "TP-KA-1" | "TP-INT-7" => FailSays::RecommendationNotFollowed,
+                _ => FailSays::RequirementBroken,
+            };
+            assert_eq!(case.fail_says, fail_says, "{}", case.id);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             let links: Vec<LinkEntry> = links

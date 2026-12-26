@@ -269,7 +269,9 @@ impl Default for SendWithoutLink {
 /// is redone, and a jump after that is accepted. `always` treats every forward jump on the
 /// reliable channel as a lost link. The frame that showed the jump is dropped, and the
 /// supervisor of a reconnecting session opens the session again and redoes the declaration
-/// sync. A frame that does not advance the number is dropped as before, and the best-effort
+/// sync. One number left out before a fragment that carries nothing is no loss under any
+/// value: a sender that dropped the rest of a message for want of room tells its peer so. A
+/// frame that does not advance the number is dropped as before, and the best-effort
 /// channels are not affected. Only the tokio engine reconnects, so another engine ends the
 /// link and leaves it to the application. The tokio and cooperative engines report the end
 /// of the peer's declarations; for any other engine `until-declarations-synced` is
