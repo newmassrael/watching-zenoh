@@ -147,7 +147,6 @@ Each figure is the number of lines that match (`git grep -c -E`):
 | `wz-analyze` | 1 | 1 | 0 | 0 | 0 | 0 | 96 |
 | `wz-replay` | 4 | 2 | 0 | 5 | 3 | 0 | 24 |
 | `wz-capture` | 48 | 5 | 5 | 26 | 0 | 0 | 0 |
-| `wz-capi-core` | 1 | 1 | 23 | 0 | 2 | 0 | 0 |
 | `wz-rest` | 3 | 3 | 5 | 12 | 6 | 0 | 0 |
 | `wz-link-lwip` | 2 | 2 | 0 | 12 | 1 | 0 | 0 |
 | `wz-session-lwip` | 22 | 5 | 0 | 11 | 1 | 0 | 0 |

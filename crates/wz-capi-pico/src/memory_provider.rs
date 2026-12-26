@@ -18,7 +18,7 @@ use core::mem::size_of;
 use core::ptr::NonNull;
 
 use crate::lent::Lent;
-use wz_capi_coop::arena::ArenaMemory;
+use wz_capi_coop::arena::{AnyMemory, ArenaMemory};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
 use wz_platform::sync::ThreadsLock;
@@ -186,7 +186,7 @@ impl Provided {
 
 /// One area's memory: what the program provided for it, or the library's own.
 pub(crate) struct Area {
-    own: &'static dyn ArenaMemory,
+    own: AnyMemory,
     /// Kept from threads in a build of one thread too: the last commit of a place the program's
     /// stack was lent gives a session's block back here, on whichever thread makes it.
     held: ThreadsLock<Held>,
@@ -201,7 +201,7 @@ struct Held {
 
 impl Area {
     /// The area whose memory is `own` until a program provides for it.
-    pub(crate) const fn over(own: &'static dyn ArenaMemory) -> Self {
+    pub(crate) const fn over(own: AnyMemory) -> Self {
         Self {
             own,
             held: ThreadsLock::new(Held {
@@ -241,7 +241,7 @@ impl Area {
     fn take<B>(
         &self,
         provide: impl FnOnce(Provided) -> Option<B>,
-        own: impl FnOnce(&dyn ArenaMemory) -> Option<B>,
+        own: impl FnOnce(AnyMemory) -> Option<B>,
     ) -> Option<B> {
         // Counted before it is asked for, so nothing is provided meanwhile, and asked for with the
         // lock let go of: the program's function runs there.
@@ -295,7 +295,7 @@ impl ArenaMemory for Area {
     /// A program that provides the memory holds every byte of a session in it, so each link's queue
     /// lies in the arena; else those past the first link's are the library's own memory's to give.
     #[cfg(feature = "app-transport")]
-    fn link_queues(&self) -> Option<&'static dyn wz_session_core::app_link_table::LinkQueueMemory> {
+    fn link_queues(&self) -> Option<wz_session_core::app_link_table::AnyQueueMemory> {
         if self.is_provided() {
             return None;
         }
@@ -332,7 +332,7 @@ pub(crate) static SESSION: Area = Area::over(crate::session::PRESET_MEMORY);
 
 /// The memory the TLS library's arena is asked of, where a program provides functions for it.
 #[cfg(feature = "tls-mbedtls")]
-static TLS: Area = Area::over(&wz_capi_coop::arena::AllocatorMemory);
+static TLS: Area = Area::over(AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory));
 
 /// The TLS library's arena comes from `provided`, or is the heap's block again; `false` once the
 /// library has started on what it keeps.
@@ -348,7 +348,7 @@ fn provide_tls(provided: Option<Provided>) -> bool {
             };
             Some(ArenaSource::Region { base, len })
         }
-        Some(Provided::Functions { .. }) => Some(ArenaSource::Asked(&TLS)),
+        Some(Provided::Functions { .. }) => Some(ArenaSource::Asked(AnyMemory::of(&TLS))),
     };
     // The functions before the arena that asks them, and taken away again where it takes none.
     if !TLS.provide(provided) {
@@ -431,7 +431,7 @@ mod tests {
     fn area() -> (Area, &'static Own) {
         let own: &'static Own =
             alloc::boxed::Box::leak(alloc::boxed::Box::new(Own(AtomicUsize::new(0))));
-        (Area::over(own), own)
+        (Area::over(AnyMemory::of(own)), own)
     }
 
     fn layout(bytes: usize, align: usize) -> Layout {

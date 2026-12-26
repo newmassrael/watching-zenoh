@@ -136,6 +136,15 @@ impl Quota {
         }
     }
 
+    /// The quota a session opens at of a count its open reserves `capacity` for at most: `opening`,
+    /// or the capacity where that is less, and no bound where nothing is sized.
+    pub const fn opened(capacity: Option<usize>, opening: usize) -> Self {
+        match capacity {
+            Some(capacity) => Self(opening_value(opening, capacity)),
+            None => Self::UNBOUNDED,
+        }
+    }
+
     /// The tighter of `self` and `other`: a holder bound by both is bound by this one. No bound
     /// is the widest quota, so it is the other whenever one of the two has a number.
     pub const fn tighter(self, other: Self) -> Self {
@@ -365,6 +374,12 @@ impl LimitDomain {
         Self::bound_within(capacity, most)
             .up_to(value.as_value())
             .keeping(value.as_value(), unselected)
+    }
+
+    /// [`Self::of_count`] of a bound a session opens at `value` of, under what the build sizes for:
+    /// a statement raises it up to `capacity` as well as lowers it.
+    pub const fn of_opened_count(capacity: Option<usize>, value: Quota, unselected: bool) -> Self {
+        Self::bound(capacity).keeping(value.as_value(), unselected)
     }
 
     /// `self` with nothing past `value`, the build's own: `self` itself where `value` is
@@ -2042,6 +2057,28 @@ mod tests {
         ));
         assert_eq!(widest_plus(&[], 2), 2);
         assert_eq!(widest_plus(&[usize::MAX], 2), usize::MAX);
+    }
+
+    /// A count a session opens at under what the build sizes for is stated up to that size, and in a
+    /// build no session of which is told a count it is kept to what a session opens at. Turned red by
+    /// a domain that ends at the opening.
+    #[test]
+    fn an_opened_counts_domain_is_every_count_up_to_the_capacity() {
+        let opened = Quota::opened(Some(1024), 16);
+        assert_eq!(opened, Quota::at_most(16));
+        assert_eq!(Quota::opened(Some(8), 16), Quota::at_most(8));
+        assert_eq!(Quota::opened(None, 16), Quota::UNBOUNDED);
+        let count = LimitDomain::of_opened_count(Some(1024), opened, false);
+        for value in [0, 16, 17, 1024] {
+            assert_eq!(count.check(LimitValue::Integer(value)), Ok(()));
+        }
+        assert_eq!(
+            count.check(LimitValue::Integer(1025)),
+            Err(Outside::OverCapacity { capacity: 1024 })
+        );
+        let kept = LimitDomain::of_opened_count(Some(1024), opened, true);
+        assert!(kept.is_singleton());
+        assert_eq!(kept.check(LimitValue::Integer(16)), Ok(()));
     }
 
     /// A parameter with an opening opens at it under a larger build value, which is its capacity:

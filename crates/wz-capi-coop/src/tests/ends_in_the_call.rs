@@ -515,6 +515,45 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
     });
 }
 
+/// The step that finds a lease ended drops the link before it returns, so the put after it is
+/// answered the link lost and not the wait it would spend on a link whose peer is gone. A link of
+/// one thread rests on it: its sends do not ask whether its peer is gone (`StreamState::TOLD_BESIDE`
+/// of the stream link). CONTROL: within the lease a step keeps the link, and a put on it spends its
+/// wait. Turned red by a step that tells the link its peer is gone and leaves it up.
+#[test]
+fn the_step_that_ends_a_lease_leaves_no_put_the_link() {
+    use wz_capi_port::{FanoutError, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    /// The most blocking puts made before one waits: the stream takes the first's frame or owes
+    /// it, and the one after it asks for room.
+    const FILL_AT_MOST: usize = 4;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim, true);
+        let put = || {
+            client.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+        };
+        let step = || SessionDrive::step_once(&*client, 0).expect("the session steps");
+        router.freeze();
+        sim.withhold_room(STAND_IN_AT);
+        let spent = (0..FILL_AT_MOST).map(|_| put()).find(Result::is_err);
+        assert_eq!(spent, Some(Err(FanoutError::Expired)), "CONTROL");
+        step();
+        assert_eq!(client.faces_up(), 1, "CONTROL: within the lease");
+        sim.advance_ms(super::client_config().lease_ms);
+        step();
+        assert_eq!(put(), Err(FanoutError::LinkLost), "seed {seed:#x}");
+    });
+}
+
 /// A peer that asks and then reads nothing costs the session's other peer no more than one wait:
 /// the answers behind the first find the stream that took nothing since and wait for none, so the
 /// session's KeepAlive reaches the other peer within the lease. CONTROL: an answer waited its whole

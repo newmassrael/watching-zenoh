@@ -43,14 +43,8 @@ wz-capi-c	crates/wz-capi-c/src/shm.rs	1	error: public documentation for `zc_thre
 wz-capi-c	crates/wz-capi-c/src/shm.rs	1	error: redundant explicit link target: explicit target is redundant
 wz-capi-c	crates/wz-capi-c/src/string_array.rs	1	error: unresolved link to `crate::scout`: no item named `scout` in module `wz_capi_c`
 wz-capi-c	crates/wz-capi-c/src/sub.rs	1	error: public documentation for `z_subscriber_id` links to private item `crate::entity::z_entity_global_id_t::for_entity`: this item is private
-wz-capi-core	crates/wz-capi-core/src/drive.rs	1	error: unresolved link to `Self::with_shm_clients`: the struct `OpenStance` has no field or associated item named `with_shm_clients`
-wz-capi-core	crates/wz-capi-core/src/drive.rs	1	error: unresolved link to `SessionResources::gossip`: the struct `SessionResources` has no field or associated item named `gossip`
-wz-capi-core	crates/wz-capi-core/src/faces.rs	1	error: unresolved link to `CApiForwarder::forward`: no item named `CApiForwarder` in scope
-wz-capi-core	crates/wz-capi-core/src/faces.rs	1	error: unresolved link to `CApiForwarder::next_extra_deadline_ms`: no item named `CApiForwarder` in scope
-wz-capi-core	crates/wz-capi-core/src/scouting_node.rs	1	error: unresolved link to `crate::scouting_responder`: no item named `scouting_responder` in module `wz_capi_core`
 wz-capi-pico	crates/wz-capi-pico/src/cancellation.rs	1	error: unresolved link to `crate::sync`: no item named `sync` in module `wz_capi_pico`
 wz-capi-pico	crates/wz-capi-pico/src/get.rs	1	error: unresolved link to `crate::query`: no item named `query` in module `wz_capi_pico`
-wz-capi-pico	crates/wz-capi-pico/src/matching.rs	1	error: unresolved link to `wz_capi_core::faces::SharedSession::declare_matching_listener`: no item named `wz_capi_core` in scope
 wz-capi-pico	crates/wz-capi-pico/src/query.rs	1	error: unresolved link to `crate::pubsub::z_sample_source_info`: no item named `z_sample_source_info` in module `pubsub`
 wz-capi-pico	crates/wz-capi-pico/src/session.rs	1	error: unresolved link to `SessionState`: no item named `SessionState` in scope
 wz-codecs	crates/wz-codecs/src/lib.rs	1	error: unresolved link to `FLAG_D_N`: no item named `FLAG_D_N` in scope

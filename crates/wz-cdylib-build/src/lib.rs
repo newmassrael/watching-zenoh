@@ -79,6 +79,11 @@
 //! [`target_c_no_plt`] says whether a build script compiles its C with [`NO_PLT_C_FLAG`]: in a
 //! shared library of x86-64 Linux that is bound when it is loaded.
 //!
+//! # What the C a library compiles lets others name
+//!
+//! [`target_c_hides_its_symbols`] says whether a build script compiles its C with
+//! [`HIDDEN_C_FLAG`]: on a Unix, whose shared libraries export every function that is not hidden.
+//!
 //! # What a static library defines
 //!
 //! [`archive_defines`] reads the index of a static library a build script made, so the script can
@@ -113,6 +118,7 @@ mod pico;
 pub mod stable_link;
 mod unwind;
 mod version_resource;
+mod visibility;
 
 pub use archive::archive_defines;
 pub use bind::{c_no_plt, rust_binds_now, target_c_no_plt, NO_PLT_C_FLAG};
@@ -137,6 +143,7 @@ pub use version_resource::{
     emit_version_resource, stated_u32, takes_version_resource, version_info, version_resource,
     LibraryVersion,
 };
+pub use visibility::{c_hides_its_symbols, target_c_hides_its_symbols, HIDDEN_C_FLAG};
 
 /// The target operating systems whose linker takes `-Wl,-soname` — i.e. the
 /// ones whose shared objects are ELF.

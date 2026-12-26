@@ -439,7 +439,18 @@ impl PlannedOpen {
                     retry_of(connect.policy.budget)
                 },
                 connect_required: connect.policy.exit_on_failure,
-                listen: retry_of(listen.policy.budget),
+                // A port the open does not wait for is retried without end, as zenoh binds it on a
+                // task of its own, which the bound of its listen phase does not reach
+                // (`zenoh/src/net/runtime/orchestrator.rs` @
+                // `self.spawn_add_listener(endpoint, retry_config).await`).
+                listen: if !listen.policy.exit_on_failure
+                    && listen.policy.budget.permits_retry()
+                    && plan.session_policy.listen_in_background()
+                {
+                    OpenRetry::Behind
+                } else {
+                    retry_of(listen.policy.budget)
+                },
                 listen_required: listen.policy.exit_on_failure,
                 connect_pace: connect_pace(connect.schedule, &plan.connect),
                 listen_pace: PaceRule::of(listen.schedule),
@@ -1870,6 +1881,43 @@ mod tests {
             !connect_pace(schedule, &[]).tries_once(),
             "of a looked-up node"
         );
+    }
+
+    /// A port that may fail is listened on again without end behind the open, whatever the bound of
+    /// the listen phase. The CONTROLs are a port the open waits for, one a phase of no time tries
+    /// once, and one a session whose `listen-in-background` policy is off retries in its open's
+    /// call, which the bound must end. Turned red by a port listened on behind the open under the
+    /// budget alone (`PlannedOpen::of`).
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_port_that_may_fail_is_listened_on_behind_the_open_whatever_the_budget() {
+        use wz_session_core::policy::ListenInBackground;
+
+        let listen = |timeout_ms: i64, exit: bool, behind| {
+            let document = format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:0"],
+                     timeout_ms: {timeout_ms}, exit_on_failure: {exit} }} }}"#
+            );
+            let mut plan =
+                plan(&document, Some("peer"), ROUTER).expect("a document this engine reads");
+            plan.session_policy
+                .select_listen_in_background(behind)
+                .expect("a build carrying listen-in-background admits both values");
+            PlannedOpen::of(plan, choices())
+                .expect("a plan this engine opens")
+                .config
+                .persistence
+                .listen
+        };
+        let bounded = OpenRetry::For { ms: 600 };
+        assert_eq!(
+            listen(600, false, ListenInBackground::On),
+            OpenRetry::Behind
+        );
+        assert_eq!(listen(-1, false, ListenInBackground::On), OpenRetry::Behind);
+        assert_eq!(listen(600, true, ListenInBackground::On), bounded);
+        assert_eq!(listen(0, false, ListenInBackground::On), OpenRetry::Once);
+        assert_eq!(listen(600, false, ListenInBackground::Off), bounded);
     }
 
     /// [`a_first_period_of_none_reaches_the_engine_with_its_schedule`], of the ports.

@@ -38,41 +38,50 @@ pub enum StateRefused {
 /// The snapshot a process holds, and whether a machine has taken it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Process {
-    rows: ProcessRows,
+    /// The rows a statement left; none while the build's stand, so the process's own snapshot
+    /// starts at zero and a library's file holds none of it.
+    stated: Option<ProcessRows>,
     taken: bool,
 }
 
 impl Process {
     /// A process that has stated nothing and made no machine.
     const BUILD: Self = Self {
-        rows: ProcessRows::BUILD,
+        stated: None,
         taken: false,
     };
+
+    /// The rows the process's machines are lent.
+    fn rows(&self) -> ProcessRows {
+        self.stated.unwrap_or(ProcessRows::BUILD)
+    }
 
     fn state(&mut self, limits: &RuntimeLimits) -> Result<ProcessRows, StateRefused> {
         let rows = ProcessRows::of(limits).map_err(StateRefused::Limit)?;
         if self.taken {
             return Err(StateRefused::Taken);
         }
-        self.rows = rows;
+        self.stated = Some(rows);
         Ok(rows)
     }
 
     fn agree(&mut self, statement: &ProcessStatement) -> Result<ProcessRows, StateRefused> {
+        let held = self.rows();
         if self.taken {
-            return if statement.agrees_with(&self.rows) {
-                Ok(self.rows)
+            return if statement.agrees_with(&held) {
+                Ok(held)
             } else {
                 Err(StateRefused::Taken)
             };
         }
-        self.rows = statement.over(self.rows);
-        Ok(self.rows)
+        let rows = statement.over(held);
+        self.stated = Some(rows);
+        Ok(rows)
     }
 
     fn take(&mut self) -> ProcessRows {
         self.taken = true;
-        self.rows
+        self.rows()
     }
 }
 
@@ -104,7 +113,7 @@ pub fn take() -> ProcessRows {
 /// The rows the process's machines are lent, read without taking them: what a report of the
 /// process's memory counts.
 pub fn held() -> ProcessRows {
-    PROCESS.with(|process| process.rows)
+    PROCESS.with(|process| process.rows())
 }
 
 #[cfg(test)]
