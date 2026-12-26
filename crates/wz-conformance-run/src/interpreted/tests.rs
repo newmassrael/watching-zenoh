@@ -58,6 +58,8 @@ faults! {
     AnswersTwice,
     /// It answers a Request that reaches none of its queryables before it ends it.
     AnswersUnmatched,
+    /// It answers an InitSyn with an InitSyn of its own.
+    AnswersWithInitSyn,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
     /// It sends its Close before the last put it was given.
@@ -291,6 +293,8 @@ faults! {
     ReadsFirstMessage,
     /// It tells its user that a put it gave up in the middle failed.
     RefusesCutMessage,
+    /// It closes every link it accepts, at the InitSyn.
+    RefusesLink,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It gives every entity the id of its first.
@@ -1861,6 +1865,9 @@ impl Implementation {
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
                 }
+                if self.fault == Fault::RefusesLink {
+                    return self.puts(now, &[0x23, 0x00]);
+                }
                 assert_eq!(of & 0xfc, 0x70, "a zenoh id of 8 bytes");
                 match of & 0x03 {
                     0b10 => {}
@@ -1885,6 +1892,10 @@ impl Implementation {
                     _ => least(0x0c) | least(0x03),
                 };
                 let sizes = [stated, sizes[1], sizes[2]];
+                if self.fault == Fault::AnswersWithInitSyn {
+                    let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &sizes];
+                    return self.puts(now, &syn.concat());
+                }
                 let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
