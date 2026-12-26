@@ -1809,7 +1809,8 @@ impl Drop for RankHeld {
 }
 
 /// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a place
-/// whose take never waits ([`FacePlace::WAITS`]).
+/// whose take never waits ([`FacePlace::WAITS`]). A debug build fails at once, before the wait, the
+/// thread that holds the place already: it would wait on itself.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
@@ -1817,6 +1818,11 @@ impl Drop for RankHeld {
 #[inline(always)]
 fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        assert!(
+            !crate::lockset::holds(core::ptr::from_ref(place).cast::<u8>() as usize),
+            "a face's place is waited on by the thread that holds it"
+        );
         RankHeld::waited_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
@@ -2460,6 +2466,34 @@ mod face_place_tests {
     use wz_session_core::transport_place::TransportPlace;
 
     type Place = FacePlace<Confined<TestOwner>, u32>;
+
+    /// A debug build fails the wait of a thread on a face's place it holds, before the wait, and
+    /// the place is free once the hold unwound; a try inside the hold finds it held. The CONTROL is
+    /// a wait on another place inside the same hold. Turned red by a wait that goes on to the lock,
+    /// where the thread waits on itself for ever (`place_waited`).
+    #[cfg(all(any(unix, windows), debug_assertions, feature = "std"))]
+    #[test]
+    fn a_debug_build_fails_a_wait_on_a_place_its_own_thread_holds() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        extern crate std;
+        let place = FacePlace::<super::Shared, u32>::empty();
+        let other = FacePlace::<super::Shared, u32>::empty();
+        place.hold(1);
+        other.hold(2);
+        let inside = catch_unwind(AssertUnwindSafe(|| {
+            place.lend(|_| {
+                assert_eq!(place.try_lend(|value| *value), Lend::Held);
+                assert_eq!(other.lend(|value| *value), Some(2), "CONTROL");
+                place.lend(|value| *value)
+            })
+        }));
+        let why = inside.expect_err("the wait fails");
+        assert_eq!(
+            why.downcast_ref::<&str>().copied(),
+            Some("a face's place is waited on by the thread that holds it")
+        );
+        assert_eq!(place.lend(|value| *value), Some(1), "free once unwound");
+    }
 
     /// A face whose lend can wait is tried, and not waited on, while the calling thread holds a
     /// mark that bars a wait on a face, one nested in another as well; a kind whose lend never

@@ -111,6 +111,7 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
+    "told-rows",
     "multicast-locator-keys",
     "link-wire-reports",
     "tcp-mss-batch",
@@ -694,7 +695,7 @@ declaration-sync-lose-link = ["alloc"]
 # keys on each link as `key-wire-forms` does, which it turns on. The dictionary is held on the
 # heap and shared between a session's links. Without it an open is given no dictionary, so
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
-shared-key-ids = ["key-wire-forms"]
+shared-key-ids = ["key-wire-forms", "dep:wz-own"]
 
 # `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
 # read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list
@@ -1386,9 +1387,9 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
 app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 
-# app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
-# link is two places instead of a queue: one is lent to the program's stack to receive into while
-# the session parses the other where it lies. The stack's thread that gives a place back wakes the
+# app-link-lend (a stream's bytes received where the session reads them) — the free run behind what
+# a stream link's queue holds is lent to the program's stack to receive into while the session
+# parses what is held where it lies. The stack's thread that gives a place back wakes the
 # session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
 app-link-lend = ["app-link", "wz-own/threads-let-go"]
 
@@ -2101,6 +2102,19 @@ row-said-at = []
 # named by the engine whose watchers are told snapshots.
 told-link-facts = []
 
+# `told-rows`: the rows of the session's tables keep which faces their peers were told each
+# declaration, in bytes their other fields leave, and a row that went stays in its slot until every
+# one of them took its retraction (`session_tables::told::ToldRows`). An engine whose every send ends
+# in its call keeps nothing of it, so a build that takes the crate without its defaults leaves it
+# out unless its links may owe a change of the declarations: the cooperative engine's `threads` and
+# `reader-never-waits` name it. On by default.
+told-rows = []
+
+# `told-group-faces`: a row's told set has a place for each group a session's task cells hold beside
+# its links, where `told-rows` keeps one; without it for one group, the session's transport. Named by
+# the cooperative engine's `multicast-beside-unicast`.
+told-group-faces = []
+
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
 # each event the engine notes shows (`SessionLinkActions::note_declare_finals_in`), the deadline it
@@ -2488,6 +2502,8 @@ listen-set = "use: A node that listens on several addresses gives one of them a 
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
+told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
+told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

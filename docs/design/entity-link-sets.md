@@ -109,9 +109,9 @@ that group of peers.
   peers, and a put that goes to a chosen list of peers, are a set made of their slots
   (`zext_link_set_from_slots`). The answers that name a link by its slot (`zext_link_get_facts`,
   matching link by link, a token's state) keep naming it by the slot its making gave it.
-- **Engines.** The cooperative engine holds the table handed to its assembled engine before
-  its open (`Session::name_peers`, judged there against the slots of its own links), as it holds
-  a closed key set, and reads it as each face comes up. The pico ABI is that engine's alone, so
+- **Engines.** The cooperative engine takes the table in its config (`CoopConfig::peer_slots`),
+  judges it there against the slots of the session's own links with the refusals that cost nothing,
+  before the open takes anything, and reads it as each face comes up. The pico ABI is that engine's alone, so
   no other engine is asked; the C ABI's door is a later step over the same engine call.
 - **Capability.** `peer-slots`, off by default, as zenoh-pico has no such table; it implies
   `switch-doors`, since a slot is reached only through a set. A build without it has no door.

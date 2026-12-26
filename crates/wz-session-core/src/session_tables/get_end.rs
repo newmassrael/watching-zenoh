@@ -220,4 +220,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
     }
+
+    /// How many gets asked for `owner` still stand: what a bound of one owner's gets
+    /// (`QUERIER_MAX_PENDING_QUERIES`) is held against. A get that ended is none of them, though
+    /// its row stays until its callback was told.
+    pub fn standing_gets_of(&self, owner: GetsOwner) -> usize {
+        let mut cursor = 0;
+        core::iter::from_fn(|| self.next_to_end(GetsPicked::Owner(owner), &mut cursor))
+            .filter(|(_, fate)| *fate == GetFate::Standing)
+            .count()
+    }
 }

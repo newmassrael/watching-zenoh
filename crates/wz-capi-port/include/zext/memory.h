@@ -302,20 +302,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * drop closes the channel; once the handle is dropped it keeps nothing.
  *
  * THE RECEIVES null out, then move the oldest element into it: Z_OK. With
- * nothing held, try_recv answers Z_CHANNEL_NODATA at once; recv waits for an
- * element or the close until deadline, an absolute reading of the clock
- * z_clock_now reads, and answers Z_CHANNEL_NODATA once it has passed (to the
- * microsecond); a NULL deadline waits with no bound. An element held when the
- * call begins is taken even past the deadline. A closed channel with nothing
- * held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL channel or out,
- * or a channel in its null state. recv is declared under
- * Z_FEATURE_MULTI_THREAD only.
- * @arm(single-threaded)
- * In the single-threaded arm, which has no recv, nothing puts an element in
- * while the program waits.
+ * nothing held, try_recv answers Z_CHANNEL_NODATA at once. A closed channel
+ * with nothing held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL
+ * channel or out, or a channel in its null state.
+ * @arm(multi-threaded)
+ * recv, with nothing held, waits for an element or the close until deadline, an
+ * absolute reading of the clock z_clock_now reads, and answers
+ * Z_CHANNEL_NODATA once it has passed (to the microsecond); a NULL deadline
+ * waits with no bound. An element held when the call begins is taken even past
+ * the deadline. A wait on the thread that would deliver (a session's drive
+ * thread, a callback) is answered only by its deadline or another thread's put.
  * @arm-end
- * A wait on the thread that would deliver (a session's drive thread, a
- * callback) is answered only by its deadline or another thread's put.
  *
  * NO HEAP. new_in takes its slots from the payload memory, the callback's
  * copy a slot and an object of the pool, and the receives, get_counts and
@@ -426,8 +423,7 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  * drop nulls the handle and drops the elements still held.
  *
  * Requires: the placed-channels capability; a query's channel also
- * Z_FEATURE_QUERYABLE, a reply's Z_FEATURE_QUERY, and recv
- * Z_FEATURE_MULTI_THREAD. */
+ * Z_FEATURE_QUERYABLE, and a reply's Z_FEATURE_QUERY. */
 ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_storage_size(
     const zext_channel_options_t *options, size_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_new_in(
@@ -795,8 +791,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * surface, in a library built with the advanced capability; the functions
  * that take lent bytes are present only in a build with the
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
- * such function. Their types stand in every build, so every arm's program
- * compiles by one layout.
+ * such function. Their types stand in every build, so every program compiles
+ * by one layout.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -1007,8 +1003,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * their alignment or too few, or link_history with options that ask no
  * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
  * lacks, a reserved byte of the gate set, or link_history in a build without
- * link-history-gate. The callback is consumed on every path once subscriber
- * and callback are not NULL.
+ * link-history-gate. The callback is consumed on every path, a NULL
+ * subscriber's too.
  * Requires: the advanced-lent-storage capability and
  * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
@@ -1104,10 +1100,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
  * nothing. Present only in a build with the scout-storage capability and
  * Z_FEATURE_SCOUTING.
  *
- * zext_scout_storage_size answers, in out, the bytes a scout of config takes
- * under the limits its policies resolve to, as z_open resolves them: Z_OK;
- * ZEXT_ERR_NULL for a NULL config or out; the code z_open answers for a
- * config whose policies or limits the build refuses. out is 0 on each error.
+ * zext_scout_storage_size answers, in out, the bytes a scout of config takes:
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or out, with 0 in out.
  * The config is read, not consumed. Ask the size at run time: the window is
  * the library's, and a later library may lay it out otherwise.
  *

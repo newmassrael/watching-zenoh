@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of an InitSyn of the node `zid` with the version `version` and the role field `role`, which
+  may be the reserved one, the resolutions byte `resolution`, the batch size `batch_size` and the
+  patch 1 (B-INIT-1, B-INIT-2, B-INIT-4).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_init_syn_of"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="zid" sce:type="bytes[16]" sce:direction="in"/>
+    <data id="version" sce:type="uint8" sce:direction="in"/>
+    <data id="role" sce:type="uint8" sce:direction="in"/>
+    <data id="resolution" sce:type="uint8" sce:direction="in"/>
+    <data id="batch_size" sce:type="uint16" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="transport_init">
+            <sce:record-match>
+              <sce:specific field="version" param="version"/>
+              <sce:record-match field="identity">
+                <sce:specific field="info_role" param="role"/>
+                <sce:specific field="info_reserved" value="0"/>
+                <sce:specific field="zid" param="zid"/>
+              </sce:record-match>
+              <sce:record-match field="sizes">
+                <sce:specific field="resolution" param="resolution"/>
+                <sce:specific field="batch_size" param="batch_size"/>
+              </sce:record-match>
+              <sce:omit field="cookie"/>
+              <sce:list-match field="extensions">
+                <sce:record-match>
+                  <sce:specific field="header_ext_id" value="7"/>
+                  <sce:specific field="header_m" value="false"/>
+                  <sce:specific field="header_enc" value="1"/>
+                  <sce:record-match field="body">
+                    <sce:union-match field="arm" variant="body_z64">
+                      <sce:record-match>
+                        <sce:specific field="value" value="1"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

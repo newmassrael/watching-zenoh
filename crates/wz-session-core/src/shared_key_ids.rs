@@ -17,9 +17,9 @@
 //!
 //! # The rules it states once
 //!
-//! * An id the dictionary holds is reserved in this node's own space: the node declares no key
-//!   expression under it (`KeyIds::next_free_id`), so an `M=0` id the dictionary holds cannot
-//!   name anything else.
+//! * An id the dictionary holds names its key in this node's own space too: the node declares
+//!   that key under it and no other (`session_tables::OwnIds`), so an `M=0` id the dictionary
+//!   holds cannot name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
 //!   (`MappingSpaces::with_shared` in `wireexpr_resolve`). A peer's own declaration of an id is
@@ -56,7 +56,7 @@
 //! # Where it lives
 //!
 //! The dictionary is data an open is handed ([`KeyIdsAtOpen`]), held on the heap and shared by
-//! every link of the session (`SharedKeyIds`); the session's `MAX_SHARED_KEY_IDS`
+//! every link of the session (`KeyIds`); the session's `MAX_SHARED_KEY_IDS`
 //! ([`crate::limits::SessionLimits`]) bounds how many entries an open may hand it
 //! (`KeyIdsAtOpen::check_limits`). An image with no allocator has no dictionary yet.
 //!
@@ -67,14 +67,20 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-#[cfg(feature = "shared-key-ids")]
-use core::cmp::Ordering;
 use core::fmt;
+#[cfg(feature = "shared-key-ids")]
+use core::mem::size_of;
 
+#[cfg(feature = "shared-key-ids")]
+use crate::caps;
 #[cfg(feature = "shared-key-ids")]
 use crate::json5::number_as_u64;
 use crate::json5::Json5Value;
+#[cfg(feature = "shared-key-ids")]
+use crate::json5_lex::Json5Str;
 use crate::json5_lex::Lexer;
+#[cfg(feature = "shared-key-ids")]
+use crate::json5_rows::{after_element, read_more_rows, Row};
 use crate::json5_rows::{
     after_member, first, open_object, read_rows, Refused, RowMember, RowValue,
 };
@@ -92,15 +98,24 @@ use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
 use crate::wire_id::ExprId;
 
-#[cfg(all(feature = "shared-key-ids", not(target_has_atomic = "ptr")))]
-compile_error!(
-    "the `shared-key-ids` feature of wz-session-core needs a target with atomic pointers: \
-     a session's links share one dictionary through an `Arc`"
-);
-
-/// The dictionary as a session's links hold it: one copy, shared.
 #[cfg(feature = "shared-key-ids")]
-pub type SharedKeyIds = alloc::sync::Arc<KeyIds>;
+mod block;
+#[cfg(all(feature = "shared-key-ids", feature = "process-runtime"))]
+use block::live;
+#[cfg(feature = "shared-key-ids")]
+pub use block::{give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
+#[cfg(feature = "shared-key-ids")]
+use block::{IdsBlock, Making};
+
+/// Where the block of a dictionary is taken: nowhere, in a build that reads none.
+#[cfg(not(feature = "shared-key-ids"))]
+pub struct BlockDoor;
+
+#[cfg(not(feature = "shared-key-ids"))]
+impl BlockDoor {
+    /// The one door of such a build.
+    pub const HEAP: &'static Self = &Self;
+}
 
 /// Why a dictionary, or a form that needs one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +131,13 @@ pub enum KeyIdsRefused {
     ZeroId {
         /// The entry's place in the order given.
         at: usize,
+    },
+    /// The entry at `at` names a key longer than a message can state: `u16::MAX` bytes.
+    KeyTooLong {
+        /// The entry's place in the order given.
+        at: usize,
+        /// How many bytes the key is.
+        bytes: usize,
     },
     /// Two entries name the same id.
     DuplicateId {
@@ -134,6 +156,8 @@ pub enum KeyIdsRefused {
         /// Where and why the text stops being one.
         refusal: KeyexprRefusal,
     },
+    /// No memory was given for the dictionary.
+    NoRoom,
     /// The form is `shared`, for the session or for a link, and no dictionary was given.
     SharedWithoutDictionary,
     /// Two link statements name the same locator.
@@ -162,6 +186,12 @@ impl fmt::Display for KeyIdsRefused {
                 f,
                 "entry {at} of the key-id dictionary names id 0, which no key may have"
             ),
+            Self::KeyTooLong { at, bytes } => write!(
+                f,
+                "entry {at} of the key-id dictionary names a key of {bytes} bytes, more than the \
+                 {} a message can state",
+                u16::MAX
+            ),
             Self::DuplicateId { id } => {
                 write!(f, "the key-id dictionary names id {id} twice")
             }
@@ -174,6 +204,7 @@ impl fmt::Display for KeyIdsRefused {
                  ({:?} at byte {})",
                 refusal.fault, refusal.offset
             ),
+            Self::NoRoom => f.write_str("no memory was given for the key-id dictionary"),
             Self::SharedWithoutDictionary => f.write_str(
                 "the key-wire form is `shared` and the session was given no key-id dictionary",
             ),
@@ -205,6 +236,10 @@ pub(crate) enum Fault<'a> {
     ZeroId {
         at: usize,
     },
+    KeyTooLong {
+        at: usize,
+        bytes: usize,
+    },
     NotAKeyExpr {
         at: usize,
         key: &'a str,
@@ -224,6 +259,7 @@ impl<'a> Fault<'a> {
     fn refused(self) -> KeyIdsRefused {
         match self {
             Self::ZeroId { at } => KeyIdsRefused::ZeroId { at },
+            Self::KeyTooLong { at, bytes } => KeyIdsRefused::KeyTooLong { at, bytes },
             Self::NotAKeyExpr { at, refusal, .. } => KeyIdsRefused::NotAKeyExpr { at, refusal },
             Self::DuplicateId { id } => KeyIdsRefused::DuplicateId { id },
             Self::DuplicateKey { key } => KeyIdsRefused::DuplicateKey {
@@ -236,6 +272,7 @@ impl<'a> Fault<'a> {
     fn reason(self) -> KeyIdsReason<'a> {
         match self {
             Self::ZeroId { at } => KeyIdsReason::ZeroId { at },
+            Self::KeyTooLong { at, bytes } => KeyIdsReason::KeyTooLong { at, bytes },
             Self::NotAKeyExpr { at, key, refusal } => {
                 KeyIdsReason::NotAKeyExpr { at, key, refusal }
             }
@@ -246,8 +283,8 @@ impl<'a> Fault<'a> {
 }
 
 /// Each fault of the entries of a dictionary, those read whole, each with its place among them,
-/// its id and its key: each entry's own faults in their order (id 0, then a key that is not a
-/// canonical key expression), then each id and each key named more than once, ascending, once
+/// its id and its key: each entry's own faults in their order (id 0, a key longer than a message can
+/// state, then one that is not a canonical key expression), then each id and each key named more than once, ascending, once
 /// each. An id 0 named twice is refused as id 0 and not again as a duplicate.
 #[cfg(feature = "shared-key-ids")]
 pub(crate) fn dictionary_faults<'a>(
@@ -258,172 +295,487 @@ pub(crate) fn dictionary_faults<'a>(
         if id == 0 {
             report(Fault::ZeroId { at });
         }
+        if u16::try_from(key.len()).is_err() {
+            report(Fault::KeyTooLong {
+                at,
+                bytes: key.len(),
+            });
+        }
         if let Err(refusal) = validate_keyexpr(key) {
             report(Fault::NotAKeyExpr { at, key, refusal });
         }
     }
-    let id_at = |at: usize| entries.get(at).map(|&(_, id, _)| id);
-    let ids: Vec<ExprId> = sorted_places(entries.len(), &|a, b| id_at(a).cmp(&id_at(b)))
-        .into_iter()
-        .filter_map(id_at)
-        .filter(|id| *id != 0)
-        .collect();
-    // Each run of one value is reported once, at its first.
-    for run in ids.chunk_by(|a, b| a == b) {
-        if let [id, _, ..] = run {
-            report(Fault::DuplicateId { id: *id });
-        }
-    }
-    let key_at = |at: usize| entries.get(at).map(|&(_, _, key)| key);
-    let keys: Vec<&'a str> = sorted_places(entries.len(), &|a, b| key_at(a).cmp(&key_at(b)))
-        .into_iter()
-        .filter_map(key_at)
-        .collect();
-    for run in keys.chunk_by(|a, b| a == b) {
-        if let [key, _, ..] = run {
-            report(Fault::DuplicateKey { key });
-        }
-    }
-    // The build's key table is read beside the dictionary on a link whose peer holds it too
-    // (`crate::extkeytable`), so an entry is checked against it as against another entry: the
-    // table's own entry again is no fault, and one that names a listed id under another key, or a
-    // listed key under another id, would give one wire name two meanings on such a link. Reported
-    // in the order the entries were given.
-    #[cfg(feature = "static-key-ids")]
+    let (mut ids, mut ids_again) = (Vec::new(), Vec::new());
+    let (mut keys, mut keys_again) = (Vec::new(), Vec::new());
     for &(_, id, key) in entries {
+        if id != 0 && !placed(&mut ids, id) {
+            placed(&mut ids_again, id);
+        }
+        if !placed(&mut keys, key) {
+            placed(&mut keys_again, key);
+        }
+    }
+    for id in ids_again {
+        report(Fault::DuplicateId { id });
+    }
+    for key in keys_again {
+        report(Fault::DuplicateKey { key });
+    }
+    for &(_, id, key) in entries {
+        for fault in against_the_build(id, key).into_iter().flatten() {
+            report(fault);
+        }
+    }
+}
+
+/// The faults an entry has against the build's key table, which is read beside the dictionary on a
+/// link whose peer holds it too (`crate::extkeytable`), so an entry is checked against it as
+/// against another entry: the table's own entry again is no fault, and one that names a listed id
+/// under another key, or a listed key under another id, would give one wire name two meanings on
+/// such a link.
+#[cfg(feature = "shared-key-ids")]
+fn against_the_build<'a>(id: ExprId, key: &'a str) -> [Option<Fault<'a>>; 2] {
+    #[cfg(feature = "static-key-ids")]
+    {
         let built = &crate::static_key_ids::BUILT;
-        if built.key_of(id).is_some_and(|listed| listed != key) {
-            report(Fault::DuplicateId { id });
-        }
-        if built.id_of(key).is_some_and(|listed| listed != id) {
-            report(Fault::DuplicateKey { key });
+        [
+            built
+                .key_of(id)
+                .filter(|listed| *listed != key)
+                .map(|_| Fault::DuplicateId { id }),
+            built
+                .id_of(key)
+                .filter(|listed| *listed != id)
+                .map(|_| Fault::DuplicateKey { key }),
+        ]
+    }
+    #[cfg(not(feature = "static-key-ids"))]
+    {
+        let _ = (id, key);
+        [None, None]
+    }
+}
+
+/// Put `value` at its place in `list`, which ascends; `false` where the list holds it already.
+#[cfg(feature = "shared-key-ids")]
+fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> bool {
+    match list.binary_search(&value) {
+        Ok(_) => false,
+        Err(at) => {
+            list.insert(at, value);
+            true
         }
     }
 }
 
-/// The places `0..len` in the order `order` puts them in: every ordering of a dictionary's
-/// entries, by id or by key, is this one sort. A sort is compiled once for each element type and
-/// comparator it is given; a comparator handed over as `dyn` is one type, so the sort is compiled
-/// once for all of them, where a closure comparing in place was a sort of its own each.
-///
-/// A heapsort: a dictionary is sorted once, when it is handed over, so what it needs is the bound
-/// (O(n log n) comparisons, no memory beyond the places) and not speed. `slice::sort_unstable_by`
-/// gives the same bound by a tuned quicksort that links about 7 KB of bodies for this one element
-/// type, more than the rest of the dictionary's checks.
+/// One entry: an id, and where the key it names lies in the dictionary's text.
 #[cfg(feature = "shared-key-ids")]
-#[inline(never)]
-fn sorted_places(len: usize, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
-    let mut places: Vec<usize> = (0..len).collect();
-    for root in (0..len / 2).rev() {
-        sift_down(&mut places, root, order);
-    }
-    for end in (1..len).rev() {
-        places.swap(0, end);
-        if let Some(heap) = places.get_mut(..end) {
-            sift_down(heap, 0, order);
-        }
-    }
-    places
-}
-
-/// Move the place at `root` down the heap `places` (each node at or after its children in
-/// `order`) until neither child is after it.
-#[cfg(feature = "shared-key-ids")]
-fn sift_down(places: &mut [usize], mut root: usize, order: &dyn Fn(usize, usize) -> Ordering) {
-    loop {
-        let Some(mut child) = root.checked_mul(2).and_then(|twice| twice.checked_add(1)) else {
-            return;
-        };
-        let Some(&left) = places.get(child) else {
-            return;
-        };
-        let mut after = left;
-        if let Some((right_at, right)) = child
-            .checked_add(1)
-            .and_then(|at| places.get(at).map(|&right| (at, right)))
-            .filter(|&(_, right)| order(left, right).is_lt())
-        {
-            child = right_at;
-            after = right;
-        }
-        let Some(&at) = places.get(root) else {
-            return;
-        };
-        if !order(at, after).is_lt() {
-            return;
-        }
-        places.swap(root, child);
-        root = child;
-    }
-}
-
-/// One entry: an id and the key it names.
-#[cfg(feature = "shared-key-ids")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Entry {
+    /// Where the key begins, in bytes of the text.
+    at: u32,
+    /// How many bytes the key is: a message states a key's length in no more.
+    len: u16,
     id: ExprId,
-    key: String,
+    /// How many bytes past its key the entry ends in the text, where the text holds a document's
+    /// list; 0 where it is the keys alone.
+    tail: u16,
+    /// No fact of this entry: the place of the entry whose key is, by its bytes, the one after as
+    /// many keys as there are entries before this one.
+    by_key: u16,
 }
+
+#[cfg(feature = "shared-key-ids")]
+impl Entry {
+    /// The entry's key, in the `text` it was placed for.
+    fn key<'t>(&self, text: &'t str) -> &'t str {
+        text.get(self.at as usize..self.key_end())
+            .unwrap_or_default()
+    }
+
+    fn key_end(&self) -> usize {
+        (self.at as usize).saturating_add(usize::from(self.len))
+    }
+
+    /// Where the entry ends in a document's list.
+    fn end(&self) -> usize {
+        self.key_end().saturating_add(usize::from(self.tail))
+    }
+}
+
+/// What a list may take beside its keys, for each entry, and still be kept as the dictionary's
+/// text: what an entry whose key is a block of its own takes, the block's header and its place in
+/// the order by key counted, past what one takes here. A list written wider than that is kept as
+/// its keys alone, but for one that lies in a place it does not fill, so knowing a list again never
+/// costs a session memory.
+#[cfg(feature = "shared-key-ids")]
+const BESIDE_A_KEY: usize =
+    (size_of::<(ExprId, String)>() + 2 * size_of::<usize>()).saturating_sub(size_of::<Entry>());
 
 /// The dictionary: key expressions numbered ahead of time, the same on every node of a deployment.
 ///
-/// Built once and read only. Both reads are binary searches: an id to its key (what a receiver
-/// asks) and a key to its id (what a sender asks).
+/// Built once and read only, each clone another holder of the one. Both reads are binary searches:
+/// an id to its key (what a receiver asks) and a key to its id (what a sender asks). Its keys lie
+/// in one text, which for a dictionary a document states is the list as the document writes it: the
+/// same list handed to another open is known by its bytes and not read again ([`read_member_in`]).
 #[cfg(feature = "shared-key-ids")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyIds {
-    /// Ascending by id.
-    entries: Vec<Entry>,
-    /// Indexes into `entries`, ascending by the bytes of their keys.
-    by_key: Vec<usize>,
+#[derive(Debug, Clone)]
+pub struct KeyIds(
+    /// The entries, ascending by id, and the text: the document's list from its `[` to its `]`, the
+    /// whole document around it ([`Self::keeping`]), or the keys alone, one after another.
+    IdsBlock,
+);
+
+/// How wide a text that holds more than the keys of `entries` may be and still be kept
+/// ([`BESIDE_A_KEY`]).
+#[cfg(feature = "shared-key-ids")]
+fn widest(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .fold(entries.len().saturating_mul(BESIDE_A_KEY), |sum, entry| {
+            sum.saturating_add(usize::from(entry.len))
+        })
+}
+
+/// Two dictionaries are equal when they name the same keys by the same ids, whatever text they were
+/// read from.
+#[cfg(feature = "shared-key-ids")]
+impl PartialEq for KeyIds {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+#[cfg(feature = "shared-key-ids")]
+impl Eq for KeyIds {}
+
+/// The rank of the entry whose key is `key` among the entries by key, or the rank it belongs at.
+#[cfg(feature = "shared-key-ids")]
+fn key_rank(text: &str, entries: &[Entry], key: &str) -> Result<usize, usize> {
+    // By bytes, the order of the text itself: no place is asked to be a character's.
+    entries.binary_search_by(|ranked| {
+        entries
+            .get(usize::from(ranked.by_key))
+            .and_then(|entry| text.as_bytes().get(entry.at as usize..entry.key_end()))
+            .unwrap_or_default()
+            .cmp(key.as_bytes())
+    })
+}
+
+/// A dictionary being made, each entry put at its place in both orders as it is read.
+#[cfg(feature = "shared-key-ids")]
+struct Placing<'a> {
+    /// The document from its list's `[` on, while the entries placed lie in it; past it they lie in
+    /// the block's own text.
+    list: Option<&'a str>,
+    door: &'static BlockDoor,
+    /// What is placed so far; none before the first entry.
+    ids: Option<Making>,
+}
+
+#[cfg(feature = "shared-key-ids")]
+impl<'a> Placing<'a> {
+    /// Of the list `list` begins with, its block taken at `door`.
+    fn new(list: &'a str, door: &'static BlockDoor) -> Self {
+        Self {
+            list: Some(list),
+            door,
+            ids: None,
+        }
+    }
+
+    /// The block, taken where none is yet, for as many entries as the text ahead has of the first,
+    /// which ends at `end`: of no more than a session is let hold where its program states no
+    /// limit, so a longer list, or a text that only seems to be one, takes more as it is read.
+    fn block(&mut self, end: usize) -> Option<&mut Making> {
+        if self.ids.is_none() {
+            let ahead = self.list.map_or(0, str::len);
+            let entries = ahead
+                .checked_div(end)
+                .map_or(1, |more| more.saturating_add(1))
+                .min(caps::MAX_SHARED_KEY_IDS);
+            let text = ahead.min(entries.saturating_mul(end));
+            self.ids = Some(Making::taken(self.door, entries, text)?);
+        }
+        self.ids.as_mut()
+    }
+
+    /// Put `entry`, whose key lies in the text, at its place. `None` for an entry with a fault:
+    /// [`dictionary_faults`] names it.
+    fn place(&mut self, entry: Entry) -> Option<()> {
+        let ids = self.ids.as_mut()?;
+        let entries = ids.rows();
+        let text = self.list.unwrap_or(ids.text());
+        let key = entry.key(text);
+        if entry.id == 0
+            || validate_keyexpr(key).is_err()
+            || against_the_build(entry.id, key).iter().any(Option::is_some)
+        {
+            return None;
+        }
+        // A list written in the order of its keys asks one comparison an entry.
+        let past = entries
+            .last()
+            .and_then(|last| entries.get(usize::from(last.by_key)))
+            .is_none_or(|last| last.key(text) < key);
+        let count = entries.len();
+        let rank = if past {
+            count
+        } else {
+            key_rank(text, entries, key).err()?
+        };
+        let at = match entries.last() {
+            // A list written in the order of its ids asks one comparison an entry.
+            Some(last) if last.id >= entry.id => entries
+                .binary_search_by_key(&entry.id, |placed| placed.id)
+                .err()?,
+            _ => count,
+        };
+        if at < count {
+            for ranked in ids.rows_mut() {
+                if usize::from(ranked.by_key) >= at {
+                    ranked.by_key = ranked.by_key.checked_add(1)?;
+                }
+            }
+        }
+        ids.insert(at, entry)?;
+        let entries = ids.rows_mut();
+        // The order by key is no fact of the entries it lies in, so what of it the entries past
+        // this one took along goes back, and what comes after this one's rank a place further.
+        if at < count {
+            let mut carried = 0;
+            for ranked in entries.get_mut(at..)?.iter_mut().rev() {
+                core::mem::swap(&mut ranked.by_key, &mut carried);
+            }
+        }
+        let mut carried = u16::try_from(at).ok()?;
+        for ranked in entries.get_mut(rank..)? {
+            core::mem::swap(&mut ranked.by_key, &mut carried);
+        }
+        Some(())
+    }
+
+    /// [`Self::place`] of the entry of the list that ends at `end` and names `key`, both counted
+    /// from the list's `[`.
+    fn place_written(
+        &mut self,
+        id: ExprId,
+        key: Json5Str<'_>,
+        at: usize,
+        end: usize,
+    ) -> Option<()> {
+        self.block(end)?;
+        if self.list.is_some() {
+            if let Some(entry) = key.plain().and_then(|key| {
+                Some(Entry {
+                    at: u32::try_from(at).ok()?,
+                    len: u16::try_from(key.len()).ok()?,
+                    id,
+                    tail: u16::try_from(end.checked_sub(at)?.checked_sub(key.len())?).ok()?,
+                    by_key: 0,
+                })
+            }) {
+                return self.place(entry);
+            }
+            // A key written with an escape lies nowhere in the document.
+            self.keep_keys_alone()?;
+        }
+        self.place_key(id, |text| key.decode_into(text).is_ok())
+    }
+
+    /// [`Self::place`] of an entry whose key `write` puts at the end of the block's text.
+    fn place_key(&mut self, id: ExprId, write: impl FnOnce(&mut Making) -> bool) -> Option<()> {
+        let ids = self.ids.as_mut()?;
+        let at = ids.text().len();
+        if !write(ids) {
+            return None;
+        }
+        let len = ids.text().len().checked_sub(at)?;
+        self.place(Entry {
+            at: u32::try_from(at).ok()?,
+            len: u16::try_from(len).ok()?,
+            id,
+            tail: 0,
+            by_key: 0,
+        })
+    }
+
+    /// Place the entries of `live` its list and this one state alike up to their first difference,
+    /// and answer how much of the list they are: where the reading goes on.
+    fn place_alike(&mut self, live: &KeyIds) -> Option<usize> {
+        let ahead = self.list?;
+        let list = live.0.list()?;
+        let from = u32::try_from(list.start).ok()?;
+        let alike = live
+            .0
+            .text()
+            .get(list)?
+            .bytes()
+            .zip(ahead.bytes())
+            .take_while(|(live, stated)| live == stated)
+            .count();
+        let mut end = None;
+        for entry in live.entries() {
+            let entry = Entry {
+                at: entry.at.checked_sub(from)?,
+                ..*entry
+            };
+            if entry.end() <= alike {
+                self.block(entry.end())?;
+                self.place(entry)?;
+                end = end.max(Some(entry.end()));
+            }
+        }
+        end
+    }
+
+    /// Copy the keys out of the list into a text of theirs.
+    fn keep_keys_alone(&mut self) -> Option<()> {
+        let Some(list) = self.list.take() else {
+            return Some(());
+        };
+        let ids = self.ids.as_mut()?;
+        for place in 0..ids.rows().len() {
+            let at = u32::try_from(ids.text().len()).ok()?;
+            let entry = ids.rows().get(place).copied()?;
+            ids.push_text(entry.key(list))?;
+            let kept = ids.rows_mut().get_mut(place)?;
+            kept.at = at;
+            kept.tail = 0;
+        }
+        Some(())
+    }
+
+    /// The dictionary, its list the first `read` bytes of the document's; `None` where no entry was
+    /// placed.
+    fn made(mut self, read: usize) -> Option<KeyIds> {
+        let ids = self.ids.as_mut()?;
+        match self.list.and_then(|list| list.get(..read)) {
+            Some(list) if read <= widest(ids.rows()).max(ids.place_for_text()) => {
+                ids.push_text(list)?;
+                ids.text_is_list();
+            }
+            _ => self.keep_keys_alone()?,
+        }
+        self.ids.map(|ids| KeyIds(ids.fitted()))
+    }
 }
 
 #[cfg(feature = "shared-key-ids")]
 impl KeyIds {
     /// The dictionary of `entries`, each an id and the key it names. Refused when an id is 0 or
-    /// named twice, when a key is named twice, and when a key is not a canonical key expression;
+    /// named twice, when a key is named twice, and when a key is not a canonical key expression or is
+    /// longer than a message can state;
     /// the order the entries are given in does not matter. How many entries a session may be
     /// handed is its limits', judged when the dictionary is handed over ([`Self::within`]).
     pub fn new<'a>(
         entries: impl IntoIterator<Item = (ExprId, &'a str)>,
     ) -> Result<Self, KeyIdsRefused> {
-        Self::from_given(
-            entries
-                .into_iter()
-                .enumerate()
-                .map(|(at, (id, key))| (at, id, key))
-                .collect(),
-        )
+        let given: Vec<(usize, ExprId, &'a str)> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, key))| (at, id, key))
+            .collect();
+        Self::of_given(&given).ok_or_else(|| {
+            let mut first = None;
+            dictionary_faults(&given, |fault| {
+                first.get_or_insert(fault);
+            });
+            first.map_or(KeyIdsRefused::NoRoom, Fault::refused)
+        })
     }
 
-    /// [`Self::new`] past the one step that depends on the caller's iterator. Not generic, so
-    /// the checks and the two sorts are compiled once however many kinds of source a build hands
-    /// `new`: in a generic body each closure carries the iterator's type, and every sort it
-    /// drives is compiled again for each.
-    fn from_given(given: Vec<(usize, ExprId, &str)>) -> Result<Self, KeyIdsRefused> {
-        let mut first = None;
-        dictionary_faults(&given, |fault| {
-            first.get_or_insert(fault);
-        });
-        if let Some(fault) = first {
-            return Err(fault.refused());
+    /// The dictionary of `given`, each with its place, or `None` for entries with a fault. Not
+    /// generic, so it is compiled once however many kinds of source a build hands [`Self::new`].
+    fn of_given(given: &[(usize, ExprId, &str)]) -> Option<Self> {
+        let text = given
+            .iter()
+            .fold(0usize, |sum, (_, _, key)| sum.saturating_add(key.len()));
+        let mut placing = Placing {
+            list: None,
+            door: BlockDoor::HEAP,
+            ids: Some(Making::taken(BlockDoor::HEAP, given.len(), text)?),
+        };
+        for &(_, id, key) in given {
+            placing.place_key(id, |ids| ids.push_text(key).is_some())?;
         }
-        // The faults above refuse an id named twice, so the order by id is a total one.
-        let id_at = |at: usize| given.get(at).map(|&(_, id, _)| id);
-        let rows: Vec<Entry> = sorted_places(given.len(), &|a, b| id_at(a).cmp(&id_at(b)))
-            .into_iter()
-            .filter_map(|at| given.get(at))
-            .map(|&(_, id, key)| Entry {
-                id,
-                key: String::from(key),
+        placing.made(0)
+    }
+
+    /// The entries, ascending by id.
+    fn entries(&self) -> &[Entry] {
+        self.0.rows()
+    }
+
+    /// The list the dictionary was read from, where it keeps it.
+    fn list(&self) -> Option<&str> {
+        self.0.text().get(self.0.list()?)
+    }
+
+    /// The live dictionary, where `document` is the one it was kept with ([`Self::keeping`]):
+    /// `None` for any other, one that states the same list among them.
+    #[cfg(feature = "process-runtime")]
+    pub fn of_document(document: &[u8]) -> Option<Self> {
+        let live = live::held()?;
+        let same = live
+            .document()
+            .is_some_and(|kept| kept.as_bytes() == document);
+        same.then(|| Self(live))
+    }
+
+    /// This dictionary, kept with `document`, which it was read from, and `stated`, what its reader
+    /// is to know of the rest of it: another reading of the same document is the comparison
+    /// [`Self::of_document`] makes. Kept as it is where another holder reads it, and where the two
+    /// are wider than a list may be, so that knowing a document again costs a session no memory
+    /// either.
+    #[cfg(feature = "process-runtime")]
+    #[must_use]
+    pub fn keeping(self, document: &str, stated: &[u8]) -> Self {
+        let Some(list_at) = self.place_in(document, stated.len()) else {
+            return self;
+        };
+        let block = match Making::again(self.0) {
+            Ok(mut block) => {
+                // Refused, the list stands.
+                let _ = block.keep_document(document, list_at, stated);
+                block.written()
+            }
+            Err(block) => return Self(block),
+        };
+        live::name(&block);
+        Self(block)
+    }
+
+    /// Where `document` states the list the dictionary keeps, for a document that may be kept with
+    /// `stated` bytes beside it.
+    #[cfg(feature = "process-runtime")]
+    fn place_in(&self, document: &str, stated: usize) -> Option<u32> {
+        let list = self.list()?;
+        let room = widest(self.entries()).max(self.0.place_for_text());
+        if document.len().saturating_add(stated) > room {
+            return None;
+        }
+        document
+            .match_indices('[')
+            .map(|(at, _)| at)
+            .find(|at| {
+                *at != 0
+                    && document
+                        .get(*at..)
+                        .is_some_and(|text| text.starts_with(list))
             })
-            .collect();
-        let key_at = |at: usize| rows.get(at).map(|row| row.key.as_bytes());
-        let by_key = sorted_places(rows.len(), &|a, b| key_at(a).cmp(&key_at(b)));
-        Ok(Self {
-            entries: rows,
-            by_key,
-        })
+            .and_then(|at| u32::try_from(at).ok())
+    }
+
+    /// What the reader of the document the dictionary is kept with had kept of the rest of it.
+    #[cfg(feature = "process-runtime")]
+    pub fn stated(&self) -> &[u8] {
+        self.0.stated()
+    }
+
+    /// Whether `other` is this dictionary, and not only one of the same entries.
+    pub fn is(&self, other: &Self) -> bool {
+        self.0.is(&other.0)
     }
 
     /// Whether a session whose `MAX_SHARED_KEY_IDS` is `quota` may hold the dictionary: refused
@@ -441,44 +793,56 @@ impl KeyIds {
 
     /// Each entry, its id and its key, ascending by id.
     pub fn iter(&self) -> impl Iterator<Item = (ExprId, &str)> + '_ {
-        self.entries
+        self.entries()
             .iter()
-            .map(|entry| (entry.id, entry.key.as_str()))
+            .map(|entry| (entry.id, entry.key(self.0.text())))
     }
 
     /// How many entries the dictionary holds.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries().len()
     }
 
     /// Whether the dictionary holds no entry.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries().is_empty()
+    }
+
+    /// The place of the entry of `id` among the entries, ascending by id: the same for as long as
+    /// anyone holds the dictionary, so one who keeps it reads the entry with no search
+    /// ([`Self::entry_at`]). Never `u16::MAX`: an id is one of 65,535, and no two entries have one.
+    pub fn place_of(&self, id: ExprId) -> Option<u16> {
+        let at = self
+            .entries()
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()?;
+        // An id each, so no more entries than ids.
+        u16::try_from(at).ok()
+    }
+
+    /// The entry at the place `at`, its id and its key; `None` past the last.
+    pub fn entry_at(&self, at: u16) -> Option<(ExprId, &str)> {
+        let entry = self.entries().get(usize::from(at))?;
+        Some((entry.id, entry.key(self.0.text())))
     }
 
     /// The key `id` names, or `None` when the dictionary does not hold it.
     pub fn key_of(&self, id: ExprId) -> Option<&str> {
-        self.entries
-            .binary_search_by_key(&id, |entry| entry.id)
-            .ok()
-            .and_then(|at| self.entries.get(at))
-            .map(|entry| entry.key.as_str())
+        self.entry_at(self.place_of(id)?).map(|(_, key)| key)
     }
 
     /// The id of `key`, or `None` when the dictionary does not hold it. The key is compared as it
     /// is written: a key is in the dictionary when its text is.
     pub fn id_of(&self, key: &str) -> Option<ExprId> {
-        // `by_key` holds the places of `entries`, every one of them.
-        let key_at = |at: &usize| self.entries.get(*at).map(|entry| entry.key.as_bytes());
-        self.by_key
-            .binary_search_by(|at| key_at(at).cmp(&Some(key.as_bytes())))
+        let entries = self.entries();
+        key_rank(self.0.text(), entries, key)
             .ok()
-            .and_then(|place| self.by_key.get(place))
-            .and_then(|at| self.entries.get(*at))
+            .and_then(|rank| entries.get(rank))
+            .and_then(|ranked| entries.get(usize::from(ranked.by_key)))
             .map(|entry| entry.id)
     }
 
-    /// Whether `id` is one of the dictionary's, and so not one this node may declare a key
+    /// Whether `id` is one of the dictionary's, and so not one this node may declare another key
     /// expression under.
     pub fn reserves(&self, id: ExprId) -> bool {
         self.key_of(id).is_some()
@@ -491,10 +855,10 @@ impl KeyIds {
         if from == 0 {
             return None;
         }
-        let at = self.entries.partition_point(|entry| entry.id < from);
+        let at = self.entries().partition_point(|entry| entry.id < from);
         // The entries from there on ascend, so the ids held in a row from `from` lie in a row too.
         let mut id = from;
-        for entry in self.entries.get(at..).unwrap_or_default() {
+        for entry in self.entries().get(at..).unwrap_or_default() {
             if entry.id != id {
                 break;
             }
@@ -530,8 +894,16 @@ impl KeyIds {
     /// key, and the literal costs the fewest bytes of wireexpr, the id first and the literal last
     /// when two cost the same.
     pub fn shared_wire<'k>(&self, key: &'k str) -> KeyWire<'k> {
+        self.shared_wire_under(key, 0)
+    }
+
+    /// [`Self::shared_wire`] of a key the sender has under the id `named`, 0 where it has it under
+    /// none: a key of the dictionary is declared under the dictionary's id, so that entry is looked
+    /// at first.
+    pub fn shared_wire_under<'k>(&self, key: &'k str, named: ExprId) -> KeyWire<'k> {
         let literal = literal_cost(key);
-        if let Some(id) = self.id_of(key) {
+        let own = (named != 0 && self.key_of(named) == Some(key)).then_some(named);
+        if let Some(id) = own.or_else(|| self.id_of(key)) {
             if id_cost(id, None) <= literal {
                 return KeyWire::Shared { id, suffix: None };
             }
@@ -573,13 +945,14 @@ pub fn key_wire<'k>(
     form: KeyWireForm,
     ids: &KeyIds,
     key: &'k str,
+    named: ExprId,
     peer_is_router: bool,
 ) -> KeyWire<'k> {
     match form.in_build() {
         KeyWireForm::Declared => KeyWire::Declared,
         KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
         KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
-        KeyWireForm::Shared => ids.shared_wire(key),
+        KeyWireForm::Shared => ids.shared_wire_under(key, named),
     }
 }
 
@@ -753,7 +1126,7 @@ impl LinkKeyForms {
 pub struct KeyIdsAtOpen {
     /// The dictionary.
     #[cfg(feature = "shared-key-ids")]
-    pub ids: Option<SharedKeyIds>,
+    pub ids: Option<KeyIds>,
     /// The links' own forms, by locator.
     pub links: Vec<(String, KeyWireForm)>,
 }
@@ -790,7 +1163,7 @@ impl KeyIdsAtOpen {
     /// within every limit.
     #[cfg(feature = "shared-key-ids")]
     pub fn check_limits(&self, limits: &SessionLimits) -> Result<(), KeyIdsRefused> {
-        match self.ids.as_deref() {
+        match &self.ids {
             Some(ids) => ids.within(limits.max_shared_key_ids()),
             None => Ok(()),
         }
@@ -895,7 +1268,7 @@ fn refuse<'a>(refusals: &mut Refusals<'a>, reason: KeyIdsReason<'a>) {
 /// The dictionary `zext/key-ids/dictionary` states, or `None` when it states no entry or a
 /// refusal of it was pushed.
 #[cfg(feature = "shared-key-ids")]
-fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Option<SharedKeyIds> {
+fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Option<KeyIds> {
     let Json5Value::Array(items) = value else {
         refuse(refusals, KeyIdsReason::NotAnArray { member: DICTIONARY });
         return None;
@@ -935,13 +1308,18 @@ fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Op
     }
     // How many entries the document may state is the limit it resolves to, which the resolution
     // judges once the limits are composed (`crate::policy_document`).
-    dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
+    let ids = KeyIds::of_given(&entries);
+    if ids.is_none() {
+        let found = refusals.found();
+        dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
+        if refusals.found() == found {
+            refuse(refusals, KeyIdsReason::NoRoom);
+        }
+    }
     if refusals.found() != found_before || entries.is_empty() {
         return None;
     }
-    KeyIds::new(entries.iter().map(|&(_, id, key)| (id, key)))
-        .ok()
-        .map(alloc::sync::Arc::new)
+    ids
 }
 
 /// The endpoints' forms `zext/key-ids/links` states, in its order.
@@ -1086,10 +1464,12 @@ fn two_fields<'a>(
 /// the build's domain `in_domain` leaves out. The member nests at most `max_depth` deep, itself
 /// being 1, as [`Lexer::skip_value`] bounds a value. The door that reads a member this way answers
 /// one code for every refusal, so it carries no reason: the reasons are the tree reader's
-/// (`read_document_member`), whose rules it applies.
+/// (`read_document_member`), whose rules it applies. The block of a dictionary it reads is taken at
+/// `door`.
 pub fn read_member_in(
     lex: &mut Lexer<'_>,
     max_depth: usize,
+    door: &'static BlockDoor,
     in_domain: impl Fn(KeyWireForm) -> bool,
 ) -> Result<KeyIdsAtOpen, Refused> {
     let mut read = KeyIdsAtOpen::default();
@@ -1097,12 +1477,14 @@ pub fn read_member_in(
     open_object(lex)?;
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
+    #[cfg(not(feature = "shared-key-ids"))]
+    let _ = door;
     let mut links = false;
     while let Some(name) = lex.next_member()? {
         #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
             first(&mut dictionary)?;
-            read.ids = lexed_dictionary(lex, depth)?;
+            read.ids = dictionary_at(lex, depth, door)?;
             after_member(lex)?;
             continue;
         }
@@ -1117,9 +1499,40 @@ pub fn read_member_in(
     Ok(read)
 }
 
-/// `zext/key-ids/dictionary` at `lex`: `None` for a list of no entry, as the tree reader reads it.
+/// `zext/key-ids/dictionary` at `lex`, shared with the live dictionary where it is the same.
 #[cfg(feature = "shared-key-ids")]
-fn lexed_dictionary(lex: &mut Lexer<'_>, depth: usize) -> Result<Option<SharedKeyIds>, Refused> {
+fn dictionary_at(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+    door: &'static BlockDoor,
+) -> Result<Option<KeyIds>, Refused> {
+    #[cfg(feature = "process-runtime")]
+    {
+        let live = live::held().map(KeyIds);
+        let read = lexed_dictionary(lex, depth, door, live.as_ref())?;
+        if let Some(ids) = read
+            .as_ref()
+            .filter(|ids| live.as_ref().is_none_or(|live| !live.is(ids)))
+        {
+            live::name(&ids.0);
+        }
+        Ok(read)
+    }
+    #[cfg(not(feature = "process-runtime"))]
+    lexed_dictionary(lex, depth, door, None)
+}
+
+/// `zext/key-ids/dictionary` at `lex`: `None` for a list of no entry, as the tree reader reads it.
+/// A list written as `live`'s is `live`, stepped over by its bytes alone; one that departs from it
+/// is read from the first entry that differs; and one that names the same keys by the same ids is
+/// `live` too.
+#[cfg(feature = "shared-key-ids")]
+fn lexed_dictionary(
+    lex: &mut Lexer<'_>,
+    depth: usize,
+    door: &'static BlockDoor,
+    live: Option<&KeyIds>,
+) -> Result<Option<KeyIds>, Refused> {
     const ENTRY: [RowMember; 2] = [
         RowMember {
             name: "id",
@@ -1130,27 +1543,41 @@ fn lexed_dictionary(lex: &mut Lexer<'_>, depth: usize) -> Result<Option<SharedKe
             value: RowValue::Text,
         },
     ];
-    let mut entries: Vec<(usize, ExprId, String)> = Vec::new();
-    read_rows(lex, depth, &ENTRY, &mut |mut entry| {
-        let id = entry.whole(0).and_then(|id| ExprId::try_from(id).ok());
-        let (Some(id), Some(key)) = (id, entry.text(1)) else {
+    lex.next_token()?;
+    // The live dictionary has an entry, so its list nests two deep.
+    let known = live.filter(|_| depth >= 2);
+    if let Some(ids) = known.filter(|ids| ids.list().is_some_and(|list| lex.passes(list))) {
+        return Ok(Some(ids.clone()));
+    }
+    let list = lex.clone();
+    let from = list.pos();
+    let mut placing = Placing::new(list.ahead(), door);
+    let alike = known.and_then(|ids| placing.place_alike(ids));
+    let mut take = |mut row: Row<'_>| {
+        let id = row.whole(0).and_then(|id| ExprId::try_from(id).ok());
+        let (Some(id), Some(key)) = (id, row.written(1)) else {
             return Err(Refused);
         };
-        entries.push((entries.len(), id, key));
-        Ok(())
-    })?;
-    if entries.is_empty() {
+        let [at, end] = [key.at(), row.end()].map(|place| place.saturating_sub(from));
+        placing.place_written(id, key, at, end).ok_or(Refused)
+    };
+    match alike.and_then(|alike| list.ahead().get(..alike)) {
+        Some(alike) if lex.passes(alike) => {
+            after_element(lex)?;
+            read_more_rows(lex, depth, &ENTRY, &mut take)?;
+        }
+        _ => read_rows(lex, depth, &ENTRY, &mut take)?,
+    }
+    if placing.ids.is_none() {
         return Ok(None);
     }
-    // The dictionary's own making refuses the first fault of its entries, which is this member's.
-    KeyIds::from_given(
-        entries
-            .iter()
-            .map(|(at, id, key)| (*at, *id, key.as_str()))
-            .collect(),
-    )
-    .map(|ids| Some(alloc::sync::Arc::new(ids)))
-    .map_err(|_| Refused)
+    let read = placing
+        .made(lex.pos().saturating_sub(from))
+        .ok_or(Refused)?;
+    Ok(Some(match live {
+        Some(live) if *live == read => live.clone(),
+        _ => read,
+    }))
 }
 
 /// `zext/key-ids/links` at `lex`, in its order.
@@ -1207,13 +1634,39 @@ pub fn form_in_domain(form: KeyWireForm) -> bool {
         && (form != KeyWireForm::OnUse || cfg!(feature = "keyexpr-declare-on-use"))
 }
 
-/// The key form a request arrived under, kept until its `Final` for the replies that mirror it.
+/// The key form a request arrived under, kept until its `Final` for the replies that mirror it, in
+/// eight bytes and no memory of the heap.
 #[cfg(feature = "shared-key-ids")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct NotedRequest {
+    rid: crate::wire_id::RequestId,
     id: ExprId,
-    suffix: Option<String>,
-    sender_mapping: bool,
+    /// The request's mapping bit in bit 0, and [`Self::mark`] of the rest of its key above it. A
+    /// reply names its key by the id and the reply's own rest, so a rest of another text under
+    /// the same mark is still named whole, and only in the shorter form.
+    form: u16,
+}
+
+#[cfg(feature = "shared-key-ids")]
+const _: () = assert!(core::mem::size_of::<NotedRequest>() == 8);
+
+#[cfg(feature = "shared-key-ids")]
+impl NotedRequest {
+    /// A row no query is noted in, read by nothing.
+    const NONE: Self = Self {
+        rid: 0,
+        id: 0,
+        form: 0,
+    };
+
+    /// Fifteen bits of FNV-1a over `rest`, in the place [`Self::form`] keeps them.
+    fn mark(rest: &str) -> u16 {
+        let hash = rest.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        let [a, b, c, d] = hash.to_le_bytes();
+        u16::from_le_bytes([a ^ c, b ^ d]) & !1
+    }
 }
 
 /// What one link knows of the key ids: the link's key-wire form, and, in a build with the
@@ -1222,19 +1675,18 @@ struct NotedRequest {
 #[derive(Debug, Clone)]
 pub struct LinkKeys {
     #[cfg(feature = "shared-key-ids")]
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     form: KeyWireForm,
+    /// The queries kept, the oldest first: the first `noted` rows.
     #[cfg(feature = "shared-key-ids")]
-    requests: Vec<(crate::wire_id::RequestId, NotedRequest)>,
+    requests: [NotedRequest; caps::LINK_NOTED_REQUESTS],
+    #[cfg(feature = "shared-key-ids")]
+    noted: u16,
     /// How many queries the link remembers the key form of at once: a query that is never ended
     /// gives way to the newest, so a peer cannot grow the table. The peer's queries, not this
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     #[cfg(feature = "shared-key-ids")]
-    noted_requests: usize,
-    /// The ids of this node's declarations the link was not sent
-    /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
-    #[cfg(feature = "shared-key-ids")]
-    withheld: Vec<ExprId>,
+    noted_requests: u16,
     /// Under the `south-on-interest` value of `key-declaration-demand`, on a link of the
     /// `declared` form ([`Self::on_interest`]): the Interests in key expressions its peer holds.
     #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1278,11 +1730,11 @@ impl LinkKeys {
             ids: None,
             form,
             #[cfg(feature = "shared-key-ids")]
-            requests: Vec::new(),
+            requests: [NotedRequest::NONE; caps::LINK_NOTED_REQUESTS],
+            #[cfg(feature = "shared-key-ids")]
+            noted: 0,
             #[cfg(feature = "shared-key-ids")]
             noted_requests: 1,
-            #[cfg(feature = "shared-key-ids")]
-            withheld: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             asked: None,
         }
@@ -1290,18 +1742,16 @@ impl LinkKeys {
 
     /// A link that holds `ids`, names keys as `form` says, and remembers the key form of at most
     /// `noted_requests` queries, the session's `LINK_NOTED_REQUESTS`
-    /// ([`crate::limits::SessionLimits::link_noted_requests`]). `0` is read as 1, the least the
-    /// declaration's range allows.
+    /// ([`crate::limits::SessionLimits::link_noted_requests`]), which its domain holds to the
+    /// rows of the build. A count outside the domain is read as the nearest inside it.
     #[cfg(feature = "shared-key-ids")]
-    pub fn new(ids: Option<SharedKeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
+    pub fn new(ids: Option<KeyIds>, form: KeyWireForm, noted_requests: usize) -> Self {
+        let bare = Self::of_form(form);
+        let kept = noted_requests.clamp(1, bare.requests.len());
         Self {
             ids,
-            form,
-            requests: Vec::new(),
-            noted_requests: noted_requests.max(1),
-            withheld: Vec::new(),
-            #[cfg(feature = "keyexpr-declare-on-interest")]
-            asked: None,
+            noted_requests: u16::try_from(kept).unwrap_or(u16::MAX),
+            ..bare
         }
     }
 
@@ -1372,53 +1822,37 @@ impl LinkKeys {
 
     /// Whether this node's declaration of `key` as `id` is withheld from the link, to a peer
     /// that `peer_is_router` says it announced itself as: under `shared`, to a peer that is no
-    /// router, a key the dictionary holds is named by the dictionary alone, which both ends hold,
-    /// so a declaration of it would name nothing the link sends. Kept when withheld, so its
-    /// retraction is withheld too ([`Self::withholds_retraction`]); an id declared again is judged
-    /// by that declaration, as a retraction the link never sent leaves the id behind. A key the
-    /// dictionary does not hold, another form and a router are declared as upstream declares.
+    /// router, a key declared under the dictionary's own id for it, which both ends hold, so the
+    /// declaration would tell the peer nothing. A key the dictionary does not hold, a second
+    /// declaration of one it holds, which stands under an id of the node's, another form and a
+    /// router are declared as upstream declares.
     #[cfg(feature = "shared-key-ids")]
-    pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
-        let by_dictionary = self.form() == KeyWireForm::Shared
-            && !peer_is_router
-            && self
-                .ids
-                .as_deref()
-                .is_some_and(|ids| ids.id_of(key).is_some());
-        let held = self.withheld.iter().position(|withheld| *withheld == id);
-        match (by_dictionary, held) {
-            (true, None) => self.withheld.push(id),
-            (false, Some(at)) => {
-                self.withheld.swap_remove(at);
-            }
-            _ => {}
-        }
-        by_dictionary
+    pub fn withholds_declaration(&self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
+        self.names_by_ids(peer_is_router)
+            .is_some_and(|ids| ids.key_of(id) == Some(key))
     }
 
     /// Whether the retraction of this node's declaration `id` is withheld from the link: its
-    /// declaration was ([`Self::withholds_declaration`]). Forgotten as it is answered, so an id
-    /// a later declaration takes again is judged by that declaration.
+    /// declaration was ([`Self::withholds_declaration`]), which the id alone says, as a node
+    /// declares no key but the dictionary's under an id of the dictionary
+    /// ([`crate::session_tables::OwnIds`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn withholds_retraction(&mut self, id: ExprId) -> bool {
-        match self.withheld.iter().position(|held| *held == id) {
-            Some(at) => {
-                self.withheld.swap_remove(at);
-                true
-            }
-            None => false,
-        }
+    pub fn withholds_retraction(&self, id: ExprId, peer_is_router: bool) -> bool {
+        self.names_by_ids(peer_is_router)
+            .is_some_and(|ids| ids.reserves(id))
+    }
+
+    /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
+    /// it announced itself as: under `shared`, to a peer that is no router.
+    #[cfg(feature = "shared-key-ids")]
+    pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
+        let names = self.form() == KeyWireForm::Shared && !peer_is_router;
+        self.ids.as_ref().filter(|_| names)
     }
 
     /// The dictionary, when the link holds one.
     #[cfg(feature = "shared-key-ids")]
     pub fn ids(&self) -> Option<&KeyIds> {
-        self.ids.as_deref()
-    }
-
-    /// The dictionary as the session's links share it, when the link holds one.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn shared_ids(&self) -> Option<&SharedKeyIds> {
         self.ids.as_ref()
     }
 
@@ -1431,6 +1865,17 @@ impl LinkKeys {
     /// With no dictionary the shared form cannot be the link's (its open refused it), so the
     /// answer is the literal or the declared form.
     pub fn key_wire<'k>(&self, key: &'k str, peer_is_router: bool) -> KeyWire<'k> {
+        self.key_wire_under(key, 0, peer_is_router)
+    }
+
+    /// [`Self::key_wire`] of a key the session has under the id `named`, 0 where it has it under
+    /// none.
+    pub fn key_wire_under<'k>(
+        &self,
+        key: &'k str,
+        named: ExprId,
+        peer_is_router: bool,
+    ) -> KeyWire<'k> {
         // Told its declarations at their first use, the link names a key outside one whole, as
         // `on-use` does.
         #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -1438,11 +1883,11 @@ impl LinkKeys {
             return KeyWire::Literal;
         }
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.ids.as_deref() {
-            return key_wire(self.form, ids, key, peer_is_router);
+        if let Some(ids) = self.ids.as_ref() {
+            return key_wire(self.form, ids, key, named, peer_is_router);
         }
         #[cfg(not(feature = "shared-key-ids"))]
-        let _ = (key, peer_is_router);
+        let _ = (key, named, peer_is_router);
         match self.form() {
             // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
             KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
@@ -1475,24 +1920,42 @@ impl LinkKeys {
         sender_mapping: bool,
         peer_is_router: bool,
     ) {
-        if self.form() != KeyWireForm::Shared || peer_is_router || id == 0 {
+        let named = self.names_by_ids(peer_is_router);
+        if !named.is_some_and(|ids| ids.reserves(id)) {
             return;
         }
-        if !self.ids.as_deref().is_some_and(|ids| ids.reserves(id)) {
-            return;
+        self.forget_request(rid);
+        if self.noted >= self.noted_requests {
+            self.let_go_of(0);
         }
-        self.requests.retain(|(noted, _)| *noted != rid);
-        if self.requests.len() >= self.noted_requests {
-            self.requests.remove(0);
-        }
-        self.requests.push((
-            rid,
-            NotedRequest {
+        if let Some(row) = self.requests.get_mut(usize::from(self.noted)) {
+            *row = NotedRequest {
+                rid,
                 id,
-                suffix: suffix.map(String::from),
-                sender_mapping,
-            },
-        ));
+                form: NotedRequest::mark(suffix.unwrap_or("")) | u16::from(sender_mapping),
+            };
+            self.noted = self.noted.saturating_add(1);
+        }
+    }
+
+    /// The queries kept, the oldest first.
+    #[cfg(feature = "shared-key-ids")]
+    fn kept(&self) -> &[NotedRequest] {
+        self.requests.get(..usize::from(self.noted)).unwrap_or(&[])
+    }
+
+    /// Let go of the query kept at `at`: those kept after it move up, so the oldest stays first.
+    #[cfg(feature = "shared-key-ids")]
+    fn let_go_of(&mut self, at: usize) {
+        let kept = usize::from(self.noted);
+        if let Some(from) = self
+            .requests
+            .get_mut(at..kept)
+            .filter(|from| !from.is_empty())
+        {
+            from.rotate_left(1);
+            self.noted = self.noted.saturating_sub(1);
+        }
     }
 
     /// How a reply on `reply` to the request `rid` names its key: mirrored ([`reply_key`]) when
@@ -1500,26 +1963,23 @@ impl LinkKeys {
     /// its rest; the literal otherwise.
     #[cfg(feature = "shared-key-ids")]
     pub fn reply_key<'r>(&self, rid: crate::wire_id::RequestId, reply: &'r str) -> ReplyKey<'r> {
-        let Some(ids) = self.ids.as_deref() else {
+        let Some(ids) = self.ids.as_ref() else {
             return ReplyKey::Literal;
         };
-        let Some((_, noted)) = self.requests.iter().find(|(kept, _)| *kept == rid) else {
+        let Some(noted) = self.kept().iter().find(|kept| kept.rid == rid) else {
             return ReplyKey::Literal;
         };
-        let Some(base) = ids.key_of(noted.id) else {
+        let rest = ids
+            .key_of(noted.id)
+            .and_then(|base| reply.strip_prefix(base))
+            .filter(|rest| NotedRequest::mark(rest) == noted.form & !1);
+        let Some(rest) = rest else {
             return ReplyKey::Literal;
         };
-        let rest = noted.suffix.as_deref().unwrap_or("");
-        let named = reply.len() == base.len().saturating_add(rest.len())
-            && reply.starts_with(base)
-            && reply.ends_with(rest);
-        if !named {
-            return ReplyKey::Literal;
-        }
         let request = RequestKey {
             id: noted.id,
-            suffix: noted.suffix.as_deref(),
-            sender_mapping: noted.sender_mapping,
+            suffix: Some(rest),
+            sender_mapping: noted.form & 1 != 0,
         };
         reply_key(self.form, request, reply, reply)
     }
@@ -1527,7 +1987,9 @@ impl LinkKeys {
     /// The request `rid` is ended: its key form is not kept any more.
     #[cfg(feature = "shared-key-ids")]
     pub fn forget_request(&mut self, rid: crate::wire_id::RequestId) {
-        self.requests.retain(|(noted, _)| *noted != rid);
+        if let Some(at) = self.kept().iter().position(|kept| kept.rid == rid) {
+            self.let_go_of(at);
+        }
     }
 }
 
@@ -1557,44 +2019,119 @@ mod tests {
     use alloc::string::ToString;
     use alloc::vec;
 
-    /// The places of `values` in ascending order of their values, by `sorted_places`.
-    fn sorted_by_value(values: &[u32]) -> Vec<u32> {
-        sorted_places(values.len(), &|a, b| values[a].cmp(&values[b]))
+    /// A list keeps each value once, ascending, whatever order they come in. Turned red by a value
+    /// put anywhere but at its place, or one put twice.
+    #[test]
+    fn a_list_takes_each_value_once_at_its_place() {
+        let mut list = Vec::new();
+        let taken: Vec<bool> = [3, 1, 3, 9, 2, 1]
             .into_iter()
-            .map(|at| values[at])
-            .collect()
+            .map(|value| placed(&mut list, value))
+            .collect();
+        assert_eq!(list, [1, 2, 3, 9]);
+        assert_eq!(taken, [true, true, false, true, true, false]);
     }
 
+    /// Each entry is read at its place, the one its id is found at, and none past the last; another
+    /// holder reads the same entries at the same places. Turned red by a place that names another
+    /// entry than the id it was asked for.
     #[test]
-    fn the_places_are_sorted_ascending_whatever_order_they_came_in() {
-        let cases: [&[u32]; 7] = [
-            &[],
-            &[5],
-            &[2, 1],
-            &[1, 2, 3, 4, 5, 6, 7, 8],
-            &[8, 7, 6, 5, 4, 3, 2, 1],
-            &[3, 1, 3, 2, 1, 3, 2],
-            &[9, 0, 4, 4, 17, 2, 33, 1, 0, 12, 5],
-        ];
-        for values in cases {
-            let mut expected = values.to_vec();
-            expected.sort_unstable();
-            assert_eq!(sorted_by_value(values), expected, "sorting {values:?}");
+    fn an_entry_is_read_at_the_place_its_id_is_found_at() {
+        let ids = KeyIds::new([(9, "lab/a"), (3, "lab/e"), (5, "lab/c")]).expect("valid");
+        let other = ids.clone();
+        for held in [&ids, &other] {
+            let read: Vec<_> = (0..4).map(|at| held.entry_at(at)).collect();
+            assert_eq!(
+                read,
+                [
+                    Some((3, "lab/e")),
+                    Some((5, "lab/c")),
+                    Some((9, "lab/a")),
+                    None
+                ]
+            );
+            assert_eq!(
+                [3, 5, 9, 4].map(|id| held.place_of(id)),
+                [Some(0), Some(1), Some(2), None]
+            );
         }
+        assert_eq!(ids.entry_at(u16::MAX), None, "the place of none");
     }
 
+    /// A dictionary answers both ways whatever order its entries come in: every order of five, whose
+    /// orders by id and by key differ. Turned red by an entry put at another's place in either
+    /// order, or places not moved past one put among them.
     #[test]
-    fn every_place_is_in_the_sort_once() {
-        let values = [4u32, 4, 1, 4, 0, 1];
-        let mut places = sorted_places(values.len(), &|a, b| values[a].cmp(&values[b]));
-        places.sort_unstable();
-        assert_eq!(places, [0, 1, 2, 3, 4, 5]);
+    fn every_order_of_the_entries_makes_the_one_dictionary() {
+        let entries = [
+            (9, "lab/a"),
+            (3, "lab/e"),
+            (12, "lab/b"),
+            (5, "lab/d"),
+            (4, "lab/c/x"),
+        ];
+        let mut orders: Vec<Vec<(ExprId, &str)>> = vec![Vec::new()];
+        for entry in entries {
+            orders = orders
+                .into_iter()
+                .flat_map(|order| {
+                    (0..=order.len()).map(move |at| {
+                        let mut order = order.clone();
+                        order.insert(at, entry);
+                        order
+                    })
+                })
+                .collect();
+        }
+        assert_eq!(orders.len(), 120, "every order");
+        for order in orders {
+            let ids = KeyIds::new(order.iter().copied()).expect("a dictionary");
+            assert_eq!(
+                ids.iter().collect::<Vec<_>>(),
+                [
+                    (3, "lab/e"),
+                    (4, "lab/c/x"),
+                    (5, "lab/d"),
+                    (9, "lab/a"),
+                    (12, "lab/b"),
+                ],
+                "{order:?}"
+            );
+            for (id, key) in entries {
+                assert_eq!(ids.id_of(key), Some(id), "{order:?}");
+            }
+        }
     }
 
     /// A synthetic dictionary: a pattern, a key that is a prefix of others, and a key below it.
     fn dictionary() -> KeyIds {
         KeyIds::new([(17, "lab/*/beta"), (9, "lab/rig"), (3, "lab/rig/alpha")])
             .expect("a valid dictionary")
+    }
+
+    /// The id a key is held under spares the search by its text only where it is that key's own: an
+    /// id of another entry, one the dictionary does not hold and none at all answer what the text
+    /// does. Turned red by `shared_wire_under` taking the id for the key's without reading the key it
+    /// names.
+    #[test]
+    fn a_key_is_named_alike_under_its_own_id_and_by_its_text() {
+        let ids = dictionary();
+        let by_text = ids.shared_wire("lab/rig/alpha");
+        assert_eq!(
+            by_text,
+            KeyWire::Shared {
+                id: 3,
+                suffix: None
+            }
+        );
+        for named in [3, 9, 4] {
+            assert_eq!(
+                ids.shared_wire_under("lab/rig/alpha", named),
+                by_text,
+                "{named}"
+            );
+        }
+        assert_eq!(ids.shared_wire_under("lab/other", 9), KeyWire::Literal);
     }
 
     #[test]
@@ -1638,6 +2175,24 @@ mod tests {
             KeyIds::new([(5, "lab/**/*")]),
             Err(KeyIdsRefused::NotAKeyExpr { at: 0, .. }),
         ));
+    }
+
+    /// A key as long as a message can state is taken, and a longer one is refused by its length.
+    /// Turned red by a length kept short of the key's.
+    #[test]
+    fn a_key_longer_than_a_message_can_state_is_refused_by_its_length() {
+        let longest = "a".repeat(usize::from(u16::MAX));
+        let ids = KeyIds::new([(9, longest.as_str()), (3, "lab/b")]).expect("as long as it may be");
+        assert_eq!(ids.key_of(9), Some(longest.as_str()));
+        // Two bytes more, so what is left past `u16::MAX` names a key too.
+        let longer = longest + "aa";
+        assert_eq!(
+            KeyIds::new([(3, "lab/b"), (9, longer.as_str())]),
+            Err(KeyIdsRefused::KeyTooLong {
+                at: 1,
+                bytes: longer.len()
+            })
+        );
     }
 
     /// The three kinds of source the builds hand `new` (an array, the C door's vector of pairs, and
@@ -1840,27 +2395,27 @@ mod tests {
         let ids = dictionary();
         let key = "lab/rig/alpha";
         assert_eq!(
-            key_wire(KeyWireForm::Declared, &ids, key, false),
+            key_wire(KeyWireForm::Declared, &ids, key, 0, false),
             KeyWire::Declared
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, false),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, false),
             KeyWire::Literal
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, false),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, false),
             KeyWire::Shared {
                 id: 3,
                 suffix: None
             }
         );
         assert_eq!(
-            key_wire(KeyWireForm::Shared, &ids, key, true),
+            key_wire(KeyWireForm::Shared, &ids, key, 0, true),
             KeyWire::Declared,
             "a router keeps the mappings it was declared"
         );
         assert_eq!(
-            key_wire(KeyWireForm::Literal, &ids, key, true),
+            key_wire(KeyWireForm::Literal, &ids, key, 0, true),
             KeyWire::Literal,
             "the literal reads the same at a router"
         );
@@ -2017,7 +2572,7 @@ mod tests {
     #[test]
     fn omitting_the_key_expressions_is_no_part_of_the_forms_judgement() {
         use crate::policy::LivelinessInterestKeyexprs;
-        let ids = alloc::sync::Arc::new(dictionary());
+        let ids = dictionary();
         let policy_of = |form: KeyWireForm, keyexprs: LivelinessInterestKeyexprs| {
             let mut policy = SessionPolicy::defaults();
             policy
@@ -2243,14 +2798,13 @@ mod resolve_tests {
 mod link_keys_tests {
     use super::*;
     use alloc::string::ToString;
-    use alloc::sync::Arc;
     use alloc::vec;
 
     /// The queries a link of these tests remembers, more than any of them notes.
     const NOTED: usize = 8;
 
-    fn dictionary() -> SharedKeyIds {
-        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"))
+    fn dictionary() -> KeyIds {
+        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")
     }
 
     #[test]
@@ -2275,50 +2829,39 @@ mod link_keys_tests {
     }
 
     /// Under `shared`, to a peer that is no router, the declaration of a key the dictionary holds
-    /// is withheld, and so is its retraction, once; a key outside the dictionary, a router, and the
-    /// declared and literal forms are declared. Turned red by a key outside the dictionary
-    /// withheld, by a router or another form withheld, or by a retraction withheld that was
-    /// declared.
+    /// is withheld under the dictionary's own id, and so is its retraction, which the id alone
+    /// says; a key outside the dictionary, one it holds declared under another id, a router, and
+    /// the declared and literal forms are declared and retracted. Turned red by a declaration
+    /// withheld whose retraction is not, or the other way round, or by a router or another form
+    /// withheld.
     #[test]
     fn only_a_dictionary_keys_declaration_on_a_shared_link_to_no_router_is_withheld() {
-        let mut shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
-        assert!(shared.withholds_declaration(3, "lab/rig/alpha", false));
-        assert!(
-            !shared.withholds_declaration(4, "lab/mark", false),
-            "a key outside the dictionary is declared"
-        );
-        assert!(
-            !shared.withholds_declaration(5, "lab/rig/alpha/x", false),
-            "a key the dictionary covers a prefix of is declared"
-        );
-        assert!(
-            !shared.withholds_declaration(6, "lab/rig", true),
-            "a router is declared every key"
-        );
-        assert!(
-            shared.withholds_retraction(3),
-            "the withheld one's retraction"
-        );
-        assert!(
-            !shared.withholds_retraction(3),
-            "answered once: the id is judged anew by its next declaration"
-        );
-        for declared in [4, 5, 6, 9] {
-            assert!(!shared.withholds_retraction(declared), "id {declared}");
+        let shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+        for (id, key) in [(40, "lab/rig"), (41, "lab/rig/alpha")] {
+            assert!(shared.withholds_declaration(id, key, false), "{key}");
+            assert!(shared.withholds_retraction(id, false), "{key}");
+            assert!(
+                !shared.withholds_declaration(id, key, true),
+                "a router is declared every key"
+            );
+            assert!(!shared.withholds_retraction(id, true), "and told it went");
+        }
+        for (id, key, why) in [
+            (42, "lab/mark", "a key outside the dictionary"),
+            (43, "lab/rig/alpha/x", "a key it covers a prefix of"),
+            (44, "lab/rig", "a second declaration of its key"),
+        ] {
+            assert!(!shared.withholds_declaration(id, key, false), "{why}");
+            assert!(!shared.withholds_retraction(id, false), "{why}");
         }
         for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
-            let mut other = LinkKeys::new(Some(dictionary()), form, NOTED);
-            assert!(!other.withholds_declaration(3, "lab/rig/alpha", false));
-            assert!(!other.withholds_retraction(3));
+            let other = LinkKeys::new(Some(dictionary()), form, NOTED);
+            assert!(!other.withholds_declaration(41, "lab/rig/alpha", false));
+            assert!(!other.withholds_retraction(41, false));
         }
-        let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
-        assert!(!without.withholds_declaration(3, "lab/rig/alpha", false));
-
-        // An id whose retraction the link never sent, declared again for a key outside the
-        // dictionary, is retracted.
-        assert!(shared.withholds_declaration(7, "lab/rig", false));
-        assert!(!shared.withholds_declaration(7, "lab/mark", false));
-        assert!(!shared.withholds_retraction(7), "declared, so retracted");
+        let without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
+        assert!(!without.withholds_declaration(41, "lab/rig/alpha", false));
+        assert!(!without.withholds_retraction(41, false));
     }
 
     #[test]
@@ -2337,6 +2880,16 @@ mod link_keys_tests {
             keys.reply_key(7, "lab/rig/delta"),
             ReplyKey::Literal,
             "a reply on another key"
+        );
+        assert_eq!(
+            keys.reply_key(7, "lab/rig"),
+            ReplyKey::Literal,
+            "a reply on the entry alone"
+        );
+        assert_eq!(
+            keys.reply_key(7, "lab"),
+            ReplyKey::Literal,
+            "a reply on a key the entry is no prefix of"
         );
         assert_eq!(
             keys.reply_key(8, "lab/rig/gamma"),
@@ -2385,6 +2938,41 @@ mod link_keys_tests {
         for rid in 1..=3 {
             assert_ne!(keys.reply_key(rid, "lab/rig/alpha"), ReplyKey::Literal);
         }
+    }
+
+    /// A query that ends leaves the others kept in the order they came, and one noted again is the
+    /// newest and named by its last form. Turned red by a row let go of that takes a kept one with
+    /// it, or by a query kept twice.
+    #[test]
+    fn an_ended_query_leaves_the_others_kept_oldest_first() {
+        let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, 3);
+        let kept = |keys: &LinkKeys| {
+            (1..=6)
+                .filter(|rid| keys.reply_key(*rid, "lab/rig/alpha") != ReplyKey::Literal)
+                .collect::<Vec<_>>()
+        };
+        for rid in 1..=3 {
+            keys.note_request(rid, 41, None, true, false);
+        }
+        keys.forget_request(2);
+        keys.forget_request(9);
+        assert_eq!(kept(&keys), [1, 3]);
+        keys.note_request(4, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 3, 4], "in the place left");
+        keys.note_request(1, 40, Some("/alpha"), true, false);
+        assert_eq!(
+            keys.reply_key(1, "lab/rig/alpha"),
+            ReplyKey::Mirrored {
+                id: 40,
+                suffix: Some("/alpha"),
+                sender_mapping: false
+            },
+            "noted again, in its last form"
+        );
+        keys.note_request(5, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 4, 5], "3 was the oldest");
+        keys.note_request(6, 41, None, true, false);
+        assert_eq!(kept(&keys), [1, 5, 6]);
     }
 
     #[test]
@@ -2495,8 +3083,8 @@ mod registry_tests {
     use alloc::string::ToString;
     use std::sync::{Arc, Mutex};
 
-    fn dictionary() -> SharedKeyIds {
-        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"))
+    fn dictionary() -> KeyIds {
+        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid")
     }
 
     /// A registry with one subscriber on `lab/rig/**`, and the keys it hears.
@@ -2557,7 +3145,6 @@ mod document_tests {
     use crate::policy_document::{resolve_document, statements_from_json5};
     use alloc::format;
     use alloc::string::ToString;
-    use alloc::sync::Arc;
     use alloc::vec;
 
     /// The key-id refusals the reader of the `zext` member found in `tree`, in their order; a
@@ -2578,10 +3165,8 @@ mod document_tests {
         parse(&format!(r#"{{ zext: {{ "key-ids": {member} }} }}"#)).expect("JSON5")
     }
 
-    fn dictionary_of(entries: &[(ExprId, &str)]) -> Option<SharedKeyIds> {
-        Some(Arc::new(
-            KeyIds::new(entries.iter().copied()).expect("a valid dictionary"),
-        ))
+    fn dictionary_of(entries: &[(ExprId, &str)]) -> Option<KeyIds> {
+        Some(KeyIds::new(entries.iter().copied()).expect("a valid dictionary"))
     }
 
     fn links_of(links: &[(&str, KeyWireForm)]) -> Vec<(String, KeyWireForm)> {
@@ -3072,7 +3657,7 @@ mod document_tests {
     /// anything follows it.
     fn lexed(member: &str, max_depth: usize) -> Option<KeyIdsAtOpen> {
         let mut lex = Lexer::new(member);
-        let read = read_member_in(&mut lex, max_depth, form_in_domain).ok()?;
+        let read = read_member_in(&mut lex, max_depth, BlockDoor::HEAP, form_in_domain).ok()?;
         lex.skip_trivia().ok()?;
         lex.at_end().then_some(read)
     }
@@ -3129,6 +3714,212 @@ mod document_tests {
             lexed(r#"{ dictionary: [ { id: 40, key: "lab/rig" } ] }"#, 16).is_some(),
             "CONTROL: a member the two readers accept is read"
         );
+    }
+
+    /// The dictionary the list `list` states beside the live one, and what is left unread.
+    fn beside<'t>(
+        list: &'t str,
+        live: Option<&KeyIds>,
+    ) -> Result<(Option<KeyIds>, &'t str), Refused> {
+        let mut lex = Lexer::new(list);
+        let read = lexed_dictionary(&mut lex, 2, BlockDoor::HEAP, live)?;
+        Ok((read, lex.ahead()))
+    }
+
+    const LIST: &str = r#"[ { id: 4, key: "lab/a/one" }, { key: "lab/b/two", id: 9 },
+        /* { */ { id: 7, key: "lab/c/three" } ]"#;
+
+    /// A list written as the live dictionary's is that dictionary, stepped over whole, and one that
+    /// names the same entries another way is it too. The CONTROL is the same list with none live, a
+    /// dictionary of its own. Turned red by a list read into a second dictionary.
+    #[test]
+    fn a_list_the_live_dictionary_states_is_that_dictionary() {
+        let live = beside(LIST, None).expect("read").0.expect("entries");
+        assert_eq!(live.list(), Some(LIST), "the dictionary keeps its list");
+        let again = format!("{LIST}, links: []");
+        let (read, rest) = beside(&again, Some(&live)).expect("read");
+        assert!(read.expect("entries").is(&live));
+        assert_eq!(rest, ", links: []");
+        let otherwise = r#"[{"id":9,"key":"lab/b/two"},{"id":7,"key":"lab\/c/three"},{"id":4,"key":"lab/a/one"}]"#;
+        let (read, _) = beside(otherwise, Some(&live)).expect("read");
+        assert!(read.expect("entries").is(&live));
+        let apart = beside(LIST, None).expect("read").0.expect("entries");
+        assert!(!apart.is(&live), "CONTROL: none is live");
+        assert_eq!(apart, live);
+    }
+
+    /// A list that departs from the live dictionary's at any byte is read as with none live: the
+    /// same entries, or refused alike, and as much of it read. Turned red by an entry taken of the
+    /// live dictionary past the first difference, or reading that goes on anywhere but after it.
+    #[test]
+    fn a_list_that_departs_from_the_live_one_is_read_from_there() {
+        let live = beside(LIST, None).expect("read").0.expect("entries");
+        for at in 0..LIST.len() {
+            let (head, tail) = LIST.split_at(at);
+            let after = tail.get(1..).expect("one byte a character");
+            for other in ["", "0", "x", "\"", ",", "]", " ", "/"] {
+                let list = format!("{head}{other}{after} rest");
+                let alone = beside(&list, None);
+                assert_eq!(beside(&list, Some(&live)), alone, "{list}");
+            }
+        }
+        let more = LIST.replace(" ]", r#", { id: 1, key: "lab/d" } ]"#);
+        let (read, rest) = beside(&more, Some(&live)).expect("read");
+        assert_eq!(
+            read.expect("entries").iter().collect::<Vec<_>>(),
+            [
+                (1, "lab/d"),
+                (4, "lab/a/one"),
+                (7, "lab/c/three"),
+                (9, "lab/b/two"),
+            ]
+        );
+        assert_eq!(rest, "");
+    }
+
+    /// A list that would take more memory beside its keys than keys held apart do is kept as its
+    /// keys alone, and so is one with a key written with an escape; each reads both ways. Turned
+    /// red by a wide list kept, or a key read where the document's was.
+    #[test]
+    fn a_wide_list_and_one_with_an_escape_are_kept_as_their_keys() {
+        let wide = format!(
+            r#"[ {}{{ id: 4, key: "lab/a" }}, {{ id: 2, key: "lab/b" }} ]"#,
+            " ".repeat(200)
+        );
+        let escaped = r#"[{id:4,key:"lab/a"},{id:2,key:"lab\/b"}]"#;
+        for list in [&wide, escaped] {
+            let ids = beside(list, None).expect("read").0.expect("entries");
+            assert_eq!(ids.list(), None, "{list}");
+            assert_eq!(ids.0.text().len(), "lab/alab/b".len(), "{list}");
+            assert_eq!(ids.iter().collect::<Vec<_>>(), [(2, "lab/b"), (4, "lab/a")]);
+            assert_eq!((ids.id_of("lab/a"), ids.id_of("lab/b")), (Some(4), Some(2)));
+            let (read, _) = beside(list, Some(&ids)).expect("read");
+            assert!(read.expect("entries").is(&ids), "{list}");
+        }
+    }
+
+    /// The list of a live dictionary is stepped over only where the reader may go as deep as it
+    /// nests. Turned red by a list known before its depth is asked.
+    #[test]
+    fn a_live_list_deeper_than_the_bound_is_refused() {
+        let live = beside(LIST, None).expect("read").0.expect("entries");
+        assert_eq!(
+            lexed_dictionary(&mut Lexer::new(LIST), 1, BlockDoor::HEAP, Some(&live)),
+            Err(Refused)
+        );
+    }
+
+    /// Two members read of the process share the dictionary while one holds it. Turned red by a
+    /// dictionary read of a document and not remembered.
+    #[cfg(feature = "process-runtime")]
+    #[test]
+    fn two_members_stating_one_list_share_the_dictionary() {
+        // Another test's member may be read in between, so the pair is made of what each finds live.
+        let member = format!("{{ dictionary: {LIST} }}");
+        let shared = (0..1024).any(|_| {
+            let first = lexed(&member, 16).and_then(|read| read.ids);
+            let second = lexed(&member, 16).and_then(|read| read.ids);
+            first
+                .zip(second)
+                .is_some_and(|(first, second)| first.is(&second))
+        });
+        assert!(shared);
+    }
+
+    /// A dictionary kept with its document is known by the document's bytes, with what its reader
+    /// had it keep, and names its keys as before; a document that states the same list is not that
+    /// document, and shares the dictionary by its list. Turned red by a key read where the list
+    /// alone had it, or a document known by its list.
+    #[cfg(feature = "process-runtime")]
+    #[test]
+    fn a_dictionary_kept_with_its_document_is_known_by_the_document() {
+        // No wider than a dictionary of three entries may be kept with.
+        let whole = format!("{{a:[1],d:{LIST}}}");
+        let other = format!("{{d:{LIST}}}");
+        // Another test's member may be read in between, so each of what follows is asked of a
+        // dictionary found live.
+        let known = (0..1024).any(|_| {
+            let ids = beside(LIST, None).expect("read").0.expect("entries");
+            let kept = ids.keeping(&whole, b"stated");
+            assert_eq!(kept.list(), Some(LIST));
+            assert_eq!(kept.stated(), b"stated");
+            assert_eq!(kept.key_of(9), Some("lab/b/two"));
+            assert_eq!(kept.id_of("lab/c/three"), Some(7));
+            let (read, rest) = beside(LIST, Some(&kept)).expect("read");
+            assert!(read.expect("entries").is(&kept));
+            assert_eq!(rest, "");
+            let more = LIST.replace(" ]", r#", { id: 1, key: "lab/d" } ]"#);
+            let read = beside(&more, Some(&kept)).expect("read").0;
+            assert_eq!(read.expect("entries").key_of(9), Some("lab/b/two"));
+            let same = KeyIds::of_document(whole.as_bytes()).is_some_and(|same| same.is(&kept));
+            same && KeyIds::of_document(other.as_bytes()).is_none()
+        });
+        assert!(known);
+    }
+
+    /// A dictionary another holder reads is not written again, and neither is one of a document
+    /// wider than a list may be, or of one that does not state its list. Turned red by a text
+    /// changed under a holder, or by a document that costs a session memory.
+    #[cfg(feature = "process-runtime")]
+    #[test]
+    fn a_dictionary_is_kept_with_a_document_by_its_one_holder_alone() {
+        let whole = format!("{{ dictionary: {LIST} }}");
+        let read = || beside(LIST, None).expect("read").0.expect("entries");
+        let held = read();
+        let kept = held.clone().keeping(&whole, b"");
+        assert!(kept.is(&held));
+        assert_eq!(kept.0.document(), None, "another holder reads it");
+        let wide = format!("{}{whole}", " ".repeat(3 * BESIDE_A_KEY));
+        assert_eq!(read().keeping(&wide, b"").0.document(), None, "too wide");
+        assert_eq!(read().keeping("{}", b"").0.document(), None, "another");
+        assert_eq!(
+            read().keeping(&whole, b"").0.document(),
+            Some(whole.as_str()),
+            "CONTROL: one holder, of a document that states the list"
+        );
+    }
+
+    /// The last holder of a dictionary read of a document gives back all it takes: its block, which
+    /// is no more than an eighth wider than what it holds. Turned red by a reference of the
+    /// process's left holding it, or a block kept as wide as it was guessed.
+    #[cfg(all(feature = "process-runtime", not(feature = "heap-tables-refused")))]
+    #[test]
+    fn the_last_holder_of_a_dictionary_gives_back_its_block() {
+        let whole = block::held_bytes(3, LIST.len());
+        let member = format!("{{ dictionary: {LIST} }}");
+        // Another test's reader may hold the dictionary for a moment, and lets go of it then.
+        let given_back = (0..1024).any(|_| {
+            let read = lexed(&member, 16).and_then(|read| read.ids);
+            let ((), weight) = crate::test_heap::weighed(|| drop(read));
+            assert_eq!(weight.blocks, 0, "{weight:?}");
+            (whole..=whole + whole / 8).contains(&weight.given_back)
+        });
+        assert!(given_back);
+    }
+
+    /// A dictionary read of a document takes one block. One that is live takes none. Turned red by
+    /// rows that grow as they are read, or a key given a block of its own.
+    #[cfg(not(feature = "heap-tables-refused"))]
+    #[test]
+    fn a_dictionary_takes_one_block_and_one_that_is_live_none() {
+        let entries: Vec<String> = (100..124)
+            .map(|id| format!(r#"{{"id":{id},"key":"lab/rig/{id}"}}"#))
+            .collect();
+        let list = format!("[{}]", entries.join(","));
+        let document = format!("{list},links:[]}}}}}}");
+        let (read, weight) = crate::test_heap::weighed(|| beside(&document, None));
+        let live = read.expect("read").0.expect("entries");
+        assert_eq!(live.len(), 24);
+        assert_eq!(weight.blocks, 1, "{weight:?}");
+        assert_eq!(weight.given_back, 0, "{weight:?}");
+        let held = block::held_bytes(24, list.len());
+        assert!(
+            (held..=held + held / 8).contains(&weight.taken),
+            "{weight:?}"
+        );
+        let (again, weight) = crate::test_heap::weighed(|| beside(&document, Some(&live)));
+        assert!(again.expect("read").0.expect("entries").is(&live));
+        assert_eq!(weight, crate::test_heap::Weight::default());
     }
 
     /// The member nests no deeper than the reader is let go: an entry is its third level, so a
@@ -3391,7 +4182,7 @@ mod forms_tests {
         );
         let mut lex = Lexer::new(links);
         assert_eq!(
-            read_member_in(&mut lex, 8, form_in_domain).map(|read| read.links),
+            read_member_in(&mut lex, 8, BlockDoor::HEAP, form_in_domain).map(|read| read.links),
             Ok(vec![(
                 "tcp/192.0.2.7:7447".to_string(),
                 KeyWireForm::Literal
@@ -3410,6 +4201,9 @@ mod forms_tests {
             vec![Reason::KeyIds(KeyIdsReason::DictionaryNotInBuild)]
         );
         let mut lex = Lexer::new(dictionary);
-        assert_eq!(read_member_in(&mut lex, 8, form_in_domain), Err(Refused));
+        assert_eq!(
+            read_member_in(&mut lex, 8, BlockDoor::HEAP, form_in_domain),
+            Err(Refused)
+        );
     }
 }

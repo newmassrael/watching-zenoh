@@ -269,6 +269,8 @@ pub mod node;
 mod verdict_column;
 // How the lists a kept fold stopped at are named now. Documents itself.
 mod list_moves;
+// The key ids declared by the rows a list holds no more. Documents itself.
+mod taken_ids;
 // A fold over a capture that remembers where it stopped, and the census planes
 // built on it. Documented by its own `//!` text and carrying no outer `///`
 // here, for the reason the transport build modules give.
@@ -1156,6 +1158,8 @@ pub struct DatagramDissection {
     /// an offset into, so the field carries the only anchor that exists.
     /// Read through [`Self::frames`].
     frames: messages::MessageList,
+    /// What the rows this list holds no more declared of the key ids.
+    taken: taken_ids::TakenIds,
     /// R311y607 — messages decoded in the SCOUTING namespace, in capture
     /// order.
     ///
@@ -1251,6 +1255,8 @@ pub struct DatagramDissection {
     /// plaintext was alive — the same route [`Self::quic_streams`] uses.
     /// Read through [`Self::quic_datagrams`].
     quic_datagrams: messages::MessageList,
+    /// [`Self::taken`] of the recovered datagrams.
+    quic_datagrams_taken: taken_ids::TakenIds,
     /// Item 252 — the distinct ways this flow's packets ARRIVED.
     carriers: link::Carriers,
     /// What the session table needs of this flow that no retention bound may
@@ -1564,6 +1570,12 @@ impl<'a> CaptureOrder<'a> {
     /// How many messages the walk takes.
     pub(crate) fn messages(&self) -> usize {
         self.keys.len()
+    }
+
+    /// The capture packet and the list of each message of the walk, in its order,
+    /// and no message read.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.keys.iter().map(|(packet, list, _)| (*packet, *list))
     }
 
     /// The capture packet the first message among `taken` of the walk resolves
@@ -1997,6 +2009,8 @@ pub struct QuicStreamDissection {
     /// why that cannot share a list with the packet-indexed ones. Read through
     /// [`Self::frames`].
     frames: messages::MessageList,
+    /// What the rows this list holds no more declared of the key ids.
+    taken: taken_ids::TakenIds,
     /// Bytes handed to the framer, per direction.
     fed: [u64; 2],
     /// The recovered plaintext of each direction, from the first byte a held
@@ -2148,6 +2162,52 @@ fn let_go_oldest(
     let before = list.body_bytes();
     let went = list.let_go_oldest_body(source);
     (before, went, list.body_bytes())
+}
+
+/// Discard the oldest message `list` holds, keeping in `taken` what it declared of
+/// the key ids: no list says it once the message is gone. `packet_of` names the
+/// packet a message resolves to in capture order by its place in a stream.
+fn discard_oldest(
+    list: &mut messages::MessageList,
+    source: &dyn messages::UnitBytes,
+    taken: &mut taken_ids::TakenIds,
+    packet_of: impl FnOnce(Direction, usize) -> Option<usize>,
+) -> Option<messages::Discarded> {
+    use wz_session_core::passive::OffsetSpace;
+    let produced = list.produced() - list.len() as u64;
+    let head = list.read(source).heads_from(0).next()?;
+    let receipt = list.discard_oldest(source)?;
+    let packet = || match head.offset_space {
+        OffsetSpace::PacketIndex => Some(head.stream_offset),
+        OffsetSpace::StreamBytes => packet_of(head.direction, head.stream_offset),
+    };
+    taken.take(produced, packet, &receipt);
+    Some(receipt)
+}
+
+/// [`discard_oldest`] of a recovered QUIC stream's list, whose messages capture
+/// order names no packet for: the map from its bytes to packets is not a flow's.
+fn discard_oldest_recovered(
+    list: &mut messages::MessageList,
+    source: &dyn messages::UnitBytes,
+    taken: &mut taken_ids::TakenIds,
+) -> Option<messages::Discarded> {
+    discard_oldest(list, source, taken, |_, _| None)
+}
+
+/// [`discard_oldest`] of the serial line, whose rows keep one envelope each in
+/// `origins`, appended with them: the two go together, and the row into `census`.
+/// `None` when the line holds none.
+fn discard_oldest_serial(
+    frames: &mut messages::MessageList,
+    origins: &mut wz_session_core::chunk_log::ChunkLog<SerialEnvelope>,
+    taken: &mut taken_ids::TakenIds,
+    census: &mut DroppedFrameCensus,
+) -> Option<()> {
+    let receipt = discard_oldest(frames, &messages::NoBytes, taken, |_, _| None)?;
+    origins.pop_front();
+    census.absorb(receipt);
+    Some(())
 }
 
 /// The two directions' plaintext as a list's source, beside the list.
@@ -2330,10 +2390,14 @@ impl QuicStreamDissection {
             .oldest_message_packet()
             .is_some_and(|first| first < packet)
         {
-            let Some(receipt) = ({
-                let (list, source) = self.list_and_source();
-                list.discard_oldest(&source)
-            }) else {
+            let receipt = {
+                let source = Plaintexts {
+                    bytes: &self.plaintext,
+                    carried: &self.carried,
+                };
+                discard_oldest_recovered(&mut self.frames, &source, &mut self.taken)
+            };
+            let Some(receipt) = receipt else {
                 break;
             };
             census.absorb(receipt);
@@ -2417,18 +2481,25 @@ impl DatagramDissection {
     /// Discard the oldest cleartext message of this flow, reading it from its
     /// datagram's bytes if the list keeps it as an entry.
     fn discard_oldest_frame(&mut self) -> Option<messages::Discarded> {
-        let Self { frames, lent, .. } = self;
-        frames.discard_oldest(&Self::datagrams(lent))
+        let Self {
+            frames,
+            taken,
+            lent,
+            ..
+        } = self;
+        discard_oldest(frames, &Self::datagrams(lent), taken, |_, _| None)
     }
 
     /// Discard the oldest recovered RFC 9221 datagram message of this flow.
     fn discard_oldest_quic_datagram(&mut self) -> Option<messages::Discarded> {
         let Self {
             quic_datagrams,
+            quic_datagrams_taken,
             lent,
             ..
         } = self;
-        quic_datagrams.discard_oldest(&Self::datagrams(lent))
+        let source = Self::datagrams(lent);
+        discard_oldest(quic_datagrams, &source, quic_datagrams_taken, |_, _| None)
     }
 
     /// The oldest packet anything this flow holds was read from: the first
@@ -2553,6 +2624,7 @@ impl DatagramDissection {
             flow,
             session: new_session(limits),
             frames: messages::MessageList::new(),
+            taken: taken_ids::TakenIds::default(),
             scouting: ScoutingList::default(),
             last_activity: 0,
             quic: None,
@@ -2562,6 +2634,7 @@ impl DatagramDissection {
             last_seen_ms: None,
             quic_streams: Vec::new(),
             quic_datagrams: messages::MessageList::new(),
+            quic_datagrams_taken: taken_ids::TakenIds::default(),
             carriers: link::Carriers::default(),
             ingest: session_table::LinkIngest::default(),
             keep,
@@ -2815,7 +2888,8 @@ pub struct DissectionMemory {
     pub scouting: usize,
     /// Per-packet records outside any list: the packets skipped, the serial
     /// line's frames and envelopes, the interfaces each flow direction's packets
-    /// were read off, and what each TCP flow's segments said of its connection.
+    /// were read off, what each TCP flow's segments said of its connection, and
+    /// the key ids the messages no list holds any more declared.
     pub packets: usize,
 }
 
@@ -2845,8 +2919,9 @@ impl FlowDissection {
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into.lists.plus(&self.frames.memory());
-        into.packets +=
-            self.ingest.ip_facts().allocated_bytes() + self.ingest.tcp_facts().allocated_bytes();
+        into.packets += self.ingest.ip_facts().allocated_bytes()
+            + self.ingest.tcp_facts().allocated_bytes()
+            + self.taken.allocated_bytes();
         for assembler in [&self.low_to_high, &self.high_to_low] {
             let stream = assembler.memory();
             into.stream_kept += stream.kept;
@@ -2890,10 +2965,13 @@ impl DatagramDissection {
             .lists
             .plus(&self.frames.memory())
             .plus(&self.quic_datagrams.memory());
-        into.packets += self.ingest.ip_facts().allocated_bytes();
+        into.packets += self.ingest.ip_facts().allocated_bytes()
+            + self.taken.allocated_bytes()
+            + self.quic_datagrams_taken.allocated_bytes();
         into.scouting += self.scouting.memory();
         for stream in &self.quic_streams {
             into.lists = into.lists.plus(&stream.frames.memory());
+            into.packets += stream.taken.allocated_bytes();
             into.plaintext += stream.session.buffer_capacity();
             for plaintext in &stream.plaintext {
                 into.plaintext += plaintext.allocated_bytes();
@@ -2923,7 +3001,8 @@ impl Dissection {
         memory.lists = memory.lists.plus(&self.serial_frames.memory());
         memory.packets += wz_session_core::heap_account::vec_bytes(&self.skipped)
             + wz_session_core::heap_account::vec_bytes(&self.serial_pending)
-            + self.serial_origins.allocated_bytes();
+            + self.serial_origins.allocated_bytes()
+            + self.serial_taken.allocated_bytes();
         memory
     }
 }
@@ -3650,6 +3729,8 @@ pub struct FlowDissection {
     /// Decoded transport messages, in the order the observer produced them.
     /// Read through [`Self::frames`].
     frames: messages::MessageList,
+    /// What the rows this list holds no more declared of the key ids.
+    taken: taken_ids::TakenIds,
     /// How the messages read off this flow's own stream are kept: as index
     /// entries, read again from the stream (open-debt item 924), in every
     /// dissection but the reference reading `redecode_gate` holds them equal
@@ -3917,8 +3998,28 @@ impl FlowDissection {
     /// Discard the oldest message of this flow, reading it from this flow's
     /// stream if the list keeps it as an entry.
     fn discard_oldest_frame(&mut self) -> Option<messages::Discarded> {
-        let (list, source) = self.list_and_source();
-        list.discard_oldest(&source)
+        let Self {
+            frames,
+            taken,
+            low_to_high,
+            high_to_low,
+            lent,
+            plaintext,
+            ..
+        } = self;
+        let source = Streams {
+            low_to_high,
+            high_to_low,
+            container: lent_bytes(lent),
+            plaintext: plaintext.as_deref(),
+        };
+        discard_oldest(frames, &source, taken, |direction, offset| {
+            match direction {
+                Direction::A => &*low_to_high,
+                Direction::B => &*high_to_low,
+            }
+            .packet_for_offset(offset)
+        })
     }
 
     /// The list and what it is read from, apart, so a caller can change the one
@@ -4110,6 +4211,7 @@ impl FlowDissection {
             high_to_low: StreamAssembler::new().with_gap_patience(gap_patience),
             session: new_session(limits),
             frames: messages::MessageList::new(),
+            taken: taken_ids::TakenIds::default(),
             keep,
             lent: None,
             plaintext: None,
@@ -6095,10 +6197,12 @@ pub struct DissectionLimits {
     /// first, so this bites only for a flow whose held messages themselves span
     /// more than this.
     pub stream_bytes_per_direction: Option<usize>,
-    /// Bytes of message bodies kept IN ALL: both directions of every TCP flow's
+    /// Bytes messages are read from, kept IN ALL: both directions of every TCP flow's
     /// reassembled stream, the plaintext a TLS or QUIC flow decrypted into, the
-    /// datagrams and WebSocket messages the lists keep a copy of, and the units a
-    /// list took over from a stream that let go of them. Beyond it the OLDEST
+    /// datagrams and WebSocket messages the lists keep a copy of, the units a
+    /// list took over from a stream that let go of them, and what is left of a
+    /// message whose body went. The fixed-size entry a list keeps for each message
+    /// is not among them: [`Self::frames_total`] bounds those. Beyond it the OLDEST
     /// held go, whichever flow and list holds them.
     ///
     /// # What it bounds, and what [`Self::stream_bytes_per_direction`] cannot
@@ -6112,11 +6216,17 @@ pub struct DissectionLimits {
     ///
     /// # What it takes
     ///
-    /// Bytes, never messages. The content of the oldest message is let go of and
+    /// Bodies first. The content of the oldest message is let go of and
     /// its row stays, with everything of it that is not content (its coordinates,
     /// its records, its key, the length of what went); from then its content reads
     /// as let go of and its bytes are retired. Counted in
-    /// [`DissectionDrops::bodies`]. What a stream stops holding is counted in
+    /// [`DissectionDrops::bodies`].
+    ///
+    /// What stays of such a message is bytes too, and so is a message that has no
+    /// body, as a declaration has none. Past half the ceiling the oldest messages
+    /// that hold any go whole, counted in [`DissectionDrops::frames`] as those the
+    /// message ceilings take are.
+    /// What a stream stops holding is counted in
     /// [`DissectionDrops::stream_bytes`] too, whether or not a message was read
     /// from it. The bytes a held TLS record still covers are not taken before the
     /// record goes.
@@ -6342,6 +6452,9 @@ mod message_list_census {
             datagram_flows,
             serial_frames,
             // ── does not ──
+            // Of the rows `serial_frames` holds no more, the key ids they
+            // declared.
+            serial_taken: _,
             skipped: _,
             skip_census: _,
             // ICMP and IGMP messages, which are not zenoh messages.
@@ -6428,6 +6541,8 @@ mod message_list_census {
     fn every_stream_flow_field_is_classified() {
         let FlowDissection {
             frames: _,
+            // Of the rows `frames` holds no more, the key ids they declared.
+            taken: _,
             flow: _,
             low_to_high: _,
             high_to_low: _,
@@ -6471,6 +6586,9 @@ mod message_list_census {
         let DatagramDissection {
             frames: _,
             quic_datagrams: _,
+            // Of the rows the two hold no more, the key ids they declared.
+            taken: _,
+            quic_datagrams_taken: _,
             quic_streams: _,
             flow: _,
             session: _,
@@ -6508,6 +6626,8 @@ mod message_list_census {
     fn every_quic_stream_field_is_classified() {
         let QuicStreamDissection {
             frames: _,
+            // Of the rows `frames` holds no more, the key ids they declared.
+            taken: _,
             id: _,
             session: _,
             fed: _,
@@ -6521,6 +6641,7 @@ mod message_list_census {
             id: 0,
             session: new_session(DissectionLimits::default()),
             frames: messages::MessageList::new(),
+            taken: Default::default(),
             fed: [0, 0],
             plaintext: Default::default(),
             carried: Default::default(),
@@ -7089,8 +7210,8 @@ fn least_recently_active<F>(
 /// [`SkippedPacket`] exists for one layer down.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DissectionDrops {
-    /// Decoded frames discarded to stay inside `frames_per_flow` or
-    /// `frames_total`: what EITHER ceiling took, counted once each.
+    /// Decoded frames discarded to stay inside `frames_per_flow`, `frames_total`
+    /// or `stream_bytes_total`: what ANY ceiling took, counted once each.
     pub frames: usize,
     /// Reassembled bytes discarded to stay inside `stream_bytes_per_direction`
     /// or `stream_bytes_total`. The units a held message is read from are the
@@ -7655,6 +7776,9 @@ pub struct Dissection {
     /// plane taught about serial -- which is exactly the coupling
     /// [`Self::message_lists`] exists to remove.
     serial_frames: messages::MessageList,
+    /// What the rows [`Self::serial_frames`] holds no more declared of the key
+    /// ids.
+    serial_taken: taken_ids::TakenIds,
     /// The envelope of the serial frame each of [`Self::serial_frames`] was
     /// decoded from, at the same index: its interface and control byte. One
     /// serial frame can yield several messages, so this is per MESSAGE and not
@@ -7891,6 +8015,7 @@ impl Default for Dissection {
             serial: None,
             serial_pending: Vec::new(),
             serial_frames: messages::MessageList::new(),
+            serial_taken: taken_ids::TakenIds::default(),
             serial_origins: wz_session_core::chunk_log::ChunkLog::new(),
             serial_session: new_session(DissectionLimits::default()),
             serial_ingest: session_table::LinkIngest::default(),
@@ -9069,7 +9194,7 @@ impl Dissection {
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
     /// order, so a message already folded does not change its key.
-    #[cfg(any(test, feature = "dissect"))]
+    #[cfg(any(all(test, feature = "network-codecs"), feature = "dissect"))]
     pub(crate) fn capture_order_since(
         &self,
         prev: Option<&OrderMarks>,
@@ -9133,6 +9258,85 @@ impl Dissection {
             .collect()
     }
 
+    /// What every list, by its place, keeps of the key ids its gone rows declared,
+    /// their owners named by `grouping`, and where in it the walk that left `prev`
+    /// stood; none when the lists are not the ones `prev` was taken over, as
+    /// [`Self::trimmed_unwalked`] answers.
+    pub(crate) fn gone_ids<'a>(
+        &'a self,
+        prev: &'a OrderMarks,
+        grouping: &node::SessionGrouping,
+    ) -> alloc::vec::Vec<agg::GoneIds<'a>> {
+        let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
+            self.message_lists_with_origin().collect();
+        let Some(continues) = list_continuations(&current, Some(&prev.lists)) else {
+            return alloc::vec::Vec::new();
+        };
+        self.taken_ids()
+            .zip(continues)
+            .enumerate()
+            .map(|(list, (taken, at))| agg::GoneIds {
+                owners: grouping.owners(list),
+                taken,
+                mark: at.map(|at| &prev.lists[at]),
+            })
+            .collect()
+    }
+
+    /// What each list keeps of the key ids its gone rows declared, one per list of
+    /// [`Self::message_lists_with_origin`] and in its order.
+    fn taken_ids(&self) -> impl Iterator<Item = &taken_ids::TakenIds> {
+        self.flows
+            .iter()
+            .map(|f| &f.taken)
+            .chain(self.datagram_flows.iter().flat_map(|f| {
+                core::iter::once(&f.taken)
+                    .chain(f.quic_streams.iter().map(|stream| &stream.taken))
+                    .chain(core::iter::once(&f.quic_datagrams_taken))
+            }))
+            .chain(core::iter::once(&self.serial_taken))
+    }
+
+    /// The packets of the messages any list holds, ascending: where the names of
+    /// the key ids are read.
+    fn held_packets(&self) -> Vec<usize> {
+        let order = self.message_frames_in_capture_order();
+        let mut held: Vec<usize> = order.places().map(|(packet, _)| packet).collect();
+        held.dedup();
+        held
+    }
+
+    /// Give up the names no message held was read under, in the log `of` finds,
+    /// where it has outgrown what it kept: called where its list lost messages.
+    fn cut_taken_ids(&mut self, of: impl Fn(&mut Self) -> Option<&mut taken_ids::TakenIds>) {
+        if of(self).is_some_and(|log| log.outgrown()) {
+            let held = self.held_packets();
+            if let Some(log) = of(self) {
+                log.forget_unread(&held);
+            }
+        }
+    }
+
+    /// [`Self::cut_taken_ids`] of every list.
+    fn cut_every_taken_ids(&mut self) {
+        if !self.taken_ids().any(taken_ids::TakenIds::outgrown) {
+            return;
+        }
+        let held = self.held_packets();
+        let streams = self.flows.iter_mut().map(|flow| &mut flow.taken);
+        let datagrams = self.datagram_flows.iter_mut().flat_map(|flow| {
+            let recovered = flow.quic_streams.iter_mut().map(|stream| &mut stream.taken);
+            [&mut flow.taken, &mut flow.quic_datagrams_taken]
+                .into_iter()
+                .chain(recovered)
+        });
+        for log in streams.chain(datagrams).chain([&mut self.serial_taken]) {
+            if log.outgrown() {
+                log.forget_unread(&held);
+            }
+        }
+    }
+
     /// Whether every message of the list at `list` that the walk which left
     /// `prev` took carries no network message (an INIT, an OPEN, a CLOSE, a
     /// KEEPALIVE or a JOIN), as far as the list still holds them: what lets a
@@ -9179,10 +9383,10 @@ impl Dissection {
     /// the lists it took a message of are asked here, where the marks are).
     ///
     /// A front trim is no reason to begin again, for any reader: what is kept is
-    /// the HISTORY of the messages taken. A record whose declaration a ceiling
-    /// took still has the key it was declared under, and a reader that began again
-    /// would call it unresolved for a reason that is the holding limit's and not
-    /// the traffic's, at the cost of the whole holding for every call at the limit.
+    /// the HISTORY of the messages taken. A reply whose request a ceiling took is
+    /// still that request's, and a reader that began again would call it an orphan
+    /// for a reason that is the holding limit's and not the traffic's, at the cost
+    /// of the whole holding for every call at the limit.
     ///
     /// The answer names the lists and the sessions as they stand now, and what
     /// the memory keeps names them as they stood: a memory whose
@@ -9839,6 +10043,7 @@ impl Dissection {
                     id: stream_id,
                     session: new_session(self.limits),
                     frames: messages::MessageList::new(),
+                    taken: Default::default(),
                     fed: [0, 0],
                     plaintext: Default::default(),
                     carried: Default::default(),
@@ -9881,6 +10086,7 @@ impl Dissection {
         let QuicStreamDissection {
             session,
             frames,
+            taken,
             plaintext,
             carried,
             keep,
@@ -9934,7 +10140,7 @@ impl Dissection {
         if let Some(cap) = self.limits.frames_per_flow {
             let mut discarded = false;
             while frames.len() > cap {
-                let Some(receipt) = frames.discard_oldest(&source) else {
+                let Some(receipt) = discard_oldest_recovered(frames, &source, taken) else {
                     break;
                 };
                 self.dropped_frames.absorb(receipt);
@@ -10019,6 +10225,10 @@ impl Dissection {
         // bytes came out of datagrams this flow counted as recovered, and they
         // have now reached a decoder.
         dg.residue.fed += bytes.len() as u64;
+        self.cut_taken_ids(|d| {
+            let flow = d.datagram_flows.find_mut(&flow)?;
+            Some(&mut flow.quic_streams.get_mut(index)?.taken)
+        });
         self.enforce_total_stream_bytes();
         feed
     }
@@ -10677,7 +10887,7 @@ impl Dissection {
             ) else {
                 continue;
             };
-            // The two lists move together, here and in a release of containers,
+            // The two lists move together, here and in `discard_oldest_serial`,
             // which pops both, and nowhere else: that is what keeps the index
             // correspondence a local invariant rather than a convention.
             self.serial_ingest.observe_unit(&unit.frames);
@@ -10999,8 +11209,10 @@ impl Dissection {
                 self.drops.frames += cut;
                 flow.release_stream_behind_held_messages()
                     .behind_dropped_messages();
+                self.cut_taken_ids(|d| Some(&mut d.flows.row_mut(idx).taken));
             }
         }
+        let flow = self.flows.row_mut(idx);
         if let Some(keep) = self.limits.stream_bytes_per_direction {
             self.drops.stream_bytes += flow.trim_stream_to(Direction::A, keep);
             self.drops.stream_bytes += flow.trim_stream_to(Direction::B, keep);
@@ -11009,9 +11221,10 @@ impl Dissection {
         self.enforce_total_stream_bytes();
     }
 
-    /// The bytes of message bodies held, wherever they are kept: every TCP
+    /// The bytes messages are read from, wherever they are kept: every TCP
     /// flow's reassembled stream, the plaintext of the decrypted ones and of the
-    /// recovered QUIC streams, and what the message lists hold themselves. What
+    /// recovered QUIC streams, and what the message lists hold themselves, of a
+    /// message whose body went what is left of it included. What
     /// [`DissectionLimits::stream_bytes_total`] bounds. A scouting message is a
     /// few dozen bytes and carries no content, so its list is not among them.
     pub(crate) fn total_held_bytes(&self) -> usize {
@@ -11029,7 +11242,10 @@ impl Dissection {
             });
             flow.frames.body_bytes() + flow.quic_datagrams.body_bytes() + recovered.sum::<usize>()
         });
-        streams.sum::<usize>() + datagrams.sum::<usize>() + self.serial_frames.body_bytes()
+        streams.sum::<usize>()
+            + datagrams.sum::<usize>()
+            + self.serial_frames.body_bytes()
+            + self.rest_bytes()
     }
 
     /// The oldest bytes held that [`Self::total_held_bytes`] counts and that are
@@ -11103,9 +11319,14 @@ impl Dissection {
         oldest.map(|(_, bytes)| bytes)
     }
 
-    /// Hold the bytes of message bodies inside
+    /// Hold the bytes messages are read from inside
     /// [`DissectionLimits::stream_bytes_total`]: while more are held than the
-    /// ceiling allows, give up the oldest, whichever flow and list holds them.
+    /// ceiling allows, give up the oldest bodies, whichever flow and list holds them.
+    ///
+    /// What a message leaves when its body goes counts too, and nothing but the
+    /// message's own discard gives it back. It may take half the ceiling, and past
+    /// that the oldest messages go: were the bodies to go first until none was left,
+    /// messages of no body at all would push out the body that came last.
     ///
     /// Every body goes from ONE place, the list that holds its row. A unit still
     /// read from a stream is handed to its list as the stream's bytes go, and is
@@ -11120,16 +11341,26 @@ impl Dissection {
         let Some(cap) = self.limits.stream_bytes_total else {
             return;
         };
-        let mut held = self.total_held_bytes();
         let mut stuck: Vec<HeldBytes> = Vec::new();
-        while held > cap {
+        loop {
+            while self.rest_bytes() > cap / 2 {
+                let Some(at) = self.oldest_list_with_rest() else {
+                    break;
+                };
+                if !self.discard_oldest_of(at) {
+                    break;
+                }
+            }
+            let held = self.total_held_bytes();
+            if held <= cap {
+                return;
+            }
             let Some(bytes) = self.oldest_held_bytes(&stuck) else {
                 return;
             };
             if !self.give_up(bytes, held - cap) {
                 stuck.push(bytes);
             }
-            held = self.total_held_bytes();
         }
     }
 
@@ -11265,44 +11496,137 @@ impl Dissection {
             let Some((_, list, i)) = self.oldest_budgeted_message() else {
                 return;
             };
-            match list {
-                TotalList::Stream => {
-                    let Some(receipt) = self.flows.row_mut(i).discard_oldest_frame() else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                    self.flows
-                        .row_mut(i)
-                        .release_stream_behind_held_messages()
-                        .behind_dropped_messages();
-                }
-                TotalList::Datagram => {
-                    let Some(receipt) = self.datagram_flows.row_mut(i).discard_oldest_frame()
-                    else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                }
+            let gone = match list {
+                TotalList::Stream => self.discard_oldest_of(HeldList::Stream(i)),
+                TotalList::Datagram => self.discard_oldest_of(HeldList::Datagram(i)),
+                TotalList::QuicDatagram => self.discard_oldest_of(HeldList::QuicDatagram(i)),
                 TotalList::Scouting => {
                     if self.datagram_flows.row_mut(i).scouting.discard_oldest() {
                         self.drops.scouting += 1;
                     }
+                    true
                 }
-                TotalList::QuicDatagram => {
-                    let Some(receipt) = self
-                        .datagram_flows
-                        .row_mut(i)
-                        .discard_oldest_quic_datagram()
-                    else {
-                        return;
-                    };
-                    self.dropped_frames.absorb(receipt);
-                    self.drops.frames += 1;
-                }
+            };
+            if !gone {
+                return;
             }
         }
+    }
+
+    /// Discard the oldest message of the list at `at` for a ceiling, with what
+    /// only it was read from, and account for it. `false` when there is none.
+    fn discard_oldest_of(&mut self, at: HeldList) -> bool {
+        let census = &mut self.dropped_frames;
+        let gone = match at {
+            HeldList::Stream(i) => {
+                let receipt = self.flows.row_mut(i).discard_oldest_frame();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::Datagram(i) => {
+                let receipt = self.datagram_flows.row_mut(i).discard_oldest_frame();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::QuicDatagram(i) => {
+                let flow = self.datagram_flows.row_mut(i);
+                let receipt = flow.discard_oldest_quic_datagram();
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::QuicStream(i, k) => {
+                let stream = &mut self.datagram_flows.row_mut(i).quic_streams[k];
+                let source = Plaintexts {
+                    bytes: &stream.plaintext,
+                    carried: &stream.carried,
+                };
+                let receipt =
+                    discard_oldest_recovered(&mut stream.frames, &source, &mut stream.taken);
+                receipt.map(|receipt| census.absorb(receipt))
+            }
+            HeldList::Serial => discard_oldest_serial(
+                &mut self.serial_frames,
+                &mut self.serial_origins,
+                &mut self.serial_taken,
+                census,
+            ),
+        };
+        if gone.is_none() {
+            return false;
+        }
+        self.drops.frames += 1;
+        match at {
+            HeldList::Stream(i) => {
+                self.flows
+                    .row_mut(i)
+                    .release_stream_behind_held_messages()
+                    .behind_dropped_messages();
+                self.cut_taken_ids(|d| Some(&mut d.flows.row_mut(i).taken));
+            }
+            HeldList::Datagram(i) => {
+                self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(i).taken));
+            }
+            HeldList::QuicDatagram(i) => {
+                self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(i).quic_datagrams_taken));
+            }
+            HeldList::QuicStream(i, k) => {
+                self.datagram_flows.row_mut(i).quic_streams[k]
+                    .release_plaintext_behind_held()
+                    .behind_dropped_messages();
+                self.cut_taken_ids(|d| {
+                    Some(&mut d.datagram_flows.row_mut(i).quic_streams[k].taken)
+                });
+            }
+            HeldList::Serial => self.cut_taken_ids(|d| Some(&mut d.serial_taken)),
+        }
+        true
+    }
+
+    /// The bytes the message lists hold beside bodies
+    /// ([`messages::MessageList::rest_bytes`]).
+    fn rest_bytes(&self) -> usize {
+        let streams = self.flows.iter().map(|flow| flow.frames.rest_bytes());
+        let datagrams = self.datagram_flows.iter().map(|flow| {
+            let recovered = flow.quic_streams.iter().map(|s| s.frames.rest_bytes());
+            flow.frames.rest_bytes() + flow.quic_datagrams.rest_bytes() + recovered.sum::<usize>()
+        });
+        streams.sum::<usize>() + datagrams.sum::<usize>() + self.serial_frames.rest_bytes()
+    }
+
+    /// Of the lists that hold bytes beside bodies, the one whose oldest message
+    /// came first, by the packet it resolves to and then by where the list is.
+    fn oldest_list_with_rest(&self) -> Option<HeldList> {
+        let first = |list: messages::Messages<'_>| Some(list.heads_from(0).next()?.stream_offset);
+        let streams = self.flows.iter().enumerate().map(|(i, flow)| {
+            let packet = || flow.oldest_message_packet();
+            (&flow.frames, HeldList::Stream(i), packet())
+        });
+        let datagrams = self.datagram_flows.iter().enumerate();
+        let datagrams = datagrams.flat_map(|(i, flow)| {
+            let recovered = flow.quic_streams.iter().enumerate().map(move |(k, s)| {
+                let packet = s.oldest_message_packet();
+                (&s.frames, HeldList::QuicStream(i, k), packet)
+            });
+            [
+                (&flow.frames, HeldList::Datagram(i), first(flow.frames())),
+                (
+                    &flow.quic_datagrams,
+                    HeldList::QuicDatagram(i),
+                    first(flow.quic_datagrams()),
+                ),
+            ]
+            .into_iter()
+            .chain(recovered)
+        });
+        let serial = (
+            &self.serial_frames,
+            HeldList::Serial,
+            first(self.serial_frames()),
+        );
+        streams
+            .chain(datagrams)
+            .chain([serial])
+            .filter(|(list, _, _)| list.rest_bytes() > 0)
+            .filter_map(|(_, at, packet)| Some((packet?, at)))
+            .min()
+            .map(|(_, at)| at)
     }
 
     /// R311y594b — the one accumulation that cannot be trimmed in place.
@@ -11754,6 +12078,9 @@ impl Dissection {
                     };
                     self.dropped_frames.absorb(receipt);
                     self.drops.frames += 1;
+                    self.cut_taken_ids(|d| {
+                        Some(&mut d.datagram_flows.row_mut(idx).quic_datagrams_taken)
+                    });
                 }
                 _ => {
                     let Some(receipt) = flow.discard_oldest_frame() else {
@@ -11761,6 +12088,7 @@ impl Dissection {
                     };
                     self.dropped_frames.absorb(receipt);
                     self.drops.frames += 1;
+                    self.cut_taken_ids(|d| Some(&mut d.datagram_flows.row_mut(idx).taken));
                 }
             }
         }
@@ -12284,11 +12612,15 @@ impl Dissection {
             if anchor.saturating_sub(back) >= first_packet {
                 break;
             }
-            let Some(receipt) = self.serial_frames.discard_oldest(&messages::NoBytes) else {
+            let gone = discard_oldest_serial(
+                &mut self.serial_frames,
+                &mut self.serial_origins,
+                &mut self.serial_taken,
+                census,
+            );
+            if gone.is_none() {
                 break;
-            };
-            self.serial_origins.pop_front();
-            census.absorb(receipt);
+            }
             now.fold(Released::of_messages(1));
         }
         // Frames the line holds undecoded until its direction is settled: not
@@ -12308,6 +12640,7 @@ impl Dissection {
             self.datagram_flows.lend_all(&lent);
             self.lent = Some(lent);
         }
+        self.cut_every_taken_ids();
         self.released = self.released.plus(now);
         now
     }
@@ -18952,10 +19285,13 @@ mod datagram_tests {
     /// THE TOTAL BYTE CEILING TAKES THE OLDEST BYTES OF ANY FLOW: two TCP flows
     /// written one after the other hold no more than the ceiling between them,
     /// the flow written first gives up its bytes first, every byte taken is
-    /// counted, and no message goes with them. With no ceiling nothing is taken.
+    /// counted, and no message goes with them while what stays of the messages is
+    /// under half the ceiling. With no ceiling nothing is taken.
     #[test]
     fn the_total_byte_ceiling_takes_the_oldest_bytes_of_any_flow() {
-        let msg = framed_keepalive();
+        let put = frame_carrying(&push(sender_space(0, Some("demo/a")), &[7u8; 400]));
+        let mut msg = (put.len() as u16).to_le_bytes().to_vec();
+        msg.extend_from_slice(&put);
         let unit = msg.len();
         let read = |limits: DissectionLimits| {
             let mut d = Dissection::with_limits(limits);
@@ -18978,12 +19314,17 @@ mod datagram_tests {
             stream_bytes_total: Some(6 * unit),
             ..DissectionLimits::default()
         });
+        assert_eq!(retained(&d, 1), 5 * unit, "the first flow's bytes go first");
+        let first = retained(&d, 0);
+        assert!(first < unit, "what stays of the messages is held too");
+        let held = d.total_held_bytes();
+        assert!(held > 5 * unit && held <= 6 * unit, "{held} held");
         assert_eq!(
-            (retained(&d, 0), retained(&d, 1)),
-            (unit, 5 * unit),
-            "the first flow's bytes went first and the two hold the ceiling"
+            d.drops().stream_bytes,
+            5 * unit - first,
+            "every byte taken counts"
         );
-        assert_eq!(d.drops().stream_bytes, 4 * unit, "every byte taken counts");
+        assert_eq!(d.drops().frames, 0);
 
         let whole = read(DissectionLimits::default());
         for i in 0..2 {
@@ -24316,18 +24657,18 @@ mod tls_flow_tests {
         ));
         let step = unit.len() as u32;
 
-        // A byte ceiling of one unit, and a message with a body before them, so
-        // the stream list holds a message whose body it has let go of: the
+        // A byte ceiling below the body of the first message and well above all the
+        // rest, so the stream list holds a message whose body it has let go of: the
         // `stream/no` cell of the grid, which no list fills structurally since
         // the recovered stream keeps its plaintext (open-debt item 924, D8).
         let put = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
             crate::datagram_tests::sender_space(0, Some("demo/a")),
-            &[7u8; 64],
+            &[7u8; 4096],
         ));
         let mut bodied = (put.len() as u16).to_le_bytes().to_vec();
         bodied.extend_from_slice(&put);
         let mut d = Dissection::with_limits(DissectionLimits {
-            stream_bytes_total: Some(unit.len()),
+            stream_bytes_total: Some(put.len() / 2),
             ..DissectionLimits::default()
         });
         // Declared rather than sniffed, exactly as `--serial` does it. The

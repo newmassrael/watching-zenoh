@@ -87,6 +87,34 @@ HEADER = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def condition_names(text: str) -> list[str]:
+    """The features a presence condition names (`sce:requires`), in its order, each once. The grammar is SCE's (ADR 0057):
+    a name, or `all(` or `any(` over conditions with a comma between two. A ValueError for any other text."""
+    tokens = re.findall(r"[(),]|[^\s(),]+", text)
+    names: list[str] = []
+
+    def read(at: int) -> int:
+        word = tokens[at] if at < len(tokens) else ""
+        if tokens[at + 1:at + 2] != ["("]:
+            if not NAME.match(word):
+                raise ValueError(f"`{text}` is no condition: {word!r} is no feature name")
+            names.append(word)
+            return at + 1
+        if word not in ("all", "any"):
+            raise ValueError(f"`{text}` is no condition: it combines with `all(` and `any(`, not {word!r}")
+        at += 1
+        while True:
+            at = read(at + 1)
+            if tokens[at:at + 1] == [")"]:
+                return at + 1
+            if tokens[at:at + 1] != [","]:
+                raise ValueError(f"`{text}` is no condition: a `,` or a `)` is missing")
+
+    if read(0) != len(tokens):
+        raise ValueError(f"`{text}` is no condition: more follows its end")
+    return list(dict.fromkeys(names))
+
+
 def workspace_features() -> dict[str, dict[str, list[str]]]:
     """Every workspace crate's `[features]`, as cargo reads them (`cargo metadata`), so the model
     is the manifest cargo builds from and not a second reader's idea of it."""
@@ -298,6 +326,14 @@ def selftest() -> int:
         well_formed = False
     expect("the document is well-formed XML", well_formed)
     expect("no cycle in an acyclic manifest", cycle(features) is None)
+    for text, want in (("a-b", ["a-b"]), (" all(a-b, c) ", ["a-b", "c"]), ("any(a,all(b , any(c)),a)", ["a", "b", "c"]), ("all", ["all"])):
+        expect(f"the condition `{text}` names {want}", condition_names(text) == want)
+    for text in ("", "a b", "all()", "all(a", "all(a b)", "all(a,)", "not(a)", "(a)", "a)", "A", "a,b"):
+        try:
+            said = str(condition_names(text))
+        except ValueError as err:
+            said = str(err)
+        expect(f"`{text}` is refused as no condition", "is no condition" in said)
     expect("a cycle is found", cycle({"a": ["b"], "b": ["c"], "c": ["a"]}) == ["a", "b", "c", "a"])
     manifest = """[package]
 name = "demo"  # optional = true

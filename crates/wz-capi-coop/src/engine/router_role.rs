@@ -272,10 +272,18 @@ pub(super) struct RoutedMatches {
 }
 
 impl RoutedMatches {
-    /// Whether the router answered that a node other than this one declared what `plane` counts
-    /// on `key`: `false`, and the answer owed, for a key the router was not asked yet.
+    /// Whether the router answered that a write or a get of `plane` on `key` goes to a node other
+    /// than this one: `false`, and the answer owed, for a key the router was not asked yet.
     pub(super) fn declares(&self, plane: Plane, key: &str) -> bool {
-        self.answered(plane, key, None)
+        self.answered(sent_plane(plane), key, None)
+    }
+
+    /// Whether the router answered that a node other than this one declared what a matching status
+    /// of `plane` counts on `key`, by the node's `querier-matching-includes`: as
+    /// [`Self::declares`] for a key the router was not asked yet.
+    #[cfg(feature = "key-matching-listener")]
+    pub(super) fn matches(&self, plane: Plane, key: &str) -> bool {
+        self.answered(match_plane(plane), key, None)
     }
 
     /// Whether the router answered that the one node `node` names declared what `plane` counts
@@ -283,11 +291,11 @@ impl RoutedMatches {
     /// and the answer owed, for a key and a node the router was not asked yet.
     #[cfg(feature = "publish-target")]
     pub(super) fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
-        self.answered(plane, key, Some(node))
+        self.answered(sent_plane(plane), key, Some(node))
     }
 
-    fn answered(&self, plane: Plane, key: &str, node: Option<&[u8]>) -> bool {
-        let answered = self.answers.answered(match_plane(plane), key, node);
+    fn answered(&self, plane: MatchPlane, key: &str, node: Option<&[u8]>) -> bool {
+        let answered = self.answers.answered(plane, key, node);
         answered.unwrap_or_else(|| {
             self.owe();
             false
@@ -301,9 +309,19 @@ impl RoutedMatches {
 }
 
 /// What a write filter counts (`Session::filter_keys`).
-type FilterKey = (Plane, String, Option<SessionZid>);
+type FilterKey = (MatchPlane, String, Option<SessionZid>);
 
-/// What the router counts for a write filter of `plane`.
+/// What the router counts for a write filter of `plane` that an entity's writes or gets are held
+/// back by: the nodes they are sent to.
+fn sent_plane(plane: Plane) -> MatchPlane {
+    match plane {
+        Plane::Subscribers => MatchPlane::Subscribers,
+        Plane::Queryables { complete_required } => MatchPlane::Answering { complete_required },
+    }
+}
+
+/// What the router counts for a matching status of `plane`.
+#[cfg(feature = "key-matching-listener")]
 fn match_plane(plane: Plane) -> MatchPlane {
     match plane {
         Plane::Subscribers => MatchPlane::Subscribers,
@@ -398,7 +416,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
     fn match_answers(&self, keys: Vec<FilterKey>) -> Vec<MatchAnswer> {
         keys.into_iter()
             .map(|(plane, key, node)| {
-                let plane = match_plane(plane);
                 let declared = match &node {
                     Some(node) => self.router.matching_to(plane, &key, node.as_slice()),
                     None => self.router.matching(plane, &key, Locality::Remote),
@@ -1519,17 +1536,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         held.0.matching.wrote();
-        let changed = self.read_matching(&held.0);
+        let changed = self.matching_moved(&held.0);
         drop(held);
         self.tell_matching(changed);
     }
 
-    /// What each write filter of the session counts: its plane, its key and the one node it is
-    /// addressed to.
+    /// What each write filter of the session counts: its plane, a matching status's for the filter
+    /// of a listener on a key, its key and the one node it is addressed to.
     fn filter_keys(core: &EngineState<L, C, Abi>) -> Vec<FilterKey> {
         tables(&core.app)
             .kept_write_filter_rows()
-            .map(|(_, row)| (row.plane(), row.key().to_owned(), row.node()))
+            .map(|(_, row)| {
+                let plane = sent_plane(row.plane());
+                #[cfg(feature = "key-matching-listener")]
+                let plane = if row.is_key_listeners() {
+                    match_plane(row.plane())
+                } else {
+                    plane
+                };
+                (plane, row.key().to_owned(), row.node())
+            })
             .collect()
     }
 
@@ -2485,9 +2511,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `AddedFaces::connectors_told` of a session whose router reads its faces: the router holds
-    /// what each peer declared and hears the gossip. `None` for a session with no router. The
-    /// lists are counted as they came in and not by face, so a peer that told two stands in for
-    /// one that told none. Read with nothing of the session held, as the router's tables are taken.
+    /// what each peer declared and hears the gossip. `None` for a session with no router. Read
+    /// with nothing of the session held, as the router's tables are taken.
     #[cfg(feature = "open-plan")]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
@@ -2495,12 +2520,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let up: Vec<_> = held.0.connectors_up().collect();
             (up, held.0.engine.config.gossip.is_some())
         })?;
-        let ended = up.iter().all(|&(at, _, ends)| {
+        let told = up.iter().all(|&(at, _, ends)| {
             let id = RouterFaceId(at as u64);
-            !(declares && ends) || role.router.initial_declarations_owed(id) == Some(false)
+            let ended = ends && role.router.initial_declarations_owed(id) == Some(false);
+            ended || (!(declares && ends) && (!gossips || role.router.list_told(id)))
         });
-        let lists = !gossips || role.router.ingested() >= up.len();
-        Some(ended && lists && role.router.autoconnects_pending() == 0)
+        Some(told && role.router.autoconnects_pending() == 0)
     }
 
     /// `facts` of the link of the face at place `place`, its declarations read synced as the

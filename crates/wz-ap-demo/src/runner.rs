@@ -9420,7 +9420,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         // its own `declare_queryable` handler that assembled the ctx and called
         // `answer_admin_query` itself, duplicating what the library declare does —
         // and a re-implementation is exactly what the library's per-GET witness
-        // (`declare_adminspace_live_permit_source_flips_the_gate_at_runtime`)
+        // (`a_node_reads_its_read_permission_at_each_get_of_one_session`)
         // cannot cover, which is why `adminspace-read` carried a residual saying
         // the per-GET resolve had no witness HERE.
         //

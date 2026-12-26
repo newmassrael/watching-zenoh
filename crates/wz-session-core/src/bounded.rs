@@ -1401,12 +1401,6 @@ impl Storage for Region {
 pub struct SetHandle(Option<NonNull<u8>>);
 
 impl SetHandle {
-    /// The handle to the memory that starts at `base`, for columns laid from it apart from any
-    /// set's description.
-    pub(crate) const fn over(base: NonNull<u8>) -> Self {
-        Self(Some(base))
-    }
-
     /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
     pub fn get(self) -> Option<NonNull<u8>> {
         self.0
@@ -5174,8 +5168,9 @@ impl Laid {
         }
     }
 
-    /// The first byte of the table at `at`, `bytes` long.
-    fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
+    /// The first byte of the table at `at`, `bytes` long, or of a place the plan laid out there
+    /// with no table over it, whose bytes are its reader's to make of what it keeps there.
+    pub fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
         #[cfg(debug_assertions)]
         {
             let room = if at.is_body() {

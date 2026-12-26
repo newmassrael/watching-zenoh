@@ -482,7 +482,7 @@ struct PeerNaming<P: Storage = Profile> {
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -791,6 +791,18 @@ mod kept_names;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use kept_names::KeptNames;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod placed_names;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -3943,7 +3955,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.parts().0.set_shared_key_ids(ids)
     }
 
@@ -4271,7 +4283,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.naming.shared_key_ids.set(Some(ids));
     }
 
@@ -6140,7 +6152,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds) {
         self.peer.set_shared_key_ids(ids);
     }
 
@@ -6624,7 +6636,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
-            type Told<K> = crate::session_tables::told::Untold<K>;
+            type Told = crate::session_tables::told::Untold;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }

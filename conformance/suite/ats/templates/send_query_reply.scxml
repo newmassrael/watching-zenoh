@@ -28,6 +28,8 @@
             <sce:specific field="keyexpr" param="keyexpr"/>
             <sce:specific field="payload" param="payload"/>
             <sce:omit field="is_error"/>
+            <sce:omit field="sample_kind"/>
+            <sce:omit field="attachment"/>
           </sce:record-match>
         </sce:union-match>
       </sce:record-match>

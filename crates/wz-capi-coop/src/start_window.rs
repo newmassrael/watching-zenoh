@@ -26,6 +26,8 @@ pub struct StartWindow {
     once: Vec<usize>,
     /// The longest those tries take on the session's clock, one after another.
     tries: Duration,
+    /// How long the whole connect phase has (`connect/timeout_ms`), where the plan bounds it.
+    phase: Option<Duration>,
     /// How long a peer's open waits for its start conditions, where it waits.
     window: Option<Duration>,
     /// The rows of the endpoints the peer connects behind its open, each of which its start
@@ -37,6 +39,12 @@ pub struct StartWindow {
     /// How long a router's open is held, whatever it found.
     router_hold: Option<Duration>,
 }
+
+/// An open whose connect phase did not end in the time its plan gives it (`connect/timeout_ms`),
+/// which zenoh's open fails on whatever `connect/exit_on_failure` says
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to any of {:?}. Timeout!`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectTimedOut;
 
 impl StartWindow {
     /// A peer that scouts or states endpoints to dial waits up to `scouting/delay` for its
@@ -50,7 +58,7 @@ impl StartWindow {
     ///
     /// Before that, the open waits for the one try of each endpoint that is not dialled again, as
     /// zenoh's makes it itself (`if let Err(e) = self.peer_connector(endpoint).await {`). An open
-    /// that connects none behind it waited for them in the engine.
+    /// the engine waits in itself (`crate::open_plan::dials_behind`) has waited for them there.
     pub fn of(plan: &OpenPlan) -> Self {
         let waits =
             plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
@@ -63,12 +71,13 @@ impl StartWindow {
                 once.push(row);
             }
         }
-        if behind.is_empty() {
+        if !crate::open_plan::dials_behind(plan) {
             once.clear();
         }
         let dials = u32::try_from(once.len()).unwrap_or(u32::MAX);
         Self {
             tries: plan.dial.open_timeout.saturating_mul(dials),
+            phase: plan.dial.policy.budget.deadline(),
             once,
             window: plan.dial.start_window.filter(|_| waits),
             behind,
@@ -77,28 +86,33 @@ impl StartWindow {
         }
     }
 
-    /// Hold the open of `engine`'s session for its window.
+    /// Hold the open of `engine`'s session for its window. An open whose connect phase is over
+    /// with an endpoint it tries once still under way is refused, and holds no window after.
     ///
     /// A session its open leaves to a driver of the program's is read by nobody until the open
     /// returns, so the hold steps it itself, each step waiting on the links for at most what is
     /// left of the window: the dial behind the open and its handshake go on, as they do under a
     /// read task's reads beside a hold that only looks. What a step reads it leaves in the
     /// session, whose driver's first turn reads on from there before it waits.
-    pub fn hold<L, C, Abi>(&self, engine: &Session<L, C, Abi>)
+    pub fn hold<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> Result<(), ConnectTimedOut>
     where
         L: CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
-        turn_until(engine, self.tries, || {
-            self.once.iter().all(|row| engine.endpoint_tried(*row))
-        });
+        let tried = || self.once.iter().all(|row| engine.endpoint_tried(*row));
+        let phase = self.phase.filter(|phase| *phase < self.tries);
+        turn_until(engine, phase.unwrap_or(self.tries), tried);
+        if phase.is_some() && !tried() {
+            return Err(ConnectTimedOut);
+        }
         let (wait, until_started) = match (self.router_hold, self.window) {
             (Some(hold), _) => (hold, false),
             (None, Some(window)) => (window, true),
-            (None, None) => return,
+            (None, None) => return Ok(()),
         };
         turn_until(engine, wait, || until_started && self.started(engine));
+        Ok(())
     }
 
     /// The hold of an open that tries the endpoints in the rows `once` beside others behind it,
@@ -109,6 +123,7 @@ impl StartWindow {
         Self {
             once,
             tries,
+            phase: None,
             window: None,
             behind: Vec::new(),
             declares: false,
@@ -135,6 +150,7 @@ impl StartWindow {
         Self {
             once: Vec::new(),
             tries: Duration::ZERO,
+            phase: None,
             window: Some(window),
             behind: Vec::from([0]),
             declares: false,
@@ -149,6 +165,7 @@ impl StartWindow {
         Self {
             once: Vec::new(),
             tries: Duration::ZERO,
+            phase: None,
             window: None,
             behind: Vec::new(),
             declares,

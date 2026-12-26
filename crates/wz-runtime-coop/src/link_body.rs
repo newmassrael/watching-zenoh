@@ -30,7 +30,7 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{AfterUnit, CloseTurn, OnUnit, SessionDatagramLink};
+use crate::session_drive::{AfterUnit, CloseTurn, HeldUnit, SessionDatagramLink};
 use crate::stream_link::StreamFlow;
 
 /// The discriminant of [`LinkBody::Flow`].
@@ -94,11 +94,11 @@ impl SessionDatagramLink for NoLink {
         match *self {}
     }
 
-    fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+    fn next_unit(&self) -> Option<HeldUnit> {
         match *self {}
     }
 
-    fn lend(&self, _f: OnUnit<'_>) -> bool {
+    fn unit_over(&self, _unit: HeldUnit, _after: AfterUnit) -> bool {
         match *self {}
     }
 }
@@ -582,15 +582,16 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.uses_wake_budget())
     }
 
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
-            f(unit);
-            AfterUnit::Passed
-        }))
+    fn next_unit(&self) -> Option<HeldUnit> {
+        on_flow!(self, flow => flow.next_unit())
     }
 
-    fn lend(&self, f: OnUnit<'_>) -> bool {
-        on_flow!(self, flow => flow.lend(f))
+    fn unit_over(&self, unit: HeldUnit, after: AfterUnit) -> bool {
+        on_flow!(self, flow => flow.unit_over(unit, after))
+    }
+
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+        on_flow!(self, flow => flow.unit_after(unit))
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -638,21 +639,9 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.wait_to_read_out());
     }
 
-    fn leave_lent(&self) -> bool {
-        on_flow!(self, flow => flow.leave_lent())
-    }
-
-    fn let_go_lent(&self, reads_on: bool) {
-        on_flow!(self, flow => flow.let_go_lent(reads_on))
-    }
-
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         on_flow!(self, flow => flow.lean_framing())
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        on_flow!(self, flow => flow.lends_until_next_receive())
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]

@@ -163,6 +163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Pee
     type Kind = DirectLock;
     type Parts = DirectParts<L, C, Abi>;
     type End = DirectEnd;
+    const JOINS: bool = cfg!(wz_joins_apart);
 
     #[inline(always)]
     fn site(row: &DirectFace<L, C, Abi>) -> &DirectSite<L, C, Abi> {

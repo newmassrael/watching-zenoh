@@ -87,9 +87,8 @@ impl<E> Handles<E> {
         }))
     }
 
-    /// Takes every entity out, the newest first, as a `reset` returns them: an entity made on
-    /// another (a publisher on a session) is made after it, so it is returned before it.
-    /// The handles are not given again.
+    /// Takes every entity out, the newest first, as a `reset` does. The handles are not given
+    /// again.
     pub fn take_all(&mut self) -> Vec<(u64, E)> {
         let mut all: Vec<(u64, E)> = core::mem::take(&mut self.live).into_iter().collect();
         all.reverse();

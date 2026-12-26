@@ -309,8 +309,8 @@ zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
  * payloads live. A payload may be called from several threads, one call at a
  * time: each call holds its lock.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h).
+ * A call of a session's functions on another thread meanwhile is a second call
+ * at once (session.h).
  * @arm-end
  */
 

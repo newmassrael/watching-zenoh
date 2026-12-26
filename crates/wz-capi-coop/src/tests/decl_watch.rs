@@ -196,7 +196,7 @@ mod watched {
             .expect("a watch of a kind this build hears")
     }
 
-    /// A catch-up of several declarations is told whole, in the order the peer's table hands it,
+    /// A catch-up of several declarations is told whole, in the order of their ids,
     /// with nothing lost, and a sample its link brought before the watch came is handed after it:
     /// the read walks the catch-up a declaration at a time and reads the link no further while it
     /// is owed. Turned red by a catch-up told in part or as a loss, or one a sample overtakes.
@@ -271,6 +271,53 @@ mod watched {
                 told,
                 "every declaration once, in order, none lost, and the sample after them"
             );
+        });
+    }
+
+    /// A catch-up told a declaration at a time tells what its key admits by their ids, whatever order
+    /// the peer declared them in, and each once: the one its key does not admit is passed over, and
+    /// the walk that tells the last ends the catch-up, so the next declaration is told as live. The
+    /// CONTROL is a watch of every key, told each as it came. Turned red by a walk that goes on from
+    /// anything but the id told last (`next_held`), or a catch-up left owed past its last.
+    #[test]
+    fn a_catch_up_goes_by_the_ids_of_what_its_key_admits() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            const CAME: [(wz_session_core::wire_id::EntityId, &str); 4] = [
+                (7, "demo/w/g"),
+                (3, "demo/w/c"),
+                (5, "other/e"),
+                (4, "demo/w/d"),
+            ];
+            let seen = |&(id, key): &(wz_session_core::wire_id::EntityId, &str)| {
+                Seen::Declared(u64::from(id), key.to_owned())
+            };
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let every = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &every);
+            for (id, key) in CAME {
+                router.send(Command::DeclareSubscriber(id, key));
+            }
+            sim.reads_until(&engine, "CONTROL: the router's declarations", || {
+                every.has(&seen(&CAME[3]))
+            });
+            assert_eq!(every.events(), CAME.each_ref().map(seen));
+
+            let keyed = Log::new();
+            watch_on(&engine, DeclPlane::Subscribers, Some("demo/w/*"), &keyed);
+            sim.reads_until(&engine, "the last of the catch-up", || {
+                keyed.has(&seen(&CAME[0]))
+            });
+            let live = (2, "demo/w/b");
+            router.send(Command::DeclareSubscriber(live.0, live.1));
+            sim.reads_until(&engine, "the live declaration", || keyed.has(&seen(&live)));
+            assert_eq!(
+                keyed.events(),
+                [CAME[1], CAME[3], CAME[0], live].each_ref().map(seen)
+            );
+            let (initial, live) = (Some(DeclPhase::Initial), Some(DeclPhase::Live));
+            assert_eq!(keyed.phases(), [initial, initial, initial, live]);
         });
     }
 

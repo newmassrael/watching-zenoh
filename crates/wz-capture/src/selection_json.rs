@@ -778,6 +778,15 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
+    fn key_ids_mut(&mut self) -> Vec<&mut crate::agg::KeyexprSpaces> {
+        let Some(planes) = &mut self.planes else {
+            return Vec::new();
+        };
+        let mut ids = planes.payloads.key_ids_mut();
+        ids.extend(planes.exchanges.key_ids_mut());
+        ids
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             judged: _,
@@ -1491,7 +1500,7 @@ pub fn selection_since_json_coordinated(
         || memory.reads_judged != judged.is_some()
         || memory.keep_to_what_is_held(d)
     {
-        memory.fold = crate::ordered_fold::Resumable::default();
+        memory.fold.begin_again();
         memory.asked = Some(numbered.clone());
         memory.declared = text.map(String::from);
         memory.reads_judged = judged.is_some();

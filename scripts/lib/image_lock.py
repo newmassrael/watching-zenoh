@@ -177,7 +177,7 @@ DOWNLOADED = {"actionlint": "ACTIONLINT", "shellcheck": "SHELLCHECK"}
 # image holds that nightly.
 RECIPE_INSTALLED = {"rustup": "RUSTUP"}
 
-# The package that provides each program a lane command table names (runci_plan.lane_commands).
+# The package that provides each program a lane command table names (runci_plan.LANE_COMMANDS).
 PROGRAM_PACKAGE = {
     "ar": "binutils",
     "arm-none-eabi-ar": "binutils-arm-none-eabi",
@@ -493,11 +493,11 @@ def lane_names(root: Path = ROOT) -> Named:
     for lane, pkgs in runci_plan.LANE_PACKAGES.items():
         for p in pkgs:
             named.packages.setdefault(p, set()).add(f"lane {lane}")
-    for lane, progs in runci_plan.lane_commands().items():
+    for lane, progs in runci_plan.LANE_COMMANDS.items():
         for p in progs:
             named.programs.setdefault(p, set()).add(lane)
     if not named.programs:
-        raise ValueError("runci_plan.lane_commands() names no program: the reader stopped reading")
+        raise ValueError("runci_plan.LANE_COMMANDS names no program: the reader stopped reading")
     return named
 
 

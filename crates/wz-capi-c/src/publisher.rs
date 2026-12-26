@@ -521,6 +521,17 @@ impl PublisherState {
         }
     }
 
+    /// The code a write that states a time of its own (`states_time`) is refused with where the
+    /// session's `entity-timestamp-opt-in` is on: zenoh-c declares no publisher to stamp, so none
+    /// of this ABI's is one ([`wz_capi_port::StatementNotHonoured::StampedPut`]). The time the
+    /// session gives a write that states none is not asked about, nor are the advanced publisher's.
+    #[inline(always)]
+    fn admits_time(&self, states_time: bool) -> Result<(), ZResult> {
+        self.engine
+            .admit_stamped_put(|| states_time)
+            .map_err(|refused| publish_refusal(refused.into()))
+    }
+
     /// Publish `payload` with `opts` through the publisher's filter, which names the key as its
     /// row keeps it and holds none of its writes back, stamped off the session's clock where `opts`
     /// carry no time, as a put of the session is (`crate::bytes::publish_outbound`).
@@ -1120,6 +1131,9 @@ pub unsafe extern "C" fn z_publisher_put(
         let Some((loan, facts)) = state.row() else {
             return crate::result::Z_ESESSION_CLOSED;
         };
+        if let Err(refused) = state.admits_time(overrides.timestamp.is_some()) {
+            return refused;
+        }
         // The loan names the key a shared-memory put is sent on.
         #[cfg(not(all(
             feature = "zenoh-c-shared-memory",
@@ -1248,6 +1262,9 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
+        if let Err(refused) = held.admits_time(options.timestamp.is_some()) {
+            return refused;
+        }
         match held.publish(&[], &options) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),

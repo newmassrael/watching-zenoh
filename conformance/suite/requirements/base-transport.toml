@@ -797,17 +797,36 @@ kind = "dynamic"
 aspect = "procedure"
 binds = "receiver"
 text = '''
-A receiver discards a Frame whose sequence number does not come after the last one it accepted
-on the same channel, where b comes after a when (b - a) is not zero and is less than half of how
-many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
+A receiver discards a Frame or a Fragment whose sequence number does not come after the last one
+it accepted on the same channel, where b comes after a when (b - a) is not zero and is less than
+half of how many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `let gap = value.wrapping_sub(self.value) & self.mask;`',
     '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `let precedes = guard.sn.roll(sn)?;`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`',
 ]
 issue = '''
 The definition states no receiver rule for sequence numbers; the half-window rule is the pinned
 implementation's.
+'''
+
+[[requirement]]
+id = "B-SN-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+Each session has channels of its own: no sequence number and no Fragment of one session counts in
+another, whether the two stand at once or one after the other.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `priority_rx.push(TransportPriorityRx::make(`',
+]
+issue = '''
+The definition gives a session its channels and does not say that no two share them; the pinned
+implementation makes the channels with the session.
 '''
 
 [[requirement]]
@@ -847,14 +866,24 @@ strength = "MUST"
 kind = "dynamic"
 aspect = "procedure"
 binds = "both"
-applies = "T-PATCH"
 text = '''
-The first and drop markers of a Fragment are used only on a session whose two sides both stated
-a patch of 1 or more in their Init or Join.
+On a session whose two sides both stated a patch of 1 or more in their Init or Join, the first
+Fragment of a message, and no other, has the first marker. A receiver begins a message there alone,
+and drops what it has of one at the drop marker. On any other session it takes no account of either
+marker.
 '''
 sources = [
     '`commons/zenoh-protocol/src/transport/init.rs` @ `/// if >= 1, then fragmentation first/drop markers`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if self.config.patch.has_fragmentation_markers() {`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.ext_first = None;`',
 ]
+issue = '''
+The definition says that the markers come with the patch 1, and not whether a sender may use them
+where none was agreed. The pinned implementation marks what it sends on every session
+(`io/zenoh-transport/src/common/pipeline.rs` @ `ext_first: Some(fragment::ext::First::new()),`),
+and as both extensions have M = 0 a receiver without the patch reads past them. So no rule holds
+a sender to leave them out.
+'''
 
 [[requirement]]
 id = "B-FRAG-4"

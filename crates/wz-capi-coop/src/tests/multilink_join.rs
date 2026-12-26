@@ -1571,6 +1571,162 @@ fn an_asked_keep_alive_on_a_joined_link_is_written_under_the_faces_place() {
     });
 }
 
+/// The program's hold of every link's transmit admission holds a face two links carry whole by the
+/// face's own place, which every write on the joined link takes first: the take is not refused as
+/// busy for the row of the joined link, a droppable put of another thread finds the face held and
+/// sends on neither link, and once let go of the same put is heard. The CONTROL is that put heard
+/// before the take. Turned red by a take that asks the joined row's places too
+/// (`TransmitKept::try_keep`): it finds the face's held, by its own thread.
+#[cfg(all(wz_transmit_hold, wz_face_places))]
+#[test]
+fn a_hold_of_every_link_keeps_a_face_of_two_by_the_faces_place() {
+    use wz_capi_port::{FanoutError, SessionDrive};
+    use wz_session_core::qos::CongestionControl;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let heard = hear(&listener, "lab/**");
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let hears = |text: &[u8]| heard.lock().unwrap().iter().any(|(_, got)| got == text);
+        let engine: &IpEngine = &client;
+        let put = |text: &'static [u8]| {
+            let droppable = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        engine
+                            .publish_on_wire_all("lab/rig", &WireKey::literal(), text, &droppable)
+                            .map(|_| ())
+                    })
+                    .join()
+                    .expect("the put's thread")
+            })
+        };
+        assert_eq!(put(b"ahead"), Ok(()));
+        sim.turns_until("CONTROL: the put before the take", || hears(b"ahead"));
+        assert_eq!(SessionDrive::hold_transmit(engine, true, 0), Ok(()));
+        assert_eq!(put(b"held"), Err(FanoutError::HeldConduit));
+        assert_eq!(SessionDrive::hold_transmit(engine, false, 0), Ok(()));
+        assert_eq!(put(b"after"), Ok(()));
+        sim.turns_until("the put after the let go", || hears(b"after"));
+        assert!(!hears(b"held"), "the put made meanwhile was sent");
+        hold(&listener, &client, (1, 1));
+    });
+}
+
+/// Attach a second link to a face of two engines while another thread holds the send place of the
+/// joining row (`of_the_face` false) or of the face it joins (true), held from before the look
+/// that joins it, as a send that took the place first holds it, and let go of once the link joined
+/// or that look came to wait for the place. Whether the link joined under the hold.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+fn joins_beside_a_hold(sim: &Sim, of_the_face: bool) -> bool {
+    use std::sync::atomic::Ordering;
+
+    let (listener, client, endpoint) = linked(sim, holding(2), holding(2));
+    sim.turns_to_rest();
+    let engine: &IpEngine = &client;
+    let joined = std::thread::scope(|scope| {
+        let (at_join, joining) = std::sync::mpsc::channel();
+        let (held, holds) = std::sync::mpsc::channel();
+        client.takes.before_join.set(Box::new(move |at| {
+            let _ = at_join.send(at);
+            let _ = holds.recv();
+        }));
+        let holder = scope.spawn(move || {
+            let row: usize = joining.recv().expect("a look comes to join the link");
+            // The client's one face is the dial role's, at the first row.
+            let at = if of_the_face { 0 } else { row };
+            engine.holding_the_send_place_of(at, || {
+                let _ = held.send(());
+                wz_host_test_support::stall::until(
+                    "the join, or a look that waits for the place",
+                    || {
+                        engine.joined_links() == 1
+                            || engine.takes.join_waits.load(Ordering::SeqCst) != 0
+                    },
+                );
+                engine.joined_links() == 1
+            })
+        });
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        holder
+            .join()
+            .expect("the holder")
+            .expect("the place holds a link")
+    });
+    sim.turns_to_rest();
+    hold(&listener, &client, (1, 1));
+    joined
+}
+
+/// A link joins a face with the send places of its row and of that face held by the look that
+/// joins it: a send that took either place before finds the kernel it writes through the same
+/// until it lets go. Turned red by a join that swaps the row's kernel under the session's lock
+/// alone (`Session::lock_parting`), which goes on beside the hold.
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+#[test]
+fn a_link_joins_a_face_only_with_both_rows_places_free() {
+    each_seed(|seed| {
+        for of_the_face in [false, true] {
+            assert!(
+                !joins_beside_a_hold(&Sim::new(seed), of_the_face),
+                "seed {seed:#x}: the link joined beside a hold, of the face's place: {of_the_face}"
+            );
+        }
+    });
+}
+
+/// A thread that keeps the program's hold of every link's transmit steps the session at each turn of
+/// a link's join to a face and of its loss: each step answers at once and reads nothing, and the
+/// turns made with the hold let go of join the link and lose it. Turned red by a step made under
+/// the hold (`Session::read_direct`): its look waits for a place that thread holds, to join a link
+/// (`Session::hold_joining`), to lose one (`Session::hold_parting`) or to answer a handshake, which
+/// a debug build fails.
+#[cfg(all(wz_joins_apart, wz_transmit_hold))]
+#[test]
+fn a_step_under_its_threads_own_hold_waits_on_no_link() {
+    use wz_capi_port::{SessionDrive, StepRefused};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let engine: &IpEngine = &client;
+        let turns_until = |what: &str, joined: usize| {
+            sim.turns_until(what, || {
+                assert_eq!(SessionDrive::hold_transmit(engine, true, 0), Ok(()));
+                assert_eq!(
+                    SessionDrive::step_once(engine, 0),
+                    Err(StepRefused::ReadUnderWay)
+                );
+                assert_eq!(SessionDrive::hold_transmit(engine, false, 0), Ok(()));
+                client.joined_links() == joined && listener.joined_links() == joined
+            });
+        };
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        turns_until("the second link to join at both ends", 1);
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        turns_until("each end to lose the joined link", 0);
+        hold(&listener, &client, (0, 0));
+    });
+}
+
 /// The program's batch window steps the batches of a face of two links under that face's place
 /// alone: a put of another thread on the face takes them under it, so a window stepped after under
 /// the joined row's place would take them under no lock the two share, which a debug build stops

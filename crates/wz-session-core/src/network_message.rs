@@ -1756,8 +1756,8 @@ impl<'f> LentBody<'f> {
         }
     }
 
-    /// A body of a payload and its encoding alone, as an error reply's is.
-    #[cfg(feature = "codec-response")]
+    /// A body of a payload and its encoding alone, as an error reply's is, and what a body is read
+    /// over ([`PublicationBody::lent`]).
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,
@@ -1854,15 +1854,16 @@ fn timestamp_parts<'f>(
     allow(dead_code)
 )]
 impl<'a, 'f> PublicationBody<'a, 'f> {
-    /// The body as its delivery hands it, `Ok(None)` for one it drops (`Other`), and `Err` for a
-    /// Put whose payload is a list of slices, which only the owned projection delivers.
+    /// Read the body into `said` as its delivery hands it: `Ok(false)` for one it drops (`Other`),
+    /// and `Err` for a Put whose payload is a list of slices, which only the owned projection
+    /// delivers, `said` being as it was for both.
     // Out of line where a reply's delivery reads a body too, so both share one; with a
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
-    pub(crate) fn lent(self) -> Result<Option<LentBody<'f>>, ()> {
+    pub(crate) fn lent(self, said: &mut LentBody<'f>) -> Result<bool, ()> {
         #[cfg(wz_lent_source_info)]
         use crate::ext_view::ExtEntryBytes;
-        match self {
+        *said = match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
             Self::Put(put) => {
                 let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } =
@@ -1879,7 +1880,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 #[cfg(not(feature = "pubsub-encoding"))]
                 let encoding = None;
                 let payload = Some(payload.into_inner().as_slice());
-                Ok(Some(LentBody {
+                LentBody {
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         put.attachment.as_option(),
@@ -1895,15 +1896,22 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                         .as_option()
                         .and_then(ExtEntryBytes::plain_zbuf_in),
                     ..LentBody::new(payload, timestamp, encoding)
-                }))
+                }
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
             Self::Del(del) => {
+                // A build that keeps none of a DEL's parts reads nothing of it.
+                #[cfg(not(any(
+                    feature = "pubsub-timestamp",
+                    feature = "pubsub-attachment",
+                    wz_lent_source_info
+                )))]
+                let _ = del;
                 #[cfg(feature = "pubsub-timestamp")]
                 let timestamp = del.timestamp.as_option().map(timestamp_parts);
                 #[cfg(not(feature = "pubsub-timestamp"))]
                 let timestamp = None;
-                Ok(Some(LentBody {
+                LentBody {
                     #[cfg(feature = "pubsub-attachment")]
                     attachment: crate::ext_view::kept_zbuf(
                         del.attachment.as_option(),
@@ -1918,10 +1926,11 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                         .and_then(ExtEntryBytes::plain_zbuf_in),
                     // Encoding is Put-only on the wire.
                     ..LentBody::new(None, timestamp, None)
-                }))
+                }
             }
-            Self::Other => Ok(None),
-        }
+            Self::Other => return Ok(false),
+        };
+        Ok(true)
     }
 }
 
@@ -2723,6 +2732,16 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.leave_undecoded(undecoded);
     }
 
+    // One a gate judges or a counter counts is handed, for it to be seen.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
+    #[inline(always)]
+    fn passes_interest(&mut self) -> bool {
+        self.ingress.is_none() && self.each.passes_interest()
+    }
+
     fn admit(
         &mut self,
         ask: impl FnOnce(&mut dyn crate::lent_ingress::LentIngress) -> bool,
@@ -2866,6 +2885,15 @@ pub(crate) trait EachRecord<'f> {
     /// another and of each Request: of the first of any other kind a walk asks nothing.
     fn takes(&mut self, _follows: bool, _request: bool) -> bool {
         true
+    }
+
+    /// Whether the consumer does nothing with the Interest the walk reads next: it is read and judged
+    /// as any other, and taken by nobody ([`Self::take_record`]). Asked before it is read, of each
+    /// Interest. A consumer around another that counts or changes what it hands on answers `false`,
+    /// as this defaults to.
+    #[cfg(feature = "rx-control")]
+    fn passes_interest(&mut self) -> bool {
+        false
     }
 
     /// The read of a record a consumer may keep to hand under none of its view has returned, a
@@ -6100,6 +6128,66 @@ mod record_walk_tests {
             assert_eq!(seen, vec![('s', 7)], "the record before it, and none after");
         }
 
+        /// An Interest its consumer passes is read and judged as one it is handed, and taken by
+        /// nobody: the pull reads on to the record behind it, and one with a mandatory extension it
+        /// does not know, or cut short, ends the pull with the error a handed one ends it with. The
+        /// CONTROL is a consumer that passes none. Turned red by an Interest handed all the same, by
+        /// one passed unread, or by one passed unjudged.
+        #[test]
+        fn an_interest_passed_is_read_and_judged_and_taken_by_nobody() {
+            struct Passes {
+                passes: bool,
+                taken: Vec<(char, u64)>,
+            }
+            impl<'f> EachRecord<'f> for Passes {
+                fn take_record(
+                    &mut self,
+                    one: WalkedRecord<'_, 'f>,
+                ) -> Result<(), InboundParseError> {
+                    self.taken.push(tag(one));
+                    Ok(())
+                }
+                fn passes_interest(&mut self) -> bool {
+                    self.passes
+                }
+            }
+            let asks = build_interest_subscribers(3, true, true, 0, Some("k/**")).expect("build");
+            let plain = interest_bytes(&asks);
+            let refused = {
+                let mut asks = asks;
+                asks.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
+                asks.header |= wire_const::FLAG_N_Z;
+                interest_bytes(&asks)
+            };
+            let cut = plain[..plain.len() - 1].to_vec();
+            let handed_whole = vec![('s', 7), ('i', 3), ('s', 8)];
+            for (passes, taken) in [(false, handed_whole), (true, vec![('s', 7), ('s', 8)])] {
+                let pull_of = |payload: &[u8]| {
+                    let mut each = Passes {
+                        passes,
+                        taken: Vec::new(),
+                    };
+                    let rules = crate::ext_admit::ChainRules::BUILD;
+                    let read = pull::hand_records(rules, payload, &mut each);
+                    (read, each.taken)
+                };
+                let whole = [subscriber(7), plain.clone(), subscriber(8)].concat();
+                let (read, seen) = pull_of(&whole);
+                assert_eq!(read.ok(), Some((whole.len(), false)), "passes: {passes}");
+                assert_eq!(seen, taken, "passes: {passes}");
+                for (broken, name) in [(&refused, "unknown"), (&cut, "cut")] {
+                    let (read, seen) = pull_of(&[subscriber(7), broken.clone()].concat());
+                    let error = read.expect_err(name);
+                    assert_eq!(
+                        matches!(error, InboundParseError::Codec(_)),
+                        name == "cut",
+                        "passes: {passes}: {error:?}"
+                    );
+                    assert_eq!(seen, vec![('s', 7)], "{name}, passes: {passes}");
+                }
+            }
+        }
+
         /// A record that does not decode ends the pull with its error, after the records before it
         /// were handed over. Turned red by a pull that reads on after it.
         #[test]
@@ -7518,10 +7606,7 @@ mod mandatory_extension_rule_tests {
             response.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Response(Box::new(response))
         });
-        // A Reply's own chain is read by the build's `reply-ext-chain`, whose `refuse` refuses
-        // every entry of it.
-        let rules = crate::ext_admit::ChainRules::BUILD;
-        for header in headers() {
+        every_header("reply envelope", &[], |header| {
             let mut response = reply();
             match &mut response.body {
                 crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => {
@@ -7529,16 +7614,8 @@ mod mandatory_extension_rule_tests {
                 }
                 other => panic!("a reply carries a Reply, got {other:?}"),
             }
-            assert_eq!(
-                NetworkMessage::Response(Box::new(response)).ext_admission(rules),
-                match rules.reply() {
-                    crate::policy::ReplyExtChain::Refuse =>
-                        ExtAdmission::UnknownMandatory { eid: header },
-                    crate::policy::ReplyExtChain::ReadPast => expected(&[], header),
-                },
-                "reply envelope: {header:#04x}"
-            );
-        }
+            NetworkMessage::Response(Box::new(response))
+        });
         every_header("reply put body", SHM, |header| {
             let mut response = reply();
             match &mut response.body {

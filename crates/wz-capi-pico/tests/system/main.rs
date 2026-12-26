@@ -8,111 +8,91 @@
 //! `files::<name>::<test>`, and opens with its program's permit (`programs::admit`) as the tests of
 //! `tests/it` do.
 //!
-//! The files are of different builds. The links' needs the doors it states them through and the
-//! share of the pools the harness reserves before `main`; the pages' is read in builds without
-//! those doors, where no share is reserved, so that what an open is read to write holds the pools'
-//! part. So each module here carries the build it is of.
+//! The files are of different builds. The links' needs the doors that give a session the time of its
+//! test and the share of the pools the harness reserves before `main`; the pages' is read in builds
+//! without those doors, where no share is reserved, so that what an open is read to write holds the
+//! pools' part. So each module here carries the build it is of.
 
 use wz_test_panics as _;
 
 mod files;
+// What the files that open sessions on the host's links share, in each build that has such a file.
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
     feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
+    any(
+        all(
+            feature = "link-tcp",
+            feature = "link-settings",
+            feature = "app-transport",
+            feature = "session-step",
+            feature = "config-drive"
+        ),
+        feature = "link-dtls",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-ws"
+    )
 ))]
-mod port;
+mod links;
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
     feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
+    any(
+        all(
+            feature = "link-tcp",
+            feature = "link-settings",
+            feature = "app-transport",
+            feature = "session-step",
+            feature = "config-drive"
+        ),
+        feature = "link-dtls",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-ws"
+    )
 ))]
-#[path = "../it/programs.rs"]
+use links::programs;
+#[cfg(not(all(
+    target_os = "linux",
+    feature = "object-pool",
+    feature = "time-base",
+    any(
+        all(
+            feature = "link-tcp",
+            feature = "link-settings",
+            feature = "app-transport",
+            feature = "session-step",
+            feature = "config-drive"
+        ),
+        feature = "link-dtls",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "transport-link-serial",
+        feature = "transport-link-unixpipe",
+        feature = "transport-link-ws"
+    )
+)))]
+#[path = "unshared.rs"]
 mod programs;
-/// The permit of a build that reserves no share: a test opens on the pools as the library makes
-/// them, and none is held back.
-#[cfg(not(all(
-    target_os = "linux",
-    feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-)))]
-mod unshared {
-    /// What a test holds while it runs.
-    #[must_use = "a program runs while it holds its permit"]
-    pub(crate) struct Permit;
-
-    /// The permit each test of `files/` opens with.
-    pub(crate) fn admit() -> Permit {
-        Permit
-    }
-}
-#[cfg(not(all(
-    target_os = "linux",
-    feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-)))]
-use unshared as programs;
+// The world the program's streams are of, by the name they know it by.
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",
+    feature = "time-base",
     feature = "link-tcp",
     feature = "link-settings",
-    feature = "config-policy",
     feature = "app-transport",
-    feature = "time-base",
     feature = "session-step",
     feature = "config-drive"
 ))]
-mod session;
-// The program's transport of the simulated world, which carries a session's bytes on whatever
-// thread runs it, and the world its doors name.
-#[cfg(all(
-    target_os = "linux",
-    feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
-#[path = "../support/program_streams.rs"]
-mod streams;
-#[cfg(all(
-    target_os = "linux",
-    feature = "object-pool",
-    feature = "link-tcp",
-    feature = "link-settings",
-    feature = "config-policy",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
-#[path = "../support/program_world.rs"]
-mod world;
+use links::world;

@@ -160,7 +160,7 @@ pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
 
 /// Whether `slot` is one the session numbers a link of its own by: a connect row's of the
 /// `dials` it walks, a port's of the `ports` it listens on, a group's of the `groups` it joins.
-/// A table of peers may give a node no such slot (`Session::name_peers`), so that one bit of a
+/// A table of peers may give a node no such slot (`CoopConfig::peer_slots`), so that one bit of a
 /// set never names two kinds of link.
 #[cfg(feature = "link-sets")]
 pub(super) fn numbered_by_session(

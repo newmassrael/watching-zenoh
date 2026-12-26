@@ -34,6 +34,10 @@ use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
+// What a session sends on a datagram link whose program's stack is full.
+#[cfg(feature = "udp-listen")]
+mod datagrams;
+
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
 
@@ -87,12 +91,13 @@ struct Net {
 impl Net {
     /// The far end of the dial `link` of `session`, accepted on the port of the session that
     /// listens: whether that session took it.
-    fn joins(&self, session: usize, link: LinkHandle) -> bool {
+    fn joins(&self, session: usize, link: LinkHandle, kind: AppLinkKind) -> bool {
         let port = self.port.lock().unwrap().expect("the session listens");
-        let Ok(accepted) = self
-            .transport(SUBJECT)
-            .accepted(port, "tcp/198.51.100.3:50000")
-        else {
+        let from = match kind {
+            AppLinkKind::Datagram => "udp/198.51.100.3:50000",
+            _ => "tcp/198.51.100.3:50000",
+        };
+        let Ok(accepted) = self.transport(SUBJECT).accepted(port, from) else {
             return false;
         };
         let mut far = self.far.lock().unwrap();
@@ -181,6 +186,7 @@ impl Net {
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -190,6 +196,7 @@ impl Net {
 
     /// Take every write of `session`'s again, and say so of each of its links.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -227,17 +234,17 @@ impl AppPort for End {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
         let Self(net, session) = self;
         match kind {
-            AppLinkKind::StreamListen => {
+            AppLinkKind::StreamListen | AppLinkKind::DatagramListen => {
                 *net.port.lock().unwrap() = Some(link);
                 ProgramOpen::Up
             }
-            AppLinkKind::StreamDial => {
+            AppLinkKind::StreamDial | AppLinkKind::Datagram => {
                 let mut late = net.late.lock().unwrap();
                 if late.0 {
                     late.1 = Some((*session, link));
                     return ProgramOpen::Pending;
                 }
-                if net.joins(*session, link) {
+                if net.joins(*session, link, kind) {
                     ProgramOpen::Up
                 } else {
                     ProgramOpen::Refused
@@ -410,6 +417,8 @@ impl Drop for Driven {
 /// The session a test reports on and the peers that dialled it, every link up and every session at
 /// rest.
 struct World {
+    /// Where the session reported on listens.
+    at: &'static str,
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
@@ -458,11 +467,36 @@ impl World {
 
     /// As [`Self::with_room`], the reads of the session reported on bounded at `idle_wait_ms`.
     fn of(
-        [peers, room]: [usize; 2],
+        peers_and_room: [usize; 2],
         limits: SessionLimits,
         policy: SessionPolicy,
         owner_waits: bool,
         moves: impl Fn() -> Option<crate::ClockMovesWord>,
+        idle_wait_ms: u32,
+    ) -> Self {
+        let mut world = Self::listening(
+            AT,
+            peers_and_room[1],
+            limits,
+            policy,
+            owner_waits,
+            moves(),
+            idle_wait_ms,
+        );
+        for _ in 0..peers_and_room[0] {
+            world.joins(moves());
+        }
+        world
+    }
+
+    /// The session reported on alone, listening at `at` with room for `room` peers.
+    fn listening(
+        at: &'static str,
+        room: usize,
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        clock_moves: Option<crate::ClockMovesWord>,
         idle_wait_ms: u32,
     ) -> Self {
         let sim = Sim::new(SEED);
@@ -475,26 +509,23 @@ impl World {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: room + 1,
-                    clock_moves: moves(),
+                    clock_moves,
                     idle_wait_ms,
                     ..config
                 })
                 .under(limits)
-                .listen([AT]),
+                .listen([at]),
             policy,
             owner_waits,
         );
-        let mut world = Self {
+        Self {
+            at,
             net,
             subject,
             peers: Vec::new(),
             clock: sim.clock(),
             sim,
-        };
-        for _ in 0..peers {
-            world.joins(moves());
         }
-        world
     }
 
     /// One more peer dials the session reported on, whose link comes up.
@@ -519,7 +550,7 @@ impl World {
                     clock_moves,
                     ..config
                 })
-                .dial([AT]),
+                .dial([self.at]),
             SessionPolicy::defaults(),
             true,
         ));
@@ -745,10 +776,10 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
 
 /// A query over a link that reads into a buffer of the pool the session's links share is one unit
 /// of the link's receive: the buffer it lies in stays the link's until the query is handed, and it
-/// is not lent again. The buffer then goes back: the other link of a pool of one reads its put. The
-/// CONTROL is that put, a unit of its own. Turned red by a link that does not leave a datagram read
-/// to its end (`StreamFlow::leave_lent`), which lends each query twice, and by a walk that does not
-/// let go of it (`FaceRx::let_go`), whose other link reads nothing again.
+/// is not read again. The buffer then goes back: the other link of a pool of one reads its put. The
+/// CONTROL is that put, a unit of its own. Turned red by a take that keeps a unit it read to its end
+/// (`InputTurn::ends_datagram`), which reads each query twice, and by a link that does not let go of
+/// the unit's buffer (`StreamFlow::unit_over`), whose other link reads nothing again.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
@@ -1493,8 +1524,8 @@ fn sessions_read(session: &Driven) -> usize {
 /// Once a look asked each link, a step that hands a sample out turns its link's row with no look
 /// before or after, and with nothing read of its session, until a link comes: the next look names
 /// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
-/// the later link's handshake had read. Turned red by a step that looks again before its turn or
-/// after it (`Session::pump_wait`), by bits kept past a wait gathered anew
+/// the later link's handshake had read. Turned red by a step that looks again before its turn
+/// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
@@ -1588,7 +1619,7 @@ fn a_step_that_looked_leaves_its_look_past_its_turn() {
 /// A step whose door found a link marked and a connection waiting on its port beside it looks for
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
-/// mark to nobody (`Session::links_tell`).
+/// mark to nobody (`ReaderOwn::others` in `Session::rows_named`).
 #[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
@@ -1765,8 +1796,9 @@ fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
 /// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
 /// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
 /// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
-/// (`SessionWaits::DIALS_NAMED`), and by one that passes the entry over, whose dial is asked only at
-/// its own time, on a clock that stands still here.
+/// (`SessionWaits::DIALS_NAMED`), by one that passes the entry over, whose dial is asked only at its
+/// own time, on a clock that stands still here, and by one that puts the entries anew once the dial is
+/// answered (`Session::rows_named`).
 #[test]
 fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     const STEPS: usize = 50;
@@ -1799,7 +1831,10 @@ fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     let (came, _) = counted(peer, STEPS);
     assert_eq!(came, [0; 3], "waits, holds and rows in {STEPS} steps");
     assert_eq!(peer.engine.faces_up(), 0, "CONTROL: the link is down");
-    assert!(world.net.joins(session, link), "the far end is taken");
+    assert!(
+        world.net.joins(session, link, AppLinkKind::StreamDial),
+        "the far end is taken"
+    );
     let _ = world
         .net
         .transport(PEER)

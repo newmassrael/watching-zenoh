@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session still waits for from its peer before its declarations are SYNCED
-//! (`declarations_synced` and `wait_declarations_stable`, which the heap session answers).
+//! (`declarations_synced`).
 //!
 //! # What "synced" means
 //!

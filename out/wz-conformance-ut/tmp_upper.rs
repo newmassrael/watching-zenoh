@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 077ec6651be44605270f1e4cc012b0d2dc8780b37c1e4790653021306035cefd
+// source-hash: 54a2e975d74b59cdc9bfaa24b3fc353558e32bec40b473661e98529fb30687e8
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
@@ -209,9 +209,11 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
     let mut held_t_dgram_link: Option<bool> = None;
     let mut held_t_compression: Option<bool> = None;
     let mut held_t_patch: Option<bool> = None;
+    let mut held_t_qos: Option<bool> = None;
     let mut held_n_query: Option<bool> = None;
     let mut held_n_queryable: Option<bool> = None;
     let mut held_n_token: Option<bool> = None;
+    let mut held_n_interest: Option<bool> = None;
     let mut held_t_version: Option<u64> = None;
     let mut held_t_fsn_res: Option<u64> = None;
     let mut held_t_rid_res: Option<u64> = None;
@@ -299,6 +301,13 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
                 }
                 held_t_patch = Some(cbor::read_bool(c)?);
             }
+            "T_QOS" => {
+                // A key given twice is not one map entry.
+                if held_t_qos.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_t_qos = Some(cbor::read_bool(c)?);
+            }
             "N_QUERY" => {
                 // A key given twice is not one map entry.
                 if held_n_query.is_some() {
@@ -319,6 +328,13 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
                     return Err(CodecError::CborDuplicateKey);
                 }
                 held_n_token = Some(cbor::read_bool(c)?);
+            }
+            "N_INTEREST" => {
+                // A key given twice is not one map entry.
+                if held_n_interest.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_n_interest = Some(cbor::read_bool(c)?);
             }
             "T_VERSION" => {
                 // A key given twice is not one map entry.
@@ -391,9 +407,11 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
         t_dgram_link: held_t_dgram_link,
         t_compression: held_t_compression,
         t_patch: held_t_patch,
+        t_qos: held_t_qos,
         n_query: held_n_query,
         n_queryable: held_n_queryable,
         n_token: held_n_token,
+        n_interest: held_n_interest,
         t_version: held_t_version,
         t_fsn_res: held_t_fsn_res,
         t_rid_res: held_t_rid_res,
@@ -442,6 +460,9 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
     if record.t_patch.is_some() {
         count += 1;
     }
+    if record.t_qos.is_some() {
+        count += 1;
+    }
     if record.n_query.is_some() {
         count += 1;
     }
@@ -449,6 +470,9 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
         count += 1;
     }
     if record.n_token.is_some() {
+        count += 1;
+    }
+    if record.n_interest.is_some() {
         count += 1;
     }
     if record.t_version.is_some() {
@@ -476,6 +500,10 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
         count += 1;
     }
     cbor::write_map_head(w, count)?;
+    if let Some(value) = &record.t_qos {
+        cbor::write_text(w, "T_QOS")?;
+        cbor::write_bool(w, *value)?;
+    }
     if let Some(value) = &record.n_query {
         cbor::write_text(w, "N_QUERY")?;
         cbor::write_bool(w, *value)?;
@@ -511,6 +539,10 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
     if let Some(value) = &record.t_version {
         cbor::write_text(w, "T_VERSION")?;
         cbor::write_uint(w, *value)?;
+    }
+    if let Some(value) = &record.n_interest {
+        cbor::write_text(w, "N_INTEREST")?;
+        cbor::write_bool(w, *value)?;
     }
     if let Some(value) = &record.t_acceptor {
         cbor::write_text(w, "T_ACCEPTOR")?;
@@ -580,6 +612,8 @@ fn decode_record_tmp_msg_confirm(c: &mut SceCursor<'_>) -> Result<tmp_msg_confir
     let mut held_handle: Option<u64> = None;
     let mut held_detail: Option<::sce_forge_runtime::codec::SceString<255, ::sce_forge_runtime::portable::Inline>> = None;
     let mut held_answer: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
+    let mut held_timestamp_time: Option<u64> = None;
+    let mut held_timestamp_id: Option<::sce_forge_runtime::codec::SceBytes<4096, ::sce_forge_runtime::portable::Inline>> = None;
     for _ in 0..count {
         match cbor::read_text(c, None)? {
             "sequence_number" => {
@@ -617,6 +651,20 @@ fn decode_record_tmp_msg_confirm(c: &mut SceCursor<'_>) -> Result<tmp_msg_confir
                 }
                 held_answer = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
             }
+            "timestamp_time" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_time.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_time = Some(cbor::read_uint(c)?);
+            }
+            "timestamp_id" => {
+                // A key given twice is not one map entry.
+                if held_timestamp_id.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_timestamp_id = Some(::sce_forge_runtime::codec::SceBytes::<4096, ::sce_forge_runtime::portable::Inline>::from_slice(cbor::read_bytes(c, Some(4096))?)?);
+            }
             _ => cbor::skip(c)?,
         }
     }
@@ -626,6 +674,8 @@ fn decode_record_tmp_msg_confirm(c: &mut SceCursor<'_>) -> Result<tmp_msg_confir
         handle: held_handle,
         detail: held_detail,
         answer: held_answer,
+        timestamp_time: held_timestamp_time,
+        timestamp_id: held_timestamp_id,
     })
 }
 
@@ -640,6 +690,12 @@ fn encode_record_tmp_msg_confirm<S: SceSink + ?Sized>(w: &mut S, record: &tmp_ms
         count += 1;
     }
     if record.answer.is_some() {
+        count += 1;
+    }
+    if record.timestamp_time.is_some() {
+        count += 1;
+    }
+    if record.timestamp_id.is_some() {
         count += 1;
     }
     cbor::write_map_head(w, count)?;
@@ -657,6 +713,14 @@ fn encode_record_tmp_msg_confirm<S: SceSink + ?Sized>(w: &mut S, record: &tmp_ms
     }
     cbor::write_text(w, "result")?;
     cbor::write_uint(w, u64::from(record.result.to_underlying()))?;
+    if let Some(value) = &record.timestamp_id {
+        cbor::write_text(w, "timestamp_id")?;
+        cbor::write_bytes(w, value.as_slice())?;
+    }
+    if let Some(value) = &record.timestamp_time {
+        cbor::write_text(w, "timestamp_time")?;
+        cbor::write_uint(w, *value)?;
+    }
     cbor::write_text(w, "sequence_number")?;
     cbor::write_uint(w, record.sequence_number)?;
     Ok(())
@@ -666,6 +730,11 @@ fn encode_record_tmp_msg_confirm<S: SceSink + ?Sized>(w: &mut S, record: &tmp_ms
 /// carries: a list below its lower count, a byte string past its bound.
 fn check_record_tmp_msg_confirm(record: &tmp_msg_confirm::TmpMsgConfirmPayload::<::sce_forge_runtime::portable::Inline>) -> Result<(), CodecError> {
     if let Some(value) = &record.answer {
+        if value.len() > 4096 {
+            return Err(CodecError::CborOutOfRange);
+        }
+    }
+    if let Some(value) = &record.timestamp_id {
         if value.len() > 4096 {
             return Err(CodecError::CborOutOfRange);
         }

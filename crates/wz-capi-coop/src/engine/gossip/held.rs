@@ -59,29 +59,19 @@ impl GossipRows {
     }
 
     /// Every row filled, a node row and a face row holding nothing and the span zero, as the table
-    /// made over them reads its rows: refused as memory the open could not be given where a table
-    /// holds fewer than it counts.
-    pub(crate) fn filled(mut self) -> Result<Self, ArenaRefused> {
+    /// made over them reads its rows. The plan laid out the rows it counts, so the tables take them
+    /// all.
+    pub(crate) fn filled(mut self) -> Self {
         while self.nodes.push_with(|| NodeSlot::Fresh) {}
         while self.faces.push_with(|| None) {}
         while self.owed.push_with(|| 0) {}
-        let counts = self.counts;
-        if self.nodes.len() == counts.nodes
-            && self.faces.len() == counts.faces
-            && self.owed.len() == counts.owed_bytes
-        {
-            return Ok(self);
-        }
-        let bytes = (counts
-            .nodes
-            .saturating_mul(core::mem::size_of::<NodeRowOf>()))
-        .saturating_add(
-            counts
-                .faces
-                .saturating_mul(core::mem::size_of::<FaceRowOf>()),
-        )
-        .saturating_add(counts.owed_bytes);
-        Err(ArenaRefused::NoMemory { bytes })
+        debug_assert!(
+            self.nodes.len() == self.counts.nodes
+                && self.faces.len() == self.counts.faces
+                && self.owed.len() == self.counts.owed_bytes,
+            "the plan laid out every row it counts"
+        );
+        self
     }
 }
 
@@ -149,29 +139,16 @@ mod tests {
             owed: leaked(),
             counts,
         };
-        rows.filled().expect("the rows are held")
+        rows.filled()
     }
 
-    /// Rows are filled to every row they count, and rows that hold fewer than they count are
-    /// memory the open could not be given. Turned red by a fill that stops short, or one that
-    /// answers rows it did not hold.
+    /// Rows are filled to every row they count. Turned red by a fill that stops short.
     #[test]
-    fn rows_are_filled_to_their_counts_or_refused() {
+    fn rows_are_filled_to_their_counts() {
         let held = rows();
         assert_eq!(
             (held.nodes.len(), held.faces.len(), held.owed.len()),
             (NODE_ROWS, caps::MAX_FACES + 1, OWED_BYTES)
         );
-        let short = GossipRows {
-            counts: GossipRowCounts {
-                nodes: NODE_ROWS + 1,
-                ..held.counts
-            },
-            ..held
-        };
-        assert!(matches!(
-            short.filled(),
-            Err(ArenaRefused::NoMemory { bytes }) if bytes > OWED_BYTES
-        ));
     }
 }

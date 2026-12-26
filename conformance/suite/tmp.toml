@@ -63,7 +63,7 @@
 
 format = "wz-conformance-tmp"
 format_version = 2
-version = 4
+version = 5
 encoding = "cbor"
 stream_length_prefix = "u32-be"
 
@@ -114,6 +114,8 @@ fields = [
     { name = "handle", type = "uint", optional = true },
     { name = "detail", type = "text", optional = true },
     { name = "answer", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
 ]
 
 [[message]]

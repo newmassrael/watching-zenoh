@@ -106,25 +106,6 @@
 //! loopback side projects to `Sample`).
 
 use std::sync::Arc;
-// R311as — Session<observer> migrates from direct `std::sync::Mutex`
-// to the per-runtime synchronous lock alias exposed by
-// [`crate::sync::Mutex`] (R311y option (a) per-runtime type alias;
-// R311ar trait shape lock). The alias resolves to
-// `std::sync::Mutex<T>` on the AP profile (no behavioural change);
-// the future MCU profiles re-bind the same name to a profile-native
-// synchronous lock so the eventual `Session<R: Runtime, T:
-// TimeSource>` reparam (R311at+) lifts to `Arc<R::Mutex<...>>`
-// mechanically. Closes the §5.P "Session-last" gate raised at R311x.
-// R311da — after Session::new lifted to impl<R, T> Session<R, T>
-// (the observer parameter now reads `Arc<<R as Runtime>::Mutex<...>>`,
-// no longer the crate-level `Mutex<...>` alias), production-side code
-// in session.rs stops referring to the `Mutex` alias name. Tests still
-// use it (`Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()))`),
-// so the import is cfg(test)-gated to keep test compilation working
-// without producing an unused-import lint on the lib build.
-#[cfg(test)]
-use crate::sync::Mutex;
-
 // R311y252 — the loopback fan no longer references `wz_codecs::query::Query`
 // bare: `build_loopback_query` now reuses the wire SSOT
 // `build_request_query_with_meta` and lifts the inner Query body out of the
@@ -313,33 +294,12 @@ use crate::reply_sink::ReplyRef;
 //     gated on either so a multicast-only + codec-push build still sees it.
 //   * `EncodingHint` / `SourceInfo` — named by the owned query event a
 //     `queryable` keeps (consumed via `super::*`); the tests import their own.
-//   * `Reliability` / `TimestampHint` / `QosLevel` — named only by the
-//     `cfg(test)` module now (their former lib consumer `PublishOptions` moved
-//     to `publish_common`, which carries its own imports). `Reliability` rides
-//     the always-compiled option tests; `TimestampHint` / `QosLevel` ride only
-//     the feature-gated `with_timestamp` / `with_qos` loopback tests, so each
-//     ANDs in the populator's own feature gate to stay subset-clean.
-#[cfg(all(test, feature = "pubsub-qos"))]
-use crate::sample::QosLevel;
-#[cfg(test)]
-use crate::sample::Reliability;
 #[cfg(any(feature = "transport-unicast", feature = "codec-push"))]
 use crate::sample::SampleKind;
-#[cfg(all(test, feature = "pubsub-timestamp"))]
-use crate::sample::TimestampHint;
 // The owned query event a queryable keeps (`queryable.rs`). A test that names these imports them
 // itself: their gates are not this one, and a test build without `query-queryable` lost them here.
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
 use crate::sample::{EncodingHint, SourceInfo};
-// R311gb-2b / R311nb — `declare_subscriber` takes `impl FnMut(&SampleRef<'_>)`
-// and the `pubsub-allow-loop` loopback assembly
-// (`build_loopback_sample`) moved to `publish_common` (importing `Sample`
-// itself), so the only remaining mod.rs consumer of the owned `Sample` type
-// is the `cfg(test)` module (via `super::*`); `subscriber.rs` names it by the
-// full `crate::sample::Sample` path. Gate the import to `test` to keep every
-// non-test lib build unused-import clean.
-#[cfg(test)]
-use crate::sample::Sample;
 // R311mn (B2) — every `session_glue` import gains a `transport-unicast`
 // conjunct: `session_glue` is `#[cfg(feature = "transport-unicast")]`, so
 // in a multicast-only build the module (and these types) do not exist.
@@ -501,10 +461,6 @@ impl<'a> QuerySelector<'a> {
 // `publish_common` (importing `PushMetadata` from its ungated real home
 // `wz_session_core::metadata`). `Session::publish` only handles the *value*
 // `opts.push_metadata()` returns, never naming the type.
-// `QueryOptions`, which named these, is session-core's now (`query_options`); this module's
-// tests still reach them through `super::*`.
-#[cfg(all(test, feature = "transport-unicast"))]
-use crate::session_glue::{ConsolidationMode, QueryTarget};
 
 // Per-cluster handle submodules split out of this file (pure refactor).
 // Each holds one responsibility cluster (its options + handle + error
@@ -1453,7 +1409,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// How many handles share this session. Test-facing: it is how a leak is
     /// PROVEN rather than argued -- a handle that should not keep a session
     /// alive must not move this number.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ext-pubsub-advanced-subscriber"))]
     pub(crate) fn strong_count(&self) -> usize {
         Arc::strong_count(&self.0)
     }
@@ -2141,8 +2097,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // y226/y232 two-input unification — mirrors zenoh's single `QoSType`
         // driving both conduit-select and the carried ext). No QoS attached ->
         // `priority_band()` returns `Priority::DEFAULT`, byte-identical to the
-        // pre-QoS single-conduit send (the base-publish contract at
-        // `tests::multicast_publish_qos_stamps_band_base_publish_stays_default`).
+        // pre-QoS single-conduit send.
         let band = opts.priority_band();
         self.publish_prioritized(keyexpr, payload, opts, band)
     }
@@ -3360,17 +3315,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 }));
             }
         }
-    }
-
-    /// [`Self::sweep_expired_queries_staged`] as of `now_ms` on this Session's monotonic scale,
-    /// with the drain after it: what a test reads a deadline's end at, on no wall clock.
-    #[cfg(all(test, feature = "query-get"))]
-    fn sweep_expired_queries_at(&self, now_ms: u64) -> usize {
-        let swept = self.sweep_expired_queries_staged_at(now_ms);
-        // Drain OUTSIDE the observer lock (the standing drain-after-dispatch
-        // contract) — a timed-out query's staged `on_final` runs here.
-        self.drain_deferred_fires();
-        swept
     }
 
     /// Sweep the pending queries whose deadline has passed on the Session's own
@@ -4809,7 +4753,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// the engine that made the session, before its link carries anything.
     #[cfg(feature = "shared-key-ids")]
     pub fn install_link_keys(&self, keys: wz_session_core::shared_key_ids::LinkKeys) {
-        if let Some(ids) = keys.shared_ids().cloned() {
+        if let Some(ids) = keys.ids().cloned() {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.face().subscribers.set_shared_key_ids(ids);
             });
@@ -4980,16 +4924,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// [`SessionInitParams::zid`]: wz_session_core::session_init_params::SessionInitParams::zid
     pub fn zid(&self) -> wz_session_core::session_zid::SessionZid {
         self.transport.params.zid
-    }
-
-    /// The stamp a queryable declared with `options` replies with: this session's node identity and
-    /// whether it stamps, the declaration's choice ([`QueryableOptions::with_stamp_timestamp`]) or,
-    /// when it states none, this session's snapshot. Made here and nowhere else, so the identity a
-    /// reply carries is the session's, which a callback cannot name. Make it before declaring and
-    /// move it into the callback ([`NodeStamp`]).
-    #[cfg(feature = "pubsub-timestamp")]
-    pub fn queryable_stamp(&self, options: &QueryableOptions) -> NodeStamp {
-        NodeStamp::new(&self.zid(), options.stamp_timestamp_by(&self.policy))
     }
 
     /// R311y450 — borrow THIS node's §5.18 clock, wz's counterpart of zenoh's
@@ -5577,41 +5511,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// or has waited `DECLARATION_SYNC_FINAL_TIMEOUT_MS`. A session that sent no such interest and
     /// replays nothing is synced.
     ///
-    /// A snapshot: a declaration made a moment later makes it stale. Use
-    /// [`Self::wait_declarations_stable`] to wait for a state that holds.
+    /// A snapshot: a declaration made a moment later makes it stale.
     pub fn declarations_synced(&self) -> bool {
         self.actions().declarations_synced()
-    }
-
-    /// Waits until the declarations are synced and stay so for one pacing interval, or until
-    /// `timeout` has passed. Returns whether they were stable in time.
-    ///
-    /// A declaration made, or withdrawn, while the wait runs restarts the check: the set the peer
-    /// must hold has changed, and a sync that was true of the old set says nothing of the new one.
-    /// The interval is `DECLARATION_SYNC_INTERVAL_MS` of the session's snapshot, the pace a paced
-    /// replay is driven at. Both the interval and `timeout` are of the session's clock, as the
-    /// sync it reads is.
-    pub async fn wait_declarations_stable(&self, timeout: std::time::Duration) -> bool {
-        let step = self.actions().params.limits.declaration_sync_interval_ms() as u64;
-        let deadline = self
-            .clock
-            .now_monotonic_ms()
-            .saturating_add(crate::runtime_impl::whole_ms(timeout));
-        loop {
-            let seen = self.actions().declaration_generation();
-            let synced = self.actions().declarations_synced();
-            let now = self.clock.now_monotonic_ms();
-            if now >= deadline {
-                return false;
-            }
-            self.clock.sleep(step.min(deadline - now)).await;
-            if synced
-                && seen == self.actions().declaration_generation()
-                && self.actions().declarations_synced()
-            {
-                return true;
-            }
-        }
     }
 
     // R311mn (B2) — `clock` is transport-agnostic and now lives in the
@@ -7577,8 +7479,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Publisher {
             session: self.clone(),
             keyexpr,
-            #[cfg(feature = "pubsub-timestamp")]
-            stamps: options.stamp_timestamp_by(&self.policy),
             options,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
             interest_key,
@@ -7697,10 +7597,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// when no handle holds one. Exists so a test can assert against the id the
     /// emit ACTUALLY allocated rather than a literal: an emit that allocated
     /// one id and put another on the wire would satisfy a hardcoded
-    /// expectation, which is the trap
-    /// `a_publisher_matching_listener_asks_the_peer_for_subscriber_declarations`
-    /// already records for the listener's own id.
-    #[cfg(all(test, feature = "session-matching", feature = "declare-interest"))]
+    /// expectation.
+    #[cfg(all(
+        test,
+        feature = "session-matching",
+        feature = "declare-interest",
+        feature = "ext-pubsub-advanced-publisher"
+    ))]
     pub(crate) fn matching_interest_id(&self, plane: MatchingPlane, keyexpr: &str) -> Option<u64> {
         let table = match self.matching_interests.lock() {
             Ok(t) => t,
@@ -8431,7 +8334,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// reports whether its subsystem is actually live. Because the seam admitted
     /// only one live input, `wz-ap-demo`'s storage host could not use it and
     /// re-implemented the answer handler inline — and the library's per-GET
-    /// witness (`declare_adminspace_live_permit_source_flips_the_gate_at_runtime`)
+    /// witness (`a_node_reads_its_read_permission_at_each_get_of_one_session`)
     /// cannot cover a re-implementation. This seam is what lets that host stop
     /// duplicating and inherit the witnessed behaviour instead.
     ///
@@ -10754,7 +10657,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "query-get",
+        all(
+            feature = "pubsub-timestamp",
+            any(feature = "pubsub-allow-loop", feature = "query-queryable")
+        )
+    )
+))]
 mod tests;
 
 #[cfg(all(

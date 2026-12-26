@@ -806,8 +806,8 @@ mod tests {
         let err = documents(&suite, &edited(&asp, TMP)).unwrap_err();
         assert_eq!(
             err,
-            "the union tmp_report, case SAMPLE: the record tmp_ind_sample declares the field \
-             kind, the key the union's tag is written under"
+            "the union tmp_request, case QUERY_REPLY: the record tmp_req_query_reply declares the \
+             field kind, the key the union's tag is written under"
         );
     }
 

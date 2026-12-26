@@ -3581,6 +3581,18 @@ jobs:
           path: target/zenohd-shm
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+        # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
+        # builds it as that job does, and it is saved after the lane.
+        id: zenohd-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache the opaque-type size tables
         # The `zenoh-c-opaque-tables` test fixture's store entry: the four
         # generator stderr files alone, a few tens of kilobytes against the
@@ -3711,7 +3723,18 @@ jobs:
         # drive, the `zenohd-shm` fixture, so its absence fails them.
         env:
           WZ_C1CC_REQUIRE: "1"
+        id: c1cc
         run: bash scripts/run-ci.sh --layer C1cc
+
+      - name: Save the zenohd the lane built (cache miss only)
+        # Gated on the lane, one leg of which dialled the router: only then does the binary answer.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-cache.outputs.cache-hit != 'true' && steps.c1cc.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
 
       - name: Layer C1ce — api-compat-c against the UNSTABLE oracle
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capi-c-arms/C1ce') }}

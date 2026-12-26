@@ -17,6 +17,7 @@
   <sce:import kind="event-schema" src="tmp_req_session_open.scxml" as="TmpReqSessionOpen"/>
   <sce:import kind="event-schema" src="tmp_req_session_close.scxml" as="TmpReqSessionClose"/>
   <sce:import kind="event-schema" src="tmp_req_session_zid.scxml" as="TmpReqSessionZid"/>
+  <sce:import kind="event-schema" src="tmp_req_timestamp_new.scxml" as="TmpReqTimestampNew"/>
   <sce:import kind="event-schema" src="tmp_req_keyexpr_declare.scxml" as="TmpReqKeyexprDeclare"/>
   <sce:import kind="event-schema" src="tmp_req_keyexpr_undeclare.scxml" as="TmpReqKeyexprUndeclare"/>
   <sce:import kind="event-schema" src="tmp_req_publisher_declare.scxml" as="TmpReqPublisherDeclare"/>
@@ -39,6 +40,7 @@
       <sce:case variant="SESSION_OPEN" record="TmpReqSessionOpen"/>
       <sce:case variant="SESSION_CLOSE" record="TmpReqSessionClose"/>
       <sce:case variant="SESSION_ZID" record="TmpReqSessionZid"/>
+      <sce:case variant="TIMESTAMP_NEW" record="TmpReqTimestampNew"/>
       <sce:case variant="KEYEXPR_DECLARE" record="TmpReqKeyexprDeclare"/>
       <sce:case variant="KEYEXPR_UNDECLARE" record="TmpReqKeyexprUndeclare"/>
       <sce:case variant="PUBLISHER_DECLARE" record="TmpReqPublisherDeclare"/>

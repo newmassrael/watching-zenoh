@@ -657,24 +657,23 @@ config WZ_POLICY_MULTI_ROUTE_ATOMIC_TX
 	help
 	  Whether a publish may ask to be delivered to all of the links it reaches or to
 	  none. Off, the call that asks is refused and a put goes out as upstream's does,
-	  to each link on its own terms. On, a publish that asks first reserves room in
-	  the outbound queue of every link it may use, without waiting. If every link
-	  promised room, each is sent the frame under its reservation, so none of them
-	  can find the room taken, and the session's own subscribers are then delivered
-	  to. If any link had no room, nothing is sent to any link or to any subscriber of
-	  the session, no sequence number is spent, every reservation is given back and the
-	  publish ends having delivered to nobody; it does not close the session and it
-	  counts no drop. A link that is down or was never told the key takes no part and
-	  does not stop the others. A payload too long to be sent whole reserves the room
-	  of every frame of its chain on every link before any frame is sent, links that
-	  share a queue counted together, and no frame of the chain asks for room again,
-	  so the chain reaches every link whole or no link at all. A multicast group is
-	  reserved as a link is: it promises room for every datagram of the chain in the
-	  same first phase, and a group that has none ends the publish for every link
-	  and every group; a group with no link takes no part. A link whose frames are
-	  written in slots of a pool may still wait for a slot. A publish from shared
-	  memory reserves nothing and is refused when it asks. Only the tokio engine
-	  reads this policy; the others refuse a publish that asks.
+	  to each link on its own terms. On, a publish that asks first asks every link it
+	  may use to promise room, without waiting. If every link promised room, each is
+	  sent the publish under its promise, and the session's own subscribers are then
+	  delivered to. If any link had no room, nothing is sent to any link or to any
+	  subscriber of the session, no sequence number is spent, every promise is given
+	  back and the publish ends having delivered to nobody; it does not close the
+	  session and it counts no drop. A link that is down or was never told the key
+	  takes no part and does not stop the others. A payload too long for a link's queue
+	  is promised the room of its first frame, and once begun it goes on to its end
+	  whatever the publish's own deadline. A link that then takes nothing of it for a
+	  whole lease is given up; on a multicast group the rest is cut and counted as a
+	  drop, the call answers that its wait ran out, and the group stays open. A
+	  multicast group is asked as a link is, and one with no link takes no part. A
+	  socket that queues nothing promises what it takes at that moment: when another
+	  sender fills it before the publish is written, the publish waits there until the
+	  socket takes it, so that link is sent the publish late and is not left out. A
+	  router session, and a build without the form, refuse a publish that asks.
 	  Upstream: Sends a put to each link on its own terms: a link whose queue is
 	  full drops the frame or waits for room while the other links take it, so one
 	  put can reach some links and not others.
@@ -705,8 +704,7 @@ config WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN
 	  if it was declared to: a subscriber or a querier sees no timestamp unless it
 	  asks to, and a publisher refuses a timestamped put unless it was declared to
 	  stamp. Each declaration can still state its own choice either way; this sets
-	  the default for the ones that do not. A publisher given a time supplies its
-	  own node identity, so a caller cannot sign a sample as another node.
+	  the default for the ones that do not.
 	  Upstream: Hands every received sample's timestamp to the subscriber and every
 	  reply's to the querier, and lets any publisher attach the timestamp it is
 	  given.
@@ -2830,9 +2828,9 @@ config WZ_POLICY_INTEREST_ANSWER
 	  its DeclareFinal, and for a future Interest the ones declared later, kept
 	  current through interest-future, which a session that turns this on turns on
 	  too, as zenoh's and zenoh-c's sessions answer. A build without the
-	  interest-answer capability has only off. Off is the choice of a build that
-	  does not route: a build that routes keeps a client's future Interest with it
-	  off too, unanswered, for its router to answer once it holds the client's face.
+	  interest-answer capability has only off. A peer with it off does not become a
+	  node with its first client, so it hands none of its clients what another puts:
+	  off is the choice of a session that does not route.
 	  Upstream: zenoh-pico's unicast session answers no Interest a peer sends
 	  (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
 	  and tells a new peer its declarations once, ended by the DeclareFinal of
@@ -3687,46 +3685,6 @@ config WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-choice WZ_POLICY_REPLY_EXT_CHAIN
-	prompt "reply-ext-chain"
-	default WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  What a node does with a Reply whose own extension chain carries an extension.
-	  No extension is declared on a Reply. `refuse` refuses the message for any
-	  extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
-	  the query is not handed that reply. `read-past` reads past one that is not
-	  mandatory, as zenoh does, and refuses the message only for a mandatory one.
-	  A build without the zenoh-session-rules capability has only refuse.
-	  Upstream: Reads past an extension a Reply carries that is not mandatory, as
-	  every other zenoh body's reader does, and refuses the Reply only for a
-	  mandatory one.
-
-config WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	bool "refuse"
-
-config WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
-	bool "read-past"
-
-endchoice
-
-config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_REFUSE
-	bool "reply-ext-chain allows refuse" if !WZ_POLICY_REPLY_EXT_CHAIN_REFUSE
-	default y
-	help
-	  Whether `refuse` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
-	bool "reply-ext-chain allows read-past" if !WZ_POLICY_REPLY_EXT_CHAIN_READ_PAST
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `read-past` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_TLS_MATERIAL_AT_LINK
 	bool "tls-material-at-link"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -4374,9 +4332,18 @@ choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
 	  `at-first-entity` keeps it in the session until a publisher, subscriber,
 	  queryable, querier, token or liveliness subscriber is declared on it, and sends
 	  it then, before that entity; a put, a delete or a get on a key no entity named
-	  yet sends the key whole. A key no entity ever named is never on the wire, and
-	  its undeclaration sends nothing. What the session receives is read the same
-	  under either value.
+	  yet sends the key whole. `at-first-match` does the same for a subscriber, a
+	  queryable, a token and a liveliness subscriber, whose own declaration names the
+	  key, and keeps a publisher's and a querier's key, and one the program only
+	  declared, in the session until a peer declares a subscriber or a queryable whose
+	  key meets it or a key beneath it: every link is told the key then, once, and
+	  each later link as it comes up. Until then a put, a delete, a get and the
+	  Interest a publisher or a querier asks send the key whole, so it suits a session
+	  most of whose publishers no peer listens to. A peer's declaration is known only
+	  where the peer is asked for it, so a key put on with no publisher declared may
+	  stay whole. A key told stays told when the peer's declaration goes. A key that
+	  was never told is never on the wire, and its undeclaration sends nothing. What
+	  the session receives is read the same under every value.
 	  Upstream: Sends a key expression's declaration as the program declares it
 	  (`zenoh/src/api/session.rs` @
 	  `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
@@ -4386,6 +4353,9 @@ config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
 
 config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
 	bool "at-first-entity"
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_MATCH
+	bool "at-first-match"
 
 endchoice
 
@@ -4402,6 +4372,14 @@ config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY
 	default y
 	help
 	  Whether `at-first-entity` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_MATCH
+	bool "declared-key-announce allows at-first-match" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_MATCH
+	default y
+	help
+	  Whether `at-first-match` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

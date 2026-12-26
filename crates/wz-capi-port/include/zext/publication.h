@@ -56,9 +56,8 @@ extern "C" {
  * interleave. A split callback runs on the calling thread, inside that lock, so
  * it must not call its own sender.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile, another sender's put among them, is a second call at once
- * (session.h).
+ * A call of a session's functions on another thread meanwhile, another
+ * sender's put among them, is a second call at once (session.h).
  * @arm-end
  */
 
@@ -808,7 +807,10 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * listeners, told of a change, count by the new one. With is_timestamped, each
  * put and delete whose options carry no timestamp carries the session's next
  * time, as z_timestamp_new gives it, and one the session has no time for is
- * refused with that function's code; a publisher is declared without it. With
+ * refused with that function's code; a publisher is declared without it. A
+ * session whose entity-timestamp-opt-in policy is on takes a write whose
+ * options carry a timestamp from no publisher without it, which answers
+ * ZEXT_ERR_UNSUPPORTED and sends nothing. With
  * is_matching false, z_publisher_declare_matching_listener and
  * z_publisher_declare_background_matching_listener refuse the publisher with
  * ZEXT_ERR_POLICY_OFF, the moved closure let go of and no listener declared;

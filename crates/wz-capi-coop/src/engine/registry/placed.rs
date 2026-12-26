@@ -246,25 +246,28 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// a row there. `false` when the memory has no page to give, and then the open is refused.
     ///
     /// # Safety
-    /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows `rows_at` bytes into the
-    /// block at `block`, of `bytes`, whose pages `account` commits, before any table adds a row; the block and
-    /// its account stand while the half does.
+    /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows [`AfterArena::rows_in`] finds
+    /// in `span`, the bytes past the arena in the block at `block`, of `bytes`, whose pages
+    /// `account` commits and which is committed up to `span`, before any table adds a row; the block
+    /// and its account stand while the half does.
     #[cfg(wz_rows_late)]
     pub(in crate::engine) unsafe fn commit_rows(
         at: NonNull<Self>,
         (block, account): (NonNull<u8>, LateRef),
-        (rows_at, bytes): (usize, usize),
+        (span, bytes): (NonNull<u8>, usize),
         kept: usize,
     ) -> bool {
+        let into = |at: NonNull<u8>| (at.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
-        // its rows by these very writes, and the block is the account's.
+        // its rows by these very writes, and the block is the account's. The walk starts where the
+        // block is committed to, so the bytes left before the rows are committed too.
         unsafe {
             let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
-            let mut walk = OpenCommit::new(block, rows_at, account);
+            let mut walk = OpenCommit::new(block, into(span), account);
             commit_laid_out(
                 NonNull::new_unchecked(half),
                 Self::APP_LAID,
-                rows_at,
+                into(AfterArena::<Abi>::rows_in(span)),
                 kept,
                 &mut walk,
             ) && walk.finish(bytes)
@@ -453,6 +456,79 @@ mod tests {
         }
         assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
+    }
+
+    /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
+    /// page the arena ends: with the rows right past it, and with the most a page leaves before them.
+    /// Turned red by a walk that starts at the rows, whose sums miss the bytes before them.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn the_walk_counts_the_bytes_left_before_the_rows() {
+        use core::cell::Cell;
+        use wz_heap::late_commit::{LateBlock, PAGE};
+        type Abi = wz_capi_port::PortCallbacks;
+        type After = AfterArena<Abi>;
+        std::thread_local! {
+            static COMMITTED: Cell<usize> = const { Cell::new(0) };
+        }
+        unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+            COMMITTED.with(|sum| sum.set(sum.get() + bytes));
+            true
+        }
+
+        let limits = SessionLimits::BUILD;
+        let past = After::BYTES + limits.key_arena_bytes();
+        let layout = std::alloc::Layout::from_size_align(PAGE + past, PAGE).expect("a layout");
+        let mut most_left = 0;
+        for off in (0..PAGE).step_by(ARENA_ALIGN) {
+            // SAFETY: a layout of some bytes.
+            let base = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+                .expect("the test allocator answers");
+            let account = LateBlock::new(door);
+            COMMITTED.set(0);
+            let region = Block::zeroed();
+            // SAFETY: the region and the block are zeroed and this test's alone; the bytes past the
+            // arena lie in the block from `off`, the keys' past the rows'; the region goes before
+            // the block and its account, no table having added a row.
+            let (left, whole) = unsafe {
+                let span = base.add(off);
+                let rows = After::rows_in(span);
+                let blocks = rows.add(app_row_bytes::<Abi>());
+                let _ = StateRegion::place(region.region, &limits, rows, blocks);
+                let whole = RegistryRegion::commit_rows(
+                    Region::registry_at(region.region),
+                    (base, LateRef::new(NonNull::from(&account))),
+                    (span, off + past),
+                    1,
+                );
+                (rows.as_ptr() as usize - span.as_ptr() as usize, whole)
+            };
+            assert!(whole, "off {off}: the door answers every commit");
+            most_left = most_left.max(left);
+            let (committed, waiting) = (off + COMMITTED.get(), account.waiting());
+            assert!(
+                waiting > 0,
+                "CONTROL: off {off}: a table has rows past its first page"
+            );
+            assert!(
+                committed + waiting >= off + past,
+                "off {off}, {left} bytes before the rows: {committed} committed and {waiting} \
+                 waiting of {}",
+                off + past
+            );
+            drop(region);
+            // SAFETY: given with this layout, back once, the region that names it gone.
+            unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
+        }
+        let most = if ROWS_BESIDE {
+            After::PAGE - ARENA_ALIGN
+        } else {
+            0
+        };
+        assert_eq!(
+            most_left, most,
+            "CONTROL: the most the open leaves is walked"
+        );
     }
 
     /// The first key of a session, as long as the build's longest or as half a page holds, lies whole

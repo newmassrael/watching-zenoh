@@ -41,20 +41,20 @@ typedef uint8_t zext_declaration_kind_t;
  * does. Its one function of this library's own, declared at its end, steps a
  * session the program opened without its read task.
  * @arm(multi-threaded)
- * The example periodic.c runs it in the multi-threaded arm.
+ * The example periodic.c runs it.
  * @arm-end
  *
  *   1 open       z_open.
  * @arm(multi-threaded)
- *                Multi-threaded arm: the read task starts with the session
- *                unless the open options say not to.
- *   2 tasks      Multi-threaded: zp_start_read_task if the open did not; a
- *                program may open without it, declare, then start it.
+ *                The read task starts with the session unless the open
+ *                options say not to.
+ *   2 tasks      zp_start_read_task if the open did not; a program may open
+ *                without it, declare, then start it.
  *                zp_start_lease_task / zp_stop_lease_task answer Z_OK and do
  *                nothing, as in zenoh-pico 1.10.
  * @arm-end
  * @arm(single-threaded)
- *   2 tasks      Single-threaded: no task.
+ *   2 tasks      None.
  * @arm-end
  *   3 declare    A subscriber the program reads on its own thread hands its
  *                samples to a ring or fifo channel; the program pulls with
@@ -62,36 +62,34 @@ typedef uint8_t zext_declaration_kind_t;
  *   4 each cycle zp_batch_start, the cycle's puts, zp_batch_flush: the puts
  *                leave together at the flush, and the window stays open.
  * @arm(single-threaded)
- *                Single-threaded: then zp_spin_once, or zext_session_step
- *                where it is built.
+ *                Then zp_spin_once, or zext_session_step where it is built.
  * @arm-end
  * @arm(multi-threaded)
- *                Multi-threaded and opened without the read task: then
+ *                In a session opened without the read task: then
  *                zext_session_step.
  * @arm-end
  *                Then pull the channels.
  *                Then wait for the cycle's absolute deadline (z_clock_now,
  *                z_clock_advance_ms) with z_condvar_wait_until or a sleep.
  * @arm(multi-threaded)
- *   5 end        Multi-threaded: zp_batch_stop, the undeclarations,
- *                zp_stop_read_task if wanted, z_close.
+ *   5 end        zp_batch_stop, the undeclarations, zp_stop_read_task if
+ *                wanted, z_close.
  * @arm-end
  * @arm(single-threaded)
- *   5 end        Single-threaded: zp_batch_stop, the undeclarations, z_close.
+ *   5 end        zp_batch_stop, the undeclarations, z_close.
  * @arm-end
  *
  * WHERE THE WORK IS DONE.
  * @arm(single-threaded)
- * In the single-threaded arm the library does its work in the calls: zp_read
- * and zp_spin_once read and run the callbacks on the caller's thread, and
- * zp_send_keep_alive sends one, so a callback runs only inside a call of the
- * program's.
+ * The library does its work in the calls: zp_read and zp_spin_once read and
+ * run the callbacks on the caller's thread, and zp_send_keep_alive sends one,
+ * so a callback runs only inside a call of the program's.
  * @arm-end
  * @arm(multi-threaded)
- * In the multi-threaded arm zenoh-pico has no call that steps the session on
- * the program's thread: the program sends and pulls, the read task does the
- * rest. This library has one, zext_session_step: it carries both ways, and the
- * program picks one at each open.
+ * zenoh-pico has no call that steps the session on the program's thread: the
+ * program sends and pulls, the read task does the rest. This library has one,
+ * zext_session_step: it carries both ways, and the program picks one at each
+ * open.
  * @arm-end
  */
 
@@ -105,12 +103,12 @@ typedef uint8_t zext_declaration_kind_t;
  * time base's when the config names one): 0 with input held for the next
  * step, UINT32_MAX with nothing due; a program sleeps until then, or until
  * its own work or its transport's input, and steps again. sends_not_made
- * counts the datagrams not sent since the last report because another thread
- * than the drive thread made them; writes_not_sent the puts, deletes and gets
- * refused since the last report for want of a transport; faces_up the links
- * up after the step, each link whose handshake completed and each group
- * joined, above 0 once an application-driven open that dials or joins is
- * done. */
+ * counts the datagrams to a group not sent since the last report because
+ * another thread than the drive thread made them, on a group's link that does
+ * not hold them; writes_not_sent the puts, deletes and gets refused since the
+ * last report for want of a transport; faces_up the links up after the step,
+ * each link whose handshake completed and each group joined, above 0 once an
+ * application-driven open that dials or joins is done. */
 typedef struct zext_session_step_report_t {
   size_t struct_size;
   uint32_t next_due_ms;
@@ -128,20 +126,19 @@ typedef struct zext_session_step_report_t {
  * call returns. While a dial is under way the same timeout_ms bounds the wait
  * for its answer, and a step with 0 returns at once.
  * @arm(multi-threaded)
- * In the multi-threaded arm the program picks it at the open: z_open with
- * auto_start_read_task false in its z_open_options_t, then a step each cycle
- * where the read task would run.
+ * The program picks it at the open: z_open with auto_start_read_task false in
+ * its z_open_options_t, then a step each cycle where the read task would run.
  * @arm-end
  * @arm(single-threaded)
- * In the single-threaded arm there is no read task: the step is zp_spin_once
- * with a bound on its wait and a report, and the program may use either.
+ * There is no read task: the step is zp_spin_once with a bound on its wait and
+ * a report, and the program may use either.
  * @arm-end
  * Of steps made from two threads at once, one steps the session and the other
  * reads nothing and returns Z_OK at once, its report written, as a step made
  * inside a callback does; under the concurrent-reads policy a step with a
  * timeout_ms waits its turn and steps it too. Each sample is handed out once.
  * @arm(single-threaded)
- * The single-threaded arm takes one call at a time.
+ * The library takes one call at a time.
  * @arm-end
  * report, when it is not NULL, is written what the step did and left, only
  * with Z_OK and no further than its struct_size: set struct_size first, e.g.
@@ -152,9 +149,8 @@ typedef struct zext_session_step_report_t {
  * its own; ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose
  * struct_size is short of the struct, the session not stepped then.
  * @arm(multi-threaded)
- * In the multi-threaded arm, ZEXT_ERR_READ_TASK_RUNS while the session's read
- * task runs (the open started it, or zp_start_read_task did since), nothing
- * read.
+ * ZEXT_ERR_READ_TASK_RUNS while the session's read task runs (the open started
+ * it, or zp_start_read_task did since), nothing read.
  * @arm-end
  * Requires: session-step alone. Stable. */
 #if defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
@@ -278,17 +274,14 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  * transport that an application-driven session holds bound to its drive
  * thread.
  * @arm(multi-threaded)
- * In the multi-threaded arm zp_start_read_task on a session the application
- * drives answers ZEXT_ERR_APP_DRIVEN, and two calls at once, on two threads,
- * are safe: a put made while the drive thread steps is held and written at the
- * next step.
+ * zp_start_read_task on a session the application drives answers
+ * ZEXT_ERR_APP_DRIVEN, and two calls at once, on two threads, are safe: a put
+ * made while the drive thread steps is held and written at the next step.
  * @arm-end
  * @arm(single-threaded)
  *
- * THE SINGLE-THREADED ARM (Z_FEATURE_MULTI_THREAD 0) drives such a session
- * the same way, with the same step, and differs in what another thread may
- * do. Its library takes one call at a time, as zenoh-pico's single-threaded
- * build does, so:
+ * WHAT ANOTHER THREAD MAY DO. The library takes one call at a time, as
+ * zenoh-pico of the same config.h does, so:
  *   the drive    calls, zext_session_step, z_close, zp_read, zp_spin_once,
  *   calls        zp_send_keep_alive and zp_send_join, are the drive
  *                thread's alone: on any other thread each is refused with
@@ -303,13 +296,14 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *   call         before it has returned is taken as on the drive thread,
  *                except that nothing of it reaches the program's
  *                transport there: a put's bytes are held and the next step
- *                writes them, and a datagram is not sent and is counted in
+ *                writes them, a datagram's too, except that one to a group
+ *                whose link does not hold it is not sent and is counted in
  *                sends_not_made. Over the system's sockets it is sent as
  *                on the drive thread.
  *   two calls    at once, on two threads, are the caller's breach of the
- *                arm's contract, as in zenoh-pico's single-threaded build:
+ *                contract, as they are with zenoh-pico of the same config.h:
  *                the library keeps no thread out.
- * The arm's rule is of calls at once, not of whose they are: the calls may come
+ * The rule is of calls at once, not of whose they are: the calls may come
  * from one thread and then from another. The making of a handle (*_new) is
  * under it, as is the drop of the string its refusal was told in. A handle whose
  * own clause lets several threads call it is beside the rule for the calls that
@@ -329,6 +323,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
 
 /* ================================================ the tasks of a session
  *
+ * @arm(multi-threaded)
  * The tasks of a session, run on threads the program makes. The library runs
  * a read task per session ("read"), which reads every link of
  * the session, keeps each lease, dials a lost link again and runs what is
@@ -347,7 +342,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * for a NULL session or out, Z_EINVAL for an index past the count, and
  * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread
  * of its own.
- * Requires (each function): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
+ * Requires (each function): session-step. Stable.
+ * @arm-end
+ */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
@@ -395,9 +392,9 @@ typedef uint8_t zext_task_policy_t;
 #define ZEXT_TASK_NAME_BYTES ((size_t)16)
 
 /* Since revision @abi-revision(task-attributes): what a thread the library
- * starts for a task of a session (Z_FEATURE_MULTI_THREAD) is started with,
- * keyed as the functions above key the task. Sized by the program as
- * zext_link_settings_t is; zero is the host's default for every member.
+ * starts for a task of a session is started with, keyed by the task's index.
+ * Sized by the program as zext_link_settings_t is; zero is the host's default
+ * for every member.
  * stack_bytes: the bytes of the thread's stack. affinity: the CPUs it may run
  * on, bit n CPU n, those of the thread that starts it with 0; on Linux and
  * Android those that thread may run on, on Windows those of the process's
@@ -408,14 +405,16 @@ typedef uint8_t zext_task_policy_t;
  * Windows: -15, -2 to 2, 15), ZEXT_TASK_POLICY_FIFO and
  * ZEXT_TASK_POLICY_ROUND_ROBIN POSIX's SCHED_FIFO and SCHED_RR between the
  * host's least and most level, none on Windows; 0: at the priority of the
- * thread that starts it, policy and priority then 0. start_ms, in a build with
- * task-deadlines: how long a start of the read task waits for each thread it
- * makes to begin, Z_ETIMEDOUT past it, the threads made stopped; stop_ms, in
- * the same build: how long zp_stop_read_task waits for the task's threads to
- * end, Z_ETIMEDOUT past it, the rest of them ending at their next turn and
- * waited for by a later zp_stop_read_task or the close, a start answering
- * ZEXT_ERR_READ_TASK_RUNS until one has. 0 for either: no deadline. Both are
- * the read task's alone: a path's task starts and stops with it.
+ * thread that starts it, policy and priority then 0.
+ * @arm(multi-threaded)
+ * start_ms, in a build with task-deadlines: how long a start of the read task
+ * waits for each thread it makes to begin, Z_ETIMEDOUT past it, the threads made
+ * stopped; stop_ms, in the same build: how long zp_stop_read_task waits for the
+ * task's threads to end, Z_ETIMEDOUT past it, the rest of them ending at their
+ * next turn and waited for by a later zp_stop_read_task or the close, a start
+ * answering ZEXT_ERR_READ_TASK_RUNS until one has. 0 for either: no deadline.
+ * Both are the read task's alone: a path's task starts and stops with it.
+ * @arm-end
  *
  * Since revision @abi-revision(task-names): name, the name each thread of the
  * task is given, copied by the function: at most ZEXT_TASK_NAME_BYTES - 1 bytes
@@ -459,7 +458,7 @@ typedef struct zext_task_attributes_t {
  * task-deadlines or on a platform that keeps none, and any attributes in a
  * library that runs every session on a thread of its own; Z_EINVAL for a
  * deadline stated of a path's task. A refused call changes nothing.
- * Requires: task-attributes, Z_FEATURE_MULTI_THREAD. Unstable. */
+ * Requires: task-attributes. Unstable. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_task_set_attributes(
     const z_loaned_session_t *session, size_t index,
     const zext_task_attributes_t *attributes);
@@ -637,8 +636,8 @@ zext_close_options_default(zext_close_options_t *options);
  * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
  * for a kind this build does not declare, and from a library that takes no
  * declarations at the open. An array refused for its sizes is left as it
- * was. Z_EINVAL, before anything is taken, for a start no ZEXT_OPEN_START_*
- * names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
+ * was. Z_EINVAL, the config consumed and every callback dropped, for a start
+ * no ZEXT_OPEN_START_* names or a reserved byte set. With ZEXT_OPEN_START_LATER the session is
  * prepared: made, its memory taken and its array declared, with no link opened, no socket bound
  * and no read task started; every declare function works on it, nothing is
  * sent, and zext_session_start starts it. A put, a delete, a publisher's put
@@ -659,11 +658,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
  * started already, nothing changed; ZEXT_ERR_SESSION_CLOSED for a closed one;
  * for links refused, the code z_open answers them with, the session closed.
  * @arm(multi-threaded)
- * In the multi-threaded arm it then starts the read task the open's options
- * asked for: for one that did not start, zp_start_read_task's code, the links
- * open. Until it returns, a read task asked of the session
- * (zp_start_read_task, zext_session_task_run) is refused
- * ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed.
+ * It then starts the read task the open's options asked for: for one that did
+ * not start, zp_start_read_task's code, the links open. Until it returns, a
+ * read task asked of the session (zp_start_read_task, zext_session_task_run) is
+ * refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed.
  * @arm-end
  * Since revision @abi-revision(open-start-later).
  * Requires: open-declared. Experimental. */
@@ -737,14 +735,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * The first step made of the session begins its links and the steps after it
  * complete them, whoever makes them.
  * @arm(multi-threaded)
- * In the multi-threaded arm the library's read task makes them on its thread,
- * zext_session_task_run on the program's, or, for a session no task reads,
- * zext_session_step.
+ * The library's read task makes them on its thread, zext_session_task_run on
+ * the program's, or, for a session no task reads, zext_session_step.
  * @arm-end
  * @arm(single-threaded)
- * In the single-threaded arm, where no task reads a session, zp_read,
- * zp_spin_once, zp_send_keep_alive, zp_send_join and zext_session_step make
- * them.
+ * No task reads a session: zp_read, zp_spin_once, zp_send_keep_alive,
+ * zp_send_join and zext_session_step make them.
  * @arm-end
  * A session never stepped sends nothing and fails nothing, and the time its
  * config gives its connection is counted from the first step. A put, a

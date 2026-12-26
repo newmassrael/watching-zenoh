@@ -220,6 +220,11 @@ wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 0  # WZ_COOP_VALUE_LO
 wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf 1  # wz-capi-coop --features <4> tests::atomic_tx::through_the_gate::
 wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 0  # wz-capi-coop --features <4> tests::atomic_tx::through_the_gate::size::
 wz-capi-coop:tests::best_matching:::757ebee7 2  # wz-capi-coop --features <6> tests::best_matching::
+wz-capi-coop:tests::calls_beside_a_loss:::3de47024 41  # wz-capi-coop --features <4> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::6c775a46 32  # wz-capi-coop --features <21> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::836ad3e0 16  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <4> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::943e1e58 40  # wz-capi-coop --features <3> tests::calls_beside_a_loss::
+wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf 16  # wz-capi-coop --features <1> tests::calls_beside_a_loss::
 wz-capi-coop:tests::compression:::259c0c9b 0  # wz-capi-coop --features <3> tests::compression::
 wz-capi-coop:tests::compression:::f1feef17 0  # wz-capi-coop --features <9> tests::compression::
 wz-capi-coop:tests::congestion:::21519900 18  # wz-capi-coop --features <1> tests::congestion::
@@ -862,12 +867,6 @@ wz-runtime-tokio:loop_peers:::7c3b1362 0  # wz-runtime-tokio --features <4> loop
 wz-runtime-tokio:multicast_glue:4c31cf14 0  # wz-runtime-tokio --features <2> multicast_glue
 wz-runtime-tokio:node_declaration:::feee384c 0  # wz-runtime-tokio --features <2> node_declaration::
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 0  # wz-runtime-tokio --features <3> runtime_pool::span_tests::
-wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa 0  # wz-runtime-tokio --features <8> session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived
-wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb 0  # WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on wz-runtime-tokio --features <1> session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says
-wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa 0  # wz-runtime-tokio --features <8> session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told
-wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc 2  # wz-runtime-tokio --features <1> session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes
-wz-runtime-tokio:session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final:bf7e82aa 0  # wz-runtime-tokio --features <8> session::tests::each_listener_is_told_once_when_the_peers_initial_declarations_are_final
-wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e 0  # wz-runtime-tokio --features <3> session::tests::the_faces_over_one_half_open_its_routing_spans_once
 wz-runtime-tokio:session_lifecycle_open:::e7991daf 0  # wz-runtime-tokio --features <7> session_lifecycle_open::
 wz-runtime-tokio:storage_manager_service:::f352181b 0  # wz-runtime-tokio --features <2> storage_manager_service::
 wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 0  # wz-runtime-tokio --features <1> zenoh_config_runtime_tests::

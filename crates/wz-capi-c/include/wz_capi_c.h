@@ -896,6 +896,20 @@ z_result_t wz_capi_c_session_max_message_bytes(const z_loaned_session_t *session
                                                size_t *out);
 
 /* ------------------------------------------------------------------ *
+ * A timestamp stated by a publisher's write (revision
+ * @abi-revision(timed-put-c)).
+ *
+ * On a session whose policy entity-timestamp-opt-in is on, a
+ * z_publisher_put or z_publisher_delete whose options state a timestamp
+ * is refused with Z_EUNAVAILABLE BEFORE anything leaves: the policy lets
+ * a publisher write with a time only where it was declared to stamp, and
+ * zenoh-c declares none that is. One that states no timestamp is sent,
+ * and z_put and z_delete of the session are not asked. The policy is off
+ * where nothing turns it on, and then the time stated is the one sent,
+ * as zenoh-c sends it.
+ * ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ *
  * Group membership: zenoh-ext's Group / Member / GroupEvent. Revision
  * @abi-revision(group-membership). Present only where
  * Z_FEATURE_UNSTABLE_API is, as every ze_ function is: upstream marks zenoh-ext's group unstable; and only in a
@@ -1570,8 +1584,8 @@ typedef struct wz_capi_c_entity_ext_t {
 
 /* What a put, a delete or a publisher declaration states. `attempts` zero
  * states no retry; `all_or_none` non-zero states the all-or-none form: the
- * publish begins once every link it may use has room for it, or for as much of
- * it as the link's queue holds, and is dropped on all of them while one has
+ * publish begins once every link it may use, a multicast group among them, has
+ * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
  * A link lost on the way is a lost link as any other, as one lost with a short
  * publish still in its stack is: the code does not count it, and the node at

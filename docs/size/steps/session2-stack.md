@@ -856,7 +856,7 @@ and a stream that is told of a pool for its receive takes the pool only once no 
 | a read of another thread meanwhile | finds the seat, or the row's read slot, taken | the same: the turn holds both across the hand |
 | a close made in the callback | ends the walk before the next record, and the link goes once the read has returned | the same |
 
-`a_query_is_called_for_once_the_receive_has_returned` holds the first two,
+`a_query_is_called_for_while_its_datagram_is_held` holds the first two,
 `a_queryables_callback_that_closes_its_session_reads_its_query_until_it_returns` the last. One body in both
 thread forms: the read is the same function in each. A link that keeps no input (lwIP, DTLS), a group and a
 batch inflated to a buffer of its own stay on the hand under the walk, so their bound does not move
@@ -1331,3 +1331,116 @@ packed state of its receive.
 | | lines added, comments among them | deleted |
 | --- | ---: | ---: |
 | S2Q-18a, with its tests | 249 | 108 |
+
+### 9.16 S2Q-17: a reply is handed from where it was read, each kind under its own frame
+
+What a reply says was written to its place, read back into a record of its own, and that record copied once more before the
+get's callback was called over it. `hand_reply` now completes the record where `ReplyAsk::lent` made it and hands that one.
+A library that lends alone keeps no owned projection, so a reply it could not lend is left with its id and no view, and the
+second reader of a Response's view is not built.
+
+A reply and the end of a request's replies were handed under the frame a Request is handed under, for one body handed the
+three. `hand_asked` now only tells an answer from a Request and goes on to a body for each. With the answer's body called
+from the Request's, a reply's callback stood over 1,648 bytes in place of 1,600 **M**; the two had to stand apart.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `hand_asked` | 672 | 8 |
+| a Request's hand | in `hand_asked` | 656 |
+| an answer's hand | in `hand_asked` | 192 |
+| `hand_reply` | 928 | 800 |
+| under a reply's callback, of these | 1,600 | 992 |
+| under a query's callback, of these | 672 | 656 |
+| `ReplyAsk::lent` and `ReplyAsk::read_said`, returned before the callback | 240, 216 | within `hand_reply` and `leave` |
+
+**The images** over main `00b358ab6ac` **M**: nostd +16, pdef -636, api -604, RAM 0. The nostd's 16 are
+`hand_lent_push_held`, whose body's parts are written into a place it lends; they are S2Q-19's to pay with S2Q-18a's 48. The
+two hands apart cost 48 of the api image, which was -652 without them. The instructions are not measured.
+
+Of S2Q-16's 1,328 bytes the pdef has 656 left to pay after this step and S2Q-18a's 36.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-17, with its tests | 218 | 90 |
+
+### 9.17 S2Q-19: a reply passes through as few bodies as before it was left
+
+S2Q-16 took the frames of a read off a reply's callback and paid in code: a reply passes through four bodies more, and three
+that served a whole place run once for each record. The cells of a stream's queries lose by the lines of code they fetch,
+and the lines of data did not grow. Other landings lie between the two commits; these bodies are the step's. Code lines a run of 16 queries misses, the mean of twenty link orders **M**:
+
+| | stream-query-to, one thread | | stream-query-policy, threads | |
+| --- | ---: | ---: | ---: | ---: |
+| | `1ad0159f047` | `29c6441c7ad` | `1ad0159f047` | `29c6441c7ad` |
+| `hand_asked` | 0 | 62 | 0 | 104 |
+| `ReplyAsk::lent` | 0 | 88 | 0 | 125 |
+| `ReplyAsk::read_said` | 0 | 63 | 0 | 64 |
+| `AskPlace::leave` | 0 | 43 | 0 | 48 |
+| `take_held` and `walk_read` | 16 | 40 | 17 | 67 |
+| `receive_placed` and `let_go_lent` | 29 | 56 | 46 | 73 |
+| `hand_reply` | 117 | 82 | 185 | 143 |
+| `decode_responder_ext_body` | 23 | 0 | 20 | 0 |
+| all code lines | 5,986 | 6,616 | 7,565 | 8,656 |
+| all lines | 6,119 | 6,753 | 7,754 | 8,808 |
+| the reference, all lines | | 6,625 | | 8,293 |
+
+RXS's step 5d-1 reads on in the unit a record was left in, which is `take_held`, `walk_read` and `receive_placed`. S2Q-17
+took `ReplyAsk::lent` and `read_said` as bodies of their own. What stays is that a reply is written to a place by one body
+and read from it by another.
+
+**The design.** The walk is to stop at a Response with its bytes unread: it leaves where the record begins and what the walk
+judged of its header. The hand reads the record there, once, by a body that returns before the callback, straight into the
+record the callback is handed, and tells the walk where the next one begins. `ReplyAsk`, `AskPlace::leave`'s arm of it and
+`Asked::Viewed` go. The bodies a reply passes through are then the walk, the read and `hand_reply`. The read's frame is
+beside the callback's chain and not under it, so the 992 bytes above are kept.
+
+- Target: code lines under 5,986 and 7,565, and stream-reply-error with one thread under 190,017 instructions.
+- To be settled before it is built: where a Response that does not parse ends its link, for its walk will have returned.
+- To be measured first, with 5d-1 and S2Q-17 both on main: the stack and the lines of the three cells.
+
+### 9.18 S2A-1: a query is answered under the frames it needs
+
+The callback of a query stood over the room of a key that has to be composed, over a second record of the query and over a
+record of what the program was lent that held each part twice.
+
+| what lay under the callback | why it lay there | after |
+| --- | --- | --- |
+| the 264-byte room of a composed key in `request` | a key by an id with a suffix, or one of the session's own space, is composed; a literal key or a declared id lies whole and needs none | `request_composed` holds it, and only a key that must be composed goes there |
+| the 168-byte record of the query in `run_peer_queryable` | it was filled, then shown | each callback is shown the query by `PeerQuery::shown`, which returns before the call |
+| `QueryMarshal`'s views beside what keeps them | the call of a program and a query it keeps were one record of both | each part is held once, and what a kept query needs is taken when it is kept |
+
+A marshal cannot leave the callback's side: the program reads it during the call, and a place of its own in the query's row
+would grow the session.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `run_peer_queryable` | 672 | 320 |
+| a Request's hand | 656 | 176, and 288 in `request_in` |
+| `request_composed`, for a composed key alone | in `request_in` | 272 |
+| `write_at` | 96 | 80 |
+| `write_for_call`, `ask_library` | in `run_peer_queryable` | 240, 192, beside the callback |
+| `send_reply`, `reply_query`, `call_pinned`, `dispatch` | 592, 432, 400, 400 | the same |
+
+Under a query's callback 544 bytes less. The session's peak was read as 4,968 at S2Q-17 and is to come under 3,096, so
+`send_reply`, `reply_query`, `dispatch` and `call_pinned` are next.
+
+**The images** over `f1819ba6b45` **M**: nostd -48, pdef +144, api -32, RAM 0. The nostd's 48 pay S2Q-17's 16 and 32 of
+S2Q-18a's 48. The pdef's 144 are the bodies that now stand apart; S2R-8 is to pay them, by the read of a Response it
+deletes.
+
+### 9.19 S2G-1: a get asks the session itself only where a queryable stands
+
+A get that allows the session's own queryables owed a leg of the session's own whether or not one stood. A session that
+only asks took a Final's row, held the engine again, walked a table with no row, settled the leg and let it go, for each get.
+
+| body, sixteen gets of stream-reply-error at `dbbe7bbae9b` **M** | instructions | code lines |
+| --- | ---: | ---: |
+| `hand_own_get` | 2,816 | 20 |
+| its closure | 1,920 | 9 |
+| `pin_walk` | 992 | 8 |
+| `settle_leg`, the third of three calls | 1,072 | none, the peer's leg runs it |
+
+The issue reads whether the table has a row under the hold that takes the get, so a queryable declared meanwhile is asked
+or not as before: by the order of the two holds. No body goes, as a session with a queryable runs each of them. zenoh asks
+its own queryables by the same rule, those that match, and zenoh-pico makes the calls and hands the Final whether or not one
+stands.

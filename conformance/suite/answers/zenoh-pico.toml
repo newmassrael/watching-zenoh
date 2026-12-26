@@ -104,6 +104,14 @@ cites = [
 why = "A build with fragmentation, the default, states patch 1 in its Init."
 
 [[answer]]
+item = "T-QOS"
+answer = "no"
+cites = [
+    '`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_z_transport_message_t _z_t_msg_make_init_syn(z_whatami_t whatami, _z_id_t zid) {`',
+]
+why = "The Init a session sends carries no QoS extension, and a unicast session numbers its frames on the two channels of reliability alone."
+
+[[answer]]
 item = "N-QUERY"
 answer = "yes"
 cites = [
@@ -126,6 +134,14 @@ cites = [
     '`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LIVELINESS 1`',
 ]
 why = "Liveliness tokens are on in the default build."
+
+[[answer]]
+item = "N-INTEREST"
+answer = "no"
+cites = [
+    '`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`',
+]
+why = "An Interest over a unicast link is taken and nothing is done with it: a peer is told of every declaration, asked or not."
 
 [[answer]]
 item = "T-VERSION"

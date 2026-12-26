@@ -181,10 +181,9 @@ const ABSENT: [AbsentRow; 8] = [
 const UPSTREAM_PREFIXES: [&str; 3] = ["Z_", "ZC_", "ZENOH_"];
 
 /// The uncarried upstream set, each name written as `spelled` reads it.
-const UPSTREAM_UNCARRIED: [&str; 9] = [
+const UPSTREAM_UNCARRIED: [&str; 8] = [
     "Z__CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
     "Z__CONGESTION_CONTROL_DEFAULT",
-    "Z__KEYEXPR_CANON_SUCCESS",
     "Z__LINK_CAP_FLOW_DATAGRAM",
     "Z__LINK_CAP_TRANSPORT_RAWETH",
     "Z__LINK_CAP_TRANSPORT_UNICAST",

@@ -1558,14 +1558,39 @@ fn ask_of_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     tag: u64,
     token: Option<TokenRef>,
 ) -> Result<usize, Refusal> {
+    let name = wz_capi_port::GetsOwner::of_place(owner);
+    ask_named_under(engine, keyexpr, owner, tag, name, &remote_get(), token)
+}
+
+/// [`ask_of`] under the owner's name `name`, as `options` state the get.
+fn ask_named<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+) -> Result<usize, Refusal> {
+    ask_named_under(engine, keyexpr, owner, tag, name, options, None)
+}
+
+/// [`ask_named`], under `token` too where there is one.
+fn ask_named_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
     let owner = core::ptr::from_ref(owner)
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
     let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
-    let options = remote_get();
     let query = wz_session_core::query_parts::QueryAsk {
-        owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+        owner: Some(name),
         ..options.ask()
     };
     engine.issue_get(
@@ -1577,6 +1602,77 @@ fn ask_of_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         token,
         callback,
     )
+}
+
+/// A querier asks no more gets at once than `QUERIER_MAX_PENDING_QUERIES` admits, whichever way its
+/// ABI names it: the next is refused with nothing sent, and another querier, and an owner that is
+/// no querier, ask as if it were not there. Each end of a get gives its place back: a cancel, and
+/// a deadline. The CONTROL is the same gets under the limit as the build leaves it, all taken.
+/// Turned red by an issue that counts no querier's gets (`SessionTables::standing_gets_of` in
+/// `Session::issue_order`), one that counts every get of the session, or one that counts a get that
+/// ended.
+#[test]
+fn a_querier_past_its_bound_is_refused_alone_until_a_get_of_it_ends() {
+    use wz_capi_port::GetsOwner;
+    use wz_session_core::limit_binding::Quota;
+    const TIMEOUT_MS: u32 = 50;
+    for bound in [Some(2), None] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = match bound {
+                Some(most) => sim.config().under(super::entity_tables::lowered(|limits| {
+                    limits.select_querier_max_pending_queries(Quota::at_most(most))
+                })),
+                None => sim.config(),
+            };
+            let (router, engine) = opened(&sim, config, Command::Silence);
+            let owners: [&'static Owner; 3] = core::array::from_fn(|_| &*Box::leak(Box::default()));
+            let [one, other, column] = owners;
+            let asked = |owner, name| {
+                ask_named(&engine, "demo/g/a", owner, 1, name, &remote_get()).map_err(|_| ())
+            };
+            let refused = if bound.is_some() { Err(()) } else { Ok(1) };
+            for name in [GetsOwner::of_querier(one), GetsOwner::of_filter(9)] {
+                assert_eq!([asked(one, name), asked(one, name)], [Ok(1); 2]);
+                sim.rest(&engine);
+                let sent = router.seen(|s| s.queries);
+                assert_eq!(asked(one, name), refused, "the third of {name:?}");
+                sim.rest(&engine);
+                assert_eq!(
+                    router.seen(|s| s.queries) - sent,
+                    usize::from(bound.is_none()),
+                    "a refused get asks nobody"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+                assert_eq!(asked(one, name), Ok(1), "a cancel gives the places back");
+            }
+            let place = GetsOwner::of_place(column);
+            assert_eq!([(); 3].map(|()| asked(column, place)), [Ok(1); 3]);
+            let other_name = GetsOwner::of_querier(other);
+            let mut timed = remote_get();
+            timed.timeout_ms = TIMEOUT_MS;
+            for _ in 0..2 {
+                let issued = ask_named(&engine, "demo/g/a", other, 2, other_name, &timed);
+                assert_eq!(issued, Ok(1), "a querier of its own");
+            }
+            assert_eq!(asked(other, other_name), refused);
+            sim.advance_ms(u64::from(TIMEOUT_MS) + 10);
+            sim.rest(&engine);
+            let timed_out = other
+                .ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|tag| **tag == 2)
+                .count();
+            assert_eq!(timed_out, 2, "CONTROL: both met their deadline");
+            assert_eq!(
+                asked(other, other_name),
+                Ok(1),
+                "a deadline gives a place back"
+            );
+        });
+    }
 }
 
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get

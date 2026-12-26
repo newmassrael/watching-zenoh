@@ -1,0 +1,13 @@
+title = "a get asks the session itself only where a queryable stands"
+design = "docs/size/steps/session2-stack.md"
+section = "9.19"
+status = "branch"
+branch = "s2g1-1226"
+change = "I65c0cfd8a4a526944758730aece1a37ac74e266b"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# A path run less, and no body gone: a session with a queryable runs each of them. The images are
+# read after the step and recorded here; the instructions and the lines are the measuring lane's.
+deletes = ["the session's own leg of a get no queryable of it can answer"]
+after = ["S2A-1"]

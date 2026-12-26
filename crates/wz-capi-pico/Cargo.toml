@@ -427,8 +427,13 @@ query = ["wz-capi-coop?/query"]
 # the engine and in the port's order of an entity (`wz-capi-port`'s `queryable`).
 queryable = ["wz-capi-port/queryable", "wz-capi-coop?/queryable"]
 # `liveliness`: the token and the subscriber, both kinds turned on in the port's order
-# (`wz-capi-port`'s `liveliness`).
-liveliness = ["wz-capi-port/liveliness", "wz-capi-coop?/liveliness"]
+# (`wz-capi-port`'s `liveliness`), and the session's own tokens told to its own subscribers and
+# gets beside its peers' (the engine's `liveliness-to-self`), each token told.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # `liveliness-get`: the snapshot get of the liveliness plane. It is a query, so it needs the
 # requesting end of one, whose deadline the engine's every step sweeps. It holds the
 # get's cancellation token, which needs no `std`, as `query`'s does not.
@@ -724,10 +729,11 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `entity-link-table`: `zext_config_set_link_sets` and a config document's `zext/link-sets`
 # (with `config-document`), a config's numbered sets of links, which an entity of its closed key
 # set (`key-set-closed`) names in its own row; an entity declared with no set takes the one its row
-# names. wz's own and part of the unstable surface; a set is `switch-doors`', which it implies.
+# names. wz's own and part of the unstable surface; a set is `switch-doors`' and the rows that name
+# one are `key-set-closed`'s, which it implies: with no key set the open would refuse every table.
 # The set is read by this ABI when the entity is declared, before the declaration reaches the
 # engine, which carries nothing of its own for it.
-entity-link-table = ["switch-doors"]
+entity-link-table = ["switch-doors", "key-set-closed"]
 # `named-link-sets`: a set of a config document's `zext/link-sets` that names group rows by their
 # ids (`groups`) beside its slots, and bears a name of its own (`name`) that only the document and
 # the program composing it read. The open reads each id as the slot of its row's group, so a session
@@ -1688,7 +1694,7 @@ link-loss-detail = ["link-facts", "wz-capi-port/link-loss-detail", "wz-capi-coop
 # said: `z_link_interfaces` the NICs the link's stack named as it came up, `z_link_auth_identifier`
 # the common name of the certificate a `tls/` or `quic/` peer presented and `z_link_priorities` the
 # band the link's handshake settled, each asked back of the session by where the link's row names
-# them while that link stands; `z_link_group` a member's group;
+# them while that link stands;
 # `z_link_reliability` whether a unicast link delivers reliably. Off by default, where each answers
 # as zenoh-pico's stub does, and the link value keeps nothing beyond zenoh-pico's.
 link-accessors = ["connectivity", "wz-capi-coop?/link-accessors"]
@@ -2427,13 +2433,25 @@ name = "client_put_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
 # The tests whose subject is the host itself (`docs/design/system-test-place.md`), a process of
-# their own: the links a session opens on the host's sockets, in a build with the doors that state
-# them, which states its share of the pools as `wz_capi_pico_it` does, and the pages a session's open
-# and its faces write. Its modules carry the build each is of (`tests/system/main.rs`).
+# their own: the links a session opens on the host's sockets, in a build with the doors they are
+# opened through, which states its share of the pools as `wz_capi_pico_it` does, and the pages a
+# session's open and its faces write. Its modules carry the build each is of
+# (`tests/system/main.rs`).
 [[test]]
 name = "wz_capi_pico_system"
 path = "tests/system/main.rs"
 required-features = ["os-host", "peer", "multi-thread"]
+
+# Two more of them, each an executable of its own: one reads the process's event log, where another
+# test's session would write, and one states the runtime's limits, which is before the process's
+# first object.
+[[test]]
+name = "wz_capi_pico_tls_handshake_drop_event"
+path = "tests/system/tls_handshake_drop_event.rs"
+
+[[test]]
+name = "wz_capi_pico_open_takes_no_clock_bound_from_the_environment"
+path = "tests/system/open_takes_no_clock_bound_from_the_environment.rs"
 
 # A session that states no limit holds its build's bound of subscribers, and the one past it is
 # refused: a process of its own, as it fills the table the object pools would share with a
@@ -2605,10 +2623,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the
 # holds one put or one get costs the sessions, which `tests/it/files/lock_holds.rs` counts.
 wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }
-# The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate
+# The `tls/` link on the cooperative engine (`tests/system/files/tls_coop_roundtrip.rs`) states its certificate
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
-# The port pickers (`free_port`) and the self-signed `localhost` certificate of the TLS and QUIC
+# The ports a test keeps or picks and the self-signed `localhost` certificate of the TLS and QUIC
 # tests, from the crate that names no engine: a test build of this crate must not link the tokio
 # runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }

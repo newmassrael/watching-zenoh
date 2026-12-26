@@ -112,9 +112,9 @@ bound of their steps (the lease test steps bounded at 10 ms). The cause was the 
 not the engine. The round's form reads a record's parts only where its link lent them (`place` in
 `wz_session_core::round`, which keeps no area to copy a part into), and the first simulated ends
 copied each datagram out of the network and let the copy go, so every sample with a payload was
-refused there. Every link the engine opens on a host lends its datagram from a buffer of its own
-until its next receive (`lends_until_next_receive`: the UDP, stream and serial drivers) and keeps
-one its session stopped in (`keeps_input`); the simulated ends now do the same (section 3).
+refused there. Every link the engine opens on a host hands its datagram where it lies until the
+session is done with it (`SessionDatagramLink::next_unit`, `unit_over`) and keeps one its session
+stopped in (`AfterUnit::Keep`); the simulated ends now do the same (section 3).
 
 The engine's part holds as above: in the lane's form a step bounded at nothing makes a look of no
 time (no early return under `listen`, nor under `group` in the round's form), and what the look
@@ -225,9 +225,8 @@ a parameter of the open, and its waits are the stack's (`SessionLinks::waits`, `
   address and port, with the peer binding of a real datagram link
   (`wz_session_core::datagram_peer`) and the outbound slots a lend-only session needs. A
   datagram for an end nobody bound is lost, as UDP loses it. An end receives as the host's
-  datagram link does: it lends each datagram from a buffer of its own, where the datagram lies
-  until the end's next receive, and lends one its session asked it to keep again
-  (`lends_until_next_receive`, `keeps_input`).
+  datagram link does: it hands each datagram in a buffer of its own, where the datagram lies until
+  the session is done with it, and hands one its session kept again (`next_unit`, `unit_over`).
 - **Waits**: the session's ends are waited on by their owner (`input_wait`), as the host's links
   the engine opens are (`waited_by_owner`). A wait (`SimWaits`) takes no time: it turns the world,
   then finds ready exactly the ends that hold a datagram.

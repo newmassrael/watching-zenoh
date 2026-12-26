@@ -1677,6 +1677,10 @@ impl ExchangeFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ExchangeFold {
+    fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces> {
+        alloc::vec![&mut self.spaces]
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             table,
@@ -1930,7 +1934,7 @@ pub(crate) mod tests {
     }
 
     /// `DeclKexpr`: bind `id` to `suffix` in the SENDER's space.
-    pub(crate) fn declare_kexpr(id: u64, suffix: &'static str) -> Vec<u8> {
+    pub(crate) fn declare_kexpr(id: u64, suffix: &str) -> Vec<u8> {
         wz_codecs::lent::Declare {
             body: wz_codecs::lent::DeclareVariant::CodecZenohDeclKexpr(
                 wz_codecs::lent::DeclKexpr {

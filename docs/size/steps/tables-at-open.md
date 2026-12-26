@@ -1020,6 +1020,40 @@ walk 6.10 took out of the open, so the offsets stay.
 compares the shape by the same fields. A session that walks writes a plan of 240 B on its stack where
 it wrote one of 384.
 
+### 6.14 The open in two halves: what may refuse, and what is made
+
+Step `ALLOC-two-steps`, of the cell `open-close`. The open took a refusal at any of its parts, the
+tables made among them, so its making could not be asked for later than its call, and every table
+carried a branch that let the parts before it go. It is two bodies now:
+
+- **`Session::prepare_over`** asks everything the open may be refused for and takes everything it
+  takes: the image with its arena, the waits, the wakes, the ports' book, the peers' table and an
+  ABI's places. What the session keeps of its config, policy and key ids is written at the engine's
+  own place, so nothing the caller lent is read after it.
+- **`Session::build_over`** makes the tables from what lies there. It answers no refusal and takes no
+  memory, by its type and by a test that counts what the allocator is asked.
+
+A session prepared and let go of unbuilt is built and then dropped: the engine has one body that
+lets it go (`Prepared`'s drop), and no second one for a session half made.
+
+| what an open does | zenoh-pico | here |
+|---|---|---|
+| judges the id | `vendor/zenoh-pico/src/api/api.c` @ `_z_id_t zid = _z_session_get_zid(cfg);` | `prepare_over` |
+| makes the session and its tables' heads | `vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_init(_z_session_t *zn, const _z_id_t *zid) {`, refused at each mutex, and each refusal gives back those before it | the image in `prepare_over`, the tables in `build_over`, refused nowhere |
+| opens the links | `vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {` | `open_links_until`, after the build |
+| starts the tasks | `vendor/zenoh-pico/src/api/api.c` @ `_Z_SET_IF_OK(ret, _zp_start_transport_tasks(_Z_RC_IN_VAL(&zs->_rc)));` | the start |
+
+**What it deletes.** `assemble_unpublished`, `assemble_unpublished_by`, `assemble_unpublished_walked`,
+`LendAsks`, `claim_handle`, `make_value`, `keep_in`, `ExtRefused`, `name_peers` and the refusals of a
+pico session's `place_in` past its first half.
+
+**What it does not do yet.** Both halves run inside the call that opens, one after the other, so the
+two hand over what one frame held: a cost of this step alone. The steps after it make the dial role's
+face where the links open, and then run the whole second half at the start. The three are judged
+together: the sum of the prepare and the start does not grow over the tree before this step.
+
+**Sizes and instructions: not measured at the step's tip.** They are filed in its row when read.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default
@@ -1034,7 +1068,9 @@ it wrote one of 384.
 5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
 6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
    step 4 into its one rule.
-7. **ALLOC-2**: section 4. Done.
+7. **ALLOC-two-steps** (6.14): the open's two halves, the first of three steps that move the second to
+   the start.
+8. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree.

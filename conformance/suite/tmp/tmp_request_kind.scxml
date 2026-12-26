@@ -19,6 +19,7 @@
       <sce:variant name="SESSION_OPEN" value="1"/>
       <sce:variant name="SESSION_CLOSE" value="2"/>
       <sce:variant name="SESSION_ZID" value="3"/>
+      <sce:variant name="TIMESTAMP_NEW" value="4"/>
       <sce:variant name="KEYEXPR_DECLARE" value="10"/>
       <sce:variant name="KEYEXPR_UNDECLARE" value="11"/>
       <sce:variant name="PUBLISHER_DECLARE" value="12"/>

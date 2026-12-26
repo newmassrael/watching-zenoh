@@ -1524,6 +1524,7 @@ mod world {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(zid),
+                peer_slots: Some(crate::SessionPeerSlots(peers)),
                 ..config
             })
             .dial(endpoints)
@@ -1531,11 +1532,6 @@ mod world {
         let engine = sim
             .open_ip_keyed(at, config, sets_policy(), crate::OpenKeyIds::none())
             .expect("the session opens");
-        assert_eq!(
-            engine.name_peers(peers),
-            Ok(true),
-            "the table is the session's"
-        );
         let bound = crate::tests::listened(&engine);
         assert_eq!(bound.len(), ports, "each port of the list is bound");
         (sim.hand(engine), bound)
@@ -1624,43 +1620,52 @@ mod world {
         });
     }
 
-    /// A table whose slot the session numbers a link of its own by is refused, and a node named
-    /// twice: the slot of the one port, the same node by two rows. A slot past the ports is the
-    /// CONTROL, and so is the first connect row's of a session that dials none. Turned red by a judge that misses the session's own numbering.
+    /// An open whose table of peers gives a slot the session numbers a link of its own by is
+    /// refused, and one that names a node twice: the slot of the one port, the same node by two
+    /// rows. A slot past the ports is the CONTROL, and so is the first connect row's of a session
+    /// that dials none. Turned red by a judge that misses the session's own numbering, or by an open
+    /// that reads no table.
     #[test]
     fn a_table_naming_a_slot_of_the_session_or_a_node_twice_is_refused() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let config = client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa2),
-                    ..config
-                })
-                .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
-            let engine = sim
-                .open_ip_keyed(
+            let refused = |peers: &'static [PeerSlotRow]| {
+                let config = client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa2),
+                        peer_slots: Some(crate::SessionPeerSlots(peers)),
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                sim.open_ip_keyed(
                     SESSION_HOST,
                     config,
                     sets_policy(),
                     crate::OpenKeyIds::none(),
                 )
-                .expect("the session opens");
+                .err()
+            };
             assert_eq!(
-                engine.name_peers(named(0xc1, PORTS.start)),
-                Err(PeerSlotError::SlotTaken(PORTS.start))
+                refused(named(0xc1, PORTS.start)),
+                Some(crate::OpenError::PeerSlots(PeerSlotError::SlotTaken(
+                    PORTS.start
+                )))
             );
             let twice: &'static [PeerSlotRow] =
                 Box::leak(Box::new([named(0xc1, PEER_A)[0], named(0xc1, PEER_B)[0]]));
-            assert_eq!(engine.name_peers(twice), Err(PeerSlotError::ZidTwice));
             assert_eq!(
-                engine.name_peers(named(0xc1, PORTS.start + 1)),
-                Ok(true),
+                refused(twice),
+                Some(crate::OpenError::PeerSlots(PeerSlotError::ZidTwice))
+            );
+            assert_eq!(
+                refused(named(0xc1, PORTS.start + 1)),
+                None,
                 "CONTROL: past the port"
             );
             assert_eq!(
-                engine.name_peers(named(0xc1, super::DIALLED)),
-                Ok(true),
+                refused(named(0xc1, super::DIALLED)),
+                None,
                 "a session that dials no row numbers no connect row"
             );
         });
@@ -2235,7 +2240,7 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 #[cfg(feature = "liveliness-to-self")]
-                liveliness_to_self: Some(crate::LivelinessToSelf),
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
                 ..config
             }),
             sets_policy(),
@@ -2332,6 +2337,12 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
             || router.seen(|s| s.tokens == [dialled.clone()]),
         );
         assert_eq!(state(every_row), None, "a retracted token stands nowhere");
+        let own_gone: &[&str] = if cfg!(feature = "liveliness-to-self") {
+            &["demo/sets/away", "demo/sets/every"]
+        } else {
+            &[]
+        };
+        assert_eq!(own.lock()[own_told.len()..], *own_gone, "and its going");
         #[cfg(all(feature = "listen", feature = "interest-answer"))]
         assert_eq!(
             router.seen(|s| s.undeclared_tokens.clone()),

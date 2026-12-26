@@ -43,7 +43,7 @@ use crate::publication::zext_retry_t;
 use crate::pubsub::z_source_info_t;
 #[cfg(feature = "publisher-metadata")]
 use crate::result::ZEXT_ERR_BUSY;
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use crate::session::EngineHold;
 use crate::session_value::SessionValue;
 use crate::write_filter::WriteFilter;
@@ -290,7 +290,7 @@ impl<'h> Record<'h> {
     /// session.
     pub(crate) fn of(filter: &'h WriteFilter, engine: &'h EngineHold) -> Option<Self> {
         let room = filter.room(engine)?;
-        let held = SessionValue::of(engine)?.settings();
+        let held = SessionValue::of(engine).settings();
         // SAFETY: the room is the filter's, which stands while its owner lends `filter`, was zero
         // as it was made, and is asked for by [`Self::with_room`] alone.
         unsafe { Self::in_room(room, held) }
@@ -300,7 +300,7 @@ impl<'h> Record<'h> {
     /// saying nothing, with room for no metadata, where it had none. Refused as [`Self::of`] is
     /// answered none, and where the session has no room for it.
     pub(crate) fn kept_held(held: &crate::session::HeldFilter<'h>) -> Result<Self, ZResult> {
-        let lock = SessionValue::in_held(held).ok_or(Z_ERR_GENERIC)?.settings();
+        let lock = SessionValue::in_held(held).settings();
         let at = WriteFilter::keep_room_held(held, LEAST_BYTES)?;
         // SAFETY: as in [`Self::of`].
         unsafe { Self::in_room(at, lock) }.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -309,7 +309,7 @@ impl<'h> Record<'h> {
     /// [`Self::of`] of the publisher whose write filter's row `held` lends, under that hold.
     pub(crate) fn of_held(held: &crate::session::HeldFilter<'h>) -> Option<Self> {
         let room = held.room()?;
-        let lock = SessionValue::in_held(held)?.settings();
+        let lock = SessionValue::in_held(held).settings();
         // SAFETY: as in [`Self::of`].
         unsafe { Self::in_room(room, lock) }
     }
@@ -322,7 +322,7 @@ impl<'h> Record<'h> {
         engine: &'h EngineHold,
         room: MetadataRoom,
     ) -> Result<Self, ZResult> {
-        let held = SessionValue::of(engine).ok_or(Z_ERR_GENERIC)?.settings();
+        let held = SessionValue::of(engine).settings();
         let bytes = room.record_bytes().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         let at = filter.keep_room(engine, bytes)?;
         // SAFETY: as in [`Self::of`].

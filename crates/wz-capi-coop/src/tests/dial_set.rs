@@ -1091,7 +1091,9 @@ fn an_open_is_held_until_the_endpoint_it_tries_once_was_tried() {
             .open(&sim, to, &dials)
             .expect("an open that waits for no link");
         let began = sim.clock().now_us();
-        StartWindow::tried_once(once, Duration::from_secs(1)).hold(&engine);
+        StartWindow::tried_once(once, Duration::from_secs(1))
+            .hold(&engine)
+            .expect("no bound of its phase");
         let held = (sim.clock().now_us() - began) / 1_000;
         (held, engine.endpoint_up(0))
     };
@@ -1103,6 +1105,81 @@ fn an_open_is_held_until_the_endpoint_it_tries_once_was_tried() {
         (0, false),
         "CONTROL"
     );
+}
+
+/// The open of a peer that tries an endpoint once fails once its connect phase is out of time with
+/// that try under way, whether it connects another behind it or tries each once, and though it may
+/// open with none of them. The CONTROLs open: the one whose endpoint was refused or reached before
+/// that, one whose phase is longer than the try, and one whose phase has no bound. Turned red by a
+/// hold that reads no bound of the phase, or that takes a try given up in time for one it cut off
+/// (`StartWindow::hold`).
+#[cfg(feature = "open-plan")]
+#[test]
+fn an_open_whose_connect_phase_is_out_of_time_with_a_try_under_way_fails() {
+    use crate::open_plan::{dials_behind, tried_once_first, CoopBuild};
+    use crate::start_window::{ConnectTimedOut, StartWindow};
+    use wz_open_plan::open_plan::{dial_role, OpenPlan, StatedEndpoints};
+    use wz_session_core::policy::Original;
+
+    let mixed = [format!("{SECOND_AT}{NO_WAIT}"), STAND_IN_AT.to_string()];
+    let once = [
+        format!("{SECOND_AT}{NO_WAIT}"),
+        format!("{STAND_IN_AT}{NO_WAIT}"),
+    ];
+    let held = |ends: &[String], timeout_ms: i64, met: DialPlan| {
+        let to: Vec<String> = ends.iter().map(|at| format!("udp/{at}")).collect();
+        let document = format!(
+            r#"{{ mode: "peer", connect: {{ timeout_ms: {timeout_ms} }},
+                  open: {{ return_conditions: {{ connect_scouted: false }} }},
+                  scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }},
+                  transport: {{ unicast: {{ open_timeout: 50 }} }} }}"#
+        );
+        let plan = OpenPlan::resolve::<CoopBuild>(
+            dial_role::<CoopBuild>(Some("peer")),
+            StatedEndpoints {
+                connect: to.clone().into(),
+                listen: Default::default(),
+            },
+            Some(&document),
+            Original::ZenohC,
+        )
+        .expect("a document this engine reads");
+        let plan = tried_once_first(plan);
+        assert_eq!(plan.connect[..], to[..], "the one tried once is the first");
+        assert!(dials_behind(&plan), "{document}: the open is the hold's");
+        let sim = Sim::new(0x5eed_d1ae);
+        let _first = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let _second = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), met);
+        let engine = Lists::Peer
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        let began = sim.clock().now_us();
+        let held = StartWindow::of(&plan).hold(&engine);
+        ((sim.clock().now_us() - began) / 1_000, held)
+    };
+    for ends in [&mixed, &once] {
+        let out_of_time = Err(ConnectTimedOut);
+        assert_eq!(
+            held(ends, 30, DialPlan::Unanswered),
+            (30, out_of_time),
+            "{ends:?}"
+        );
+        for (timeout_ms, met, over_ms) in [
+            (30, DialPlan::RefusedAfter(20), 20),
+            (30, DialPlan::MadeAfter(20), 20),
+            (70, DialPlan::Unanswered, 50),
+        ] {
+            assert_eq!(
+                held(ends, timeout_ms, met),
+                (over_ms, Ok(())),
+                "CONTROL: {timeout_ms} ms, {met:?}, {ends:?}"
+            );
+        }
+    }
+    // A list tried once under no bound is the engine's open to wait for.
+    assert_eq!(held(&mixed, -1, DialPlan::Unanswered), (50, Ok(())));
 }
 
 /// An endpoint dialled beside the dial role's is tried once its face came up or went, and not while

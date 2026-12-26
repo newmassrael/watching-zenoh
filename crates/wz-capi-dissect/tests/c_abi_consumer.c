@@ -5279,8 +5279,10 @@ int main(void) {
      * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
      * message. Keys arrive; nothing retires.
      * 9: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
-     * nothing retires. */
-    revisioned[4].revision = 9;
+     * nothing retires.
+     * 10: `body_bytes` counts what a message leaves when its body goes, and a
+     * declaration. A value moves under a stationary key; nothing retires. */
+    revisioned[4].revision = 10;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;

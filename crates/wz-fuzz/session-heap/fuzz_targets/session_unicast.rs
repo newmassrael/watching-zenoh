@@ -34,7 +34,9 @@ use wz_host_test_support::fed_input::{
 use wz_runtime_coop::ip_link::owned_link;
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::owned_session::{owned_actions, OwnedPump};
-use wz_runtime_coop::session_drive::{SessionDatagramLink, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::session_drive::{
+    AfterUnit, HeldUnit, SessionDatagramLink, SessionDriveConfig, SessionRole,
+};
 use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::driver_loop::IterationEvent;
@@ -101,12 +103,21 @@ impl Feed {
 impl SessionDatagramLink for Feed {
     fn service(&self) {}
 
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        let Some(datagram) = self.0.borrow_mut().pop_front() else {
-            return false;
-        };
-        f(&datagram);
-        true
+    fn next_unit(&self) -> Option<HeldUnit> {
+        let queue = self.0.borrow();
+        // SAFETY: a queued datagram's bytes lie on the heap, moved and written by none, until
+        // `unit_over` takes it off the queue.
+        queue
+            .front()
+            .map(|datagram| unsafe { HeldUnit::at(datagram, 0) })
+    }
+
+    fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
+        let kept = after == AfterUnit::Keep;
+        if !kept {
+            self.0.borrow_mut().pop_front();
+        }
+        kept
     }
 }
 

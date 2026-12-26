@@ -613,24 +613,49 @@ fn keyless_declaration(
         .map(|declare| NetworkMessage::Declare(Box::new(declare)))
 }
 
-/// Whether a queryable declared on `declared`, held in the hat of `region`, meets a querier's key
-/// `keyexpr`. The session counts its own queryables that intersect the key, or the complete ones
-/// that include it when the querier asks for those (`zenoh/src/api/session.rs` @
-/// `fn matching_status_local`); the hat counts the queryables of the faces by inclusion, complete
-/// or not.
-fn queryable_meets(
-    region: Region,
-    declared: &str,
-    keyexpr: &str,
-    complete: bool,
+/// Which queryables a querier's key counts, read off what is asked of the tables
+/// ([`QueryableRule::of`]).
+#[derive(Clone, Copy)]
+struct QueryableRule {
+    /// Only a complete one that includes the key.
     complete_required: bool,
-) -> bool {
-    let covers = if region == Region::Local && !complete_required {
-        keyexpr_intersects(declared, keyexpr)
-    } else {
-        wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
-    };
-    covers && (!complete_required || complete)
+    /// Of another node's, only one that includes the key.
+    includes: bool,
+}
+
+impl QueryableRule {
+    /// The rule `plane` counts by under the node's `policy`, `None` for one that counts no
+    /// queryable. The session counts its own queryables that intersect the key, or the complete
+    /// ones that include it when the querier asks for those (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local`). Those of the faces a matching status counts as
+    /// `querier-matching-includes` says: on, by inclusion, complete or not, as zenoh's hats do
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`); off, as the
+    /// session's own.
+    fn of(plane: MatchPlane, policy: &wz_session_core::policy::SessionPolicy) -> Option<Self> {
+        match plane {
+            MatchPlane::Subscribers => None,
+            MatchPlane::Queryables { complete_required } => Some(Self {
+                complete_required,
+                includes: policy.querier_matching_includes(),
+            }),
+            MatchPlane::Answering { complete_required } => Some(Self {
+                complete_required,
+                includes: false,
+            }),
+        }
+    }
+
+    /// Whether the queryable declared on `declared`, `complete` or not, held in the hat of
+    /// `region`, counts for `keyexpr`.
+    fn counts(self, region: Region, declared: &str, complete: bool, keyexpr: &str) -> bool {
+        let by_inclusion = self.complete_required || (self.includes && region != Region::Local);
+        let covers = if by_inclusion {
+            wz_session_core::keyexpr_match::keyexpr_includes(declared, keyexpr)
+        } else {
+            keyexpr_intersects(declared, keyexpr)
+        };
+        covers && (!self.complete_required || complete)
+    }
 }
 
 /// The region a router's CLIENTS land in, which a broker hat serves. It has no
@@ -2259,6 +2284,9 @@ struct RouterFaceState {
     /// the link came up is held when the program can declare anything
     /// ([`FaceRouter::initial_declares_pending`]). Set by the arrival, never by a timer.
     initial_final: bool,
+    /// Whether the far end told this node a link-state list since the face came up, one of no
+    /// entry among them ([`FaceRouter::list_told`]).
+    list_told: bool,
     /// How often the aliases above changed ([`OnTables::absorb_keyexpr_declaration`]): the legs the
     /// face keeps for them ([`AliasRoutes`]) are of one count alone.
     aliases_changed: u64,
@@ -3249,13 +3277,18 @@ pub enum LocalFaceEvent {
     Changed,
 }
 
-/// Which declarations a watch of the node's own face counts: the subscribers that intersect a
-/// key (a publisher), or the queryables that do (a querier), those that include the key when the
-/// querier asks for completeness (a target of `AllComplete`).
+/// Which declarations a watch of the node's own face counts. A querier that asks for completeness
+/// (a target of `AllComplete`) counts only a complete queryable that includes its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchPlane {
+    /// The subscribers that intersect a key, a publisher's.
     Subscribers,
+    /// The queryables a matching status of a querier counts, which the `querier-matching-includes`
+    /// policy of the node says.
     Queryables { complete_required: bool },
+    /// The queryables a get on a key is sent to: every one that intersects it, whatever a matching
+    /// status counts.
+    Answering { complete_required: bool },
 }
 
 /// What receives what the router tells its own `Local` face (see
@@ -5203,6 +5236,7 @@ router_entry_points! { on_tables:
     fn ingested(&self) -> usize;
     fn initial_declares_pending(&self) -> usize;
     fn initial_declarations_owed(&self, id: FaceId) -> Option<bool>;
+    fn list_told(&self, id: FaceId) -> bool;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
     fn data_sent(&self) -> usize;
@@ -5399,12 +5433,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
                 self.reply_bounds(),
                 |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                    self.on_tables().send_queryable_reply(
-                        wz_session_core::query::QueryReply::from_parts(parts),
-                        inbound,
-                        reliable,
-                        namespaced,
-                    );
+                    self.on_tables()
+                        .send_queryable_reply(parts, inbound, reliable, namespaced)
                 },
             );
             let mut responder = QueryResponder::new(
@@ -5743,7 +5773,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
         match plane {
             MatchPlane::Subscribers => self.policy.local_subscriber(),
-            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+            MatchPlane::Queryables { .. } | MatchPlane::Answering { .. } => {
+                self.policy.local_queryable()
+            }
         }
     }
 
@@ -6635,6 +6667,16 @@ impl<
             !state.facts.initial_final
                 && self.exchanges_initial_declarations(state.runtime.tier, &state.runtime.actions)
         })
+    }
+
+    /// Whether the far end of face `id` told this node a link-state list since the face came up,
+    /// whatever the list held: what an open waits for of a node that ends no declarations. No for
+    /// a face the node does not hold.
+    pub fn list_told(&self, id: FaceId) -> bool {
+        self.tables
+            .faces
+            .get(&id)
+            .is_some_and(|state| state.facts.list_told)
     }
 
     /// How many nodes an autoconnect dial was sent for whose face has not come up
@@ -8513,6 +8555,9 @@ impl<
         // originate, so a later tier cannot be added and silently miss it.
         self.emit_dial_intents(tier, &changes);
         self.ingested.bump();
+        if let Some(face) = self.tables.face_mut(face) {
+            face.list_told = true;
+        }
         changes
     }
 
@@ -9986,7 +10031,9 @@ impl<
     fn send_own_interest(&self, face: FaceId, id: u64, keyexpr: &str, plane: OwnInterestPlane) {
         use wz_session_core::interest_build::{build_interest_propagated, InterestKinds};
         // A publisher's or a querier's interest the node sends on, stamped as upstream's hat
-        // stamps the ones it propagates; a liveliness subscriber's as its session sends it.
+        // stamps the ones it propagates; a liveliness subscriber's as its session sends it, in the
+        // form the node's policies state (`liveliness-interest-keyexprs`,
+        // `liveliness-interest-qos`).
         let built = match plane {
             OwnInterestPlane::Subscribers => build_interest_propagated(
                 id,
@@ -10004,9 +10051,10 @@ impl<
             ),
             #[cfg(feature = "routing-token-tables")]
             OwnInterestPlane::Tokens { history } => {
-                wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                wz_session_core::interest_build::build_interest_asked(
                     id,
-                    history,
+                    wz_session_core::interest_build::InterestAsk::tokens(history, true),
+                    wz_session_core::policy::InterestForm::of(&self.policy),
                     0,
                     Some(keyexpr),
                 )
@@ -14259,49 +14307,38 @@ impl<
         keyexpr: &str,
     ) -> bool {
         let declared_by = |by: &Zid| state.runtime.peer_zid.as_ref() == Some(by);
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             region != Region::Local
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => hat
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .matching_entries(keyexpr, None)
                         .iter()
                         .any(|(_, by, _)| declared_by(by)),
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, by, info)| {
                                 declared_by(by)
-                                    && queryable_meets(
-                                        region,
-                                        declared,
-                                        keyexpr,
-                                        info.complete,
-                                        complete_required,
-                                    )
+                                    && rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => hat
+                    (Hat::Broker(hat), None) => hat
                         .subs
                         .on(&self.tables.keys)
                         .keys_intersecting(keyexpr)
                         .into_iter()
                         .any(|(_, holders)| holders.faces().any(|holder| holder == face)),
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(holder, info)| {
                                     holder == face
-                                        && queryable_meets(
-                                            region,
-                                            declared,
-                                            keyexpr,
-                                            info.complete,
-                                            complete_required,
-                                        )
+                                        && rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -14506,12 +14543,7 @@ impl<
         let mut replies = wz_session_core::reply_pass::ReplyPass::new(
             self.fwd.reply_bounds(),
             |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
-                self.send_queryable_reply(
-                    wz_session_core::query::QueryReply::from_parts(parts),
-                    to.face,
-                    record.reliable,
-                    record.namespaced,
-                );
+                self.send_queryable_reply(parts, to.face, record.reliable, record.namespaced)
             },
         );
         let mut responder = QueryResponder::new(
@@ -14604,11 +14636,8 @@ impl<
     /// admits: those of the node's own face (the `Local` region's hat) are the session's own, and
     /// those of every other region are remote ones, as upstream's matching status counts them
     /// (`zenoh/src/api/session.rs` @ `matching_status_local`, `matching_status_remote`). A
-    /// subscriber matches a publisher's key when the two intersect. A queryable of a face matches
-    /// a querier's key only when its own key INCLUDES it, complete or not
-    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), a queryable of
-    /// the session itself when the two intersect, and a querier that asks for complete queryables
-    /// is met by a complete one that includes its key in both.
+    /// subscriber matches a publisher's key when the two intersect, and a queryable a querier's as
+    /// [`MatchPlane`] and the node's `querier-matching-includes` say.
     pub fn matching(
         &self,
         plane: MatchPlane,
@@ -14617,9 +14646,7 @@ impl<
     ) -> bool {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
-        let meets = |region: Region, declared: &str, complete: bool, complete_required: bool| {
-            queryable_meets(region, declared, keyexpr, complete, complete_required)
-        };
+        let queryables = QueryableRule::of(plane, &self.policy);
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
                 locality.allows_local() && self.counts_own(plane)
@@ -14627,29 +14654,25 @@ impl<
                 locality.allows_remote()
             };
             admitted
-                && match (hat, plane) {
-                    (Hat::Mesh(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
-                    (Hat::Mesh(hat), MatchPlane::Queryables { complete_required }) => {
+                && match (hat, queryables) {
+                    (Hat::Mesh(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
+                    (Hat::Mesh(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.matching_entries(keyexpr, None).iter().any(
                             |(declared, _, info)| {
-                                meets(region, declared, info.complete, complete_required)
+                                rule.counts(region, declared, info.complete, keyexpr)
                             },
                         )
                     }
-                    (Hat::Broker(hat), MatchPlane::Subscribers) => {
-                        hat.subs.on(&self.tables.keys).backs(keyexpr, true)
-                    }
+                    (Hat::Broker(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
                     // A key that includes the querier's intersects it, so the keys the index
                     // finds intersecting are every key either rule can count.
-                    (Hat::Broker(hat), MatchPlane::Queryables { complete_required }) => {
+                    (Hat::Broker(hat), Some(rule)) => {
                         let declared = hat.qabls.on(&self.tables.keys);
                         declared.keys_intersecting(keyexpr).into_iter().any(
                             |(declared, holders)| {
                                 holders.declarations().any(|(_, info)| {
-                                    meets(region, declared, info.complete, complete_required)
+                                    rule.counts(region, declared, info.complete, keyexpr)
                                 })
                             },
                         )
@@ -15984,30 +16007,65 @@ impl<
     /// ([`Self::publish_shm_with`]): the faces are sent its descriptor with a reference of their
     /// own or its bytes, through the pass that holds it, and a get of the session itself is
     /// handed the buffer.
+    ///
+    /// An Err goes to another node in the form the node's policies state (`reply-err-key`,
+    /// `reply-err-qos`), and a reply whose own bytes cannot be written is answered as its
+    /// `unwritable-reply` says, by an Err in its place or refused to its queryable, as a session
+    /// that is no node writes and answers them (`SessionLinkActions::send_reply_or_err`). A get of the
+    /// session itself crosses no wire, so it is handed an Err as its queryable made it.
     fn send_queryable_reply(
+        &self,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+        target: FaceId,
+        reliable: bool,
+        namespaced: bool,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        let form = wz_session_core::policy::ErrForm::of(&self.policy);
+        let send = |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
+            let parts = if target == LOCAL_FACE {
+                *parts
+            } else {
+                parts.with_err_form(form)
+            };
+            // An Err that names no key is the query's by its id, under a namespace too.
+            let namespaced = namespaced && !parts.keyexpr.is_empty();
+            let reply = wz_session_core::query::QueryReply::from_parts(&parts);
+            self.send_hosted_response(reply, target, reliable, namespaced)
+        };
+        if send(parts).is_ok() {
+            return Ok(());
+        }
+        wz_session_core::diag_warn!("a reply to request {} could not be written", parts.rid);
+        parts
+            .err_in_place(form)
+            .and_then(|err| send(&err).ok())
+            .ok_or(wz_session_core::query_sink::ReplyError::Unwritable)
+    }
+
+    /// [`Self::send_queryable_reply`] for the one reply `reply`, as it is; refused where its bytes
+    /// cannot be written.
+    fn send_hosted_response(
         &self,
         reply: wz_session_core::query::QueryReply,
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         #[cfg(feature = "transport-shm")]
         if let Some(handle) = reply.shared_payload().cloned() {
-            self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
-            return;
+            return self.send_hosted_shm_reply(reply, handle, target, reliable, namespaced);
         }
-        let Ok(mut resp) = reply.into_response() else {
-            return;
-        };
+        let mut resp = reply.into_response()?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_hosted_reply(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
-    /// [`Self::send_queryable_reply`] for one reply whose payload is the buffer `handle`.
+    /// [`Self::send_hosted_response`] for one reply whose payload is the buffer `handle`.
     #[cfg(feature = "transport-shm")]
     fn send_hosted_shm_reply(
         &self,
@@ -16016,14 +16074,12 @@ impl<
         target: FaceId,
         reliable: bool,
         namespaced: bool,
-    ) {
+    ) -> Result<(), CodecError> {
         // The session's own get is answered without a router between the two: its face reads
         // no descriptor, so it is told the reply with the buffer as the value, and with the bytes
         // where the buffer cannot be viewed.
         if target == LOCAL_FACE {
-            let Ok(mut resp) = reply.into_response() else {
-                return;
-            };
+            let mut resp = reply.into_response()?;
             if namespaced {
                 self.fwd.put_under_namespace(&mut resp);
             }
@@ -16033,21 +16089,20 @@ impl<
                     self.tell_local_face(NetworkMessage::Response(Box::new(resp)), false);
                 }
             }
-            return;
+            return Ok(());
         }
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and the face is sent a reference of its own by the pass.
         let descriptor = handle.reserve_for_receiver().descriptor();
         let _pass = self.shm_relay.adopt(descriptor, handle);
-        let Ok(mut resp) = reply.into_response_naming(descriptor) else {
-            return;
-        };
+        let mut resp = reply.into_response_naming(descriptor)?;
         if namespaced {
             self.fwd.put_under_namespace(&mut resp);
         }
         self.send_to_face(target, reliable, || {
             NetworkMessage::Response(Box::new(resp.clone()))
         });
+        Ok(())
     }
 
     /// [`send_to_face`](Self::send_to_face) for a message that names no key although it is about
@@ -16818,6 +16873,7 @@ impl<
                 keyexpr_table: hashbrown::HashMap::new(),
                 named_before: None,
                 initial_final: false,
+                list_told: false,
                 aliases_changed: 0,
             },
             |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
@@ -19456,6 +19512,25 @@ mod tests {
         );
     }
 
+    /// A face told a list once one came in on it, one of no entry among them, and no other face
+    /// told it: an open waits for each node by itself. A face that comes up in its place told
+    /// none. Turned red by a list noted for every face, or by the nodes it names.
+    #[test]
+    fn a_list_is_told_by_the_face_it_came_in_on_whatever_it_names() {
+        let fwd = RouterForwarder::peer(zid(0x01));
+        for (id, z) in [(0, 0xAA), (1, 0xBB)] {
+            fwd.register(FaceId(id), &face(zid(z), WIRE_ROUTER).0);
+        }
+        let told = || [0, 1, 2].map(|id| fwd.list_told(FaceId(id)));
+        assert_eq!(told(), [false; 3], "no list came, and no face 2 is held");
+        let empty = build_linkstate_oam_owned(&list(Vec::new())).expect("build oam");
+        forward_one(&fwd, FaceId(1), NetworkMessage::Oam(empty));
+        assert_eq!(told(), [false, true, false], "face 1 told one of no entry");
+        fwd.deregister(FaceId(1));
+        fwd.register(FaceId(1), &face(zid(0xBB), WIRE_ROUTER).0);
+        assert_eq!(told(), [false; 3], "the link that came up since told none");
+    }
+
     /// A face owes the end of its initial declarations until the end comes in, whether read on
     /// its link or handed over by the engine with what the peer declared before the router held
     /// the face; a face that owes none, and one the router does not hold, are told apart.
@@ -19735,6 +19810,62 @@ mod tests {
             vec![asked[1]],
             "the end of a subscriber is a Final under the id it asked under"
         );
+    }
+
+    /// The interest of a node's liveliness subscriber goes to its router in the form the node's
+    /// policies state: asking for key expressions or not (`liveliness-interest-keyexprs`), and
+    /// with the QoS extension or not (`liveliness-interest-qos`). Turned red by a router that
+    /// writes it in one form whatever they say (`OnTables::send_own_interest`).
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_nodes_liveliness_subscriber_asks_in_the_form_its_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_interest_qos, QOS_DECLARE};
+        use wz_session_core::policy::{
+            LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy,
+        };
+        let mut read = 0usize;
+        for keyexprs in [
+            LivelinessInterestKeyexprs::Ask,
+            LivelinessInterestKeyexprs::Omit,
+        ] {
+            for qos in [LivelinessInterestQos::Omit, LivelinessInterestQos::Carry] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_liveliness_interest_keyexprs(keyexprs)
+                    .is_err()
+                    || policy.select_liveliness_interest_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Peer,
+                    zid(0x05),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (router, sink) = face(zid(0xAA), WIRE_ROUTER);
+                fwd.register(FaceId(0), &router);
+                sink.reset();
+                fwd.ask_local_tokens(1, "live/**", true, true);
+                let asked = forwarded_interest(&sink.frame_bytes(0));
+                let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
+                    .expect("an interest that asks has a body");
+                assert!(body.to(), "it asks for tokens");
+                assert_eq!(
+                    body.ke(),
+                    keyexprs == LivelinessInterestKeyexprs::Ask,
+                    "{keyexprs:?}"
+                );
+                assert_eq!(
+                    read_interest_qos(&asked) == QOS_DECLARE,
+                    qos == LivelinessInterestQos::Carry,
+                    "{qos:?}"
+                );
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
     }
 
     /// A router has no router to ask: the publisher of its own session keeps its interest for
@@ -33792,6 +33923,102 @@ mod tests {
         assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
+    /// An Err of a queryable the node hosts goes to a querier in the form the node's policies
+    /// state: under the query's key or none (`reply-err-key`), and at the query's QoS or
+    /// zenoh-pico's own (`reply-err-qos`). The CONTROL is a reply that is no Err, which goes under
+    /// its key at the query's QoS whatever they say. Turned red by a router that writes every reply
+    /// as its queryable made it (`OnTables::send_queryable_reply`).
+    #[test]
+    fn a_hosted_queryables_err_goes_in_the_form_the_nodes_policies_state() {
+        use wz_session_core::declare_ext_qos::{read_response_qos, set_request_qos};
+        use wz_session_core::policy::{ReplyErrKey, ReplyErrQos, SessionPolicy};
+        use wz_session_core::reply_stage::ReplyParts;
+        let asked = wz_session_core::sample::QosLevel::from_parts(
+            wz_session_core::qos::Priority::RealTime,
+            wz_session_core::qos::CongestionControl::Drop,
+            true,
+        );
+        let mut read = 0usize;
+        for key in [ReplyErrKey::QueryKey, ReplyErrKey::Empty] {
+            for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+                let mut policy = SessionPolicy::defaults();
+                if policy.select_reply_err_key(key).is_err()
+                    || policy.select_reply_err_qos(qos).is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (querier, sink) = face(zid(0xAA), WIRE_CLIENT);
+                fwd.register(FaceId(0), &querier);
+                fwd.tick();
+                fwd.host_queryable(
+                    test_entity_id(),
+                    "demo/h",
+                    true,
+                    Box::new(
+                        |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                            let _ = out.send(AnswerParts::put(b"now"));
+                            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+                                None, None, b"no",
+                            ));
+                        },
+                    ),
+                );
+                sink.reset();
+                let NetworkMessage::Request(mut request) = request_best(41, "demo/h") else {
+                    panic!("a query is a Request");
+                };
+                set_request_qos(&mut request, asked).expect("the request carries a QoS");
+                forward_one(&fwd, FaceId(0), NetworkMessage::Request(request));
+                let sent: Vec<_> = responses_in(&sink)
+                    .iter()
+                    .map(|response| {
+                        (
+                            wireexpr_is_empty(&response.keyexpr.body),
+                            read_response_qos(response),
+                        )
+                    })
+                    .collect();
+                let err = (
+                    key == ReplyErrKey::Empty,
+                    match qos {
+                        ReplyErrQos::DataBlock => ReplyParts::DATA_BLOCK_ERR_QOS,
+                        ReplyErrQos::Query => asked,
+                    },
+                );
+                assert_eq!(sent, [(false, asked), err], "{key:?} at {qos:?}");
+                read += 1;
+            }
+        }
+        assert_ne!(read, 0, "the build holds a form");
+    }
+
+    /// The Responses a recorded sink was sent, in their order.
+    fn responses_in(sink: &RecordingLinkDriver) -> Vec<ResponseOwned> {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        (0..sink.frame_count())
+            .flat_map(|index| {
+                let InboundFrame::Frame { payload, .. } =
+                    parse_inbound(&sink.frame_bytes(index)).expect("parse frame")
+                else {
+                    panic!("not a Frame");
+                };
+                parse_frame_payload(&payload).expect("parse payload")
+            })
+            .filter_map(|message| match message {
+                NetworkMessage::Response(response) => Some(*response),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A hosted queryable that keeps its query keeps the branch open: the final waits for the
     /// last hold to be dropped, replies made meanwhile reach the querier, and a reply made after
     /// the query timed out is dropped.
@@ -34914,13 +35141,27 @@ mod tests {
         );
     }
 
+    /// A router whose policies are zenoh's own.
+    fn under_zenohs_policies(self_zid: Zid) -> RouterForwarder {
+        RouterForwarder::for_node(
+            WhatAmI::Router,
+            self_zid,
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+    }
+
     /// What the router's tables hold for a key is counted by the locality that admits it: a
     /// declaration of a face is a remote one, a queryable the node hosts is the session's own,
-    /// and a queryable of a face matches a querier only when its key includes the querier's.
+    /// and a queryable of a face matches a querier, under zenoh's policies, only when its key
+    /// includes the querier's.
     #[test]
     fn matching_counts_the_declarations_the_locality_admits() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
         fwd.tick();
@@ -34987,6 +35228,58 @@ mod tests {
         assert!(!fwd.matching(MatchPlane::Subscribers, "demo/p/x", Locality::Any));
     }
 
+    /// A matching status counts another node's queryable as the node's `querier-matching-includes`
+    /// says, whether a client the node brokers or a peer of a mesh declared it: on, one narrower
+    /// than the querier's key does not match, off, it does; where a get on the key is sent, it is
+    /// under either value. A querier that asks for complete queryables is matched only by a
+    /// complete one that includes its key, whatever is asked. Turned red by
+    /// `QueryableRule::of` that reads no policy for a matching status, or that reads it for where
+    /// a get goes.
+    #[test]
+    fn matching_counts_a_faces_queryable_as_the_nodes_policy_says() {
+        use wz_session_core::locality::Locality;
+        use wz_session_core::policy::{QuerierMatchingIncludes, SessionPolicy};
+        for includes in [false, true] {
+            for whatami in [WIRE_CLIENT, WIRE_PEER] {
+                let mut policy = SessionPolicy::defaults();
+                if policy
+                    .select_querier_matching_includes(QuerierMatchingIncludes::from(includes))
+                    .is_err()
+                {
+                    continue;
+                }
+                let fwd = RouterForwarder::for_node(
+                    WhatAmI::Router,
+                    zid(0x01),
+                    wz_node_time::node_clock::TimestampingEnabled::default(),
+                    &policy,
+                    &wz_session_core::limits::RuntimeLimits::BUILD,
+                );
+                let (remote, _sink) = face(zid(0xAA), whatami);
+                fwd.register(FaceId(0), &remote);
+                fwd.tick();
+                forward_one(&fwd, FaceId(0), declare_qabl("demo/q/part", true));
+                let asked = |plane: MatchPlane, key: &str| {
+                    let every = fwd.matching(plane, key, Locality::Remote);
+                    let one = fwd.matching_to(plane, key, zid(0xAA).as_slice());
+                    assert_eq!(every, one, "{plane:?} on {key} of its one node");
+                    every
+                };
+                for complete_required in [false, true] {
+                    let status = MatchPlane::Queryables { complete_required };
+                    let answering = MatchPlane::Answering { complete_required };
+                    assert!(asked(status, "demo/q/part") && asked(answering, "demo/q/part"));
+                    assert_eq!(
+                        asked(status, "demo/q/**"),
+                        !includes && !complete_required,
+                        "includes {includes}, complete {complete_required}"
+                    );
+                    assert_eq!(asked(answering, "demo/q/**"), !complete_required);
+                }
+            }
+        }
+    }
+
     /// A Put the node's own session addresses to one node goes to that node's face alone, and only
     /// where that node declared a subscriber that matches: C, a client that declared the key, is
     /// sent the one addressed to it and B, which declared it too, is not; a node that declared
@@ -35000,7 +35293,7 @@ mod tests {
     #[test]
     fn a_put_addressed_to_one_node_goes_to_that_nodes_face_alone() {
         use wz_session_core::locality::Locality;
-        let fwd = RouterForwarder::new(zid(0x01));
+        let fwd = under_zenohs_policies(zid(0x01));
         let (b, sink_b) = face(zid(0xBB), WIRE_CLIENT);
         let (c, sink_c) = face(zid(0xCC), WIRE_CLIENT);
         let (d, sink_d) = face(zid(0xDD), WIRE_CLIENT);

@@ -928,7 +928,15 @@ mod tests {
     #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
     impl SessionDatagramLink for Unopened {
         fn service(&self) {}
-        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        fn next_unit(&self) -> Option<wz::runtime_coop::session_drive::HeldUnit> {
+            None
+        }
+
+        fn unit_over(
+            &self,
+            _unit: wz::runtime_coop::session_drive::HeldUnit,
+            _after: wz::runtime_coop::session_drive::AfterUnit,
+        ) -> bool {
             false
         }
     }

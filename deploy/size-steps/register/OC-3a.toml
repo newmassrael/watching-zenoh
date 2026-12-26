@@ -1,0 +1,14 @@
+title = "a tcp locator is read once where the program carries it"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-insert-once-1226"
+change = "I441588b78bbd3005f26c1ff32e92d4f28e15dbc3"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# About 300 instructions of a second session's prepare, estimated of two of the three readings of a link's
+# statement and one of its kind.
+estimate = [-70, 0]
+deletes = []
+adds = []

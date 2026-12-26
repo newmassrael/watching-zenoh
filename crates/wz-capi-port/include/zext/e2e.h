@@ -160,8 +160,8 @@ typedef uint8_t zext_e2e_has_t;
  * under its lock. The time base and the closure run inside that lock on the
  * thread that polls, so neither may call a function of its own supervisor.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h).
+ * A call of a session's functions on another thread meanwhile is a second call
+ * at once (session.h).
  * @arm-end
  */
 
@@ -288,13 +288,12 @@ zext_stream_supervisor_get_phase(const zext_loaned_stream_supervisor_t *this_);
 ZEXT_API zext_stream_notify_t ZEXT_CALL
 zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_);
 
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
 /* The library polls every period_ms on a task of its own until stopped or
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor; Z_EINVAL for a period of 0 or a task already
  * running; ZEXT_ERR_GENERIC when the host gave no thread. Stopping waits for the
- * task, and is refused with ZEXT_ERR_GENERIC from the task itself. Declared
- * under Z_FEATURE_MULTI_THREAD only, as the tasks of the drop-in are. */
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+ * task, and is refused with ZEXT_ERR_GENERIC from the task itself. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
                                   uint32_t period_ms);
@@ -358,8 +357,8 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * string is the program's to drop. One handle may be called from several
  * threads.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h).
+ * A call of a session's functions on another thread meanwhile is a second call
+ * at once (session.h).
  * @arm-end
  */
 

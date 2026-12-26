@@ -616,7 +616,6 @@
 "feature wz-capi-coop interest-answer" = "unclassified"
 "feature wz-capi-coop interest-future" = "unclassified"
 "feature wz-capi-coop keep-alive-after-send" = "unclassified"
-"feature wz-capi-coop keeps-client-interests" = "unclassified"
 "feature wz-capi-coop key-matching-listener" = "unclassified"
 "feature wz-capi-coop key-set-closed" = "unclassified"
 "feature wz-capi-coop key-wire-forms" = "unclassified"

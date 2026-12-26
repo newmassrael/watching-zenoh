@@ -38,7 +38,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::id_order::{halve, order_of};
+use crate::id_order::{halve, IdOrder};
 use crate::policy::{SessionPolicy, SnapshotField};
 
 /// What holds one value of a policy or a limit. Each scope lies inside the one before it, except
@@ -731,10 +731,11 @@ impl ValueNames {
         };
         let mut place = 0usize;
         while let [0, after @ ..] = rest {
-            if let Some([] | [0, ..]) = strip_name(after, id) {
+            let (left, is_all) = past_shared(after, id);
+            if is_all && matches!(left, [] | [0, ..]) {
                 return Some(place);
             }
-            rest = past_name(after);
+            rest = past_name(left);
             place = place.saturating_add(1);
         }
         None
@@ -785,15 +786,24 @@ impl Iterator for ValueNameIter {
 
 /// `text` past `name` where it starts with it; `None` where it does not or `name` holds a NUL.
 const fn strip_name<'t>(text: &'t [u8], name: &[u8]) -> Option<&'t [u8]> {
+    match past_shared(text, name) {
+        (left, true) => Some(left),
+        _ => None,
+    }
+}
+
+/// `text` past the bytes it shares with the start of `name`, none of them a NUL, and whether they
+/// are the whole of `name`.
+const fn past_shared<'t>(text: &'t [u8], name: &[u8]) -> (&'t [u8], bool) {
     let (mut text, mut name) = (text, name);
     loop {
         match (text, name) {
-            (_, []) => return Some(text),
+            (_, []) => return (text, true),
             ([byte, text_rest @ ..], [want, name_rest @ ..]) if *byte == *want && *want != 0 => {
                 text = text_rest;
                 name = name_rest;
             }
-            _ => return None,
+            _ => return (text, false),
         }
     }
 }
@@ -1042,17 +1052,19 @@ impl HeldAt {
     }
 
     /// The byte the value at `place` is held as.
-    fn byte_of(self, place: usize) -> u8 {
+    const fn byte_of(self, place: usize) -> u8 {
         if self.codes == 0 {
             return place as u8;
         }
-        let shift = (place as u32).saturating_mul(2);
-        self.codes.checked_shr(shift).unwrap_or(0) & 0b11
+        match self.codes.checked_shr((place as u32).saturating_mul(2)) {
+            Some(codes) => codes & 0b11,
+            None => 0,
+        }
     }
 
     /// Writes the value at `place` of the policy's values into its field of `policy`: nothing
     /// where the field holds no byte. The caller found `place` inside the build's domain.
-    fn write(self, policy: &mut SessionPolicy, place: usize) {
+    const fn write(self, policy: &mut SessionPolicy, place: usize) {
         if self.at == Self::NOT_HELD {
             return;
         }
@@ -1065,7 +1077,7 @@ impl HeldAt {
         unsafe {
             core::ptr::from_mut(policy)
                 .cast::<u8>()
-                .add(usize::from(self.at))
+                .add(self.at as usize)
                 .write(byte);
         }
     }
@@ -1160,8 +1172,8 @@ impl PolicyEntry {
         }
     }
 
-    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+    /// The places of `table`'s rows in the order of their ids.
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
         let mut ids: [&[u8]; N] = [&[]; N];
         let mut room: &mut [&[u8]] = &mut ids;
         let mut rest: &[Self] = table;
@@ -1170,23 +1182,16 @@ impl PolicyEntry {
             room = after;
             rest = tail;
         }
-        order_of(&ids)
+        IdOrder::of(&ids)
     }
 
-    /// The place in `table` of the policy whose id's bytes are `id`, found by the `order`
-    /// [`Self::order_by_id`] made of it: the one search of a table by an id at run time. An id's
-    /// bytes are read only where the length its row holds is the one asked for.
+    /// The place in `table` of the policy whose id's bytes are `id`, among `alike`, the places of
+    /// the rows whose id is as long ([`IdOrder::of_length`]): the one search of a table by an id at
+    /// run time.
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
-        halve(order, |place| {
-            let entry = table.get(place)?;
-            Some(
-                usize::from(entry.id_len)
-                    .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id)),
-            )
-        })
+    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
+        halve(alike, |place| Some(table.get(place)?.id_bytes().cmp(id)))
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
@@ -1242,6 +1247,24 @@ impl PolicyEntry {
         }
     }
 
+    /// [`Self::select_place`] in a constant: `policy` as it was where the build leaves the value out.
+    pub(crate) const fn write_place(&self, policy: &mut SessionPolicy, place: usize) {
+        if !self.allows(place) {
+            return;
+        }
+        match self.field {
+            FieldAt::Snapshot(field) => field.held_at().write(policy, place),
+            // A constant calls no reader a test hands.
+            #[cfg(test)]
+            FieldAt::Fixture { .. } => {}
+        }
+    }
+
+    /// The value `held` holds of the policy, in `policy` too.
+    pub(crate) fn carry(&self, held: &SessionPolicy, policy: &mut SessionPolicy) {
+        self.field.select(policy, self.field.held(held));
+    }
+
     /// Selects the value at `place` of the policy's values in `policy`, through the field's
     /// `select_*`: false, and `policy` as it was, where the policy has no value there or the
     /// build's domain leaves it out. A reader that holds the place reads none of the names.
@@ -1255,6 +1278,29 @@ impl PolicyEntry {
         self.values()
             .get(self.field.held(policy))
             .unwrap_or_default()
+    }
+}
+
+impl SessionPolicy {
+    /// The id of a policy whose value keeps the session from becoming a node, the first of them:
+    /// one the node's router does otherwise than the value says, which a session that became one
+    /// would state and not run. `None` for a session whose every value the router does, or leaves
+    /// to the session (`on_node` of the policy's declaration, `deploy/wz-config.toml`).
+    pub fn kept_from_node(&self) -> Option<&'static str> {
+        if let Some(uncarried) = crate::policy::OFF_NODE_UNCARRIED.first() {
+            return Some(uncarried);
+        }
+        crate::policy::POLICIES
+            .iter()
+            .zip(crate::policy::RUNS_ON_NODE.iter())
+            .find(|(entry, runs)| {
+                // Under the count of values, which a byte holds.
+                match 1u32.checked_shl(entry.field.held(self) as u32) {
+                    Some(value) => *runs & value == 0,
+                    None => true,
+                }
+            })
+            .map(|(entry, _)| entry.id())
     }
 }
 
@@ -1292,6 +1338,45 @@ pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session becomes a node only with the values its router does: each value of each policy,
+    /// selected alone over one that does become a node, keeps it from it exactly where the
+    /// declaration leaves the value out, and is named. A build that leaves out the answer to a
+    /// peer's Interest has no session that becomes one. Turned red by
+    /// `SessionPolicy::kept_from_node` that reads another policy's value, or passes over a
+    /// policy the build has no row of.
+    #[test]
+    fn a_value_the_router_does_not_do_keeps_a_session_from_a_node() {
+        use crate::policy::{InterestAnswer, OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
+        let mut node = SessionPolicy::defaults();
+        if node.select_interest_answer(InterestAnswer::On).is_err() {
+            assert_eq!(node.kept_from_node(), Some("interest-answer"));
+            return;
+        }
+        assert_eq!(OFF_NODE_UNCARRIED, [""; 0]);
+        assert_eq!(
+            node.kept_from_node(),
+            None,
+            "CONTROL: zenoh-pico's own else"
+        );
+        let mut kept = 0usize;
+        for (entry, runs) in POLICIES.iter().zip(RUNS_ON_NODE) {
+            for place in (0..entry.value_count()).filter(|&place| entry.allows(place)) {
+                let mut policy = node;
+                assert!(entry.select_place(&mut policy, place));
+                let runs_here = runs & (1 << place) != 0;
+                assert_eq!(
+                    policy.kept_from_node(),
+                    (!runs_here).then(|| entry.id()),
+                    "{} at {}",
+                    entry.id(),
+                    entry.value_in(&policy)
+                );
+                kept += usize::from(!runs_here);
+            }
+        }
+        assert_ne!(kept, 0, "a value keeps one");
+    }
 
     /// A three-value policy whose build leaves the middle value out.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1741,7 +1826,8 @@ mod tests {
     fn every_row_reads_its_names_back_by_place_and_by_id() {
         let table = &crate::policy::POLICIES;
         let order = PolicyEntry::order_by_id(table);
-        let place_in = |id: &str| PolicyEntry::place_by(&order, table, id.as_bytes());
+        let place_in =
+            |id: &str| PolicyEntry::place_by(order.of_length(id.len()), table, id.as_bytes());
         assert_eq!(place_in(""), None);
         for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());

@@ -10,7 +10,7 @@
 //! the pointer and the count, and every session opened from it hands them to its engine at its
 //! open, which reads them as each face comes up, so a table of any size costs no copy, no heap and
 //! no limit. Each row is judged when the door is handed it, and the open judges the table against
-//! the slots the session numbers its own links by (`Session::name_peers`).
+//! the slots the session numbers its own links by (`OpenError::PeerSlots`).
 
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 

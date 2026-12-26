@@ -76,6 +76,11 @@
 # nothing is keyed by its own directory and built in seconds. Every other form of the gate runs the
 # gates binary, and so does a copy.
 #
+# What a ledger round's prose is held to is a binary of its own too, `wz-round-prose`: the questions
+# scripts/append-round.sh asks of the files of a round, which each landing that files one asks. It is
+# keyed by its crate and the reader it stands on, so a change of another gate makes a filing wait for
+# no build. It is made and kept as the gates binary is.
+#
 # The cache that carries the store between runs is .github/actions/wz-verify. `--selftest` drives the
 # key and the pruning on a repository it makes, and builds nothing.
 #
@@ -92,8 +97,8 @@
 # With `none` nothing is built or asked of the fleet: where no binary answers the call, it says so
 # and ends in 2, which is no judgment.
 #
-# A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
-# names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
+# A run bx placed takes the binary bx laid in its copy at products/, where the run's action names that
+# product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
 # other derives, and no derive compiles. It is of the sources asked for or it is not taken, and an
 # action given none is told so (`none`) and builds nothing.
 #
@@ -109,15 +114,18 @@
 #
 # A missing entry is made apart from this shell (`alone`): in a process group that ends with this
 # call, and without the lock of the key.
+#   --at-hand         0 where a gate asked now would wait for no build: this checkout's binary is kept here, or bx,
+#                     asked once, places one it keeps (or there is no store, and this checkout builds). 10 where one has
+#                     to be made, or another call is making it
 #   --product <path>  the action's own run: build here, with no store, and write the binary at
-#                     <path>
+#                     <path>, whose file name is the package's
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
-    echo "usage: scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...] | --entry <file> | --build | --selftest | --product <path>" >&2
+    echo "usage: scripts/wz-verify.sh [--kept] [--root <tree>] <gate> [ARGS...] | --entry <file> | --build | --at-hand | --selftest | --product <path>" >&2
     echo "  a gate is named by the Python module it ports" >&2
     exit 2
 }
@@ -128,7 +136,7 @@ if [[ "$1" == --kept ]]; then
     kept_only=1
     shift
     (($# > 0)) || usage
-    [[ "$1" != --entry && "$1" != --build && "$1" != --selftest && "$1" != --product ]] || usage
+    [[ "$1" != --entry && "$1" != --build && "$1" != --at-hand && "$1" != --selftest && "$1" != --product ]] || usage
 fi
 case "$1" in
     --entry)
@@ -139,6 +147,10 @@ case "$1" in
     --build)
         (($# == 1)) || usage
         mode=build
+        ;;
+    --at-hand)
+        (($# == 1)) || usage
+        mode=at-hand
         ;;
     --selftest)
         (($# == 1)) || usage
@@ -169,10 +181,35 @@ build_reads=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
 # The package a call runs and the inputs its build is keyed by, set by its name.
 select_package() {
     package="$1"
-    inputs=("${build_reads[@]}")
+    case "$package" in
+    wz-verify) inputs=("${build_reads[@]}") ;;
     # The manifest it inherits its edition from; not the lock, which names nothing it builds with.
-    [[ "$package" != wz-home-path ]] \
-        || inputs=(tools/wz-verify/wz-home-path tools/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
+    wz-home-path)
+        inputs=(tools/wz-verify/wz-home-path tools/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
+        ;;
+    # Cargo loads the manifest of every member, whose sources it does not read.
+    wz-round-prose)
+        inputs=(tools/wz-verify/wz-corpus tools/wz-verify/wz-round-prose tools/wz-verify/Cargo.toml
+            tools/wz-verify/Cargo.lock tools/wz-verify/wz-home-path/Cargo.toml tools/wz-verify/wz-plan/Cargo.toml
+            tools/wz-verify/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
+        ;;
+    *)
+        echo "wz-verify.sh: no package $package" >&2
+        return 2
+        ;;
+    esac
+}
+# The package that answers the gate <args>, printed.
+package_of() {
+    case "${1:-} ${2:-}" in
+    "upstream_citation_anchor_gate --prose" | "tree_citation_gate --prose" | "round_prose_shape --bullets")
+        echo wz-round-prose
+        ;;
+    "home_path_range_gate --term")
+        if (($# == 5)) && [[ "$4" == --range ]]; then echo wz-home-path; else echo wz-verify; fi
+        ;;
+    *) echo wz-verify ;;
+    esac
 }
 select_package wz-verify
 
@@ -353,12 +390,15 @@ keep_entry() {
 }
 
 # Make <entry> when the store lacks it, or holds there a binary of other sources: one caller of a key makes it (`make_binary`, which leaves
-# what it made at $binary) and the others wait.
+# what it made at $binary) and the others wait, or with <--nonblock> fail at once.
 make_entry() {
     local to="$1" rc=0
     if command -v flock >/dev/null 2>&1; then
         exec 9>"$to.lock"
-        flock 9
+        flock ${2:+"$2"} 9 || {
+            exec 9>&-
+            return 1
+        }
     fi
     # Another caller of the key may have kept it while this one waited.
     if ! of_sources "$to"; then
@@ -401,6 +441,17 @@ laid_binary() {
     binary="$tree/products/$package"
 }
 
+# Whether <entry> is kept, or bx has one to place there: neither a build nor another call's is waited for.
+at_hand() {
+    local to="$1" commit
+    touch -c -- "$to"
+    ! of_sources "$to" || return 0
+    [[ "$(tool_build)" == bx ]] || return 1
+    commit="$(commit_of "$from")" || return 1
+    make_binary() { place_by_bx "$commit" --if-kept; }
+    make_entry "$to" --nonblock
+}
+
 # Whether the gate <args> passes as the binary of commit <rev> judges it on this tree. No binary is
 # built for it: one that is kept nowhere passes nothing.
 passes_as_of() {
@@ -439,6 +490,9 @@ build_here() { # <target directory>
     case "$package" in
     wz-verify)
         cargo build --release --locked -q -p wz-verify --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
+        ;;
+    wz-round-prose)
+        cargo build --release --locked -q -p wz-round-prose --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
         ;;
     wz-home-path)
         cargo build --release --locked -q -p wz-home-path --manifest-path tools/wz-verify/Cargo.toml --target-dir "$target"
@@ -486,7 +540,7 @@ build_to() {
 # it: no build, no gate.
 # shellcheck disable=SC2329  # `expect` and `alone` call the function whose name they are given
 store_selftest() {
-    local fixture failed=0 a b c d e p q names whole other
+    local fixture failed=0 a b c d e p q r a_source names whole other
     fixture="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-selftest.XXXXXX")"
     expect() { # <what> <command that holds>...
         local what="$1"
@@ -499,6 +553,10 @@ store_selftest() {
     printf 'fn main() {}\n' >"$tree/tools/wz-verify/src/main.rs"
     mkdir -p "$tree/tools/wz-verify/wz-home-path"
     printf 'fn rule() {}\n' >"$tree/tools/wz-verify/wz-home-path/lib.rs"
+    printf '[package]\n' >"$tree/tools/wz-verify/wz-home-path/Cargo.toml"
+    mkdir -p "$tree/tools/wz-verify/wz-round-prose" "$tree/tools/wz-verify/wz-corpus"
+    printf 'fn prose() {}\n' >"$tree/tools/wz-verify/wz-round-prose/lib.rs"
+    printf 'fn read() {}\n' >"$tree/tools/wz-verify/wz-corpus/lib.rs"
     printf '[toolchain]\n' >"$tree/rust-toolchain.toml"
     printf '[build]\n' >"$tree/.cargo/config.toml"
     printf 'other\n' >"$tree/other.txt"
@@ -519,6 +577,8 @@ store_selftest() {
     expect "the key is an entry of the store" test "${a%/*}" = "$fixture/store"
     printf 'x\n' >>"$tree/other.txt"
     expect "a file that is no input of the build does not move the key" test "$(entry_now)" = "$a"
+    select_package wz-round-prose
+    r="$(entry_now)"
     select_package wz-home-path
     p="$(entry_now)"
     printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
@@ -531,7 +591,23 @@ store_selftest() {
     expect "a gate's change does not move the key of the push hook's binary" test "$p" = "$q"
     printf '// edit\n' >>"$tree/tools/wz-verify/wz-home-path/lib.rs"
     expect "a change of its own rule does" test "$(entry_now)" != "$p"
+    select_package wz-round-prose
+    # Red when a landing's filing waits for a build that another gate's change asks for.
+    expect "a gate's change does not move the key of the binary a filing runs" test "$(entry_now)" = "$r"
     git -C "$tree" checkout -q -- tools/wz-verify/wz-home-path/lib.rs
+    # Red when a filing is judged by a binary of other rules than the checkout's.
+    for a_source in wz-round-prose/lib.rs wz-corpus/lib.rs wz-home-path/Cargo.toml Cargo.toml; do
+        printf '# edit\n' >>"$tree/tools/wz-verify/$a_source"
+        expect "a change of $a_source does" test "$(entry_now)" != "$r"
+        git -C "$tree" checkout -q -- "tools/wz-verify/$a_source"
+    done
+    expect "and it is an entry of its own" test "$r" != "$a" -a "$r" != "$p"
+    expect "a round's prose is asked of its binary" test "$(package_of tree_citation_gate --prose a)" = wz-round-prose
+    expect "the tree is asked of the gates'" test "$(package_of tree_citation_gate --check)" = wz-verify
+    expect "a pushed range is asked of the push hook's" \
+        test "$(package_of home_path_range_gate --term h --range a..b)" = wz-home-path
+    expect "and with more words of the gates'" \
+        test "$(package_of home_path_range_gate --term h --range a..b --repo r)" = wz-verify
     select_package wz-verify
     expect "the push hook's binary is another entry than the gates'" test "$p" != "$a"
     c="$(entry_now)"
@@ -719,6 +795,29 @@ store_selftest() {
     expect "what they refuse is not passed" not passes_as_of HEAD a_gate refuse
     expect "a name of no commit passes nothing" not passes_as_of no-such-commit a_gate pass
 
+    # What a call that waits for no build may count on.
+    rm -f -- "$older" "$fixture/placed"
+    local had="$sources"
+    from="$tree" sources="$head_sources"
+    tool_build() { echo local; }
+    expect "a binary this machine would build is not at hand" not at_hand "$older"
+    expect "and is not built" test ! -e "$fixture/placed"
+    tool_build() { echo bx; }
+    exec 8>"$older.lock"
+    flock 8
+    # Red when the call waits for as long as another one builds.
+    expect "one another call is making is not at hand, and not waited for" not at_hand "$older"
+    exec 8>&-
+    expect "one the site keeps is placed" at_hand "$older"
+    expect "asked of bx only as kept too" grep -q -- ' --if-kept$' "$fixture/placed"
+    rm -f -- "$fixture/placed"
+    expect "and is at hand after that with nothing asked" at_hand "$older"
+    expect "of nobody" test ! -e "$fixture/placed"
+    place_by_bx() { return 1; }
+    rm -f -- "$older"
+    expect "one kept nowhere is not at hand" not at_hand "$older"
+    sources="$had"
+
     # Two writers of one key at once, as on a host with no flock: both are this shell's, so a name
     # made of the process number would be one name. Red when one writes into the other's copy.
     rm -rf -- "$store"
@@ -774,7 +873,7 @@ store_selftest() {
     }
     mkdir -p "$target/sources"
     from="$tree"
-    for package in wz-verify wz-home-path; do
+    for package in wz-verify wz-home-path wz-round-prose; do
         : >"$fixture/built-in"
         (cd "$tree" && build_here "$target")
         build_to "$fixture/copied"
@@ -810,8 +909,9 @@ from=""
 if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
     wz_artifact_root_init "$root" || exit 2
     target="$(wz_artifact_dir "$root/tools/wz-verify")/target"
-    if [[ "$mode" == gate && $# == 5 && "$1 $2 $4" == "home_path_range_gate --term --range" ]]; then
-        select_package wz-home-path
+    [[ "$mode" != gate ]] || select_package "$(package_of "$@")"
+    [[ "$mode" != product ]] || select_package "${product_out##*/}"
+    if [[ "$package" == wz-home-path ]]; then
         # A build of the gates binary holds its target directory's lock for minutes.
         target+="/$package"
         shift
@@ -822,7 +922,8 @@ if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
     made+=("$from")
     trap drop_made EXIT
     if [[ "$mode" == product ]]; then
-        for input in "${build_reads[@]}"; do
+        # What is no input of the action is not in the copy, and is not looked for.
+        for input in "${inputs[@]}"; do
             [[ ! -e "$root/$input" ]] || tar -C "$root" --exclude=tools/wz-verify/target -cf - "$input" | tar -C "$from" -xf -
         done
     else
@@ -889,7 +990,7 @@ tool_build() {
 ask_bx() {
     local bx="$1" at="$2"
     shift 2
-    cd "$at" && exec "$bx" --product wz-verify "$@" >&2
+    cd "$at" && exec "$bx" --product "$package" "$@" >&2
 }
 # Have bx place the binary of <commit>, made where it is not kept (or, with --if-kept, not), and point
 # `binary` at it.
@@ -907,10 +1008,10 @@ place_by_bx() {
     into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-placed.XXXXXX")" || return 1
     made+=("$into")
     alone ask_bx "$bx" "$at" --at "$commit" --into "$into" "$@" || rc=$?
-    binary="$into/products/wz-verify"
+    binary="$into/products/$package"
     ((rc != 0)) || return 0
     [[ "${1:-}" == --if-kept ]] ||
-        echo "wz-verify.sh: bx --product wz-verify --at $commit did not make the binary (the lines above say" \
+        echo "wz-verify.sh: bx --product $package --at $commit did not make the binary (the lines above say" \
             "why); WZ_TOOL_BUILD=local builds it on this machine" >&2
     return 1
 }
@@ -919,15 +1020,19 @@ if [[ "$mode" == product ]]; then
     build_to "$product_out"
     exit 0
 fi
+if [[ "$mode" == at-hand ]]; then
+    [[ -z "$entry" ]] || at_hand "$entry" || exit 10
+    exit 0
+fi
 [[ -z "${BX_ACTION:-}" ]] || WZ_TOOL_BUILD="${WZ_TOOL_BUILD:-none}"
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
 [[ -z "$entry" ]] || touch -c -- "$entry"
-if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$entry" ]] &&
+if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode" == gate && "$package" != wz-home-path && -n "$entry" ]] &&
     ! of_sources "$entry" && passes_as_of "$WZ_VERIFY_AS_OF" "$@"; then
     exit 0
 fi
 if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
-    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept or laid at products/, and none is" \
+    echo "wz-verify.sh: no $package of this checkout's tools/wz-verify is kept or laid at products/, and none is" \
         "made here (WZ_TOOL_BUILD=none, or a run of bx's action ${BX_ACTION:-<none>}), so \`$*\` was not asked" >&2
     exit 2
 fi
@@ -936,7 +1041,7 @@ if [[ -z "$entry" ]]; then
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
-    [[ "$package" != wz-verify ]] || how="$(tool_build)"
+    [[ "$package" == wz-home-path ]] || how="$(tool_build)"
     make_binary() {
         local commit into
         ! laid_binary || return 0
@@ -956,5 +1061,5 @@ fi
 drop_made
 exec 7>&-
 [[ "$mode" == gate ]] || exit 0
-[[ "$package" == wz-verify ]] || exec "$binary" "$@"
+[[ "$package" != wz-home-path ]] || exec "$binary" "$@"
 exec "$binary" --root "$tree" "$@"

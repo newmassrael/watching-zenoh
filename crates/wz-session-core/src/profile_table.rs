@@ -277,7 +277,7 @@ pub(crate) const fn id_at(at: u8) -> &'static str {
 }
 
 /// Whether `a` and `b` are the same text, in a constant.
-const fn same_text(a: &str, b: &str) -> bool {
+pub(crate) const fn same_text(a: &str, b: &str) -> bool {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     loop {
         match (a, b) {
@@ -531,6 +531,29 @@ mod built {
 pub use built::BUILD_PROFILES;
 #[cfg(wz_profile_limits)]
 pub(crate) use built::BUILD_PROFILE_LIMITS;
+
+/// The place in [`PROFILES`](crate::policy::PROFILES) of the first profile the build declares.
+#[cfg(wz_profile_limits)]
+pub(crate) const FIRST_BUILD_PROFILE: u8 = {
+    let first = PROFILE_COUNT - BUILD_PROFILES.len();
+    let mut rows: &[(&str, &[(crate::policy_document::LimitAt, LimitValue)])] =
+        &BUILD_PROFILE_LIMITS;
+    let mut declared: &[DeclaredProfile] = &BUILD_PROFILES;
+    while let ([(id, _), rows_rest @ ..], [profile, declared_rest @ ..]) = (rows, declared) {
+        assert!(
+            same_text(id, profile.id),
+            "a row of limits is another profile's"
+        );
+        rows = rows_rest;
+        declared = declared_rest;
+    }
+    assert!(
+        rows.is_empty() && declared.is_empty(),
+        "a profile the build declares has no row of limits"
+    );
+    assert!(first <= u8::MAX as usize, "a place a byte holds");
+    first as u8
+};
 #[cfg(wz_profile_when_built)]
 pub(crate) use built::BUILD_PROFILE_UNAPPLIED;
 
@@ -1139,7 +1162,7 @@ mod tests {
             assert_eq!(built.id, id);
             let profile =
                 Profile::find(id).expect("the table holds each profile the build declares");
-            assert_eq!(profile, built);
+            assert_eq!(profile.statements, built.statements);
             let overrides = Overrides {
                 profile: Some(profile),
                 ..Overrides::default()

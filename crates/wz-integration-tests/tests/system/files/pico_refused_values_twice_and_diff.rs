@@ -5,8 +5,9 @@
 //!
 //! One C program per library fills a value with bytes no door writes, asks a door for a value it
 //! refuses, and says whether the bytes are still there or are those of a null value of the type.
-//! `pico_refused_makers_leave_null` holds every maker of wz to the null; here one door that checks a
-//! text and one that reads a record are held beside zenoh-pico's.
+//! `pico_refused_makers_leave_null` holds every maker of wz to the null; here a door that checks a
+//! text, one that reads a record and one that views a payload in one piece are held beside
+//! zenoh-pico's.
 
 use std::process::Command;
 
@@ -56,13 +57,33 @@ int main(void) {
     printf("text.refused=%d\n", (int)(refused < 0));
     printf("text.held=%s\n", held(&text, &no_text, sizeof(text)));
     z_bytes_drop(z_bytes_move(&record));
+
+    /* A payload of two pieces, which no one view holds. */
+    z_owned_bytes_writer_t writer;
+    if (z_bytes_writer_empty(&writer) != 0) return 1;
+    for (int i = 0; i < 2; i++) {
+        z_owned_bytes_t piece;
+        if (z_bytes_copy_from_str(&piece, "piece") != 0) return 1;
+        if (z_bytes_writer_append(z_bytes_writer_loan_mut(&writer), z_bytes_move(&piece)) != 0) return 1;
+    }
+    z_owned_bytes_t pieces;
+    z_bytes_writer_finish(z_bytes_writer_move(&writer), &pieces);
+    z_view_slice_t no_view;
+    memset(&no_view, UNWRITTEN, sizeof(no_view));
+    z_view_slice_empty(&no_view);
+    z_view_slice_t view;
+    memset(&view, UNWRITTEN, sizeof(view));
+    refused = z_bytes_get_contiguous_view(z_bytes_loan(&pieces), &view);
+    printf("view.refused=%d\n", (int)(refused < 0));
+    printf("view.held=%s\n", held(&view, &no_view, sizeof(view)));
+    z_bytes_drop(z_bytes_move(&pieces));
     printf("done\n");
     return 0;
 }
 "#;
 
 /// Turned red by a door of wz that answers its refusal before it writes the null (`key_from`,
-/// `deserialize_record`), and by a zenoh-pico that comes to write one.
+/// `deserialize_record`, `z_bytes_get_contiguous_view`), and by a zenoh-pico that comes to write one.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
@@ -116,8 +137,23 @@ fn a_refused_value_is_null_on_wz_and_as_the_program_left_it_on_zenoh_pico() {
             own: "null",
         },
     );
-    let refusals = |text: &str| ["key.refused=", "text.refused="].map(|of| line(text, of) == "1");
-    assert_eq!(refusals(&pico), [true, true], "zenoh-pico refuses both");
+    each_its_own(
+        &[JudgedCell::named(
+            "z_bytes_get_contiguous_view 0 scene-refused",
+        )],
+        Answer {
+            said: line(&pico, "view.held="),
+            own: "unwritten",
+        },
+        Answer {
+            said: line(&wz, "view.held="),
+            own: "null",
+        },
+    );
+    let refusals = |text: &str| {
+        ["key.refused=", "text.refused=", "view.refused="].map(|of| line(text, of) == "1")
+    };
+    assert_eq!(refusals(&pico), [true; 3], "zenoh-pico refuses the three");
     lines_agree(&beside(&wz), &beside(&pico));
 }
 

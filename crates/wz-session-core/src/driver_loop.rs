@@ -1089,7 +1089,8 @@ pub(crate) enum RecordView<'a, 'f> {
     #[cfg(wz_asked_requests)]
     Left,
     /// A Response as what it says (`EventSink::takes_asks`), its view let go of; the view itself of
-    /// one the lent form does not represent or no get is handed, which is handed under its read.
+    /// one the lent form does not represent or no get is handed, which is handed under its read
+    /// where the build has an owned projection to make of it ([`OwedToProjection::BUILT`]).
     #[cfg(wz_asked_replies)]
     Replied(Result<&'a crate::reply::ReplyAsk<'f>, &'a crate::network_message::ResponseRead<'f>>),
     /// A Request whose body is a Put or a Del, lent to the subscribers as the Push of that body
@@ -1426,6 +1427,23 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         match self.record {
             RecordView::Asked(ask, _) => Some(ask),
             _ => None,
+        }
+    }
+
+    /// Whether this record is a Request its host takes as what it asks, on a key that lies whole
+    /// where its frame or the peer's table keeps it: its query is pinned with no buffer to compose
+    /// the key in (`QueryPeer::pin_request_in_place`). False for every other record.
+    #[cfg(feature = "codec-request")]
+    #[inline]
+    pub fn asks_by_whole_key(&self) -> bool {
+        #[cfg(wz_asked_requests)]
+        {
+            self.asked()
+                .is_some_and(crate::query::RequestAsk::key_lies_whole)
+        }
+        #[cfg(not(wz_asked_requests))]
+        {
+            false
         }
     }
 
@@ -1910,6 +1928,14 @@ pub trait EventSink {
     /// `true`.
     fn takes_another(&mut self) -> bool {
         true
+    }
+
+    /// Whether the host does nothing with an Interest: the walk reads and judges the next one as any
+    /// other and lends it to nobody ([`Self::record`]). Asked before each Interest is read. A host
+    /// with a reader of one anywhere, a judge of records among them, answers `false`, as this
+    /// defaults to. A sink around another asks that one.
+    fn passes_interests(&self) -> bool {
+        false
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
@@ -2409,10 +2435,12 @@ impl AskPlace {
                     Asked::Reply(ask) => ask.read_said(read) == Ok(true),
                     _ => false,
                 };
-                if !said {
+                // Its view is owed to its owned projection alone; with none, it is left with its id.
+                let by_view = !said && OwedToProjection::BUILT;
+                if by_view {
                     left.ask = Asked::Viewed;
                 }
-                !said
+                by_view
             }
             #[cfg(wz_asked_replies)]
             RecordView::ResponseFinal(view) => {
@@ -2430,54 +2458,91 @@ impl AskPlace {
         under_read
     }
 
+    /// Whether what lies here is an answer, a reply or the end of a request's replies.
+    #[inline(always)]
+    pub fn holds_answer(&self) -> bool {
+        #[cfg(wz_asked_replies)]
+        {
+            // SAFETY: a record lies in the room where `left` says so, which this place alone reaches.
+            self.left
+                && !matches!(
+                    unsafe { &(*self.room.as_ptr()).left.assume_init_ref().ask },
+                    Asked::Request(_) | Asked::Kept(_)
+                )
+        }
+        #[cfg(not(wz_asked_replies))]
+        {
+            false
+        }
+    }
+
     /// Hand `sink` the record left here, if one was, as its walk would have handed it
     /// ([`EventSink::record`]), and let go of it.
     #[inline(always)]
     pub fn hand<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        if self.holds_answer() {
+            self.hand_answer(sink);
+        } else {
+            self.hand_request(sink);
+        }
+    }
+
+    /// [`Self::hand`] of a Request, and of nothing where an answer lies here: a host that calls its
+    /// program under each kind's own frame asks which lies here first ([`Self::holds_answer`]).
+    #[inline(always)]
+    pub fn hand_request<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
         #[cfg(wz_asked_requests)]
         if self.left {
             // SAFETY: a record lies in the room, which this place alone reaches.
             let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
-            // A Request is handed by a call of its own, whose record is of that kind alone, so the
-            // host's hand of it asks no kind; what answers one by another.
-            match &left.ask {
-                Asked::Request(ask) | Asked::Kept(ask) => {
-                    let record = InPlaceRecord {
-                        record: RecordView::Asked(ask, left.record.request_read()),
-                        ..left.record
-                    };
-                    #[cfg(feature = "session-unicast")]
-                    if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
-                        sink.kept_request(record);
-                    } else {
-                        sink.record(record);
-                    }
-                    #[cfg(not(feature = "session-unicast"))]
+            // The record is of that kind alone, so the host's hand of it asks no kind.
+            if let Asked::Request(ask) | Asked::Kept(ask) = &left.ask {
+                let record = InPlaceRecord {
+                    record: RecordView::Asked(ask, left.record.request_read()),
+                    ..left.record
+                };
+                #[cfg(feature = "session-unicast")]
+                if sink.keeps_requests() && matches!(left.ask, Asked::Kept(_)) {
+                    sink.kept_request(record);
+                } else {
                     sink.record(record);
                 }
-                #[cfg(wz_asked_replies)]
-                answer => {
-                    let said = match answer {
-                        Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
-                        Asked::End(view) => Some(RecordView::ResponseFinal(view)),
-                        _ => left
-                            .record
-                            .response_read()
-                            .map(|view| RecordView::Replied(Err(view))),
-                    };
-                    if let Some(record) = said {
-                        sink.record(InPlaceRecord {
-                            record,
-                            ..left.record
-                        });
-                    }
-                }
-                #[cfg(not(wz_asked_replies))]
-                Asked::Viewed => debug_assert!(false, "a Request alone is left"),
+                #[cfg(not(feature = "session-unicast"))]
+                sink.record(record);
+                self.let_go();
+            }
+        }
+        #[cfg(not(wz_asked_requests))]
+        let _ = sink;
+    }
+
+    /// [`Self::hand`] of an answer, and of nothing where a Request lies here.
+    #[inline(always)]
+    pub fn hand_answer<S: EventSink + ?Sized>(&mut self, sink: &mut S) {
+        #[cfg(wz_asked_replies)]
+        if self.left {
+            // SAFETY: a record lies in the room, which this place alone reaches.
+            let left = unsafe { (*self.room.as_ptr()).left.assume_init_ref() };
+            let said = match &left.ask {
+                Asked::Request(_) | Asked::Kept(_) => return,
+                Asked::Reply(ask) => Some(RecordView::Replied(Ok(ask))),
+                Asked::End(view) => Some(RecordView::ResponseFinal(view)),
+                // No view is kept where no owned projection is made of one (`Self::leave`).
+                Asked::Viewed if !OwedToProjection::BUILT => None,
+                Asked::Viewed => left
+                    .record
+                    .response_read()
+                    .map(|view| RecordView::Replied(Err(view))),
+            };
+            if let Some(record) = said {
+                sink.record(InPlaceRecord {
+                    record,
+                    ..left.record
+                });
             }
             self.let_go();
         }
-        #[cfg(not(wz_asked_requests))]
+        #[cfg(not(wz_asked_replies))]
         let _ = sink;
     }
 
@@ -3044,6 +3109,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         }
         self.ended = false;
         true
+    }
+
+    // A record all the same: the frame that brought it is none of no records.
+    #[cfg(feature = "rx-control")]
+    #[inline(always)]
+    fn passes_interest(&mut self) -> bool {
+        let passes = self.lends && self.on_event.passes_interests();
+        self.dispatched |= passes;
+        passes
     }
 
     // No record of the frame is read between one left and its hand, so the aliases and the
@@ -5422,11 +5496,12 @@ mod lending_walk_tests {
     use alloc::vec::Vec;
 
     /// A host that notes the records it is handed, the events beside them and how often its
-    /// records were ended, takes another record while `room` is not run out, and leaves a Request
-    /// while `leaves`.
+    /// records were ended, takes another record while `room` is not run out, leaves a Request while
+    /// `leaves`, and does nothing with an Interest while `passes`.
     struct Host {
         room: usize,
         leaves: bool,
+        passes: bool,
         handed: Vec<RecordKind>,
         events: usize,
         ended: usize,
@@ -5437,6 +5512,7 @@ mod lending_walk_tests {
             Self {
                 room,
                 leaves,
+                passes: false,
                 handed: Vec::new(),
                 events: 0,
                 ended: 0,
@@ -5461,6 +5537,10 @@ mod lending_walk_tests {
 
         fn leaves_request(&mut self) -> bool {
             self.leaves
+        }
+
+        fn passes_interests(&self) -> bool {
+            self.passes
         }
 
         fn end_records(&mut self) {
@@ -5557,6 +5637,33 @@ mod lending_walk_tests {
         let (answer, host) = walked(&payload, false);
         assert_eq!(answer, (payload.len(), false), "stepped over to its end");
         assert_eq!((host.handed.len(), host.events, host.ended), (0, 0, 0));
+    }
+
+    /// A payload of one Interest its host passes is read to its end with nothing handed, and is no
+    /// empty frame: its records end once, as they do where the Interest is handed, the CONTROL.
+    /// Turned red by a host asked nothing before it is handed one, or by a frame of an Interest
+    /// passed told as one of no record (`LentRecords::passes_interest`). A build that counts its
+    /// records hands each, so it has none passed.
+    #[cfg(all(
+        feature = "rx-control",
+        not(all(feature = "transport-stats", feature = "alloc"))
+    ))]
+    #[test]
+    fn a_frame_of_an_interest_passed_is_no_empty_frame() {
+        let payload =
+            crate::interest_build::build_interest_subscribers(3, true, true, 0, Some("demo/**"))
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a view")
+                .encode_to_vec();
+        for (passes, handed) in [(false, &[RecordKind::Interest][..]), (true, &[])] {
+            let mut host = Host::new(usize::MAX, false);
+            host.passes = passes;
+            let answer = walk(&payload, true, false, &mut host);
+            assert_eq!(answer, (payload.len(), false), "passes: {passes}");
+            assert_eq!(host.handed, handed, "passes: {passes}");
+            assert_eq!((host.events, host.ended), (0, 1), "passes: {passes}");
+        }
     }
 
     /// The records end at the transport message that follows a Request in the same batch: none is
@@ -5831,15 +5938,17 @@ mod kept_request_tests {
 
     /// A reply is handed once, its view let go of, and the end of a request's replies after it, to a
     /// host that takes what it asks so; the CONTROL, a host that does not, is handed the reply's
-    /// view. A reply the lent form does not represent, one that carries a timestamp stack, is handed
-    /// its view by both. Each is of its own kind and id whichever way it is handed. Turned red by a
+    /// view. A reply the lent form does not represent, one that carries a timestamp stack, and one of
+    /// a body no get is handed are handed their view by both, but for a build with no owned
+    /// projection to make of it, whose host is handed their id. Each is of its own kind and id
+    /// whichever way it is handed, and none but an error tells one. Turned red by a
     /// walk that hands a reply it left twice or not at all (`LentRecords::asked_read`), by a kind
     /// `is_left` passes over, by a place that hands a reply its view (`AskPlace::hand`), and by one
     /// that leaves a reply it could not read whole as what it says (`AskPlace::leave`).
     #[cfg(all(wz_asked_replies, feature = "query-reply"))]
     #[test]
     fn a_reply_is_handed_as_what_it_says_to_a_host_that_takes_one_so() {
-        use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord};
+        use crate::driver_loop::{AskPlace, AskRoom, InPlaceRecord, OwedToProjection};
 
         struct Answered {
             place: Option<AskPlace>,
@@ -5853,6 +5962,7 @@ mod kept_request_tests {
                 let ends = record.response_final().map(|end| end.request_id);
                 let id = record.response_id().or(ends).expect("a reply or its end");
                 assert!(record.is_reply());
+                assert!(!record.tells_error(), "none of these is an error");
                 self.handed
                     .push((record.kind(), id, record.response().is_some()));
             }
@@ -5899,6 +6009,8 @@ mod kept_request_tests {
                     .encode_to_vec(),
             );
         }
+        // Id 8, key id 5, and a body of a tag no Response names, read as a Reply of one byte.
+        wire.extend_from_slice(&[0x1b, 8, 5, 0x06, 0x01, 1, b'd']);
         wire.extend_from_slice(
             &crate::response_final_build::build_response_final(6, crate::sample::QosLevel::DEFAULT)
                 .try_as_borrowed()
@@ -5933,7 +6045,8 @@ mod kept_request_tests {
                 [
                     (RecordKind::Response, 5, !takes),
                     #[cfg(feature = "pubsub-ts-stack")]
-                    (RecordKind::Response, 7, true),
+                    (RecordKind::Response, 7, !takes || OwedToProjection::BUILT),
+                    (RecordKind::Response, 8, !takes || OwedToProjection::BUILT),
                     (RecordKind::ResponseFinal, 6, false)
                 ],
                 "takes {takes}"

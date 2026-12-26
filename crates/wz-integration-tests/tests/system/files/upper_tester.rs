@@ -55,6 +55,7 @@ use wz_conformance_ut::tmp::tmp_req_publisher_put::TmpReqPublisherPutPayload;
 use wz_conformance_ut::tmp::tmp_req_publisher_undeclare::TmpReqPublisherUndeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_query_end::TmpReqQueryEndPayload;
 use wz_conformance_ut::tmp::tmp_req_query_reply::TmpReqQueryReplyPayload;
+use wz_conformance_ut::tmp::tmp_req_query_reply_sample_kind::TmpReqQueryReplySampleKind;
 use wz_conformance_ut::tmp::tmp_req_queryable_declare::TmpReqQueryableDeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_queryable_undeclare::TmpReqQueryableUndeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
@@ -67,6 +68,7 @@ use wz_conformance_ut::tmp::tmp_req_session_zid::TmpReqSessionZidPayload;
 use wz_conformance_ut::tmp::tmp_req_subscriber_declare::TmpReqSubscriberDeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_subscriber_declare_locality::TmpReqSubscriberDeclareLocality;
 use wz_conformance_ut::tmp::tmp_req_subscriber_undeclare::TmpReqSubscriberUndeclarePayload;
+use wz_conformance_ut::tmp::tmp_req_timestamp_new::TmpReqTimestampNewPayload;
 use wz_conformance_ut::tmp::tmp_req_token_declare::TmpReqTokenDeclarePayload;
 use wz_conformance_ut::tmp::tmp_req_token_undeclare::TmpReqTokenUndeclarePayload;
 use wz_conformance_ut::tmp::tmp_request::TmpRequest;
@@ -309,6 +311,16 @@ fn publisher_of(session: u64, keyexpr: &str) -> TmpReqPublisherDeclarePayload<He
         congestion: None,
         express: None,
         reliability: None,
+        advanced: None,
+    }
+}
+
+fn delete_by(publisher: u64) -> TmpReqPublisherDeletePayload<Heap> {
+    TmpReqPublisherDeletePayload {
+        publisher,
+        attachment: None,
+        timestamp_time: None,
+        timestamp_id: None,
     }
 }
 
@@ -365,6 +377,20 @@ fn reply_to(query: u64, is_error: Option<bool>, keyexpr: Option<&str>) -> TmpReq
         keyexpr: keyexpr.map(key),
         payload: bytes(b"replied"),
         is_error,
+        sample_kind: None,
+        attachment: None,
+    })
+}
+
+/// A reply that deletes, with an attachment beside it.
+fn deleted_by(query: u64, keyexpr: &str) -> TmpRequest<Heap> {
+    TmpRequest::QUERYREPLY(TmpReqQueryReplyPayload {
+        query,
+        keyexpr: Some(key(keyexpr)),
+        payload: bytes(b""),
+        is_error: None,
+        sample_kind: Some(TmpReqQueryReplySampleKind::Delete),
+        attachment: Some(bytes(b"beside")),
     })
 }
 
@@ -587,6 +613,17 @@ pub fn holds(of: &str) -> Vec<String> {
     lines.collect()
 }
 
+/// What the node saw a sample stamped with: the time, and the id without the zeros at its end, as the
+/// wire carries it.
+fn stamp_of(sample: &Sample) -> (Option<u64>, Option<Bytes>) {
+    let stamp = sample.timestamp().expect("the timestamp of the sample");
+    let id = stamp.get_id();
+    (
+        Some(stamp.get_time().as_u64()),
+        Some(bytes(&id.to_le_bytes()[..id.size()])),
+    )
+}
+
 /// Every service primitive asked of `upper`, in the order the rows are listed.
 fn every_primitive(of: &str, mut upper: UpperTester) -> Vec<(&'static str, String)> {
     let node = Node::listening("tcp");
@@ -772,27 +809,56 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         (put.priority(), put.congestion_control(), put.express()),
         (Priority::InteractiveHigh, CongestionControl::Block, true)
     );
-    let stamped = rows.ask(
+    let made = rows.done(
+        upper,
+        "TIMESTAMP-NEW",
+        TmpRequest::TIMESTAMPNEW(TmpReqTimestampNewPayload { session }),
+    );
+    let made = (made.timestamp_time, made.timestamp_id);
+    rows.done(
         upper,
         "PUBLISHER-PUT timestamp",
         TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
-            timestamp_time: Some(7),
-            timestamp_id: Some(bytes(&[1, 2])),
+            timestamp_time: made.0,
+            timestamp_id: made.1.clone(),
+            ..put_by(publisher, b"stamped")
+        }),
+    );
+    assert_eq!(stamp_of(&node.sample("PUBLISHER-PUT timestamp")), made);
+    let foreign = (Some(7), Some(bytes(&[1, 2])));
+    let stamped = rows.ask(
+        upper,
+        "PUBLISHER-PUT timestamp of another clock",
+        TmpRequest::PUBLISHERPUT(TmpReqPublisherPutPayload {
+            timestamp_time: foreign.0,
+            timestamp_id: foreign.1.clone(),
             ..put_by(publisher, b"stamped")
         }),
     );
     if stamped.result == TmpResult::Ok {
-        let put = node.sample("PUBLISHER-PUT timestamp");
-        let stamp = put.timestamp().expect("the timestamp of the put");
-        assert_eq!(stamp.get_time().as_u64(), 7);
-        assert_eq!(&stamp.get_id().to_le_bytes()[..3], &[1, 2, 0]);
+        let put = node.sample("PUBLISHER-PUT timestamp of another clock");
+        assert_eq!(stamp_of(&put), foreign);
     }
+    rows.done(
+        upper,
+        "PUBLISHER-DELETE timestamp",
+        TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
+            timestamp_time: made.0,
+            timestamp_id: made.1.clone(),
+            ..delete_by(publisher)
+        }),
+    );
+    let delete = node.sample("PUBLISHER-DELETE timestamp");
+    assert_eq!(
+        (delete.kind(), stamp_of(&delete)),
+        (SampleKind::Delete, made)
+    );
     let attached = rows.ask(
         upper,
         "PUBLISHER-DELETE attachment",
         TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
-            publisher,
             attachment: Some(bytes(b"beside")),
+            ..delete_by(publisher)
         }),
     );
     if attached.result == TmpResult::Ok {
@@ -805,10 +871,7 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
     rows.done(
         upper,
         "PUBLISHER-DELETE",
-        TmpRequest::PUBLISHERDELETE(TmpReqPublisherDeletePayload {
-            publisher,
-            attachment: None,
-        }),
+        TmpRequest::PUBLISHERDELETE(delete_by(publisher)),
     );
     let delete = node.sample("PUBLISHER-DELETE");
     assert_eq!(
@@ -852,6 +915,30 @@ fn publications(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &N
         assert_eq!(answer(&put), "Ok");
         let put = node.sample("the best-effort PUBLISHER-PUT");
         assert_eq!(put.reliability(), Reliability::BestEffort);
+    }
+
+    let advanced = rows.ask(
+        upper,
+        "PUBLISHER-DECLARE advanced",
+        TmpRequest::PUBLISHERDECLARE(TmpReqPublisherDeclarePayload {
+            advanced: Some(true),
+            ..publisher_of(session, "upper/put/advanced")
+        }),
+    );
+    if let Some(publisher) = advanced.handle {
+        upper.settled(session);
+        let put = upper.ask(TmpRequest::PUBLISHERPUT(put_by(publisher, b"numbered")));
+        assert_eq!(answer(&put), "Ok");
+        let put = node.sample("the PUBLISHER-PUT of an advanced publisher");
+        assert_eq!(put.payload().to_bytes(), &b"numbered"[..]);
+        let delete = upper.ask(TmpRequest::PUBLISHERDELETE(delete_by(publisher)));
+        assert_eq!(answer(&delete), "Ok");
+        let delete = node.sample("the PUBLISHER-DELETE of an advanced publisher");
+        assert_eq!(delete.kind(), SampleKind::Delete);
+        let undeclared = upper.ask(TmpRequest::PUBLISHERUNDECLARE(
+            TmpReqPublisherUndeclarePayload { publisher },
+        ));
+        assert_eq!(answer(&undeclared), "Ok");
     }
 
     rows.done(
@@ -980,7 +1067,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
     upper.settled(session);
 
     // One query of the node, answered as the rows say it, ended, and what the node had of it.
-    type Answers<'a> = &'a dyn Fn(u64) -> [(&'static str, TmpRequest<Heap>); 2];
+    type Answers<'a> = &'a dyn Fn(u64) -> Vec<(&'static str, TmpRequest<Heap>)>;
     let mut queried = |payload: Option<&'static str>, answers: Answers| {
         let get = node.session.get("upper/query?x=1").timeout(NEVER);
         let get = match payload {
@@ -1004,7 +1091,12 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         until("the end of the node's get", || loop {
             match replies.try_recv() {
                 Ok(Some(reply)) => had.push(match reply.into_result() {
-                    Ok(sample) => format!("{} {}", sample.key_expr(), sample.payload().len()),
+                    Ok(sample) => format!(
+                        "{} {} {}",
+                        sample.kind(),
+                        sample.key_expr(),
+                        sample.payload().len()
+                    ),
                     Err(error) => format!("error {}", error.payload().len()),
                 }),
                 Ok(None) => return false,
@@ -1014,7 +1106,7 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
         had
     };
     let replied = queried(Some("asked"), &|query| {
-        [
+        vec![
             (
                 "QUERY-REPLY keyexpr",
                 reply_to(query, None, Some("upper/query")),
@@ -1022,9 +1114,17 @@ fn queries(rows: &mut Rows, upper: &mut UpperTester, session: u64, node: &Node) 
             ("QUERY-END", end_of(query)),
         ]
     });
-    assert_eq!(replied, ["upper/query 7"]);
+    assert_eq!(replied, ["PUT upper/query 7"]);
+    // Whether the attachment reaches the node is a test case's to judge.
+    let deleted = queried(None, &|query| {
+        vec![(
+            "QUERY-REPLY sample-kind attachment",
+            deleted_by(query, "upper/query"),
+        )]
+    });
+    assert_eq!(deleted, ["DELETE upper/query 0"]);
     let refused = queried(None, &|query| {
-        [
+        vec![
             (
                 "QUERY-REPLY is-error keyexpr",
                 reply_to(query, Some(true), Some("upper/query")),

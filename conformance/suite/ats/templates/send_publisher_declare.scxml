@@ -29,6 +29,7 @@
             <sce:specific field="congestion" value="block"/>
             <sce:specific field="express" value="true"/>
             <sce:omit field="reliability"/>
+            <sce:omit field="advanced"/>
           </sce:record-match>
         </sce:union-match>
       </sce:record-match>

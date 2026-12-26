@@ -105,11 +105,11 @@ states the lane's dependence on it.
     nothing. A lane that runs a test which enters a network fixture
     (`enter_network`) asks the same, since the test makes its stack in that
     sandbox (`network_lane`).
-  * `needs` from `JOB_ARMED_COMMANDS`: a program a lane fails without because
-    its hosted job arms it (a `WZ_*_REQUIRE` in the job's env, or a lane that
-    has no skip), which the runner image or an apt step of that job provides.
-    No tree file states those per lane, so they are written here, each with
-    the lane's own failure sentence.
+  * `needs` from `LANE_COMMANDS`: a program a lane fails without by its own
+    refusal, or because its hosted job arms it (a `WZ_*_REQUIRE` in the job's
+    env, or a lane that has no skip), which the runner image or an apt step of
+    that job provides. Its function does not state them, so the table does
+    (`lane_units.toml`), each with the lane's own failure sentence.
   * `tools: ["kconfiglib"]`: a lane whose function runs
     `scripts/provision-kconfiglib.sh` (`KCONFIG_PROVISIONER`), or that runs it
     by another way (`LANE_TOOLS`). The tool's entry in bx.toml carries the
@@ -303,12 +303,15 @@ lister is a program that reads the checkout and not the tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -318,6 +321,7 @@ import armed_oracle_census as census  # noqa: E402
 import fixtures  # noqa: E402
 import git_tree  # noqa: E402
 import lane_decl  # noqa: E402
+import lane_units  # noqa: E402
 import leg_words  # noqa: E402
 import wz_config  # noqa: E402
 
@@ -359,6 +363,8 @@ PLAN_INPUTS = (
     lane_decl.DECL_PATH,
     "scripts/lib/runci_plan.py",
     "scripts/lib/lane_decl.py",
+    "scripts/lib/lane_units.py",
+    lane_units.LANE_UNITS,
     "scripts/lib/armed_oracle_census.py",
     "scripts/lib/fixtures.py",
     FIXTURE_DECL,
@@ -388,15 +394,7 @@ _TEST_ARGS = re.compile(r"\bwz_test_args\s+([\w-]+)\s+(\w+)(?:[ \t]+(\w+))?")
 # itself or through a script of its own that sources that file, asks the same capability.
 GUARDED_LIB = "scripts/lib/guarded-test.sh"
 GUARDED_TEST = re.compile(r"\b_runci_guarded_test\b")
-GUARDED_SCRIPTS = (
-    "scripts/kit-lane.sh",
-    "scripts/lib/capture_provenance_gate.sh",
-    "scripts/measure-link-policies.sh",
-    "scripts/nanopb-reference-sizes.sh",
-    "scripts/regen-calibration.sh",
-    "scripts/verify-codegen.sh",
-    "scripts/zephyr-passive-witness.sh",
-)
+GUARDED_SCRIPTS = lane_units.UNITS.guarded
 _CARGO_TEST_CRATE = re.compile(r"\bcargo\s+test\b.*?\s-p\s+([\w-]+)")
 _LIB_FILTER = re.compile(r"\s--lib\s+([\w:]+)")
 # The read-only checkout a lane runs another lane in (`scripts/lib/read-only-tree.sh`): a bwrap
@@ -419,148 +417,16 @@ KCONFIG_PROVISIONER = re.compile(r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib
 KCONFIG_TOOL = "kconfiglib"
 KCONFIG_TOOL_PACKAGES = ("python3-venv",)
 
-# Programs a lane fails without because its HOSTED JOB arms it, so no arming in run-ci.sh says so
-# and the census cannot (see the docstring). Each entry quotes the lane's failure sentence.
-#   C1cc: "valgrind is absent ... WZ_C1CC_REQUIRE is set, so this is a failure" (the job's env).
-#   C1p32: "no C compiler here builds and runs a 32-bit program (cc -m32; gcc-multilib), and
-#         WZ_C1P32_REQUIRE is set" (the job's env); the 32-bit mode is the package below.
-# Layer U asked for `gh` until 2026-11-07; it now reads the releases snapshot the tree carries.
-JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"]}
-
-# Programs a lane refuses to run without, by ITS OWN sentence: its function asks for the program
-# and fails, or declines, which a unit's `WZ_DECLINED_EXPECT=` makes a failure. Until 2026-11-07
-# they were `bx.toml`'s top-level `packages`, which bx asks of EVERY run of the repository: a
-# python probe on a session's machine was held to qemu, and one of the eight (`qemu-user`) is used
-# by no file of the tree. Read from run-ci.sh on 2026-11-07; each quotes the lane:
-#   0:    "Layer0 FAIL: shellcheck REQUIRED ... but not on PATH", "actionlint REQUIRED ..."
-#   C2m:  "C2m FAIL: arm-none-eabi-gcc is not on PATH (lwip-sys cross cc)"
-#   G:    G.6 cross-compiles lwip-sys's real lwIP source for the ARM lineup with the cross C
-#         compiler cc picks for a thumb target, and dies in its build script without one
-#   Q:    "arm-none-eabi-gcc not on PATH; install gcc-arm-none-eabi", "qemu-system-arm not on PATH"
-#   Qa:   "<command> not on PATH" for each command of the tools its firmware builds declare in
-#         `deploy/offline-build.json` (`offline_build.py --firmware-commands`), and
-#         `_qa_zenohd_prereqs` asks qemu-system-arm
-#   Qz, Qza, Qzp: `_qz_toolchain ... qemu` -> "qemu-system-arm not on PATH" (Qzb and Qzk build
-#         images and boot none, so they ask the Zephyr SDK of `[tools.zephyr-sdk]` and no qemu)
-#   Bc:   "no host C compiler 'cc' to run the document vectors with" (`scripts/c11-lane.sh`); its
-#         cross compiler is Arm's build of the release SCE pins, `[tools.arm-gnu-toolchain]` in
-#         bx.toml, which a program name on PATH cannot tell from a distribution's build
-#   C1st: `facility_trace.py` refuses a machine without strace or bwrap (`missing_tools`)
-#   C1st, C1sp: "no valgrind on PATH: a GNU/Linux C library is laid out by the plan of its own
-#         trace" (`wz_package.py`, the plan its callgrind trace makes, `run_text.TEXT_TRACE_TOOL`;
-#         docs/design/rss-parity.md section 7.6), asked before the package build refuses
-#   E:    its tokio sweep runs `pico_header_arm_layout`, which compiles an empty program against
-#         each arm's pico headers with clang: "spawn \"clang\" (set WZ_CLANG to a clang)"
-#   C1ob: "bwrap is not on PATH; the offline build is measured in a bwrap sandbox", and
-#         "the declared tool 'cc' (...) has no 'as' on PATH" for each command of the tools
-#         `deploy/offline-build.json` declares (`offline_build.py`)
-#   Cmut: "the table pins cargo-mutants <pin> and this machine runs 'none'". It is no `needs`
-#         here: a need is judged by running `<program> --version`, which cargo-mutants answers
-#         only as cargo's subcommand (`cargo-mutants mutants --version`), so every machine read
-#         as lacking it (2026-12-03). `[tools.cargo-mutants]` in bx.toml asks it that way, at the
-#         pin, for a run naming the lane (`needed_by`), and provisions it
-#   Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)"
-#         (`scripts/verify.sh`, which installs the nightly crates/wz-fuzz pins through it); Vtsan and
-#         Vasan build their C programs with `cc` and the pico headers they compile against with
-#         `cmake` (zenoh-pico-sys), each a failure of `scripts/pico-c-program.sh`, and play
-#         zenoh-pico's tests (`scripts/lib/pico_upstream_programs.py`), its C++ program compiled
-#         with `c++`, each scenario in a namespace sandbox `bwrap` makes; without it a scenario
-#         whose programs fix a port or a group is NOT-MEASURED and the part fails. Both name the
-#         functions of a report with llvm-symbolizer: "verify.sh: no llvm-symbolizer on PATH (a
-#         sanitizer's report would name no function)"
-# A program is `needs` (bx runs it), never a package name: the package's NAME differs between
-# releases and machines, and the program is what the lane calls.
-LANE_COMMANDS: dict[str, list[str]] = {
-    "0": ["actionlint", "shellcheck"],
-    "C2m": ["arm-none-eabi-gcc"],
-    "G": ["arm-none-eabi-gcc"],
-    "Q": ["arm-none-eabi-gcc", "qemu-system-arm"],
-    "Qa": ["arm-none-eabi-ar", "arm-none-eabi-gcc", "as", "cc", "ld", "qemu-system-arm"],
-    "Qz": ["qemu-system-arm"],
-    "Qza": ["qemu-system-arm"],
-    "Qzp": ["qemu-system-arm"],
-    "Bc": ["cc", "python3"],
-    "C1st": ["bwrap", "strace", "valgrind"],
-    "C1sp": ["valgrind"],
-    "E": ["clang"],
-    "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
-    "Vcov": ["rustup"],
-    "Vtsan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
-    "Vasan": ["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
-    "Vmiri": ["rustup"],
-    # C1bnl: the legs whose build holds librocksdb-sys link the workspace's shared RocksDB engine,
-    # which `scripts/lib/rocksdb_engine.py` builds once per machine with cmake and a C++ compiler,
-    # from cargo's download of the crate or, without one, from crates.io with curl. The channel's
-    # test of the two forms an RSA key is written in reads the files `openssl` writes
-    # (crates/wz-tls-mbedtls/tests/rsa_key_forms.rs), and fails where the program is missing.
-    "C1bnl": ["c++", "cmake", "curl", "openssl"],
-}
-
-# Packages a lane refuses to run without that are no program and that its function does not say.
-LANE_PACKAGES: dict[str, list[str]] = {
-    # C1ob: bindgen loads libclang while librocksdb-sys's build script runs, and the bundle
-    # `ap-demo` fails there without it (`deploy/offline-build.json`, tool `libclang`).
-    "C1ob": ["libclang-dev"],
-    # C1p32: `cc -m32` builds and links the i686 target only with the compiler's 32-bit mode and
-    # C library.
-    "C1p32": ["gcc-multilib"],
-    # Vtsan, Vasan: their C programs build the pico headers through zenoh-pico-sys, whose bindgen
-    # loads libclang.
-    "Vtsan": ["libclang-dev"],
-    "Vasan": ["libclang-dev"],
-    # C1bnl: that engine is built with its five codecs and links them (`CODECS` in
-    # `scripts/lib/rocksdb_engine.py`), as the hosted job's package list provides them. The pico
-    # C ABI's time tests read under a comma-radix locale, which they make from `locales`'s sources
-    # where the machine has none (`in_comma_locale`, crates/wz-capi-pico/src/os/unix.rs).
-    "C1bnl": ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "locales", "zlib1g-dev"],
-}
-
-# Tools of bx.toml (`[tools.<name>]`) a lane asks by name that its function does not say: a lane
-# whose function runs the Kconfig provisioner asks its tool by `KCONFIG_PROVISIONER`, and the
-# lanes below run it by another way.
-LANE_TOOLS: dict[str, list[str]] = {
-    # C0det: it runs the trace checker's selftest twice, which judges the recorded traces with TLC
-    # on the pinned JDK (`scripts/lib/api_trace_check.py`, `[tools.tlc]` of bx.toml).
-    "C0det": ["jdk", "tlc"],
-    # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
-    # resolves (`scripts/lib/verify_plan.py`), which `scripts/verify.sh` provisions for them.
-    "Vcov": [KCONFIG_TOOL],
-    "Vtsan": [KCONFIG_TOOL],
-    "Vasan": [KCONFIG_TOOL],
-}
-
-# Kernel modules a lane fails without, which no file of the tree can load and a run cannot load
-# without the privilege a build machine does not give it.
-LANE_MODULES: dict[str, list[str]] = {
-    # Z: its vsock legs dial a zenohd over the AF_VSOCK loopback transport, and under WZ_Z_REQUIRE
-    # a host without the module fails "this host has no vsock_loopback module" (the hosted job
-    # loads it as a hard step before the lane).
-    "Z": ["vsock_loopback"],
-}
-
-
+# The planner's lane tables, the columns of `tools/wz-verify/wz-plan/lane_units.toml`, which says of each lane why it
+# asks what it asks: the programs a lane fails without that its function does not say, the packages that are no
+# program, the tools of bx.toml it asks by another way than `KCONFIG_PROVISIONER`, and the kernel modules.
+LANE_COMMANDS = lane_units.UNITS.needs
+LANE_PACKAGES = lane_units.UNITS.packages
+LANE_TOOLS = lane_units.UNITS.tools
+LANE_MODULES = lane_units.UNITS.modules
 # Lanes cut into parts (see the docstring): the env key the lane's function reads its part from, and
 # the command, run from the repository root, that prints the parts one per line, the name first.
-PARTED_LANES: dict[str, tuple[str, list[str]]] = {
-    "Qzk": ("WZ_QZK_PART", ["bash", "scripts/kit-lane.sh", "parts"]),
-    "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
-    "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
-    "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
-    "C0wv": ("WZ_C0WV_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0wv"]),
-    "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
-    "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
-    "E19": ("WZ_E19_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]),
-    "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
-    "Z8c": ("WZ_Z8C_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts", "--engine", "coop"]),
-    "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
-    "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
-    "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
-    "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"]),
-    "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
-                                "--table", "scripts/lib/nondefault_test_legs.toml"]),
-    "Vasan": ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]),
-    "Vmiri": ("WZ_VMIRI_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "miri"]),
-}
+PARTED_LANES = lane_units.UNITS.parted
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
 #: The lane holds the part it is given to its gate's own list before it runs (`layer_cmut`).
@@ -580,11 +446,11 @@ def scope_parts(text: str) -> list[str]:
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
-LEG_PARTED = ("C0", "C0wv", "C1ay", "C1mc", "E19")
+LEG_PARTED = lane_units.parted_by("legs")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan", "Vmiri")
+INPUT_PARTED = lane_units.parted_by(*(word for word in lane_units.PART_READS if word != "legs"))
 #: What parts a crate from its feature in a part of `INPUT_PARTED` of neither `LEG_TABLE_PARTED` nor
 #: `PRODUCT_PARTED`, and a verification unit from its crate in a part of `VERIFY_PARTED`: a unit
 #: carries it (`UNIT_NAME`), neither a crate's name nor a verification unit's ever holds it, and a
@@ -592,19 +458,19 @@ INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan", "Vmiri")
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
-CRATE_PARTED = ("C1bz", "C1ef")
+CRATE_PARTED = lane_units.parted_by("crate")
 #: The lanes of `INPUT_PARTED` whose part is one leg of the table of legs they run
 #: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
 #: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
-LEG_TABLE_PARTED = ("C1bnl",)
+LEG_TABLE_PARTED = lane_units.parted_by("table-leg")
 #: The lanes of `INPUT_PARTED` whose parts are the units of a product of bx.toml (bx docs/rfc/0105),
 #: by the action that makes it: the plan lays the product (`plan_uses`) and the lister reads it, and
 #: a part's key reads what the product says its unit reads (`lane_digest._unit_narrow`).
-PRODUCT_PARTED: dict[str, str] = {"FM": "formal-units"}
+PRODUCT_PARTED = lane_units.UNITS.product
 #: The lanes of `INPUT_PARTED` whose parts are the units of `verify_plan.py` (`<unit>.<crate>`) and
 #: the lane's legs of programs: a unit's key reads a test build of its crate, a leg's the packages
 #: the lane's entry declares (`lane_digest._verify_narrow`).
-VERIFY_PARTED = ("Vasan", "Vmiri")
+VERIFY_PARTED = lane_units.parted_by("verification")
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -618,14 +484,6 @@ PART_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 UNIT_NAME = re.compile(r"[A-Za-z0-9_.:-]+")
 UNIT_NAME_MAX = 128
 
-
-def lane_commands() -> dict[str, list[str]]:
-    """The programs each lane asks by name: its hosted job's arming and its own refusals."""
-    out: dict[str, set[str]] = {}
-    for table in (JOB_ARMED_COMMANDS, LANE_COMMANDS):
-        for lane, progs in table.items():
-            out.setdefault(lane, set()).update(progs)
-    return {lane: sorted(progs) for lane, progs in out.items()}
 
 # The expression a hosted job that runs in the build image gives `container:`: the output of the
 # job that reads the lock (`scripts/lib/image_lock.py --container`). See the docstring.
@@ -797,7 +655,7 @@ def lane_asks(text: str, commands: dict[str, list[str]],
 def planner_asks(text: str, *, doors) -> dict[str, Asks]:
     """`lane_asks` under the planner's own tables, as `plan` reads them: what any other reader of
     what a lane asks asks, so a table the planner gains is in its reading too."""
-    return lane_asks(text, lane_commands(), LANE_PACKAGES, LANE_TOOLS, doors=doors, modules_by_lane=LANE_MODULES)
+    return lane_asks(text, LANE_COMMANDS, LANE_PACKAGES, LANE_TOOLS, doors=doors, modules_by_lane=LANE_MODULES)
 
 
 @dataclass
@@ -1265,7 +1123,7 @@ def plan(
     lists itself is read with them. `image` is the tree's `[image]` (`tree_image`), which the unit of a
     lane whose hosted job runs in the build image names; a plan with such a lane and no `image`
     is refused."""
-    commands = lane_commands() if commands is None else commands
+    commands = LANE_COMMANDS if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
     modules_by_lane = LANE_MODULES if modules_by_lane is None else modules_by_lane
@@ -1340,25 +1198,19 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
     when `part` is given, and of its guarded legs only the tests `tests` names when it is
     given (`<package>|<target>|<module path prefix>` each, as `lane_digest.py --tests` prints).
     `legs` are the legs of a part of a ledger lane that the caller cut itself, and `call` runs the
-    lane in place of `call_saying`."""
+    lane in place of `call_saying`. ValueError, which says why, where the lane was not run
+    (`NotProvisioned` among them)."""
     if lane not in hosted:
-        print(f"runci_plan: no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}",
-              file=sys.stderr)
-        return 2
+        raise ValueError(f"no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs lane {lane}")
     if part is not None and lane not in PARTED_LANES:
-        print(f"runci_plan: lane {lane} is not one of PARTED_LANES; it has no part to run", file=sys.stderr)
-        return 2
+        raise ValueError(f"lane {lane} is not one of PARTED_LANES; it has no part to run")
     h = hosted[lane]
     base = dict(os.environ)
     lane_env = dict(h.env)
     # A narrowing left in the caller's environment would narrow a run that was not asked to be.
     base.pop(tests_key(lane), None)
     lane_env.pop(tests_key(lane), None)
-    try:
-        lane_env.update(narrowing_env(lane, tests))
-    except ValueError as err:
-        print(f"runci_plan: {err}", file=sys.stderr)
-        return 2
+    lane_env.update(narrowing_env(lane, tests))
     if lane in PARTED_LANES:
         # A key left in the caller's environment would cut the whole lane down to a part.
         key = PARTED_LANES[lane][0]
@@ -1373,32 +1225,35 @@ def run_lane(lane: str, hosted: dict[str, Hosted], part: str | None = None,
                 lane_env[key + PART_LEGS_SUFFIX] = " ".join(legs) if legs else part_legs(
                     lane_bodies(RUNCI.read_text(encoding="utf-8")).get(lane, ""), part)
             except ValueError as err:
-                print(f"runci_plan: lane {lane}: {err}", file=sys.stderr)
-                return 2
-    rc = provision(lane, h, base)
-    if rc != 0:
-        return rc
+                raise ValueError(f"lane {lane}: {err}") from err
+    provision(lane, h, base)
     print(f"runci_plan: {lane}: env {' '.join(f'{k}={v}' for k, v in sorted(lane_env.items()))}", flush=True)
     return (call or call_saying)(lane, ["bash", str(RUNCI), "--layer", lane], {**base, **lane_env})
 
 
-def provision(lane: str, h: Hosted, base: dict[str, str]) -> int:
-    """Run what the hosted job of `lane` provisions before it, in the environment `base`: 0, or how the first that failed
-    ended."""
+class NotProvisioned(ValueError):
+    """What a lane stands on could not be provisioned, so nothing was judged: the line that failed, and why by its own words."""
+
+    def __init__(self, argv: list[str], code: int, why: str) -> None:
+        super().__init__(f"provisioning failed (rc={code}): bash {' '.join(argv)}: {why or 'it printed nothing'}")
+        self.code = code
+
+
+def provision(lane: str, h: Hosted, base: dict[str, str]) -> None:
+    """Run what the hosted job of `lane` provisions before it, in the environment `base`. `NotProvisioned` where one fails."""
     for env, argv in h.prep:
         shown = " ".join([*(f"{k}={v}" for k, v in env.items() if k not in base or base[k] != v), "bash", *argv])
         print(f"runci_plan: {lane}: provisioning as the hosted job does: {shown}", flush=True)
-        rc = subprocess.call(["bash", *argv], env={**base, **env})
-        if rc != 0:
-            print(f"runci_plan: {lane}: provisioning failed (rc={rc}): bash {' '.join(argv)}", file=sys.stderr)
-            return rc
-    return 0
+        said = leg_words.RedReader(lane)
+        code = call_feeding(["bash", *argv], {**base, **env}, said.feed)
+        if code != 0:
+            raise NotProvisioned(argv, code, said.said())
 
 
 def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], None]) -> int:
-    """Run `argv`, what it prints passed on as it comes and given to `feed` line by line; how it ended."""
+    """Run `argv`, what it prints on either stream passed on as it comes and given to `feed` line by line; how it ended."""
     sys.stdout.flush()
-    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
         assert child.stdout is not None
         for line in child.stdout:
             sys.stdout.buffer.write(line)
@@ -1551,7 +1406,7 @@ def selftest() -> int:
     else:
         raise AssertionError("a lane run in the image by one job and on the runner by another "
                              "was planned instead of refused")
-    merged = lane_commands()
+    merged = LANE_COMMANDS
     assert merged["C1cc"] == ["valgrind"] and merged["Q"] == ["arm-none-eabi-gcc", "qemu-system-arm"], merged
     assert not any("qemu-user" in p or "qemu-arm" == p for progs in merged.values() for p in progs), (
         "qemu-user is asked again, though no file of the tree runs a qemu user-mode emulator"
@@ -1579,6 +1434,11 @@ def selftest() -> int:
     assert kc["M"].packages == ["zlib1g-dev"] and kc["M"].tools == [], (
         f"a lane that names the provisioner in a comment asks {kc['M'].packages} and {kc['M'].tools}")
     cases += 1
+    # Red if an arming whose `cargo` is on the next line asks a machine for nothing.
+    one_line, continued = (lane_asks(f"layer_g() {{\n    env WZ_PROTOC_REQUIRE=1{join}cargo test -p x\n}}\nrun_layer G layer_g || overall=1\n",
+                                     {}, {}, {}, doors=())["G"] for join in (" ", " \\\n        "))
+    assert one_line.needs == ["protoc"] and continued == one_line, (one_line, continued)
+    cases += 1
     # Red if a tree that arms a flag this census no longer has cannot be read (an older commit's
     # unit, read for a comparison), or reads as one that arms nothing.
     gone = lane_asks("layer_g() {\n    WZ_GONE_PROBE_REQUIRE=1 cargo test -p x\n}\nrun_layer G layer_g || overall=1\n",
@@ -1592,7 +1452,7 @@ def selftest() -> int:
     cases += 1
     # Red if a reader of what a lane asks (the digest of its record, the lane gate) leaves out a
     # table of the planner, and so reads another unit than the one `bx` is given.
-    tabled = sorted({*lane_commands(), *LANE_PACKAGES, *LANE_TOOLS, *LANE_MODULES})
+    tabled = sorted({*LANE_COMMANDS, *LANE_PACKAGES, *LANE_TOOLS, *LANE_MODULES})
     bare = "".join(f"layer_{n.lower()}() {{\n    true\n}}\n" for n in tabled)
     bare += "".join(f"run_layer {n} layer_{n.lower()} || overall=1\n" for n in tabled)
     asked = planner_asks(bare, doors=())
@@ -1786,6 +1646,29 @@ def selftest() -> int:
     assert set(VERIFY_PARTED) <= set(INPUT_PARTED), VERIFY_PARTED
     assert not set(VERIFY_PARTED) & {*CRATE_PARTED, *LEG_TABLE_PARTED, *PRODUCT_PARTED}, VERIFY_PARTED
     cases += 1
+    # Red if the reader of the lanes' table drops a key it does not know, an entry named twice, half a parting, a part
+    # that reads what no word says, or an oracle of no kind: a lane would then be planned with less than it asks.
+    lane_table = ('[[lane]]\nid = "K"\nneeds = ["cc"]\n[[lane]]\nid = "P"\npart_key = "WZ_P_PART"\nparts = ["lister"]\n'
+                  'part_reads = "product"\nproduct = "p"\n[guarded]\nscripts = ["a.sh"]\n[[arming]]\nflag = "WZ_A_REQUIRE"\n'
+                  'test = "a.rs"\noracles = ["file:/a:b"]\n[[provided]]\nkind = "file"\nname = "/a:b"\npackage = "a"\n')
+    units = lane_units.read(lane_table)
+    assert units.needs == {"K": ["cc"]} and units.parted == {"P": ("WZ_P_PART", ["lister"])}, units
+    assert units.part_reads == {"P": "product"} and units.product == {"P": "p"} and units.guarded == ("a.sh",), units
+    assert units.armings == {"WZ_A_REQUIRE": ("a.rs", (("file", "/a:b"),))}, units
+    assert units.provided == {("file", "/a:b"): "a"}, units
+    cases += 1
+    for old, new in (('needs = ["cc"]\n', ""), ('needs = ["cc"]', 'need = ["cc"]'), ('needs = ["cc"]', 'needs = "cc"'),
+                     ('id = "P"', 'id = "K"'), ('part_key = "WZ_P_PART"\n', ""), ('parts = ["lister"]\n', ""),
+                     ('part_reads = "product"', 'part_reads = "some"'), ('part_reads = "product"\n', ""),
+                     ('product = "p"\n', ""), ('"file:/a:b"', '"files:/a:b"'), ('test = "a.rs"\n', ""),
+                     ('package = "a"\n', ""), ("[guarded]\n", "[guards]\n"), ('scripts = ["a.sh"]\n', "")):
+        assert lane_table.count(old) == 1, old
+        try:
+            lane_units.read(lane_table.replace(old, new))
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"the lanes' table was read with {old!r} written {new!r}")
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.
     building = {lane: argv for lane, (_, argv) in PARTED_LANES.items() if any(b in argv for b in LISTER_BUILDS)}
@@ -1986,6 +1869,10 @@ def selftest() -> int:
             (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
              "t::a: Error: no such row"),
             (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
+            # ... or if a gate's own word, said by the fixture of a test that passed, is. The compiler's error is no test's.
+            (began + "a-gate: FAIL -- the fixture holds it\ntest t::b ... ok\ntest t::a ... FAILED\n---- t::a stdout ----\n"
+             "thread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: thread 't::a' (7) panicked at its line: no row"),
+            (began + "error[E1]: this\n---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: error[E1]: this"),
             (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
             # Red if that a build failed stands for why.
             (failed + "error: could not compile `p` (lib) due to 1 previous error\nerror[E1]: this\n  --> its place\nerror[E2]: later\n  --> later\n"
@@ -2017,9 +1904,28 @@ def selftest() -> int:
     for code, last in ((3, "runci_plan: C9 is red: error: no such file\n"), (0, "")):
         ran = subprocess.run([sys.executable, "-c", "import os, sys; sys.path.insert(0, sys.argv[1]); import runci_plan; "
                               "sys.exit(runci_plan.call_saying('C9', ['bash', '-c', sys.argv[2]], dict(os.environ)))",
-                              str(Path(__file__).resolve().parent), f"echo 'error: no such file'; echo last; exit {code}"],
+                              str(Path(__file__).resolve().parent), f"echo 'error: no such file' >&2; echo last; exit {code}"],
                              capture_output=True, text=True, check=False)
         assert (ran.returncode, ran.stdout) == (code, "error: no such file\nlast\n" + last), ran
+    cases += 1
+    # Red if a lane is run on what could not be provisioned, or a provisioning that failed says less than which line and why.
+    with tempfile.TemporaryDirectory() as made:
+        lines = {name: Path(made, name) for name in ("holds.sh", "fails.sh", "mute.sh")}
+        lines["holds.sh"].write_text("echo held\n", encoding="utf-8")
+        lines["fails.sh"].write_text("echo fetching\necho 'error: no such crate' >&2\nexit 7\n", encoding="utf-8")
+        lines["mute.sh"].write_text("exit 1\n", encoding="utf-8")
+        called: list[str] = []
+        for names, want in ((["holds.sh"], None), (["holds.sh", "fails.sh", "holds.sh"], (7, "fails.sh: error: no such crate")),
+                            (["mute.sh"], (1, "mute.sh: it printed nothing"))):
+            job = Hosted({}, [({}, [str(lines[name])]) for name in names], False)
+            try:
+                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                    run_lane("X9", {"X9": job}, call=lambda lane, _argv, _env: called.append(lane) or 0)
+                ended = None
+            except NotProvisioned as err:
+                ended = (err.code, str(err).rpartition("/")[2])
+            assert ended == want, (names, ended)
+        assert called == ["X9"], called
     cases += 1
     # Red if the ledger stops printing the lines this reads, in the form read here.
     said = (Path(__file__).resolve().parents[2] / RUNCI).read_text(encoding="utf-8")
@@ -2460,7 +2366,12 @@ def main() -> int:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2
     if args.layer is not None:
-        return run_lane(args.layer, hosted, args.part, args.tests)
+        try:
+            return run_lane(args.layer, hosted, args.part, args.tests)
+        except ValueError as e:
+            # The last line, which is what bx keeps of a unit.
+            print(f"runci_plan: {args.layer} was not run: {e}", flush=True)
+            return e.code if isinstance(e, NotProvisioned) else 2
     only = [o for o in args.only.split(",") if o] if args.only is not None else None
     decl = Path(lane_decl.DECL_PATH)
     try:

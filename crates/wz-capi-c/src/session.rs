@@ -818,7 +818,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 32] = [
+        const MOVED: [(&str, &str); 31] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -843,7 +843,6 @@ mod tests {
             ("droppable", "best-effort-or-drop"),
             ("initial-push-remote", "north-bound-peer"),
             ("stale-sn-chain", "keep"),
-            ("reply-ext-chain", "read-past"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
@@ -853,14 +852,13 @@ mod tests {
             ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 14] = [
+        const ZENOH_SESSION_RULES: [&str; 13] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
             "droppable",
             "fragment-first-after-gap",
             "stale-sn-chain",
-            "reply-ext-chain",
             "reply-err-qos",
             "unwritable-reply",
             "initial-push-remote",

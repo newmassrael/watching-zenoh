@@ -3,8 +3,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # R<landing> (no register item) -- verify-units.sh: how a lane of the measured verification reads,
-# runs and judges its test units (docs/verification.md). scripts/verify.sh, whose header says what each lane is, and
-# scripts/verify-miri.sh source it, each naming in `plan_py` the program that resolves its units.
+# runs and judges its test units (docs/verification.md). scripts/verify.sh, whose header says what each lane is,
+# scripts/verify-coverage.sh and scripts/verify-miri.sh source it, each naming in `plan_py` the program that
+# resolves its units.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh

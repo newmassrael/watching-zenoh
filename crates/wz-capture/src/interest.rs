@@ -1447,6 +1447,10 @@ impl InterestFold {
 }
 
 impl crate::ordered_fold::OrderedFold for InterestFold {
+    fn key_ids_mut(&mut self) -> Vec<&mut KeyexprSpaces> {
+        alloc::vec![&mut self.spaces]
+    }
+
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             census,

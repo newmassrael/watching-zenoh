@@ -1690,7 +1690,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
                 None => of.keyexpr,
             };
             // Minted after the admission, so a refused reply takes no time of the clock.
-            stamp = if parts.auto_stamp {
+            stamp = if parts.wants_stamp() {
                 auto_stamp(of.reply_clock)
             } else {
                 None

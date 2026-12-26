@@ -280,7 +280,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         core.matching.wrote();
         Some(Became {
-            matching: self.read_matching(core),
+            matching: self.matching_moved(core),
             gets: self.ended_gets(core),
         })
     }

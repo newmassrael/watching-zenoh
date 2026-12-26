@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::json5::number_as_u64;
-use crate::json5_lex::{Json5Error, Lexer};
+use crate::json5_lex::{Json5Error, Json5Str, Lexer};
 
 /// A value of the document the reader does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,16 +92,24 @@ fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
 
 /// The string next, its escapes resolved, or [`Refused`] for a value that is none.
 pub fn read_text(lex: &mut Lexer<'_>) -> Result<String, Refused> {
+    let mut text = String::new();
+    string_next(lex)?.decode_into(&mut text)?;
+    Ok(text)
+}
+
+/// The string next as the document writes it, or [`Refused`] for a value that is none.
+fn string_next<'t>(lex: &mut Lexer<'t>) -> Result<Json5Str<'t>, Refused> {
     if !lex.at_string() {
         return Err(Refused);
     }
-    let mut text = String::new();
-    lex.string()?.decode_into(&mut text)?;
-    Ok(text)
+    Ok(lex.string()?)
 }
 
 /// The whole number next, or [`Refused`] for a value that is none.
 pub fn read_whole(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
+    if let Some(whole) = lex.digits() {
+        return Ok(whole);
+    }
     if !lex.at_number() {
         return Err(Refused);
     }
@@ -137,8 +145,8 @@ pub const ROW_MEMBERS: usize = 5;
 
 /// A member's value as it was read.
 #[derive(Debug)]
-enum Read {
-    Text(String),
+enum Read<'t> {
+    Text(Json5Str<'t>),
     Whole(u64),
     #[cfg(feature = "row-name-lists")]
     Names(Vec<String>),
@@ -147,17 +155,30 @@ enum Read {
 /// A row as it was read: the value of each member its list's table names, by the member's place
 /// in the table. Each read takes the value, so it answers once.
 #[derive(Debug, Default)]
-pub struct Row {
-    values: [Option<Read>; ROW_MEMBERS],
+pub struct Row<'t> {
+    values: [Option<Read<'t>>; ROW_MEMBERS],
+    end: usize,
 }
 
-impl Row {
+impl<'t> Row<'t> {
     /// The string the member at `place` stated.
     pub fn text(&mut self, place: usize) -> Option<String> {
+        let mut text = String::new();
+        self.written(place)?.decode_into(&mut text).ok()?;
+        Some(text)
+    }
+
+    /// The string the member at `place` stated, as the document writes it.
+    pub fn written(&mut self, place: usize) -> Option<Json5Str<'t>> {
         match self.values.get_mut(place)?.take()? {
             Read::Text(text) => Some(text),
             _ => None,
         }
+    }
+
+    /// Where the row ends, past its `}`, in bytes of the document.
+    pub fn end(&self) -> usize {
+        self.end
     }
 
     /// The whole number, or the set's bits, the member at `place` stated.
@@ -182,14 +203,24 @@ impl Row {
 /// handed to `take` in the list's order. A member the table does not name, one stated twice, a
 /// value that is not what the table says, a row `take` refuses and a list nested deeper than
 /// `depth` are refused; a member left out is `take`'s to judge.
-#[inline(never)]
-pub fn read_rows(
-    lex: &mut Lexer<'_>,
+pub fn read_rows<'t>(
+    lex: &mut Lexer<'t>,
     depth: usize,
     members: &[RowMember],
-    take: &mut dyn FnMut(Row) -> Result<(), Refused>,
+    take: &mut dyn FnMut(Row<'t>) -> Result<(), Refused>,
 ) -> Result<(), Refused> {
     open_list(lex, depth)?;
+    read_more_rows(lex, depth, members, take)
+}
+
+/// [`read_rows`] of the rows left in an open list, `lex` between two of them.
+#[inline(never)]
+pub fn read_more_rows<'t>(
+    lex: &mut Lexer<'t>,
+    depth: usize,
+    members: &[RowMember],
+    take: &mut dyn FnMut(Row<'t>) -> Result<(), Refused>,
+) -> Result<(), Refused> {
     while next_element(lex)? {
         // The list, each row and a row's set: three levels.
         if depth < 2 {
@@ -205,7 +236,7 @@ pub fn read_rows(
                 .filter(|(_, stated)| stated.is_none())
                 .ok_or(Refused)?;
             *stated = Some(match member.value {
-                RowValue::Text => Read::Text(read_text(lex)?),
+                RowValue::Text => Read::Text(string_next(lex)?),
                 RowValue::Whole => Read::Whole(read_whole(lex)?),
                 RowValue::Set(below) => Read::Whole(read_set(lex, depth.saturating_sub(2), below)?),
                 #[cfg(feature = "row-name-lists")]
@@ -213,6 +244,7 @@ pub fn read_rows(
             });
             after_member(lex)?;
         }
+        row.end = lex.pos();
         take(row)?;
         after_element(lex)?;
     }

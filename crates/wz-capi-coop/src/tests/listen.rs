@@ -4925,11 +4925,10 @@ fn read_until_untaken(listener: &IpEngine) {
     }
 }
 
-/// A peer's declaration owes the session's turn where a filter of the session meets it, and
-/// changes nothing a read's wait names, so the wait after it finds the session's entries as the
-/// one before left them and takes no lock (`SessionWaits::KEPT`). CONTROL: the declaration is
-/// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
-/// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
+/// A peer's declaration on a filter of the session's changes nothing a read's wait names, so the
+/// wait after it finds the session's entries as the one before left them and takes no lock
+/// (`SessionWaits::KEPT`). CONTROL: the declaration is read and opens the filter. Turned red by a
+/// declaration that has the next wait put them anew. Run under each seed of `SEEDS`.
 // The seat's read of an established face, which no read makes where the team's threads own the
 // faces (`owners`).
 #[cfg(not(wz_owners))]
@@ -4952,11 +4951,10 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
             .expect("a session with ids left declares")
             .id;
         read_until_untaken(&listener);
-        let services = listener.services();
         let _told = counting(&client, KEY);
         let mut reads = 0;
-        while listener.write_filter_active(filter) || listener.services() == services {
-            assert!(reads < READS, "CONTROL: the declaration's turn");
+        while listener.write_filter_active(filter) {
+            assert!(reads < READS, "CONTROL: the declaration read");
             SessionDrive::read(&*listener, false).expect("the session is open");
             reads += 1;
         }
@@ -5518,36 +5516,55 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
     });
 }
 
-/// A peer's declaration a step with no look reads is served by the session's own entry at the end
-/// of that step's pass, at the clock the declaration came at, with no look at the face: a
-/// declaration on a key one of the session's write filters meets moves a count the bookkeeping
-/// follows (`MatchingRead::written`), which the session's due word reads as owed now
-/// (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The client
-/// declares a subscriber while the listener is quiet, which lands in the listener's link at once.
-/// CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
-/// red by an end of the pass that serves the session only where it hands the buffer back
-/// (`Session::end_pass`'s `came`), which leaves the count to a whole pass at the session's
-/// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
+/// A write filter of `listener`'s on `demo/late/**` with a matching listener on it, and what that
+/// listener was told, each with the world's clock then: what its own declaration owes the session
+/// served, and its faces quiet.
+fn watched_filter(sim: &Sim, listener: &IpEngine) -> Arc<wz_host_sync::Mutex<Vec<(bool, u64)>>> {
+    let filter = listener
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/late/**",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+    let (into, clock) = (told.clone(), sim.clock());
+    listener
+        .declare_filter_matching_listener(
+            filter,
+            wz_capi_port::MatchingSink::shared(move |matching| {
+                into.lock().push((matching, clock.now_us()));
+            }),
+        )
+        .expect("a session with rows left declares");
+    listener.read_as_task().expect("the session is open");
+    read_until_quiet(listener, 1);
+    told
+}
+
+/// A peer's declaration that opens a filter tells the filter's matching listener in the step that
+/// read it, by the hold that judged the filters, and owes the session's own entry nothing: neither
+/// that entry nor a look at the face runs for it. The client declares a subscriber while the
+/// listener is quiet, which lands in the listener's link at once. CONTROL: the read's quiet pass
+/// waited and its wait came back at the declaration. Turned red by a write of
+/// the faces' tables that owes the bookkeeping (`Timing::quiet_due_us`), by a verdict judged with
+/// no listener's status read beside it (`Declarations::write_verdicts_at`), or by a step that lets
+/// go of the declaration's hold without telling (`DirectSink::let_go`), whose listener the
+/// session's entry tells. Run under each seed of `SEEDS`.
 #[test]
-fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
+fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
-        listener
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/late/**",
-                &WireKey::literal(),
-                None,
-                Locality::Remote,
-                None,
-            )
-            .expect("a session with ids left declares");
-        // What the filter's own declaration owes the session is served first.
-        listener.read_as_task().expect("the session is open");
-        read_until_quiet(&listener, 1);
+        let told = watched_filter(&sim, &listener);
+        assert!(told.lock().is_empty(), "CONTROL: no match yet");
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
+        let turns = listener.takes.session_turns.load(Ordering::Relaxed);
         let looks = looks_of(&listener);
         let before = sim.clock().now_us();
         let _late = counting(&client, "demo/late/**");
@@ -5556,16 +5573,45 @@ fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_
             listener.takes.quiet_ends_ready.load(Ordering::Acquire) > ready,
             "CONTROL: the quiet pass's wait came back at the declaration"
         );
-        assert!(
-            listener.services() > services,
-            "the session's entry served the declaration"
-        );
         assert_eq!(
-            listener.takes.served_at_us.load(Ordering::Relaxed),
-            before,
-            "the entry served it with no wait"
+            *told.lock(),
+            [(true, before)],
+            "the listener was told with no wait"
         );
-        assert_eq!(looks_of(&listener), looks, "no look at the face served it");
+        assert_eq!(listener.services(), services, "the bookkeeping ran");
+        assert_eq!(
+            listener.takes.session_turns.load(Ordering::Relaxed),
+            turns,
+            "the session's own entry ran"
+        );
+        assert_eq!(looks_of(&listener), looks, "a look at the face was made");
+    });
+}
+
+/// A filter whose last peer's link goes tells its matching listener so once, though the hold that
+/// took the link down tells no one itself: what it left owed is the session's due, which the
+/// session's own entry pays. CONTROL: the listener was told the match before. Turned red by a due
+/// that does not read what a hold left owed (`Timing::quiet_due_us`), or by an entry that serves
+/// it and tells no one (`Session::serve_session`). Run under each seed of `SEEDS`.
+#[test]
+fn a_lost_link_tells_the_listener_its_match_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
+        let told = watched_filter(&sim, &listener);
+        let _late = counting(&client, "demo/late/**");
+        listener.read_as_task().expect("the session is open");
+        let told = || told.lock().iter().map(|told| told.0).collect::<Vec<_>>();
+        assert_eq!(told(), [true], "CONTROL: told the match");
+        SessionDrive::close(&*client);
+        const READS: usize = 64;
+        let mut reads = 0;
+        while told().len() < 2 {
+            assert!(reads < READS, "told the match's end");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(told(), [true, false]);
     });
 }
 

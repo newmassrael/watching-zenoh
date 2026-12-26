@@ -209,9 +209,8 @@ typedef uint8_t zext_transfer_has_t;
  * THREADS. One endpoint may be called from several threads, each function
  * under its lock.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile, another endpoint's drive among them, is a second call at once
- * (session.h).
+ * A call of a session's functions on another thread meanwhile, another
+ * endpoint's drive among them, is a second call at once (session.h).
  * @arm-end
  */
 

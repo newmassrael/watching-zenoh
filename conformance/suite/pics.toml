@@ -113,6 +113,13 @@ status = "o"
 answer = "support"
 reference = ["B-FRAG-3"]
 
+[[item]]
+id = "T-QOS"
+question = "Does the implementation offer channels of priorities (the QoS extension of its Init)?"
+status = "o"
+answer = "support"
+reference = ["B-FRAME-2", "B-INIT-4", "B-SN-1"]
+
 # ---------------------------------------------------------------------------------------------
 # The network services an implementation takes part in
 
@@ -136,6 +143,16 @@ question = "Does the implementation declare liveliness tokens?"
 status = "o"
 answer = "support"
 reference = ["B-DECL-4", "B-DECL-5"]
+
+[[item]]
+id = "N-INTEREST"
+question = "Does the implementation answer the Interests it receives on a unicast session, and tell what follows them?"
+status = "c"
+condition = "T-ROLE-ROUTER or T-ROLE-PEER"
+then = "o"
+else = "n/a"
+answer = "support"
+reference = ["B-INT-2", "B-INT-3", "B-INT-4"]
 
 # ---------------------------------------------------------------------------------------------
 # Protocol parameters

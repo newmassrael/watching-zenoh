@@ -107,6 +107,35 @@ pub struct CataloguePolicy {
     /// Every value it can take: its choices, or `off` and `on` for a bool.
     pub values: Vec<String>,
     pub default: String,
+    /// Its value in each original's own build that has one other than `default`.
+    pub original_defaults: BTreeMap<String, String>,
+    /// The capability whose code it turns on: a build without it runs the first of `values`.
+    pub capability: Option<String>,
+}
+
+/// The original each answered ABI stands in for, whose policy values its build opens at.
+const ORIGINALS: &[(&str, &str)] = &[
+    ("pico", "zenoh-pico"),
+    ("c", "zenoh-c"),
+    (RUST_API, "zenoh"),
+];
+
+impl CataloguePolicy {
+    /// The value a build of `abi` that states none runs it at, where `capabilities` says what the
+    /// build has: the rule a build's own statement is made by (`crates/wz-conformance-build`).
+    fn unstated(&self, abi: &str, capabilities: &BTreeMap<String, bool>) -> String {
+        if let (Some(capability), Some(first)) = (&self.capability, self.values.first()) {
+            if capabilities.get(capability) == Some(&false) {
+                return first.clone();
+            }
+        }
+        ORIGINALS
+            .iter()
+            .find(|(of, _)| *of == abi)
+            .and_then(|(_, original)| self.original_defaults.get(*original))
+            .unwrap_or(&self.default)
+            .clone()
+    }
 }
 
 /// A protocol fact of the declaration: what a session of an ABI states that no switch moves.
@@ -266,7 +295,19 @@ impl Catalogue {
                 }
             };
             let default = text(row, "policy", "default")?.to_string();
-            policies.insert(id.to_string(), CataloguePolicy { values, default });
+            let original_defaults = match row.get("original_default") {
+                None => BTreeMap::new(),
+                Some(own) => own.clone().try_into().map_err(|e| {
+                    format!("policy {id}: `original_default` is no value for each original: {e}")
+                })?,
+            };
+            let policy = CataloguePolicy {
+                values,
+                default,
+                original_defaults,
+                capability: optional_text(row, "capability"),
+            };
+            policies.insert(id.to_string(), policy);
         }
         let mut facts = BTreeMap::new();
         let fact_rows = match table.get("protocol_fact") {
@@ -336,22 +377,24 @@ pub struct Statement {
 
 impl Statement {
     /// The statement of a build of `abi` that states nothing: each capability the ABI exports at
-    /// its default, each limit and policy at its default, and the ABI's protocol facts.
+    /// its default, each limit at its default, each policy at the value such a build runs it at,
+    /// and the ABI's protocol facts.
     pub fn defaults(catalogue: &Catalogue, abi: &str) -> Statement {
+        let capabilities: BTreeMap<String, bool> = catalogue
+            .capabilities
+            .iter()
+            .filter(|(_, cap)| cap.abis.iter().any(|a| a == abi))
+            .map(|(id, cap)| (id.clone(), cap.default_on))
+            .collect();
         Statement {
             abi: abi.to_string(),
-            capabilities: catalogue
-                .capabilities
-                .iter()
-                .filter(|(_, cap)| cap.abis.iter().any(|a| a == abi))
-                .map(|(id, cap)| (id.clone(), cap.default_on))
-                .collect(),
             limits: catalogue.limits.clone(),
             policies: catalogue
                 .policies
                 .iter()
-                .map(|(id, pol)| (id.clone(), pol.default.clone()))
+                .map(|(id, policy)| (id.clone(), policy.unstated(abi, &capabilities)))
                 .collect(),
+            capabilities,
             facts: catalogue
                 .facts
                 .iter()
@@ -361,7 +404,8 @@ impl Statement {
     }
 
     /// What a build of wz's crate of zenoh's Rust API with `features` states: each feature of the
-    /// crate with whether the build has it, itself or by another, and each policy at its default.
+    /// crate with whether the build has it, itself or by another, and each policy at the value
+    /// upstream's build of the crate runs.
     ///
     /// Refused: a feature the crate has not, and a build that does not run the cooperative engine,
     /// which the Rust API's rows answer for (the tokio engine is the one of a build with both).
@@ -497,7 +541,12 @@ pub fn answer(
                     row.item
                 )
             })?;
-            PicsAnswer::Value(mapped.clone())
+            worded(item.answer, mapped).ok_or_else(|| {
+                format!(
+                    "{}: {policy} = {value} is no answer the item takes",
+                    row.item
+                )
+            })?
         } else if let Some(fact) = &row.fact {
             let value = statement
                 .facts
@@ -663,6 +712,9 @@ mod tests {
         let sn = &catalogue.policies["sn-resolution"];
         assert_eq!(sn.default, "bits-32");
         assert!(sn.values.iter().any(|v| v == "bits-8"));
+        let interest = &catalogue.policies["interest-answer"];
+        assert_eq!(interest.capability.as_deref(), Some("interest-answer"));
+        assert_eq!(interest.original_defaults["zenoh-c"], "on");
         assert_eq!(
             catalogue.policies["targeted-query"].values,
             ["off".to_string(), "on".to_string()]
@@ -805,6 +857,53 @@ mod tests {
             facts_digest(&catalogue.facts),
             "what holds a fact is not the fact"
         );
+    }
+
+    #[test]
+    fn a_policy_nobody_states_is_the_original_s_and_folds_without_its_capability() {
+        let catalogue = Catalogue::committed().unwrap();
+        let of = |policy: &str, abi, capabilities: &[(&str, bool)]| {
+            let has = capabilities.iter().map(|(id, on)| (id.to_string(), *on));
+            catalogue.policies[policy].unstated(abi, &has.collect())
+        };
+        let built = [("interest-answer", true)];
+        assert_eq!(of("interest-answer", "c", &built), "on");
+        assert_eq!(of("interest-answer", RUST_API, &[]), "on");
+        assert_eq!(of("interest-answer", "pico", &built), "off");
+        let without = [("interest-answer", false)];
+        assert_eq!(of("interest-answer", "c", &without), "off");
+        assert_eq!(of("sn-resolution", "c", &[]), "bits-32");
+    }
+
+    /// zenoh-pico answers no Interest, and wz's pico library has the policy that answers off,
+    /// whatever capability its build has.
+    #[test]
+    fn a_support_item_is_answered_by_the_policy_that_decides_it() {
+        let (pics, answers, catalogue) = committed();
+        let mut pico = Statement::defaults(&catalogue, "pico");
+        let interest = |statement: &Statement| {
+            answer(&pics, &answers, statement).map(|pics| pics["N-INTEREST"].clone())
+        };
+        assert_eq!(interest(&pico), Ok(PicsAnswer::Support(false)));
+        let state = |statement: &mut Statement, value: &str| {
+            let policy = statement.policies.get_mut("interest-answer").unwrap();
+            *policy = value.to_string();
+        };
+        state(&mut pico, "on");
+        assert_eq!(interest(&pico), Ok(PicsAnswer::Support(true)));
+        state(&mut pico, "ajar");
+        let why = "N-INTEREST: the map names no answer for interest-answer = ajar";
+        assert_eq!(interest(&pico), Err(why.to_string()));
+
+        let mut worded = answers.clone();
+        for row in &mut worded.answers {
+            if row.item == "N-INTEREST" && row.abi == "c" {
+                row.map.insert("on".into(), "maybe".into());
+            }
+        }
+        let c = Statement::defaults(&catalogue, "c");
+        let why = "N-INTEREST: interest-answer = on is no answer the item takes";
+        assert_eq!(answer(&pics, &worded, &c), Err(why.to_string()));
     }
 
     #[test]

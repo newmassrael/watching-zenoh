@@ -60,8 +60,8 @@ typedef uint8_t zext_message_has_t;
  * change once read, so several threads may read one at once; a key expression
  * an entry points at lives as long as the catalog.
  * @arm(single-threaded)
- * In the single-threaded arm a call of a session's functions on another thread
- * meanwhile is a second call at once (session.h).
+ * A call of a session's functions on another thread meanwhile is a second call
+ * at once (session.h).
  * @arm-end
  */
 

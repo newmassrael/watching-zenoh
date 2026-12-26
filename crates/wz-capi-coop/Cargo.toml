@@ -254,7 +254,13 @@ std = [
 # On a target with no host lock (`wz_one_lock`) beside a stream link (`link-tcp`), name
 # `reader-never-waits` too: without it a reply answered `Ok` may be lost and the read waits for a full
 # link under the session's lock (docs/size/steps/links-pico.md, section 8).
-threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
+# Where it keeps the session's lock alone, a change of the declarations its link had no room for is
+# owed, in the rows it is of (`wz-session-core/told-rows`).
+threads = [
+    "wz-session-core/tx-kept-chain",
+    "wz-session-core/told-rows",
+    "wz-node-time?/threads",
+]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
@@ -617,7 +623,6 @@ router = [
     # A node's south partition, which the open plan reads from `gateway/south` and this router
     # places its remotes by.
     "wz-open-plan?/routing-router-hat",
-    "keeps-client-interests",
 ]
 # `tracing-spans`: the spans of upstream's routing (`demux`, `register_subscriber`,
 # `register_queryable`), which upstream's own test of its regions counts. A node's router opens them
@@ -716,14 +721,14 @@ entity-change = ["wz-session-core/entity-change", "wz-capi-port/entity-change"]
 # stated retry by name.
 admission-retry = ["wz-session-core/publish-statements", "wz-capi-port/admission-retry"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
-# tokio engine carries it out: every face the publish reaches is asked to promise room for the
-# whole of its frame chain without waiting, under the hold its sends are made under (the face's
+# tokio engine carries it out: every face and group the publish reaches is asked to promise room for
+# the whole of its frame chain without waiting, under the hold its sends are made under (the face's
 # own send place, or the session's lock where the faces share it), and only when none
 # had too little is each sent its chain under its promise; otherwise every promise is given back,
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
 # its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
 # and a face it refuses takes no part. Carried out on a build that listens; every other build, and
-# a session whose policy is off or that joins a group, refuses the form by name. A stream link's
+# a session whose policy is off, refuses the form by name. A stream link's
 # promise is room its ring holds back from every other sender until the face's send under it
 # (`wz-runtime-coop`'s `room-promises`).
 atomic-tx = [
@@ -838,9 +843,8 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # peer that did not ask for it. A link answers only while the session's policy of the same name is
 # on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
 # drops its peer's Interest unread, as a build without the feature does, which is the choice of a
-# build that does not route: one that routes keeps a client's FUTURE Interest with the policy off
-# too (`keeps-client-interests`). The feature puts `on` in the policy's domain
-# (`wz-session-core`'s `carries-interest-answer`).
+# session that does not route: a peer that answers none becomes no node with its first client. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "interest-future",
     "reader-never-waits",
@@ -859,15 +863,6 @@ interest-answer = [
 # keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer`
 # is).
 interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-interest-future"]
-# A session that routes keeps each FUTURE subscriber Interest a client asks it, whatever its
-# `interest-answer` policy says, unanswered where that policy is off: the router it makes holds
-# the client's face from then on, and answers it by what the client asked, as upstream's dispatcher
-# registers every FUTURE Interest a face sends whatever the node's configuration
-# (`zenoh/src/net/routing/dispatcher/interests.rs` @
-# `hats[region].register_interest(ctx.reborrow(), msg, res);`), so the session hands what it
-# kept to the router with the face. Turned on by `router`, never asked for by itself; the row is
-# the session core's, which keeps it under its `interest-answer` and `interest-future`.
-keeps-client-interests = ["wz-session-core/interest-future", "wz-session-core/interest-answer"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
@@ -1180,11 +1175,13 @@ face-send-places = ["reader-never-waits"]
 # in its call comes back for a chain its link found no room for, so the chain is kept for it
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
-# (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
+# (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it. A change of the
+# declarations its link had no room for is owed, in the rows it is of (`wz-session-core/told-rows`).
 # The read writes on its link under the face's place, as every send on the face does, so the
 # link's conduits keep no lock of their own.
 reader-never-waits = [
     "wz-session-core/tx-kept-chain",
+    "wz-session-core/told-rows",
     "wz-runtime-coop/keeps-rest",
 ]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
@@ -1276,7 +1273,9 @@ unixpipe-host = [
 # tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
 # wildcard hands it every group joined on that port. The refusal reads the table of the groups'
 # ports (`group-port-kept`).
-multicast-beside-unicast = ["group-port-kept"]
+# A row keeps a place for each group's face in what it keeps of its telling
+# (`wz-session-core/told-group-faces`).
+multicast-beside-unicast = ["group-port-kept", "wz-session-core/told-group-faces"]
 # `group-shared-port`: two groups of a session on one port, each group's link over the host's
 # sockets keeping the datagrams sent to its own group by the address each was sent to, which the
 # host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
@@ -1551,11 +1550,13 @@ liveliness = [
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
-# gets, as zenoh's session tells and answers them, where the ABI states it
-# (`CoopConfig::liveliness_to_self`), its liveliness subscribers told of keys: with `liveliness-get`, a snapshot holds a leg on the session
-# beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
-# and asks its peers alone, so the pico ABI names none and its engine carries neither.
-liveliness-to-self = ["liveliness", "wz-session-core/liveliness-by-key"]
+# gets, where the ABI states it (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot
+# holds a leg on the session beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`).
+liveliness-to-self = ["liveliness"]
+# The liveliness subscribers of such a session told of keys, as zenoh's tables tell a session, where
+# the ABI states it (`LivelinessToSelf::EachKey`): a key's `Put` as the first token on it comes and
+# its `Delete` as the last goes. zenoh-pico's session tells each token, so the pico ABI names none.
+liveliness-by-key = ["liveliness-to-self", "wz-session-core/liveliness-by-key"]
 # The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
 # writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
 push = [
@@ -2083,6 +2084,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
 callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."

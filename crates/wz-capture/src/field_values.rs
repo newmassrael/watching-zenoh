@@ -102,6 +102,7 @@ use wz_session_core::json::escape_into;
 
 use crate::e2e_plane::E2eTable;
 use crate::fields_json::RowCoordinates;
+use crate::ordered_fold::Resumable;
 use crate::payload::formats::FormatMap;
 use crate::payload::{Encoding, Slot};
 use crate::payload_decode::{
@@ -392,18 +393,14 @@ pub(crate) struct ValuesFold {
 
 impl ValuesFold {
     /// A fold that has taken nothing, of the payloads `filter` picks, reading
-    /// references by `map` and by the ids `known` declares.
+    /// references by `map`.
     fn begin(
         dissection: &crate::Dissection,
         filter: &crate::filter::Filter,
         grouping: &crate::node::SessionGrouping,
         map: &FormatMap<'_>,
-        known: Option<crate::agg::KeyexprSpaces>,
     ) -> Self {
         let mut plane = crate::payload::PayloadFold::begin(dissection, filter, grouping);
-        if let Some(known) = known {
-            plane.know(known);
-        }
         plane.fix_key_ids(map.key_bindings());
         let mut fold = Self {
             plane,
@@ -518,6 +515,10 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
             held.list = moves.list(held.list);
         }
         segments.renumber_lists(|list| moves.list(list));
+    }
+
+    fn key_ids_mut(&mut self) -> Vec<&mut crate::agg::KeyexprSpaces> {
+        self.plane.key_ids_mut()
     }
 
     fn let_go(&mut self, list: usize) {
@@ -968,7 +969,7 @@ struct Asker {
 /// The walk one asker's calls go on with.
 #[derive(Debug, Clone)]
 struct Walk {
-    fold: crate::ordered_fold::Resumable<ValuesFold>,
+    fold: Resumable<ValuesFold>,
     /// The selector as the fold judges records by it: its `flow` terms read
     /// against the handle's list ids and its `row` terms against the places
     /// the rows had at the last call. Another reading is another walk.
@@ -1061,6 +1062,24 @@ impl ValuesMemory {
     /// is a lower bound wherever pieces were joined, as every report is.
     pub fn memory(&self) -> usize {
         self.walks.values().map(Walk::memory).sum()
+    }
+}
+
+#[cfg(test)]
+impl ValuesMemory {
+    /// How many bindings of key ids the walks keep beyond the one each id has.
+    pub(crate) fn superseded_key_ids(&self) -> usize {
+        use crate::ordered_fold::OrderedFold as _;
+        self.walks
+            .values()
+            .filter_map(|walk| walk.fold.fold().cloned())
+            .map(|mut fold| {
+                fold.key_ids_mut()
+                    .iter()
+                    .map(|ids| ids.superseded())
+                    .sum::<usize>()
+            })
+            .sum()
     }
 }
 
@@ -1185,7 +1204,6 @@ pub fn field_values_since(
         selector: String::from(ask.selector),
         questions,
     };
-    let mut known = None;
     let (walk, found) = walks.touch_from(
         &asker,
         |walk| {
@@ -1195,20 +1213,11 @@ pub fn field_values_since(
                 && walk.asked_from <= ask.after_seq
         },
         Walk::clone,
-        |held| {
-            // What a walk before knew of the key ids is a fact about the capture
-            // and not about its selector: the row that declared one may be gone by
-            // now. The newest walk has read the furthest.
-            known = held.iter().rev().find_map(|(_, walk)| {
-                let (fold, moves) = walk.fold.fold_and_moves_since(dissection, &grouping)?;
-                Some(fold.plane.known(&moves))
-            });
-            Walk {
-                fold: crate::ordered_fold::Resumable::default(),
-                read: read.clone(),
-                keying: keying.clone(),
-                asked_from: ask.after_seq,
-            }
+        || Walk {
+            fold: Resumable::default(),
+            read: read.clone(),
+            keying: keying.clone(),
+            asked_from: ask.after_seq,
         },
     );
     for copy in walk.fold.copies_mut() {
@@ -1217,7 +1226,7 @@ pub fn field_values_since(
     let begun = stats.restarts;
     walk.fold
         .advance(dissection, &grouping, stats, progress, || {
-            ValuesFold::begin(dissection, &read, &grouping, &map, known)
+            ValuesFold::begin(dissection, &read, &grouping, &map)
         })
         .ok_or(ValuesError::Cancelled)?;
     let continued = found && stats.restarts == begun;

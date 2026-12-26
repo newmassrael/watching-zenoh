@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::scout::autoconnect::Connecting;
-use wz_capi_coop::scout::scouted::ScoutedPlan;
+use wz_capi_coop::scout::scouted::{NotStarted, ScoutedPlan};
 use wz_capi_coop::session_time::TimedLinks;
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
@@ -535,6 +535,13 @@ impl CoopSession {
             listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
+        // What the open says it could not connect to where its connect phase is out of time.
+        let bounded = plan
+            .dial
+            .policy
+            .budget
+            .deadline()
+            .map(|_| open_document::peers_text(&expanded, mode));
         // The rows of its endpoints are the engine's from here.
         plan = wz_capi_coop::open_plan::tried_once_first(plan);
         // What the session's scouting reads of the plan once the session is open: the nodes it
@@ -551,7 +558,7 @@ impl CoopSession {
             wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them, as the tokio engine's does.
-            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
             // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
@@ -720,7 +727,7 @@ impl CoopSession {
                 &policy,
                 drive.engine_hold(),
             )
-            .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?
+            .map_err(|refused| not_started(refused, bounded))?
         };
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
@@ -1663,6 +1670,18 @@ fn refuse_uncarried_by_the_transport(plan: &OpenPlan) -> ZResult<()> {
 /// beside the router is not left to do it instead.
 fn node_refusal(ask: &str) -> zenoh_result::Error {
     zerror!("this configuration opens a node, whose router does not carry {ask} yet").into()
+}
+
+/// Why the start of a session's scouting and the hold of its open failed the open: in upstream's
+/// words where its connect phase, over the endpoints `bounded` names, was out of time
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to any of {:?}. Timeout!`).
+fn not_started(refused: NotStarted, bounded: Option<String>) -> zenoh_result::Error {
+    match (refused, bounded) {
+        (NotStarted::ConnectTimedOut, Some(peers)) => {
+            zerror!("Unable to connect to any of {}. Timeout!", peers).into()
+        }
+        (refused, _) => zerror!("the session's scouting did not start: {refused}").into(),
+    }
 }
 
 /// What an open was to do, as far as its failure is said in upstream's words.

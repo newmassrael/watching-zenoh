@@ -33,7 +33,8 @@ use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
-    BodyPlace, LinkProto, Locator, OpenedBody, OpenedLink, SessionDatagramLink, SessionLinks,
+    AfterUnit, BodyPlace, HeldUnit, LinkProto, Locator, OpenedBody, OpenedLink,
+    SessionDatagramLink, SessionLinks,
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
@@ -266,27 +267,32 @@ impl BoxedLinkDriver for MemoryEnd {
 impl SessionDatagramLink for MemoryEnd {
     fn service(&self) {}
 
-    // The datagram is lent from the queue entry it arrived in, taken off the queue first: what
-    // the session sends while it reads pushes onto the queues too.
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+    // The datagram lies in the queue entry it arrived in, at the head until the session is done with
+    // it: what the session sends meanwhile is pushed behind it.
+    fn next_unit(&self) -> Option<HeldUnit> {
+        let mut queues = self.net.queues.borrow_mut();
+        let queue = queues.get_mut(&self.local)?;
         loop {
-            let Some(waiting) = self
-                .net
-                .queues
-                .borrow_mut()
-                .get_mut(&self.local)
-                .and_then(VecDeque::pop_front)
-            else {
-                return false;
-            };
+            let waiting = queue.front()?;
             // The peer's datagrams only; the InitSyn that binds an acceptor is
             // how it learns its peer, and anyone else's is let go.
-            let verdict = self.binding.admit(waiting.from, &waiting.bytes);
-            if verdict.is_taken() {
-                f(&waiting.bytes);
-                return true;
+            if self.binding.admit(waiting.from, &waiting.bytes).is_taken() {
+                // SAFETY: the entry's bytes lie on the heap, moved and written by none, until
+                // `unit_over` takes it or the end is dropped with its queue.
+                return Some(unsafe { HeldUnit::at(&waiting.bytes, 0) });
+            }
+            queue.pop_front();
+        }
+    }
+
+    fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
+        let kept = after == AfterUnit::Keep;
+        if !kept {
+            if let Some(queue) = self.net.queues.borrow_mut().get_mut(&self.local) {
+                queue.pop_front();
             }
         }
+        kept
     }
 }
 

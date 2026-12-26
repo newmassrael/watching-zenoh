@@ -474,9 +474,8 @@ fn apfull_adminspace_plane_decoded_by_a_real_pico_z_get() {
     // SCOPED, and the scope matters: a pico client negotiates no SHM, so this
     // witnesses that the field is EMITTED in its alphabetical slot with the correct
     // rendering — not that the forwarder tracks a negotiated `true`. The value-
-    // tracking half is witnessed on the session-hosted path by
-    // `declare_adminspace_reports_the_negotiated_shm_flag`, whose control shows it
-    // fails when the wiring is replaced by a constant.
+    // tracking half is `wz-router-core`'s
+    // `admin_sessions_report_each_faces_negotiated_shm`.
     assert!(
         core.contains(r#""shm":false,"weight":null"#),
         "the session entry carries `shm` in the alphabetical slot the pin's \

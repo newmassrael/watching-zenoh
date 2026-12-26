@@ -524,6 +524,7 @@ impl Gate for ProseFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     #[test]
     fn prose_feature_selftest_passes() {
@@ -593,5 +594,29 @@ mod tests {
             report.stdout,
             "usage: wz-verify prose_feature_gate --check | --selftest\n"
         );
+    }
+
+    #[test]
+    fn change_refuses_a_command_that_names_no_feature() {
+        let (fx, first) = change::repository();
+        let says =
+            |feature: &str| format!("Run cargo test -p wz-capi-demo --features {feature} here.\n");
+        let second = fx.commit(&[("docs/run.md", Some(&says("gone")))], &[]);
+        let report = change::judged(GATE, &fx, &second, &[&first]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = change::untimed(&report.stderr);
+        assert_eq!(
+            said[0],
+            "change: prose_feature_gate: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(said[1].starts_with("  - docs/run.md:1: "), "{said:?}");
+        // Red when the command a parent holds is laid on an edit that only moves its line.
+        let third = fx.commit(
+            &[("docs/run.md", Some(&format!("First.\n{}", says("gone"))))],
+            &[],
+        );
+        assert_eq!(change::judged(GATE, &fx, &third, &[&second]).code, 0);
+        let fourth = fx.commit(&[("docs/run.md", Some(&says("std")))], &[]);
+        assert_eq!(change::judged(GATE, &fx, &fourth, &[&first]).code, 0);
     }
 }

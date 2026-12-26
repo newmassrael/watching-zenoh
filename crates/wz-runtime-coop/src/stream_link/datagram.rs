@@ -38,7 +38,7 @@ use crate::erased_socket::{
 };
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::read_right::ReadRight;
-use crate::session_drive::{AfterUnit, LinkProto, OnUnit, PostedRead};
+use crate::session_drive::{AfterUnit, HeldUnit, LinkProto, PostedRead};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
     SERVICE_WAIT_MS,
@@ -445,42 +445,53 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.error.set(fault);
     }
 
-    /// The receive of a link whose socket lends each datagram where it queued it
-    /// ([`DatagramSocket::lend_recv`]): the head of the queue is lent to `f` there when the
-    /// binding admits it, passed over and taken off the queue when it does not, and left at the
-    /// head when the session keeps it, to be lent again whole, unjudged, by the next receive.
-    pub(super) fn receive_lent(&self, peer: &DatagramPeer, mut f: OnUnit<'_>) -> bool {
-        // The receive memory the link does not hold still marks a receive under way: a receive
-        // asked for from inside `f` finds it taken and reads nothing, as the copying form's does.
-        let Ok(_lending) = self.rx.reading.try_borrow_mut() else {
-            return false;
-        };
+    /// The next unit of a link whose socket lends each datagram where it queued it
+    /// ([`DatagramSocket::lend_recv`]): the head of the queue where the binding admits it, passed
+    /// over and taken off the queue where it does not. It stays at the head, unchanged, until the
+    /// session is done with it ([`Self::lent_over`]); one the session kept is handed again
+    /// unjudged.
+    pub(super) fn receive_lent(&self, peer: &DatagramPeer) -> Option<HeldUnit> {
         loop {
-            let mut lent = false;
+            let mut unit = None;
             let read = self.datagram_socket().lend_recv(OnDatagram::new(
                 &mut |datagram: &[u8], from: SocketAddr| {
-                    // The datagram a receive kept is at the head again, admitted already.
                     let kept = matches!(self.rx.behind.replace(Behind::Unread), Behind::Whole);
                     if !kept && !self.admit(peer, from, datagram) {
                         return true;
                     }
-                    lent = true;
-                    let keep = f.call(datagram, true) == AfterUnit::Keep;
-                    if keep {
-                        self.rx.behind.set(Behind::Whole);
-                    }
-                    !keep
+                    // SAFETY: a socket keeps the datagram its reader is not done with where it
+                    // lies, unchanged (`DatagramSocket::lend_recv`), and `lent_over` alone answers
+                    // it is done with this one.
+                    unit = Some(unsafe { HeldUnit::at(datagram, 0) });
+                    false
                 },
             ));
             match read {
-                Ok(true) if lent => return true,
-                Ok(true) => {}
-                Ok(false) => return false,
+                Ok(true) if unit.is_none() => {}
+                Ok(_) => {
+                    self.rx.out.set(unit.is_some());
+                    return unit;
+                }
                 Err(fault) => {
                     self.receive_failed(fault);
-                    return false;
+                    return None;
                 }
             }
+        }
+    }
+
+    /// The session is done with the datagram [`Self::receive_lent`] handed it: it is taken off the
+    /// queue it heads, or kept there, to be handed again.
+    pub(super) fn lent_over(&self, after: AfterUnit) {
+        if after == AfterUnit::Keep {
+            self.rx.behind.set(Behind::Whole);
+            return;
+        }
+        let taken = self
+            .datagram_socket()
+            .lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true));
+        if let Err(fault) = taken {
+            self.receive_failed(fault);
         }
     }
 
@@ -504,9 +515,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if matches!(self.rx.behind.get(), Behind::Whole) {
             return;
         }
-        // The buffer is lent out while a receive's callback runs; a wait asked for from inside one
-        // (the loop does not) falls back to `poll`, which needs no buffer.
-        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
+        // The buffer holds the unit the session holds; a wait asked for meanwhile (the loop does
+        // not) falls back to `poll`, which needs no buffer.
+        let Some(mut reading) = self.free_reading() else {
             socket.wait_readable(SERVICE_WAIT_MS);
             return;
         };
@@ -747,8 +758,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(answer) = self.wait_paced(peer, wait) {
             return answer;
         }
-        // A group's link over a program's transport, whose socket refuses a datagram rather than
-        // hold its sender.
+        // A group's link over a program's transport, whose socket holds the sender of a message
+        // that may wait, asked here whether it may; a unicast link over one keeps what the
+        // program refuses, above.
         #[cfg(feature = "app-link")]
         if self.datagram_socket().room_is_asked() {
             let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;

@@ -23,6 +23,8 @@ use zenoh_protocol::core::CongestionControl;
 #[cfg(feature = "unstable")]
 use zenoh_protocol::core::Reliability;
 
+#[cfg(feature = "link-restriction")]
+use crate::api::sample::Links;
 #[cfg(feature = "unstable")]
 use crate::api::sample::SourceInfo;
 #[cfg(feature = "unstable")]
@@ -38,7 +40,7 @@ use crate::{
         encoding::Encoding,
         key_expr::KeyExpr,
         publisher::{Priority, Publisher},
-        sample::{Atomic, Links, Locality, Retry, SampleKind},
+        sample::{LinkTerms, Locality, SampleKind},
     },
     Session,
 };
@@ -186,8 +188,8 @@ impl<T> PublicationBuilder<PublisherBuilder<'_, '_>, T> {
         self
     }
 
-    /// States that the publication reaches every link it may use or none of them: a link with
-    /// no room ends the publication before any link was sent it.
+    /// States that the publication reaches every link it may use, a multicast group among them, or
+    /// none of them: a link with no room ends the publication before any link was sent it.
     ///
     /// A build whose `multi-route-atomic-tx` policy is off refuses the statement when the
     /// publication is made, and a router session refuses it always.
@@ -301,9 +303,7 @@ impl Wait for PublicationBuilder<PublisherBuilder<'_, '_>, PublicationBuilderPut
             self.publisher.priority,
             self.publisher.is_express,
             self.publisher.destination,
-            self.publisher.links,
-            self.publisher.retry,
-            self.publisher.atomic,
+            self.publisher.terms,
             #[cfg(feature = "link-history-gate")]
             None,
             #[cfg(feature = "unstable")]
@@ -331,9 +331,7 @@ impl Wait for PublicationBuilder<PublisherBuilder<'_, '_>, PublicationBuilderDel
             self.publisher.priority,
             self.publisher.is_express,
             self.publisher.destination,
-            self.publisher.links,
-            self.publisher.retry,
-            self.publisher.atomic,
+            self.publisher.terms,
             #[cfg(feature = "link-history-gate")]
             None,
             #[cfg(feature = "unstable")]
@@ -425,9 +423,7 @@ pub struct PublisherBuilder<'a, 'b> {
     pub destination: Locality,
     #[cfg(not(feature = "internal"))]
     pub(crate) destination: Locality,
-    pub(crate) links: Links,
-    pub(crate) retry: Retry,
-    pub(crate) atomic: Atomic,
+    pub(crate) terms: LinkTerms,
 }
 
 impl Clone for PublisherBuilder<'_, '_> {
@@ -445,9 +441,7 @@ impl Clone for PublisherBuilder<'_, '_> {
             #[cfg(feature = "unstable")]
             reliability: self.reliability,
             destination: self.destination,
-            links: self.links,
-            retry: self.retry,
-            atomic: self.atomic,
+            terms: self.terms,
         }
     }
 }
@@ -527,7 +521,7 @@ impl PublisherBuilder<'_, '_> {
     #[cfg(feature = "link-restriction")]
     #[inline]
     pub fn allowed_links(mut self, links: Links) -> Self {
-        self.links = links;
+        self.terms.links = links;
         self
     }
 
@@ -543,19 +537,19 @@ impl PublisherBuilder<'_, '_> {
         mut self,
         retry: wz_session_core::admission_retry::AdmissionRetry,
     ) -> Self {
-        self.retry = Some(retry);
+        self.terms.retry = Some(retry);
         self
     }
 
-    /// States that the data reaches every link it may use or none of them: a link with no room
-    /// ends the publication before any link was sent it.
+    /// States that the data reaches every link it may use, a multicast group among them, or none
+    /// of them: a link with no room ends the publication before any link was sent it.
     ///
     /// A build whose `multi-route-atomic-tx` policy is off refuses the statement when the
     /// publisher is declared, and a router session refuses it always.
     #[cfg(feature = "atomic-publish")]
     #[inline]
     pub fn all_links_or_none(mut self) -> Self {
-        self.atomic = true;
+        self.terms.atomic = true;
         self
     }
 
@@ -583,13 +577,9 @@ impl Wait for PublisherBuilder<'_, '_> {
         self = self.apply_qos_overwrites();
         let mut key_expr = self.key_expr?;
         key_expr = self.session.declare_keyexpr(key_expr).wait()?;
-        let id = self.session.declare_publisher_inner(
-            &key_expr,
-            self.destination,
-            self.links,
-            self.retry,
-            self.atomic,
-        )?;
+        let id = self
+            .session
+            .declare_publisher_inner(&key_expr, self.destination, self.terms)?;
         Ok(Publisher {
             session: self.session.downgrade(),
             id,
@@ -599,12 +589,11 @@ impl Wait for PublisherBuilder<'_, '_> {
             priority: self.priority,
             is_express: self.is_express,
             destination: self.destination,
-            links: self.links,
-            retry: self.retry,
-            atomic: self.atomic,
+            terms: self.terms,
             #[cfg(feature = "unstable")]
             reliability: self.reliability,
             undeclare_on_drop: true,
+            timed_writes: self.session.timed_writes(),
             matching_listeners: Default::default(),
             sync_group: SyncGroup::default(),
         })
@@ -622,6 +611,7 @@ impl IntoFuture for PublisherBuilder<'_, '_> {
 
 impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
     fn wait(self) -> <Self as Resolvable>::To {
+        self.publisher.timed_writes.admit(self.timestamp.as_ref())?;
         self.publisher.session.resolve_put(
             &self.publisher.key_expr,
             self.kind.payload,
@@ -631,9 +621,7 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
             self.publisher.priority,
             self.publisher.is_express,
             self.publisher.destination,
-            self.publisher.links,
-            self.publisher.retry,
-            self.publisher.atomic,
+            self.publisher.terms,
             #[cfg(feature = "link-history-gate")]
             Some(self.publisher.id),
             #[cfg(feature = "unstable")]
@@ -650,6 +638,7 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderPut> {
 
 impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderDelete> {
     fn wait(self) -> <Self as Resolvable>::To {
+        self.publisher.timed_writes.admit(self.timestamp.as_ref())?;
         self.publisher.session.resolve_put(
             &self.publisher.key_expr,
             ZBytes::new(),
@@ -659,9 +648,7 @@ impl Wait for PublicationBuilder<&Publisher<'_>, PublicationBuilderDelete> {
             self.publisher.priority,
             self.publisher.is_express,
             self.publisher.destination,
-            self.publisher.links,
-            self.publisher.retry,
-            self.publisher.atomic,
+            self.publisher.terms,
             #[cfg(feature = "link-history-gate")]
             Some(self.publisher.id),
             #[cfg(feature = "unstable")]

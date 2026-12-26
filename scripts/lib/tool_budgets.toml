@@ -932,12 +932,29 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."land_compiles.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_compiles.py --selftest"]
+mem_mb = 144
+where = "local"
+
 [tool."land_flow_stats.py"]
 mem_mb = 512
 where = "local"
 
 [tool."land_flow_stats.py --selftest"]
 mem_mb = 128
+where = "local"
+
+# --make holds the bx it runs and the words of it.
+[tool."land_making.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_making.py --selftest"]
+mem_mb = 192
 where = "local"
 
 [tool."land_preflight.py"]
@@ -985,6 +1002,14 @@ where = "bx"
 
 [tool."lane_digest.py --selftest"]
 mem_mb = 256
+where = "local"
+
+[tool."lane_forms.py"]
+mem_mb = 512
+where = "local"
+
+[tool."lane_forms.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."lane_graph.py"]

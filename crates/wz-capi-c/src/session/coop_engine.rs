@@ -831,6 +831,9 @@ enum NotOpened {
     /// scouting socket it cannot bind.
     #[cfg(feature = "peer-scouting")]
     Scouting,
+    /// The connect phase did not end in the document's `connect/timeout_ms`.
+    #[cfg(feature = "peer")]
+    ConnectTimedOut,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
     #[cfg(all(
@@ -898,6 +901,8 @@ impl NotOpened {
             Self::AdminSpace => Z_ENETWORK,
             #[cfg(feature = "peer-scouting")]
             Self::Scouting => Z_ENETWORK,
+            #[cfg(feature = "peer")]
+            Self::ConnectTimedOut => Z_ENETWORK,
             #[cfg(any(feature = "app-transport", feature = "config-drive"))]
             Self::Refused(code) => *code,
             #[cfg(all(
@@ -1138,6 +1143,7 @@ fn open_keeping(
 #[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::autoconnect::Connecting;
+    use wz_capi_coop::scout::scouted::NotStarted;
     pub(super) use wz_capi_coop::scout::scouted::ScoutedPlan;
     use wz_session_core::policy::SessionPolicy;
 
@@ -1154,7 +1160,10 @@ mod scouted {
         wz_capi_coop::scout::scouted::start_on_session_clock::<host::Multicast, _, _, _>(
             plan, policy, engine,
         )
-        .map_err(|_| NotOpened::Scouting)
+        .map_err(|refused| match refused {
+            NotStarted::Thread(_) => NotOpened::Scouting,
+            NotStarted::ConnectTimedOut => NotOpened::ConnectTimedOut,
+        })
     }
 }
 
@@ -1492,7 +1501,7 @@ fn open_planned(
         // liveliness gets with them; a build without the
         // liveliness plane has no token to tell.
         #[cfg(feature = "liveliness")]
-        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
         #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
         // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
@@ -1717,7 +1726,9 @@ fn open_planned(
     // A peer that looks for nobody is held for its window alone.
     #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
     if reads {
-        start_window.hold(drive.engine_hold());
+        start_window
+            .hold(drive.engine_hold())
+            .map_err(|_| NotOpened::ConnectTimedOut)?;
     }
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease

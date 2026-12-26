@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-//! The planner's part of a lane's key (`scripts/lib/runci_plan.py`, with the tables of
-//! `scripts/lib/armed_oracle_census.py` it reads): the dispatch table, what each lane's hosted
+//! The planner's part of a lane's key (`scripts/lib/runci_plan.py`): the dispatch table, what each lane's hosted
 //! job does for it, what a unit asks of a machine, and the units of `bx --checks ci`.
 //!
-//! The tables below are the Python modules' constants. Python reads them from the checkout the
-//! planner runs from, never from the tree it plans, so they are constants here too; the test
-//! `runci_plan_tables_match_the_python_modules` holds them to the modules of this checkout.
+//! What each lane asks and how it is parted is one table both planners read
+//! ([`crate::lane_units`]). The single names below are the Python module's constants, which the test
+//! `runci_plan_reads_the_table_as_the_python_modules_do` holds to the module of this checkout.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use indexmap::IndexMap;
 
 use crate::image_lock;
+use crate::lane_units;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::shell::{parse_shell, ShellDefs, ShellParseError};
@@ -34,8 +34,6 @@ pub const OFFLINE_BUILD_SANDBOX: &str = "scripts/lib/offline_build.py --build";
 /// made the same way, so a lane that runs a guarded leg, itself or through a script of its own that
 /// sources this file, asks [`SANDBOX_CAPABILITY`].
 pub const GUARDED_LIB: &str = "scripts/lib/guarded-test.sh";
-/// `GUARDED_SCRIPTS`: the scripts other than the dispatch script that source [`GUARDED_LIB`].
-pub const GUARDED_SCRIPTS: &[&str] = &["scripts/kit-lane.sh", "scripts/zephyr-passive-witness.sh"];
 /// `DOOR_SOURCES`: where a test that enters a network can be.
 pub const DOOR_SOURCES: &[&str] = &["crates/*/src/**/*.rs", "crates/*/tests/**/*.rs"];
 /// `fixtures.NETWORK_CALL`: the call a door is.
@@ -240,210 +238,22 @@ fn kconfig_provisioner_re() -> &'static Re {
 pub const BUILD_TUNING_PREFIX: &str = "CARGO_";
 pub const EXCLUSIVE: &str = "run-ci-lane";
 
-pub const JOB_ARMED_COMMANDS: &[(&str, &[&str])] = &[("C1cc", &["valgrind"]), ("C1p32", &["cc"])];
-
-pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
-    ("0", &["actionlint", "shellcheck"]),
-    ("C2m", &["arm-none-eabi-gcc"]),
-    ("G", &["arm-none-eabi-gcc"]),
-    ("Q", &["arm-none-eabi-gcc", "qemu-system-arm"]),
-    (
-        "Qa",
-        &[
-            "arm-none-eabi-ar",
-            "arm-none-eabi-gcc",
-            "as",
-            "cc",
-            "ld",
-            "qemu-system-arm",
-        ],
-    ),
-    ("Qz", &["qemu-system-arm"]),
-    ("Qza", &["qemu-system-arm"]),
-    ("Qzp", &["qemu-system-arm"]),
-    ("Bc", &["cc", "python3"]),
-    ("C1st", &["bwrap", "strace", "valgrind"]),
-    ("C1sp", &["valgrind"]),
-    ("E", &["clang"]),
-    ("C1ob", &["ar", "as", "bwrap", "c++", "cc", "ld"]),
-    ("Vcov", &["rustup"]),
-    (
-        "Vtsan",
-        &["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
-    ),
-    (
-        "Vasan",
-        &["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
-    ),
-    ("Vmiri", &["rustup"]),
-    ("C1bnl", &["c++", "cmake", "curl", "openssl"]),
-];
-
-pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
-    ("C1ob", &["libclang-dev"]),
-    ("C1p32", &["gcc-multilib"]),
-    ("Vtsan", &["libclang-dev"]),
-    ("Vasan", &["libclang-dev"]),
-    (
-        "C1bnl",
-        &[
-            "libbz2-dev",
-            "liblz4-dev",
-            "libsnappy-dev",
-            "libzstd-dev",
-            "locales",
-            "zlib1g-dev",
-        ],
-    ),
-];
-
-/// `LANE_TOOLS`: tools of bx.toml (`[tools.<name>]`) a lane asks by name that its function does
-/// not say: a lane whose function runs the Kconfig provisioner asks its tool by
-/// `KCONFIG_PROVISIONER`, and these lanes run it by another way (`scripts/verify.sh`).
-pub const LANE_TOOLS: &[(&str, &[&str])] = &[
-    ("C0det", &["jdk", "tlc"]),
-    ("Vcov", &[KCONFIG_TOOL]),
-    ("Vtsan", &[KCONFIG_TOOL]),
-    ("Vasan", &[KCONFIG_TOOL]),
-];
-
-/// `LANE_MODULES`: kernel modules a lane fails without, which a run cannot load without the
-/// privilege a build machine does not give it.
-pub const LANE_MODULES: &[(&str, &[&str])] = &[("Z", &["vsock_loopback"])];
-
-/// Lanes cut into parts: the env key the lane reads its part from, and the listing command.
-pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
-    (
-        "Qzk",
-        "WZ_QZK_PART",
-        &["bash", "scripts/kit-lane.sh", "parts"],
-    ),
-    (
-        "Cmut",
-        "WZ_CMUT_PART",
-        &[
-            "python3",
-            "scripts/lib/runci_plan.py",
-            "--scope-parts",
-            "deploy/mutation_ratchet.json",
-        ],
-    ),
-    (
-        "C1cs",
-        "WZ_C1CS_PART",
-        &["python3", "scripts/lib/capability_cost_gate.py", "--parts"],
-    ),
-    (
-        "C0",
-        "WZ_C0_PART",
-        &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"],
-    ),
-    (
-        "C0wv",
-        "WZ_C0WV_PART",
-        &[
-            "python3",
-            "scripts/lib/runci_plan.py",
-            "--leg-parts",
-            "C0wv",
-        ],
-    ),
-    (
-        "C1ay",
-        "WZ_C1AY_PART",
-        &[
-            "python3",
-            "scripts/lib/runci_plan.py",
-            "--leg-parts",
-            "C1ay",
-        ],
-    ),
-    (
-        "C1mc",
-        "WZ_C1MC_PART",
-        &[
-            "python3",
-            "scripts/lib/runci_plan.py",
-            "--leg-parts",
-            "C1mc",
-        ],
-    ),
-    (
-        "E19",
-        "WZ_E19_PART",
-        &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"],
-    ),
-    (
-        "Z8",
-        "WZ_Z8_PART",
-        &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
-    ),
-    (
-        "Z8c",
-        "WZ_Z8C_PART",
-        &[
-            "python3",
-            "scripts/lib/z8_upstream_suite.py",
-            "parts",
-            "--engine",
-            "coop",
-        ],
-    ),
-    (
-        "C1bzr",
-        "WZ_C1BZR_PART",
-        &["python3", "scripts/lib/reduced_docs_gate.py", "parts"],
-    ),
-    (
-        "C1bz",
-        "WZ_C1BZ_PART",
-        &[
-            "python3",
-            "scripts/lib/reduced_docs_gate.py",
-            "parts",
-            "--members",
-        ],
-    ),
-    (
-        "C1ef",
-        "WZ_C1EF_PART",
-        &["python3", "scripts/lib/each_feature.py", "parts"],
-    ),
-    (
-        "FM",
-        "WZ_FM_PART",
-        &["python3", "scripts/lib/formal_units.py", "parts"],
-    ),
-    (
-        "C1bnl",
-        "WZ_C1BNL_PART",
-        &[
-            "python3",
-            "scripts/lib/nondefault_legs.py",
-            "parts",
-            "--table",
-            "scripts/lib/nondefault_test_legs.toml",
-        ],
-    ),
-    (
-        "Vasan",
-        "WZ_VASAN_PART",
-        &["python3", "scripts/lib/verify_plan.py", "--parts", "asan"],
-    ),
-    (
-        "Vmiri",
-        "WZ_VMIRI_PART",
-        &["python3", "scripts/lib/verify_plan.py", "--parts", "miri"],
-    ),
-];
-
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
-pub const LEG_PARTED: &[&str] = &["C0", "C0wv", "C1ay", "C1mc", "E19"];
+pub static LEG_PARTED: LazyLock<Vec<&str>> = LazyLock::new(|| parted_by(|reads| reads == "legs"));
 
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan", "Vmiri"];
+pub static INPUT_PARTED: LazyLock<Vec<&str>> = LazyLock::new(|| parted_by(|reads| reads != "legs"));
+
+/// The lanes whose `part_reads` (`lane_units.toml`) answers `which`.
+fn parted_by(which: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    lane_units::part_reads()
+        .into_iter()
+        .filter(|(_, reads)| which(reads))
+        .map(|(lane, _)| lane)
+        .collect()
+}
 
 /// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`], and a
 /// verification unit from its crate in a part of [`VERIFY_PARTED`]: a unit carries it
@@ -467,22 +277,25 @@ pub fn is_unit_name(name: &str) -> bool {
 
 /// `CRATE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is a member alone (`<crate>`), which
 /// reads the crate's closure and every source of the crate.
-pub const CRATE_PARTED: &[&str] = &["C1bz", "C1ef"];
+pub static CRATE_PARTED: LazyLock<Vec<&str>> =
+    LazyLock::new(|| parted_by(|reads| reads == "crate"));
 
 /// `LEG_TABLE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is one leg of the table of legs
 /// they run ([`crate::row_table::leg_part`]): its key reads the leg's package closure and the
 /// leg's rows alone, so a change runs the legs whose inputs it moved.
-pub const LEG_TABLE_PARTED: &[&str] = &["C1bnl"];
+pub static LEG_TABLE_PARTED: LazyLock<Vec<&str>> =
+    LazyLock::new(|| parted_by(|reads| reads == "table-leg"));
 
 /// `PRODUCT_PARTED`: the lanes of [`INPUT_PARTED`] whose parts are the units of a product of
 /// bx.toml (bx docs/rfc/0105), by the action that makes it: the planner lists them from the product
 /// ([`crate::formal_units`]), and a part's key reads what the product says its unit reads.
-pub const PRODUCT_PARTED: &[(&str, &str)] = &[("FM", "formal-units")];
+pub static PRODUCT_PARTED: LazyLock<Vec<(&str, &str)>> = LazyLock::new(lane_units::products);
 
 /// `VERIFY_PARTED`: the lanes of [`INPUT_PARTED`] whose parts are the units of
 /// `scripts/lib/verify_plan.py` (`<unit>.<crate>`) and the lane's legs of programs: a unit's key
 /// reads a test build of its crate, a leg's the packages the lane's entry declares.
-pub const VERIFY_PARTED: &[&str] = &["Vasan", "Vmiri"];
+pub static VERIFY_PARTED: LazyLock<Vec<&str>> =
+    LazyLock::new(|| parted_by(|reads| reads == "verification"));
 
 /// The action whose product parts `lane`, if it is a lane of [`PRODUCT_PARTED`].
 pub fn product_of(lane: &str) -> Option<&'static str> {
@@ -592,101 +405,33 @@ pub fn leg_slice(body: &str, part: &str) -> Result<String, String> {
         .join("\n"))
 }
 
-/// A row of `CENSUS_ROWS`: the flag, the test file and its oracles, each (kind, name).
-pub type CensusRow = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
-
-/// `armed_oracle_census.ROWS`: flag -> (test file, oracles of (kind, name)).
-pub const CENSUS_ROWS: &[CensusRow] = &[
-    (
-        "WZ_TCPDUMP_REQUIRE",
-        "bsd_af_tcpdump_adjudicator.rs",
-        &[("program", "tcpdump")],
-    ),
-    (
-        "WZ_DLT_HEADER_REQUIRE",
-        "pcap_dlt_header_adjudicator.rs",
-        &[("file", "/usr/include/pcap/dlt.h")],
-    ),
-    (
-        "WZ_PROTO_REGISTRY_REQUIRE",
-        "ip_protocol_opinion_split.rs",
-        &[("file", "/etc/protocols"), ("program", "tcpdump")],
-    ),
-    (
-        "WZ_PROTOC_REQUIRE",
-        "proto_door_protoc_oracle.rs",
-        &[
-            ("program", "protoc"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    ),
-    (
-        "WZ_DEPLOY_REPORT_REQUIRE",
-        "wz-session-core/tests/system/files/session_slot_pool_deploy.rs",
-        &[("program", "python3"), ("python-module", "yaml")],
-    ),
-    (
-        "WZ_NANOPB_REFERENCE_REQUIRE",
-        "wz-capture/src/proto_nanopb_tests.rs",
-        &[
-            ("program", "python3"),
-            ("python-module", "ensurepip"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    ),
-];
-
-/// `armed_oracle_census.PROVIDED_BY`.
-pub const PROVIDED_BY: &[((&str, &str), &str)] = &[
-    (("file", "/usr/include/pcap/dlt.h"), "libpcap-dev"),
-    (("file", "/etc/protocols"), "netbase"),
-    (
-        ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        "libprotobuf-dev",
-    ),
-    (("python-module", "yaml"), "python3-yaml"),
-    (("python-module", "ensurepip"), "python3-venv"),
-];
-
 /// A table of lane -> words, as a dict.
 pub type Table = IndexMap<String, Vec<String>>;
 /// A parted-lanes table: lane -> (key, argv).
 pub type Parted = IndexMap<String, (String, Vec<String>)>;
 
-pub fn table(rows: &[(&str, &[&str])]) -> Table {
-    rows.iter()
-        .map(|(l, w)| (l.to_string(), w.iter().map(|s| s.to_string()).collect()))
-        .collect()
-}
-
-pub fn parted_lanes() -> Parted {
-    PARTED_LANES
-        .iter()
-        .map(|(l, k, argv)| {
+/// The column `key` of the lanes' table (`lane_units.toml`), its words sorted.
+fn table(key: &str) -> Table {
+    lane_units::column(key)
+        .into_iter()
+        .map(|(lane, mut words)| {
+            words.sort_unstable();
             (
-                l.to_string(),
-                (k.to_string(), argv.iter().map(|s| s.to_string()).collect()),
+                lane.to_string(),
+                words.into_iter().map(str::to_string).collect(),
             )
         })
         .collect()
 }
 
-/// `lane_commands()`: each lane's job-armed commands and its own refusals, sorted.
-pub fn lane_commands() -> Table {
-    let mut out: IndexMap<String, std::collections::BTreeSet<String>> = IndexMap::new();
-    for rows in [JOB_ARMED_COMMANDS, LANE_COMMANDS] {
-        for (lane, progs) in rows {
-            out.entry(lane.to_string())
-                .or_default()
-                .extend(progs.iter().map(|s| s.to_string()));
-        }
-    }
-    out.into_iter()
-        .map(|(l, s)| (l, s.into_iter().collect()))
+/// `PARTED_LANES`: lanes cut into parts, the env key each reads its part from and the listing command.
+pub fn parted_lanes() -> Parted {
+    lane_units::parted()
+        .into_iter()
+        .map(|(lane, key, lister)| {
+            let lister = lister.into_iter().map(str::to_string).collect();
+            (lane.to_string(), (key.to_string(), lister))
+        })
         .collect()
 }
 
@@ -766,7 +511,7 @@ fn armings(text: &str) -> std::collections::BTreeSet<String> {
     static RE: OnceLock<Re> = OnceLock::new();
     RE.get_or_init(|| {
         Re::new(
-            r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b",
+            r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1(?:\s|\\\n)+cargo\b",
             pyre::NONE,
         )
     })
@@ -777,10 +522,11 @@ fn armings(text: &str) -> std::collections::BTreeSet<String> {
 
 /// `census.requirements(flag)`; a flag no row names is the KeyError the Python raises.
 fn requirements(flag: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let (_, _, oracles) = CENSUS_ROWS
+    let oracles = &lane_units::ARMINGS
         .iter()
-        .find(|(f, _, _)| *f == flag)
-        .ok_or_else(|| format!("KeyError: {}", py::py_repr_str(flag)))?;
+        .find(|row| row.flag == flag)
+        .ok_or_else(|| format!("KeyError: {}", py::py_repr_str(flag)))?
+        .oracles;
     let commands = oracles
         .iter()
         .filter(|(k, _)| *k == "program")
@@ -788,7 +534,7 @@ fn requirements(flag: &str) -> Result<(Vec<String>, Vec<String>), String> {
         .collect();
     let mut packages = vec![];
     for (kind, name) in oracles.iter().filter(|(k, _)| *k != "program") {
-        let pkg = PROVIDED_BY
+        let pkg = lane_units::PROVIDED
             .iter()
             .find(|((k, n), _)| k == kind && n == name)
             .ok_or_else(|| {
@@ -821,7 +567,7 @@ pub fn lane_asks(
         for flag in armings(&body) {
             // A tree read beside this one (a base, an older commit's digest) may arm a flag the
             // census has since dropped: the arming itself is the need, as in the Python.
-            if !CENSUS_ROWS.iter().any(|(f, _, _)| *f == flag) {
+            if !lane_units::ARMINGS.iter().any(|row| row.flag == flag) {
                 needs.insert(format!(
                     "{flag} (armed, and no row of armed_oracle_census.py names its oracles)"
                 ));
@@ -839,7 +585,7 @@ pub fn lane_asks(
             || body.contains(OFFLINE_BUILD_SANDBOX)
             || network_lane(&body, doors)
             || guarded_test_re().search(&body).is_some()
-            || GUARDED_SCRIPTS.iter().any(|s| body.contains(s));
+            || lane_units::GUARDED.iter().any(|s| body.contains(s));
         let capabilities = if sandboxed {
             vec![SANDBOX_CAPABILITY.to_string()]
         } else {
@@ -1288,8 +1034,8 @@ pub enum PlanError {
     Uncaught(String),
 }
 
-/// The lane tables a plan reads: `LANE_COMMANDS` with the census, `LANE_PACKAGES`,
-/// `LANE_TOOLS`, `LANE_MODULES` and `PARTED_LANES` ([`LaneTables::planner`]), or a selftest's.
+/// The lane tables a plan reads: the columns of `lane_units.toml` ([`crate::lane_units`]) and the parted lanes
+/// ([`LaneTables::planner`]), or a selftest's.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaneTables {
     pub commands: Table,
@@ -1315,10 +1061,10 @@ impl LaneTables {
     /// The planner's own: what every reader of what a lane asks reads it from.
     pub fn planner() -> LaneTables {
         LaneTables {
-            commands: lane_commands(),
-            packages: table(LANE_PACKAGES),
-            tools: table(LANE_TOOLS),
-            modules: table(LANE_MODULES),
+            commands: table("needs"),
+            packages: table("packages"),
+            tools: table("tools"),
+            modules: table("modules"),
             parted: parted_lanes(),
             resources: IndexMap::new(),
             listed: IndexMap::new(),
@@ -1440,6 +1186,7 @@ mod tests {
         parse_runci, plan, read_parts, read_sized_parts, tree_image, unit, Asks, Hosted,
         LaneTables, NetworkDoor, PlanError, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
     };
+    use crate::lane_units;
     use indexmap::IndexMap;
     use std::path::Path;
     use wz_corpus::py::J;
@@ -1447,7 +1194,20 @@ mod tests {
 
     /// Every table of `runci_plan.py` that says what of a lane, found by its name, and the fields of
     /// what a unit asks.
-    const PYTHON_TABLES: &str = "import dataclasses, json, re, sys\nsys.path.insert(0, sys.argv[1])\nimport runci_plan\nnamed = re.compile(r'LANE_[A-Z_]+|[A-Z_]+_COMMANDS|[A-Z_]*PARTED(_LANES)?')\nsaid = {n: v for n, v in vars(runci_plan).items() if named.fullmatch(n)}\nsaid['asks'] = [f.name for f in dataclasses.fields(runci_plan.Asks)]\nprint(json.dumps(said))\n";
+    const PYTHON_TABLES: &str = r#"
+import dataclasses, json, re, sys
+sys.path.insert(0, sys.argv[1])
+import armed_oracle_census, fixtures, runci_plan
+named = re.compile(r'LANE_[A-Z_]+|[A-Z_]+_COMMANDS|[A-Z_]*PARTED(_LANES)?|GUARDED_SCRIPTS')
+said = {n: v for n, v in vars(runci_plan).items() if named.fullmatch(n)}
+said['asks'] = [f.name for f in dataclasses.fields(runci_plan.Asks)]
+said['armings'] = [[f, t, o] for f, (t, o) in armed_oracle_census.ROWS.items()]
+said['provided'] = [[k, p] for k, p in armed_oracle_census.PROVIDED_BY.items()]
+said['names'] = {n: getattr(runci_plan, n) for n in sys.argv[2:]}
+said['workflows'] = [str(p) for p in runci_plan.HOSTED_WORKFLOWS]
+said['door'] = fixtures.NETWORK_CALL
+print(json.dumps(said))
+"#;
 
     const LEDGER: &str = concat!(
         "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n",
@@ -1507,6 +1267,21 @@ mod tests {
             asks["G"].needs,
             vec!["WZ_GONE_PROBE_REQUIRE (armed, and no row of armed_oracle_census.py names its oracles)".to_string()]
         );
+    }
+
+    /// Red if an arming whose `cargo` is on the next line asks a machine for nothing.
+    #[test]
+    fn runci_plan_an_arming_continued_on_the_next_line_asks_for_its_oracles() {
+        let asked = |join: &str| {
+            let text = format!(
+                "layer_g() {{\n    env WZ_PROTOC_REQUIRE=1{join}cargo test -p x\n}}\nrun_layer G layer_g || overall=1\n"
+            );
+            let asks = lane_asks(&text, &LaneTables::default(), &[]).expect("the asks");
+            (asks["G"].needs.clone(), asks["G"].packages.clone())
+        };
+        let on_one_line = asked(" ");
+        assert_eq!(on_one_line.0, vec!["protoc".to_string()]);
+        assert_eq!(asked(" \\\n        "), on_one_line);
     }
 
     /// Red if a unit loses the resources its lane declares, writes them under other names than
@@ -1773,11 +1548,24 @@ mod tests {
     }
 
     #[test]
-    fn runci_plan_tables_match_the_python_modules() {
+    fn runci_plan_reads_the_table_as_the_python_modules_do() {
+        // The planner's single names this port writes too.
+        let names = [
+            ("SANDBOX", super::SANDBOX),
+            ("SANDBOX_CAPABILITY", SANDBOX_CAPABILITY),
+            ("RO_TREE_SANDBOX", super::RO_TREE_SANDBOX),
+            ("OFFLINE_BUILD_SANDBOX", super::OFFLINE_BUILD_SANDBOX),
+            ("GUARDED_LIB", super::GUARDED_LIB),
+            ("KCONFIG_TOOL", KCONFIG_TOOL),
+            ("BUILD_TUNING_PREFIX", super::BUILD_TUNING_PREFIX),
+            ("EXCLUSIVE", super::EXCLUSIVE),
+            ("IMAGE_CONTAINER", super::IMAGE_CONTAINER),
+        ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/lib");
         let said = std::process::Command::new("python3")
             .args(["-c", PYTHON_TABLES])
             .arg(&root)
+            .args(names.map(|(name, _)| name))
             .output()
             .expect("python3 runs");
         assert!(
@@ -1787,9 +1575,7 @@ mod tests {
         );
         let python: serde_json::Value = serde_json::from_slice(&said.stdout).expect("the tables");
         use std::collections::BTreeMap;
-        let rows = |table: &[(&str, &[&str])]| {
-            serde_json::json!(super::table(table).into_iter().collect::<BTreeMap<_, _>>())
-        };
+        let sorted = |table: Table| table.into_iter().collect::<BTreeMap<_, _>>();
         let word = vec!["x".to_string()];
         let asks = super::Asks {
             needs: word.clone(),
@@ -1802,23 +1588,33 @@ mod tests {
             panic!("a unit is a mapping");
         };
         let asked: Vec<&String> = fields[3..].iter().map(|(key, _)| key).collect();
+        let own = LaneTables::planner();
         let port = serde_json::json!({
-            "JOB_ARMED_COMMANDS": rows(super::JOB_ARMED_COMMANDS),
-            "LANE_COMMANDS": rows(super::LANE_COMMANDS),
-            "LANE_PACKAGES": rows(super::LANE_PACKAGES),
-            "LANE_TOOLS": rows(super::LANE_TOOLS),
-            "LANE_MODULES": rows(super::LANE_MODULES),
-            "PARTED_LANES": super::parted_lanes().into_iter().collect::<BTreeMap<_, _>>(),
-            "LEG_PARTED": super::LEG_PARTED,
-            "INPUT_PARTED": super::INPUT_PARTED,
-            "CRATE_PARTED": super::CRATE_PARTED,
-            "LEG_TABLE_PARTED": super::LEG_TABLE_PARTED,
+            "LANE_COMMANDS": sorted(own.commands),
+            "LANE_PACKAGES": sorted(own.packages),
+            "LANE_TOOLS": sorted(own.tools),
+            "LANE_MODULES": sorted(own.modules),
+            "PARTED_LANES": own.parted.into_iter().collect::<BTreeMap<_, _>>(),
+            "LEG_PARTED": *super::LEG_PARTED,
+            "INPUT_PARTED": *super::INPUT_PARTED,
+            "CRATE_PARTED": *super::CRATE_PARTED,
+            "LEG_TABLE_PARTED": *super::LEG_TABLE_PARTED,
             "PRODUCT_PARTED": super::PRODUCT_PARTED.iter().copied().collect::<BTreeMap<_, _>>(),
-            "VERIFY_PARTED": super::VERIFY_PARTED,
+            "VERIFY_PARTED": *super::VERIFY_PARTED,
+            "GUARDED_SCRIPTS": *lane_units::GUARDED,
             "asks": asked,
+            "armings": lane_units::ARMINGS
+                .iter()
+                .map(|row| (row.flag, row.test, &row.oracles))
+                .collect::<Vec<_>>(),
+            "provided": *lane_units::PROVIDED,
+            "names": names.into_iter().collect::<BTreeMap<_, _>>(),
+            "workflows": super::HOSTED_WORKFLOWS,
+            "door": super::NETWORK_CALL,
         });
-        // Red if a table of the planner is not this port's, or the planner has a table, or a unit
-        // a field, this port does not know: the units it makes are not the ones bx is given.
+        // Red if a reader of the table reads a column, an arming or a word of `part_reads` as the
+        // other does not, if the planner has a table, or a unit a field, this port does not know,
+        // or if a name both write differs: the units it makes are not the ones bx is given.
         assert_eq!(port, python);
     }
 

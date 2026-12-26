@@ -2,24 +2,12 @@ format = "wz-conformance-expected"
 format_version = 1
 
 [libraries]
-zenoh-pico = "fail"
-wz-pico = "fail"
+zenoh-pico = "excluded"
+wz-pico = "excluded"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
 wz-zenoh-c = "pass"
-
-[[why]]
-libraries = ["zenoh-pico", "wz-pico"]
-text = '''
-zenoh-pico takes an Interest over a unicast link and does nothing with it. It tells every peer of what
-it declares and undeclares, asked or not, so the end of an Interest ends nothing. wz's library does
-as it does.
-'''
-sources = [
-    '`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`',
-    '`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`',
-]
 
 [faults]
 NamesWhole = "pass"

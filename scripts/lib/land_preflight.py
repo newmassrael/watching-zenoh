@@ -93,11 +93,11 @@ before submission: nothing of them has to wait for the integrator.
   7. where the item changes what a generator of `GENERATORS` reads (out/** by `[actions.regen-codegen]`,
      the transport chart's modules by `[actions.formal-transport-models]`): that the generator takes it.
      The integrator runs it on the candidate, so a document it refuses returns the item, minutes after
-     it was submitted. An item nothing above refuses is run through it here (`generated`): bx runs the
-     landing's own action on the merge, or takes the result it keeps of one with the same inputs, and
-     the integrator takes that result in its turn. What the generator writes stays in the worktree
-     it ran in, and nobody commits it. A generator that refuses refuses the item, by its own words, and
-     one bx gave no answer of is not judged.
+     it was submitted. An item nothing above refuses is run through it before it is submitted (`previewed`), by the
+     landing's own action, and the integrator takes the result bx keeps of that. That is minutes where nobody made
+     them, so scripts/land.sh has it done apart from its call (`--apart`, land_making.py), and `--tip` starts it for
+     the lane. What the queue would return the item for refuses it, by the derive's own words, and one
+     bx gave no answer of is not judged.
   8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
      tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
@@ -108,7 +108,10 @@ What an item changes is the merge against main's tip, and no range from a commit
 an item that carries another, landed by another merge, leaves main at more than one commit, and a range from
 either holds changes main made (two items on 2026-12-24, each refused for rows it never touched).
 
-An answer of each of these is waited for, and one that does not come is no pass: a gate that could not judge
+An item one of these refuses is answered then, with every refusal known by that time and the names of the gates it was
+not waited for (`Gates.told`): a gate can wait minutes for a binary to be made, and the submissions behind this one wait
+for the answer. A lane that asks with `--tip` holds nobody up and is told of them all. Where nothing refuses, an answer of
+each is waited for, and one that does not come is no pass: a gate that could not judge
 (its status reads as the hook's, scripts/lib/push-verdict.sh), one that has not ended in `ENDS_SECS`, a merge
 or a size register that has not, is said as NOT JUDGED, and the check ends 2, so nothing is submitted. Until
 2026-12-24 such a gate was a line beside a pass: the size register of almost every submission, and of two items
@@ -117,7 +120,7 @@ the gates of tools/wz-verify, whose binary was not kept; the hook then refused b
 seconds of each are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`, and the
-merge the gates read, the candidate's own store) and is gone when the judgment is made, but the merge commit a generator of 7 is run on. No lane runs, and
+merge the gates read, the candidate's own store) and is gone when the judgment is made. No lane runs, and
 no build but the binary of the gates and what a generator of 7 is made of (owner decision 2026-12-05, no lane before a landing): the tests that
 run are the arms of gate `arms`, which their modules declare build nothing and end in seconds. The
 integrator's derive actions (the round it files, ABI numbers, test records, the generated Rust), which write after the
@@ -131,14 +134,19 @@ queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its i
 judges the same before it submits.
 
   python3 scripts/lib/land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round]
-                                    [--ledger-only] [--base <rev>] [--left <path>]...
+                                    [--ledger-only] [--base <rev>] [--left <path>]... [--apart <file> | --later <file>]
       the commit (HEAD) against origin/main (or `<rev>`: land.sh names main's tip it fetched, since
-      its fetch moves no remote-tracking ref) and the queue's open items
+      its fetch moves no remote-tracking ref) and the queue's open items. With --apart an item of 7 is not derived
+      here: the name of what its generators read is written to <file>, for land_making.py, and the exit is 3. With --later
+      nor is the gates' binary waited for where the merge is of sources nobody has made it of: the gates that need none
+      answer, and where none of them refuses, <file> holds what land_making.py is asked, an argument a line: --key and
+      that name, or --judge and the base, on which it asks all of this again with the binary made
   python3 scripts/lib/land_preflight.py --tip [--commit <sha>] [--base <rev>]
       what `--check` says of the commit and main alone, by the gates `--check` asks, before the commit is given
       to anyone: git's merge onto origin/main as this clone holds it (it fetches nothing), every gate on that
-      merge, the size register there. It reads neither the queue nor the remote nor the fleet and builds
-      nothing: a gate whose binary is not kept is NOT JUDGED (`WZ_TOOL_BUILD=none`). It writes a
+      merge, the size register there. It reads neither the queue nor the remote and waits for no build: a gate whose
+      binary neither this machine nor the site keeps is NOT JUDGED (`WZ_TOOL_BUILD=none`), and that binary, or what the
+      landing derives of an item of 7, is made apart from it (land_making.py), for who asks next to find. It writes a
       temporary directory, gone at its end, and the machine's caches; no ref, index or file of the caller's
       checkout. 0 says no gate refuses the commit, and not that the queue would take it
       Both say last which forms main itself is known not to compile in (`main_red`), and refuse no item for it
@@ -153,13 +161,15 @@ judges the same before it submits.
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
 with main or with an item ahead, or a gate of the hook refuses), a new round would file a round
 twice, or the item has nothing of its own (4); 2 usage, git failed, the queue was not read, so
-what its items hold is not known, or a gate, a merge or the size register did not judge the item.
+what its items hold is not known, or a gate, a merge or the size register did not judge the item; 3 (--apart,
+--later) nothing refuses it so far, and what <file> names is not made yet.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -176,6 +186,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from typing import IO, Callable, Iterable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -217,7 +228,7 @@ import opcount_ratchet  # noqa: E402
 import plan_store  # noqa: E402
 from decl_toml import read_decl_toml  # noqa: E402
 
-EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_MAKING = 0, 1, 2, 3
 REPO_ROOT = Path(__file__).resolve().parents[2]
 #: The queue's remote and branch, the ones `scripts/land.sh` fetches and bx.toml's `[land]` names.
 REMOTE, TARGET = "origin", "main"
@@ -253,6 +264,8 @@ WZ_VERIFY = "scripts/wz-verify.sh"
 ASK_IN = "WZ_VERIFY_ASK_IN"
 #: How it makes a binary that is not kept.
 TOOL_BUILD = "WZ_TOOL_BUILD"
+#: What scripts/wz-verify.sh --at-hand ends in where a gate would wait for its binary to be made.
+NOT_AT_HAND = 10
 #: How many git processes ask what the items ahead change at a time.
 GITS_AT_ONCE = 8
 #: The hook the integrator judges a candidate by, its sections, and the line by which one says it is not asked
@@ -270,9 +283,13 @@ GENERATORS = ((REGEN, OUT_STALE), ("formal-transport-models", ""))
 #: The seconds after which a generator is given up. The longest one is after a move of the SCE pin, when the fleet
 #: makes the two programs that write out/** first.
 GENERATES_SECS = 3600.0
-#: Where the worktrees the landing keeps for its own runs are, below the clone's main checkout, and the one the
-#: generators run in. scripts/land.sh asks the `--watch` of queue_forms.py's.
-COPIES, GENERATES = (".claude", "worktrees"), "door-generates"
+#: Where what is made for an item apart from its submission is kept (land_making.py), below the clone's common git directory.
+MAKING_HOME = "wz-land-making"
+#: Where the worktrees the landing keeps for its own runs are, below the clone's main checkout. scripts/land.sh asks the
+#: `--watch` of queue_forms.py's.
+COPIES = (".claude", "worktrees")
+#: The one the generators of `GENERATORS` are run in, until `previewed` asks bx for its preview again.
+GENERATES = "door-generates"
 #: What judges the size register at the merge the queue would make, and the paths of the register: an
 #: item ahead that changes one of them is merged into that tree whatever paths it changes, since a row
 #: of the register judges commits another item carries.
@@ -409,7 +426,7 @@ TIP_GATES = (
     # made where no hook runs; the lane that ran the test is red after the landing.
     TipGate("drops", "scripts/lib/test_sets.py",
             ("python3", "-I", "-B", "scripts/lib/test_sets.py", "--check", "--range", "{base}..{head}"),
-            reads=("crates",)),
+            reads=("crates", "deploy/test-sets/removed.toml")),
     # what the commit hook asks of each commit (change-gates.sh), asked of the
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # main's tip already has is main's.
@@ -450,6 +467,9 @@ class Stages:
         self.clock = clock
         self.began = clock()
         self.took: list[tuple[str, float]] = []
+        #: The processor seconds of those that are programs (`cpu_of`): a loaded machine moves what a gate took and
+        #: hardly what it used.
+        self.used: list[tuple[str, float]] = []
 
     @contextlib.contextmanager
     def of(self, name: str) -> Iterator[None]:
@@ -461,7 +481,23 @@ class Stages:
 
     def line(self) -> str:
         parts = ", ".join(f"{name} {secs:.1f}" for name, secs in self.took)
-        return f"land preflight: took {self.clock() - self.began:.1f} s ({parts})"
+        took = f"land preflight: took {self.clock() - self.began:.1f} s ({parts})"
+        if not self.used:
+            return took
+        parts = ", ".join(f"{name} {secs:.1f}" for name, secs in self.used)
+        return f"{took}\nland preflight: used {sum(secs for _, secs in self.used):.1f} processor s ({parts})"
+
+
+def cpu_of(pid: int) -> float | None:
+    """The processor seconds of the child `pid` and of every process it waited for, once it has ended and before anyone
+    takes its status; None where that is not to be read. What another machine ran for it is not among them."""
+    try:
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        # After the name, which may hold any character: utime, stime, cutime and cstime (proc_pid_stat(5)).
+        ticks = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[11:15]
+        return sum(map(int, ticks)) / os.sysconf("SC_CLK_TCK")
+    except (OSError, AttributeError, ValueError):
+        return None
 
 
 def still() -> float:
@@ -502,6 +538,7 @@ class Generator:
 
     action: str
     reads: list[str]
+    inputs: tuple[str, ...] = field(default=(), compare=False)
 
 
 @dataclass
@@ -636,7 +673,7 @@ class Report:
                        "reads lands once the integrator runs that release")
         if self.ungenerated:
             names = " ".join(gen.action for gen in self.generators)
-            out.append(f"  NOT GENERATED: the landing derives {names} of the merge onto {self.name}, and it ends red there:")
+            out.append(f"  NOT GENERATED: the landing derives {names} of the item, and would return it:")
             out += [f"      it changes {_some(gen.reads)}, which {gen.action} reads" for gen in self.generators]
             out += [f"      {line}" for line in self.ungenerated.splitlines()]
             out.append("  to land it: repair what the generator names in a commit of this item, and land again; what it "
@@ -1286,19 +1323,20 @@ def fetch_items(root: Path, items: list[Queued]) -> None:
 
 @dataclass
 class Asked:
-    """A gate as it runs: its process, the file it prints to, and when it was started and had ended."""
+    """A gate as it runs: its process, the file it prints to, when it was started and had ended, and what it used."""
 
     gate: TipGate
     run: subprocess.Popen
     said: IO[bytes]
     began: float
     ended: float = 0.0
+    used: float | None = None
     waits: threading.Thread | None = None
 
 
 class Gates:
     """`gates`, started side by side in the checkout `at` of `merged`, the merge of an item onto `base`: `told`
-    waits for them and says what they said, `end` ends what still runs. `ask_in` is the checkout bx is asked
+    waits for them, or for the first that refuses, and says what they said; `end` ends what still runs. `ask_in` is the checkout bx is asked
     from for a binary they need; with `builds` false one that is not kept is not made, and its gates do not judge."""
 
     def __init__(self, at: Path, base: str, merged: str, gates: tuple[TipGate, ...], within: float = ENDS_SECS,
@@ -1308,6 +1346,8 @@ class Gates:
         self.unknown: list[str] = []
         self.refused: list[tuple[TipGate, str]] = []
         self.running: list[Asked] = []
+        #: Each gate as it ends.
+        self.ending: SimpleQueue[Asked] = SimpleQueue()
         env = {**clean_env(), **({ASK_IN: str(ask_in)} if ask_in is not None else {}),
                **({} if builds else {TOOL_BUILD: "none"})}
         scripts = sorted({gate.script for gate in gates})
@@ -1335,26 +1375,50 @@ class Gates:
             one = Asked(gate, run, said, began)
 
             def wait(one: Asked = one) -> None:
+                one.used = cpu_of(one.run.pid)
                 one.run.wait()
                 one.ended = clock()
+                self.ending.put(one)
 
             one.waits = threading.Thread(target=wait, daemon=True)
             one.waits.start()
             self.running.append(one)
 
-    def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
+    def _ended(self, refused: bool, every: bool) -> tuple[list[Asked], bool]:
+        """The gates that end in the time given, and whether a refusal cut the wait for the others: `refused`, one
+        that stood before, or a gate's. With `every` none cuts it."""
+        ends = time.monotonic() + self.within
+        ended: list[Asked] = []
+        while len(ended) < len(self.running):
+            cut = refused and not every
+            try:
+                one = self.ending.get_nowait() if cut else self.ending.get(timeout=max(0.0, ends - time.monotonic()))
+            except Empty:
+                return ended, cut
+            ended.append(one)
+            refused = refused or refuses(one.run.returncode)
+        return ended, False
+
+    def told(self, stages: Stages, refused: bool = False, every: bool = False) -> tuple[list[tuple[TipGate, str]], list[str], list[str]]:
         """The gates that refuse the merge, each with why (`why_shown`); what those that pass say
         of it; and why each that did not judge it did not. A status reads as the hook reads it
-        (scripts/lib/push-verdict.sh), and each gate's own seconds are kept in `stages`."""
-        ends = time.monotonic() + self.within
+        (scripts/lib/push-verdict.sh), and each gate's own seconds are kept in `stages`.
+
+        An item `refused` already, or by a gate, is answered with what has ended by then: a gate may wait minutes for a
+        binary to be made, and the submissions after this one wait for its answer. The notes name the gates that were
+        not waited for. `every` waits for them all."""
+        ended, cut = self._ended(refused, every)
+        if left := [one.gate.name for one in self.running if cut and one not in ended]:
+            self.notes.append(f"not waited for, as the item is refused: gate {', '.join(left)}")
         for one in self.running:
             name = one.gate.name
-            if one.waits is not None:
-                one.waits.join(max(0.0, ends - time.monotonic()))
-            if one.run.returncode is None or one.waits is None or one.waits.is_alive():
-                self.unknown.append(f"gate {name} did not end in {self.within:.0f} s")
+            if one not in ended:
+                if not cut:
+                    self.unknown.append(f"gate {name} did not end in {self.within:.0f} s")
                 continue
             stages.took.append((f"gate {name}", one.ended - one.began))
+            if one.used is not None:
+                stages.used.append((f"gate {name}", one.used))
             one.said.seek(0)
             words = one.said.read().decode("utf-8", "replace")
             status = one.run.returncode
@@ -1367,7 +1431,7 @@ class Gates:
                 self.notes += [f"gate {name}: {line}" for took, line in parts
                                if took and float(took[1]) >= PART_SHOWN_SECS]
                 continue
-            if status == 2 or status >= 126 or status < 0:
+            if not refuses(status):
                 why = " | ".join(why_shown(words, WHY_SHOWN))
                 self.unknown.append(f"gate {name} could not judge it (rc {status}): {why}")
             else:
@@ -1382,6 +1446,36 @@ class Gates:
                 one.waits.join()
             one.said.close()
         self.running = []
+
+
+def binary_at_hand(root: Path, at: Path) -> bool:
+    """Whether the gates of tools/wz-verify answer in the checkout `at` with nothing built. False only where that is said."""
+    if not (at / WZ_VERIFY).is_file():
+        return True
+    done = subprocess.run(["bash", WZ_VERIFY, "--at-hand"], cwd=at, env={**clean_env(), ASK_IN: str(root)},
+                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    return done.returncode != NOT_AT_HAND
+
+
+def binary_made(root: Path, commit: str, base: str, within: float) -> str:
+    """The gates' binary of `commit` put on `base`, made and kept; why it was not, where it was not."""
+    with tempfile.TemporaryDirectory(prefix="wz-landing-", ignore_cleanup_errors=True) as held:
+        at = Path(held, "tree")
+        try:
+            if not candidate(root, base, commit, at, within):
+                return f"{commit[:12]} conflicts with {base[:12]}"
+            done = run_within(["bash", WZ_VERIFY, "--build"], within, str(at), {**clean_env(), ASK_IN: str(root)})
+        except (GitError, TookTooLong, OSError) as err:
+            return f"the binary of the gates was not made: {err}"
+    if done.returncode == 0:
+        return ""
+    said = why_shown((done.stdout + done.stderr).decode("utf-8", "replace"), WHY_SHOWN)
+    return f"{WZ_VERIFY} --build ended {done.returncode}: {' | '.join(said)}"
+
+
+def refuses(status: int) -> bool:
+    """Whether a gate that ended `status` refuses the item: one that ended 2, was ended or was not found judged nothing."""
+    return 0 < status < 126 and status != 2
 
 
 def merge_gates(at: Path, base: str, merged: str) -> tuple[TipGate, ...]:
@@ -1465,7 +1559,7 @@ def to_generate(root: Path, changed: list[str], head: str) -> list[Generator]:
                 [sys.executable, "-I", "-B", stale, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
             continue
-        asks.append(Generator(name, read))
+        asks.append(Generator(name, read, tuple(action.get("inputs", []))))
     return asks
 
 
@@ -1502,32 +1596,62 @@ def own_copy(root: Path, name: str, tip: str, submodules: Callable[[Path], None]
     return copy
 
 
-def generated(root: Path, at: Path, merged: str, asks: list[Generator], bx: str, within: float) -> tuple[str, str]:
-    """What the generators `asks` say of `merged`, a commit of the checkout `at`, where they refuse it, and why they
-    gave no answer, where they gave none; both empty where they take it. They are run as the integrator runs
-    them, by bx on a checkout of the commit, which keeps the result for it.
+def generator_key(root: Path, commit: str, asks: list[Generator]) -> str:
+    """The name of what the generators `asks` read of `commit`: two items of one name have one result."""
+    from bx_patterns import covered
 
-    That checkout is a worktree of the clone and not `at`: bx reads a clone the fleet knows, with a submodule at the
-    commit the merge records, and `at` is neither. One submission runs there at a time."""
+    said = hashlib.sha256()
+    for line in _text(root, "ls-tree", "-r", "-z", "--full-tree", commit).split("\0"):
+        path = line.partition("\t")[2]
+        said.update("".join(f"{gen.action} {line}\0" for gen in asks if path and covered(gen.inputs, path)).encode())
+    return said.hexdigest()
+
+
+def to_preview(root: Path, at: Path, merged: str, key: str, asks: list[Generator]) -> None:
+    """Keep what `previewed` runs for the `key`: `merged`, a commit of the checkout `at`, and the actions `asks` names.
+    Every merge of one key holds the same for them."""
+    held = common_dir_of(root) / MAKING_HOME
+    held.mkdir(exist_ok=True)
+    git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", str(at), merged)
+    made = held / f"{key}.{os.getpid()}.tmp"
+    made.write_text(" ".join([merged, *(gen.action for gen in asks)]) + "\n", encoding="utf-8")
+    os.replace(made, held / f"{key}.on")
+
+
+def previewed(root: Path, commit: str, key: str, bx: str, within: float) -> tuple[str, str]:
+    """What the queue would return `commit` for once it derived it, and why there is no answer, where there is none; both empty
+    where it takes it. The actions of its `key` (`generator_key`, `to_preview`) are run on the merge as the integrator runs
+    them, by bx in a worktree of the clone, and bx keeps each result for the integrator by what the action read. One runs
+    at a time there.
+
+    `bx --land-preview <commit> --onto main` is the call this is for (bx RFC 0024, 4.5h), and up to bx 45 it is not made:
+    it writes the queue's merge drivers into the clone's `info/attributes`, over the `.gitattributes` of every worktree, and
+    gate 0d then refuses the merges of them all. Take this back once bx 46, which gives them to its own worktree, is
+    installed."""
     import fcntl  # noqa: PLC0415 -- not on Windows, where nothing submits
 
-    names = [gen.action for gen in asks]
-    print(f"land preflight: the item changes what {' and '.join(names)} reads: bx runs it on the merge, or takes the "
-          f"result it keeps; the integrator takes this one", flush=True)
     try:
-        common = common_dir_of(root)
-        with open(Path(common, f"wz-{GENERATES}.lock"), "a", encoding="utf-8") as turn:
+        at = common_dir_of(root) / MAKING_HOME
+        at.mkdir(exist_ok=True)
+        merged, *names = (at / f"{key}.on").read_text(encoding="utf-8").split()
+        with open(at / f"{GENERATES}.lock", "a", encoding="utf-8") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
-            git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", str(at), merged)
             done = run_within([bx, "--actions", "--", *names], within, str(own_copy(root, GENERATES, merged)), clean_env())
     except (GitError, TookTooLong, OSError) as err:
-        return "", f"{' and '.join(names)} did not run on the merge: {err}"
+        return "", f"what the landing derives of it did not run: {err}"
     if done.returncode == 0:
         return "", ""
     said = "\n".join(why_shown((done.stdout + done.stderr).decode("utf-8", "replace"), GATE_LINES_SHOWN)) or "bx said nothing"
     if done.returncode == 1:
         return said, ""
-    return "", f"bx --actions -- {' '.join(names)} ended {done.returncode} on the merge: {' | '.join(said.splitlines()[-WHY_SHOWN:])}"
+    return "", f"bx --actions -- {' '.join(names)} ended {done.returncode}: {' | '.join(said.splitlines()[-WHY_SHOWN:])}"
+
+
+def making_started(root: Path, bx: str, commit: str, *what: str) -> str:
+    """Start `what` of `commit` apart from this call (land_making.py: --key or --judge), and what that came to in words."""
+    done = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve().with_name("land_making.py")), "--start", commit,
+                           *what, "--bx", bx], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    return (done.stdout + done.stderr).strip()
 
 
 def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
@@ -1579,13 +1703,21 @@ def main_red(root: Path) -> list[str]:
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
               reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
-              within: float = ENDS_SECS, alone: bool = False) -> int:
+              within: float = ENDS_SECS, alone: bool = False, making: Path | None = None,
+              starts: Callable[..., str] | None = None, later: Path | None = None) -> int:
     """`--check`, or, `alone`, `--tip`: the same judgment of the item and main as the clone holds it, by the same
-    gates, with nothing asked of the queue, the remote or the fleet, and nothing built."""
+    gates, with nothing asked of the queue or the remote, and nothing waited for that has to be built.
+
+    Of an item a generator has to run for, `--check` waits for it, or with `making` writes its key there and ends in
+    EXIT_MAKING; `--tip` has it started by `starts` (the commit and what land_making.py is asked of it), whose words it
+    says. With `later`, the binary of the gates is not waited for either: where one of them needs it, all of this is asked
+    again by who makes it, so what has no answer here is not judged by nobody, and what `later` holds is asked of them."""
     stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None
     started: Gates | None = None
+    apart = False
+    kept = True
     # Its cleanup takes what bx placed too, whose directories are read-only.
     with (tempfile.TemporaryDirectory(prefix="wz-landing-", ignore_cleanup_errors=True) as held,
           concurrent.futures.ThreadPoolExecutor(max_workers=2) as aside):
@@ -1602,9 +1734,12 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                     keeping = aside.submit(_kept_merges, at, land).result
             if merged:
                 # Beside everything below, which waits on the network and on git's merges.
+                if alone or later is not None:
+                    with stages.of("binary"):
+                        kept = binary_at_hand(root, at)
                 with stages.of("start"):
                     asked = merge_gates(at, tip, merged) + (() if ledger_only else gates)
-                    started = Gates(at, tip, merged, asked, within, clock, root, not alone)
+                    started = Gates(at, tip, merged, asked, within, clock, root, kept and not alone)
             if ahead is not None:
                 queue, why = ahead.result()
                 if queue is None:
@@ -1620,24 +1755,49 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
                 with stages.of("declaration"):
                     report.unread, unjudged = declaration_refusal(report.declares, reader)
                 notes += [unjudged] if unjudged else []
-            # Of an item refused already too, so its author is told all of it at once.
+            # Of an item refused already too, so its author is told what is known. A lane that asks for itself holds
+            # nobody up, and builds nothing.
             if started is not None:
-                report.gates, said, unknown = started.told(stages)
+                report.gates, said, unknown = started.told(stages, report.refused(), every=alone)
                 notes += said
+                if unknown and not kept:
+                    # Each line of it begins with the gate and its name.
+                    names = ", ".join(why.split(maxsplit=2)[1] for why in unknown)
+                    if later is not None:
+                        notes.append("the binary of the gates is kept nowhere for these sources, so these have not judged the item "
+                                     f"yet: gate {names}")
+                        apart, unknown = not (report.refused() or report.unknown), []
+                    elif starts is not None:
+                        # For one a gate refuses too: its repair is judged by the same binary, where that is not what it repairs.
+                        notes.append(f"the binary of the gates is kept nowhere for these sources: {starts(item, '--judge', tip)}")
                 report.unknown += unknown
+                if apart:
+                    later.write_text("\n".join(["--judge", tip, *(["--ledger-only"] if ledger_only else [])]) + "\n", encoding="utf-8")
             # Last, since it may take minutes: of an item nothing else refuses or leaves unjudged.
-            if merged and not (report.refused() or report.unknown or ledger_only):
+            if merged and not (report.refused() or report.unknown or ledger_only or apart):
                 with stages.of("generated code"):
                     changed = _text(at, "diff", "--name-only", "--no-renames", "-z", tip, merged).split("\0")
                     report.generators = to_generate(at, sorted(p for p in changed if p), merged)
                     names = " and ".join(gen.action for gen in report.generators)
+                    key = generator_key(at, merged, report.generators) if names else ""
+                    if names and (bx is not None or starts is not None):
+                        to_preview(root, at, merged, key, report.generators)
                     if names and alone:
-                        notes.append(f"whether {names} takes what the item changes is asked where it is submitted: bx is not "
-                                     "asked here")
+                        notes.append(f"the item changes what {names} reads: " + (
+                            starts(item, "--key", key) if starts is not None else "whether it takes that is asked where it is submitted"))
                     elif names and bx is None:
                         report.unknown.append(f"{names} did not run on the merge: no bx on PATH or at ~/.local/bin/bx")
+                    elif names and (making is not None or later is not None):
+                        if later is not None:
+                            later.write_text(f"--key\n{key}\n", encoding="utf-8")
+                        else:
+                            making.write_text(f"{key}\n", encoding="utf-8")
+                        notes.append(f"the item changes what {names} reads: it is submitted once that ran on it")
+                        apart = True
                     elif bx is not None and names:
-                        report.ungenerated, unasked = generated(root, at, merged, report.generators, bx, GENERATES_SECS)
+                        print(f"land preflight: the item changes what {names} reads: bx derives it as the landing does, or takes "
+                              "the result it keeps; the integrator takes this one", flush=True)
+                        report.ungenerated, unasked = previewed(root, item, key, bx, GENERATES_SECS)
                         report.unknown += [unasked] if unasked else []
         except GitError as err:
             print(f"land preflight: {err}", file=sys.stderr)
@@ -1660,7 +1820,9 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
         print("land preflight: what the queue's open items hold is not known, so whether this one has "
               "anything of its own is not", file=sys.stderr)
         return EXIT_USAGE
-    return EXIT_USAGE if report.unknown else EXIT_OK
+    if report.unknown:
+        return EXIT_USAGE
+    return EXIT_MAKING if apart else EXIT_OK
 
 
 def land_script_arms(expect: Callable[..., None]) -> None:
@@ -1674,7 +1836,13 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             git(root, "config", key, value)
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
-        shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # Of the modules it holds what land.sh runs and that imports: all of them, with the doors, are more than a passing
+        # directory is given.
+        runs = re.findall(r"scripts/lib/(\w+)\.py", (REPO_ROOT / "scripts/land.sh").read_text(encoding="utf-8"))
+        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory"}))[0]
+        shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=lambda at, names: [
+            name for name in names if name == "__pycache__"
+            or (Path(at).name == "lib" and name.endswith(".py") and name[:-3] not in needed)])
         # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
         # was asked of, and refuses a round of one word.
         (root / "scripts/file-round.sh").write_text(
@@ -1694,19 +1862,25 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             "if sys.argv[1] == '--watch':\n    if (at / 'red').exists():\n        sys.exit(5)\n    time.sleep(600)\n",
             encoding="utf-8")
         # main holds the preflight and what it imports, and the script of no gate it could do without, so none is
-        # asked of an item here.
+        # asked of an item here but the gates of tools/wz-verify, which a script stands for.
         spared = {SIZE_CHECK, *(gate.script for gate in TIP_GATES)} - {"scripts/lib/git_tree.py", "scripts/lib/row_table.py"}
         program = "scripts/lib/land_preflight.py"
-        imported = {f"scripts/lib/{name}.py" for name in import_closure(root, ["land_preflight", "tool_memory"])[0]}
-        git(root, "add", "--", *sorted(imported - spared), "scripts/lib/tool_budgets.toml", "scripts/host-bench")
+        imported = {f"scripts/lib/{name}.py" for name in import_closure(root, ["land_making", "tool_memory"])[0]}
+        tools = root / ".git" / "fx-bin"
+        tools.mkdir()
+        # The gates of tools/wz-verify: their binary is at hand while `built` is there, and gate `change` makes it.
+        (tools / "built").touch()
+        (root / WZ_VERIFY).write_text(
+            f'cd "{tools}"\ncase "$1" in\n--at-hand) [ -f built ] || exit {NOT_AT_HAND} ;;\nchange) [ ! -f built ] || exit 0\n'
+            f'    [ "${TOOL_BUILD}" != none ] || exit 2\n    echo "$3" >>judged; n=0\n'
+            '    while [ -f hold ] && [ $n -lt 300 ]; do n=$((n + 1)); sleep 0.1; done; : >built ;;\nesac\n', encoding="utf-8")
+        git(root, "add", "--", *sorted(imported - spared), WZ_VERIFY, "scripts/lib/tool_budgets.toml", "scripts/host-bench")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
         queued = fx.commit({"a.txt": "the open item's\n"})
         own = fx.commit({"b.txt": "this item's own\n"})
 
-        tools = root / ".git" / "fx-bin"
-        tools.mkdir()
         (tools / "queue.json").write_text(json.dumps({"order": [7], "items": [
             {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         bx = tools / "bx"
@@ -1859,6 +2033,90 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
                steps == ["fetch", "door", "descriptor", "ahead", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+        # An item a generator has to run for: `preview` says how bx's preview of it ends, once `hold` is gone.
+        bx.write_text(bx.read_text(encoding="utf-8").replace("*) exit 2 ;;", '--actions) while [ -f "$here/hold" ]; do sleep '
+                      '0.05; done; echo "$3 $2: no such state"; exit "$(cat "$here/preview")" ;;\n*) exit 2 ;;'), encoding="utf-8")
+        git(root, "reset", "-q", "--hard", start)
+        git(root, "branch", "-f", TARGET, fx.commit({BX_TOML: (f'[land]\nderive = ["{REGEN}"]\n[actions.{REGEN}]\nrun = "x"\n'
+                                                               'inputs = ["src/**"]\noutputs = ["out/**"]\n'), "src/a": "0\n"}))
+        derived = fx.commit({"src/a": "1\n"})
+        env["WZ_LAND_SEAT_SECS"] = "60"
+        for ends, code in (("0", 0), ("1", 1), ("2", 1)):
+            (tools / "preview").write_text(ends, encoding="utf-8")
+            rc, said, took, after = land(derived, "--commit", derived, *told)
+            # Red when an item is submitted whose generated code the landing would refuse, or nobody could make.
+            expect(f"land.sh: an item whose preview ends {ends} is {'submitted, once' if ends == '0' else 'not submitted, and said why'}",
+                   rc == code and took == ([after] if ends == "0" else []) and after != derived
+                   and ("LAND_ITEM=id9" in said.splitlines()) == (ends == "0") and (ends == "0" or "not submitted" in said), (rc, said, took))
+            expect("land.sh: and its worktree has one line of it", ends != "0" or [ln for ln in kept.read_text(
+                encoding="utf-8").splitlines() if after in ln] == [f"id9 9 {after}"], kept.read_text(encoding="utf-8"))
+        (tools / "preview").write_text("0", encoding="utf-8")
+        (tools / "hold").touch()
+        env["WZ_LAND_SEAT_SECS"] = "0"
+        rc, said, took, after = land(derived, "--commit", derived, *told)
+        # Red when the call waits for the generator, or says an item it does not have.
+        expect("land.sh: one whose code is not made in the seconds of the seat ends the call, and is not submitted yet",
+               rc == 0 and took == [] and f"LAND_MAKING={after}" in said.splitlines() and "LAND_ITEM" not in said, (rc, said, took))
+        (tools / "hold").unlink()
+        (tools / "ended").write_text("1", encoding="utf-8")
+        waited_for = subprocess.run(["bash", "scripts/land.sh", "--wait", after], cwd=root, env=env, capture_output=True, text=True, check=False)
+        took = (tools / "submitted").read_text(encoding="utf-8").split()
+        # Red when somebody has to submit it again, or a wait for its commit does not go on to the item's end.
+        expect("land.sh: it is submitted by itself, and a wait for its commit is a wait for its item",
+               took == [after] and waited_for.returncode == 1 and "waited for id9" in waited_for.stdout, (took, waited_for))
+        # One named so by mistake, taken back before it is an item.
+        (tools / "hold").touch()
+        rc, said, took, after = land(derived, "--commit", derived, *told)
+
+        def of_making(what: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", "scripts/land.sh", what, after], cwd=root, env=env, capture_output=True, text=True, check=False)
+
+        taken = of_making("--cancel")
+        (tools / "hold").unlink()
+        ends = of_making("--wait")
+        # Red when what was taken back is submitted once it is made.
+        expect("land.sh: one that is being made is taken back, and is not submitted when it is made",
+               rc == 0 and taken.returncode == 0 and "is not submitted" in taken.stdout and ends.returncode == 3
+               and "cancelled" in ends.stderr and not (tools / "submitted").exists(), (said, taken, ends))
+        nobody = subprocess.run(["bash", "scripts/land.sh", "--cancel", "id9"], cwd=root, env=env, capture_output=True, text=True, check=False)
+        expect("land.sh: an item's id is none to cancel here", nobody.returncode == 2 and "whole commit id" in nobody.stderr, nobody)
+        # An item whose gates' binary nobody has made: the gate `change` of main's makes it, `built`, once `hold` is gone.
+        (tools / "built").unlink()
+        git(root, "reset", "-q", "--hard", start)
+        then = fx.commit({"c.txt": "main's\n"})
+        git(root, "branch", "-f", TARGET, then)
+        unbuilt = fx.commit({"b.txt": "unbuilt\n"})
+        env["WZ_LAND_SEAT_SECS"] = "60"
+        (tools / "hold").touch()
+        rc, said, took, after = land(unbuilt, "--commit", unbuilt, *told)
+        # Red when the call holds its caller for the build, or submits what no gate judged.
+        expect("land.sh: an item whose gates' binary is kept nowhere is handed on at once, and is not submitted yet",
+               rc == 0 and took == [] and f"LAND_MAKING={after}" in said.splitlines() and "NOT JUDGED" not in said, (rc, said, took))
+        git(root, "reset", "-q", "--hard", then)
+        git(root, "branch", "-f", TARGET, fx.commit({"a.txt": "main moved\n"}))
+        git(root, "reset", "-q", "--hard", after)
+        (tools / "hold").unlink()
+        ends = of_making("--wait")
+        # Red when it is judged on another main than the call met, twice, or never submitted.
+        expect("land.sh: it is judged on the main it met, its round with it, and submitted by itself",
+               ends.returncode == 1 and "waited for id9" in ends.stdout and (tools / "submitted").read_text(encoding="utf-8").split() == [after]
+               and (tools / "judged").read_text(encoding="utf-8").split() == [then], ends)
+        (tools / "built").unlink()
+        (tools / "hold").touch()
+        git(root, "branch", "-f", TARGET, then)
+        rc, said, took, after = land(unbuilt, "--commit", unbuilt, *told)
+        os.kill(json.loads((root / ".git" / MAKING_HOME / f"{after}.json").read_text(encoding="utf-8"))["pid"], signal.SIGKILL)
+        lost = of_making("--wait")
+        shown = subprocess.run(["bash", "scripts/land.sh", "--status"], cwd=root, env=env, capture_output=True, text=True, check=False).stdout
+        (tools / "hold").unlink()
+        goes_on = f"bash scripts/land.sh --commit {after}"
+        # Red when a submission whose maker was killed is told by nobody.
+        expect("land.sh: one whose maker was killed is said by a wait and by --status, with the call that goes on with it",
+               lost.returncode == 3 and goes_on in lost.stderr and goes_on in shown, (lost, shown))
+        rc, said, took, again = land(after, "--commit", after)
+        ends = of_making("--wait")
+        expect("land.sh: that call submits the same commit, once", rc == 0 and again == after and "waited for id9" in ends.stdout
+               and (tools / "submitted").read_text(encoding="utf-8").split() == [after], (rc, said, ends))
         # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
         # file of the repository's, as a build directory is not.
         (root / ".git/info/exclude").write_text("/scripts/\n", encoding="utf-8")
@@ -2195,7 +2453,7 @@ def selftest() -> int:
                 tree = Path(held, "tree")
                 started = Gates(tree, base, candidate(root, base, head, tree), gates, within, ask_in=root)
                 try:
-                    return started.told(Stages(still))
+                    return started.told(Stages(still), every=True)
                 finally:
                     started.end()
 
@@ -2553,7 +2811,36 @@ def selftest() -> int:
         expect("a gate that passes says each part that took a second", said == ["gate parts: one: 2 of 3 counted anew, 1.0 s"], said)
         with tempfile.TemporaryDirectory(prefix="wz-land-fixture-") as held:
             tree = Path(held, "tree")
-            begun = Gates(tree, start, candidate(root, start, judged, tree), (gate("slow", "sleep 600 & wait"),))
+            merged = candidate(root, start, judged, tree)
+            waits = gate("waits", "sleep 600 & wait")
+            for refused, first in ((False, "echo why; exit 1"), (True, "echo why; exit 1"), (True, "exit 0")):
+                begun = Gates(tree, start, merged, (waits, gate("first", first)))
+                begun.running[1].waits.join()
+                got, said, unknown = begun.told(Stages(still), refused)
+                begun.end()
+                # Red when an item refused already, or by one gate, is answered once every other has ended; when what has
+                # ended by then is not told; or when a gate nobody waited for is one that did not judge.
+                expect(f"an item refused {'already' if refused else 'by a gate'} is told what has ended, and what was not waited for",
+                       [(g.name, text) for g, text in got] == ([("first", "why")] if "1" in first else [])
+                       and said == ["not waited for, as the item is refused: gate waits"] and unknown == [], (got, said, unknown))
+            begun = Gates(tree, start, merged, (gate("unread", "exit 2"), gate("no", "sleep 0.2; exit 1")))
+            got, said, unknown = begun.told(Stages(still))
+            begun.end()
+            expect("a gate that did not judge refuses nothing, and ends no wait",
+                   [g.name for g, _ in got] == ["no"] and len(unknown) == 1 and said == [], (got, said, unknown))
+            busy = "import time\nwhile time.process_time() < 0.3: pass"
+            begun = Gates(tree, start, merged, (gate("busy", f"{shlex.quote(sys.executable)} -I -c {shlex.quote(busy)}; exit 0"),
+                                                gate("idle", "sleep 0.5")))
+            stages = Stages(still)
+            begun.told(stages)
+            begun.end()
+            used = dict(stages.used)
+            if sys.platform == "linux":
+                # Red when a gate is told by its own shell's seconds and not by those of what it ran, or by the wall's.
+                expect("the seconds a gate used are those of what it ran, and not those it waited",
+                       set(used) == {"gate busy", "gate idle"} and used["gate busy"] >= 0.25 > used["gate idle"]
+                       and "land preflight: used " in stages.line().split("\n")[1], (used, stages.line()))
+            begun = Gates(tree, start, merged, (waits,))
             runs = [one.run for one in begun.running]
             begun.end()
         # Asked first (end_group), a shell that heeds SIGTERM ends of it, before any SIGKILL.
@@ -2914,6 +3201,16 @@ def selftest() -> int:
         expect("the check says what each part took, each gate by itself", any(
             ln.startswith("land preflight: took ") and re.search(r"\bmerge \d+\.0\b.*\bgate 1x \d+\.0", ln)
             for ln in out.getvalue().splitlines()), out.getvalue())
+        late = root / ".git" / "fx-late"
+        both = (gate("no", "exit 1"), gate("late", f"sleep 1; : >{late}; exit 1"))
+        said_of: list[str] = []
+        for alone in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as told_all:
+                run_check(root, None, False, False, judged, start, both, alone=alone)
+            said_of.append(told_all.getvalue())
+        # Red when a submission a gate refuses is held until the others end, or a lane is not told all of them at once.
+        expect("a submission is answered at its first refusal, and a tip judged alone is told every one",
+               "gate late" in said_of[0] and "GATE late" not in said_of[0] and "GATE late" in said_of[1], said_of)
         # Red when the check does not ask the hook's gates. Nothing read the queue: 2 where none refuses.
         expect("the check refuses an item one of the hook's gates refuses",
                ends == [EXIT_FAIL, EXIT_USAGE] and "GATE 1x" in why.getvalue(), (ends, why.getvalue()))
@@ -2954,6 +3251,48 @@ def selftest() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             ends = [run_check(root, str(ask), False, False, judged, start, (gate("1x", f'[ "${TOOL_BUILD}" != none ]'),))]
         expect("CONTROL: a submission asks it, and its gates may build", ends == [EXIT_OK] and called.exists(), ends)
+
+        # A merge whose gates' binary is kept nowhere until the file `made` is there.
+        made, later = root / ".git" / "fx-made", root / ".git" / "fx-later"
+        at(judged)
+        unmade = fx.commit({WZ_VERIFY: f'[ "$1" != --at-hand ] || {{ [ -f "{made}" ] || exit {NOT_AT_HAND}; exit 0; }}\n'
+                                       f'[ "$*" = --build ] && [ "${ASK_IN}" = "{root}" ] && : >"{made}"\n'})
+        needs = gate("needs", f'[ -f "{made}" ] || [ "${TOOL_BUILD}" != none ] || exit 2')
+        begins: list[tuple[str, ...]] = []
+
+        def begun_of(*asked: str) -> str:
+            begins.append(asked)
+            return "it is begun"
+
+        def asks_of(*gates: TipGate, **more: object) -> tuple[int, str, list[str]]:
+            later.unlink(missing_ok=True)
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                rc = run_check(root, str(ask), head=unmade, base=start, gates=gates, **more)
+            return rc, out.getvalue(), later.read_text(encoding="utf-8").splitlines() if later.exists() else []
+
+        got = asks_of(needs, gate("1x", "exit 0"), later=later)
+        # Red when a submission waits for the binary, or its gates are passed over as though they had judged.
+        expect("a submission whose gates' binary is kept nowhere is handed on to be judged, on the main it was asked on",
+               got[0] == EXIT_MAKING and got[2] == ["--judge", start] and "yet: gate needs" in got[1]
+               and "NOT JUDGED" not in got[1], got)
+        got = asks_of(needs, gate("1x", "echo why; exit 1"), later=later)
+        # Red when a refusal known at once is told only after the build.
+        expect("one a gate refuses without it is refused then", got[0] == EXIT_FAIL and got[2] == [] and "GATE 1x" in got[1], got)
+        got = asks_of(gate("1x", "exit 0"), later=later)
+        expect("one whose gates all answered without it is not handed on", got[0] == EXIT_OK and got[2] == [], got)
+        got = asks_of(needs)
+        expect("CONTROL: where the caller hands nothing on, the gates make it", got[0] == EXIT_OK, got)
+        got = asks_of(needs, alone=True, starts=begun_of)
+        # Red when a lane is told its commit was judged, or has to make the binary by hand.
+        expect("a lane that asks is told what is not judged, and the binary is begun", got[0] == EXIT_USAGE
+               and "NOT JUDGED: gate needs" in got[1] and "it is begun" in got[1] and begins == [(unmade, "--judge", start)], (got, begins))
+        why_not = binary_made(root, unmade, start, 60.0)
+        expect("what is begun makes it of the merge, asked from the clone", why_not == "" and made.exists(), why_not)
+        got = asks_of(needs, later=later)
+        # Red when a binary that is kept is taken for none.
+        expect("and once it is kept every gate answers in the call", got[0] == EXIT_OK and got[2] == [], got)
+        why_not = binary_made(root, judged, start, 60.0)
+        expect("one that cannot be made is said", why_not.startswith(f"{WZ_VERIFY} --build ended "), why_not)
 
         # The bx.toml main would hold after the item, read as the integrator reads it.
         reader = root / ".git" / "fx-bx-fleet"
@@ -3054,32 +3393,40 @@ def selftest() -> int:
         # bx as the door meets it: the queue is empty, and an action ends as the case says, having written its output.
         runner = root / ".git" / "fx-bx"
         runner.write_text('#!/bin/sh\nif [ "$1" = --land-queue ]; then echo \'{"order": [], "items": []}\'; exit; fi\n'
-                          'echo "$PWD $* $(git rev-parse HEAD^2) $(cat src/a) $(cat out/a.rs)" >>"$0.ran"\necho made >out/a.rs\n'
-                          'echo "src/a:1: FAIL no such state"\nexit "$(cat "$0.end")"\n', encoding="utf-8")
+                          'echo "$* $(git rev-parse HEAD^2) $(cat src/a)" >>"$0.ran"\necho "src/a:1: FAIL no such state"\nexit "$(cat "$0.end")"\n', encoding="utf-8")
         runner.chmod(0o755)
-        held = root.joinpath(*COPIES, GENERATES)
 
-        def submitted(commit: str, end: int, alone: bool = False, says: int = 0) -> tuple[int, str, list[str]]:
+        def submitted(commit: str, end: int, alone: bool = False, says: int = 0, **more: object) -> tuple[int, str, list[str]]:
             at(commit)
             Path(f"{runner}.end").write_text(f"{end}\n", encoding="utf-8")
             ran = Path(f"{runner}.ran")
             ran.write_text("", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
-                rc = run_check(root, str(runner), head=commit, base=gen, gates=(gate("1x", f"exit {says}"),), alone=alone)
+                rc = run_check(root, str(runner), head=commit, base=gen, gates=(gate("1x", f"exit {says}"),), alone=alone, **more)
             return rc, out.getvalue(), ran.read_text(encoding="utf-8").splitlines()
 
         def a_run(commit: str, src: str = "1", *names: str) -> str:
-            return f"{held} --actions -- {' '.join(names or (REGEN,))} {commit} {src} 0"
+            return f"--actions -- {' '.join(names or (REGEN,))} {commit} {src}"
 
         rc, words, ran = submitted(sources, 0)
-        # Red when the call is left to a person, or bx is asked of the author's folder, whose main may be an older one.
-        expect("the generator runs on the merge, and an item it takes goes on", rc == EXIT_OK and ran == [a_run(sources)]
-               and "NOT GENERATED" not in words and "generated code" in words, (rc, words, ran))
-        expect("and what it writes is in no folder of the author's", git(root, "status", "--porcelain", "-uno") == b"",
-               git(root, "status", "--porcelain"))
-        # Red when the copy is run as the last submission left it.
-        rc, words, ran = submitted(stale, 0)
-        expect("the next one runs on its own merge", rc == EXIT_OK and ran == [a_run(stale)[:-1] + "old"], (rc, words, ran))
+        # Red when the call is left to a person, or another tree is derived than the integrator would.
+        expect("the item is derived as the landing derives it, and one that takes it goes on", rc == EXIT_OK
+               and ran == [a_run(sources)] and "NOT GENERATED" not in words and "generated code" in words, (rc, words, ran))
+        # Red when a submission waits for minutes of the fleet though its caller hands the item on.
+        key_file = root / ".git" / "fx-key"
+        rc, words, ran = submitted(sources, 0, making=key_file)
+        expect("where the caller has it made apart nothing is run, and its key is said", rc == EXIT_MAKING and ran == []
+               and re.fullmatch(r"[0-9a-f]{64}\n", key_file.read_text(encoding="utf-8")) is not None, (rc, words, ran))
+        key_file.unlink()
+        expect("and an item no generator reads is none of those",
+               submitted(other, 0, making=key_file)[0] == EXIT_OK and not key_file.exists())
+        asks = reads(sources)
+        at(sources)
+        beside = fx.commit({"b.txt": edit(body, 12, "beside")})
+        moved = fx.commit({"src/a": "2\n"})
+        keys = [generator_key(root, commit, asks) for commit in (sources, beside, moved)]
+        # Red when a round beside the sources makes their result again, or two sources are taken for one.
+        expect("a key is of what the generator reads and of nothing else", keys[0] == keys[1] != keys[2], keys)
         rc, words, ran = submitted(sources, 1)
         expect("an item the generator refuses is refused by its words", rc == EXIT_FAIL and "NOT GENERATED" in words
                and "it changes src/a, which" in words and "src/a:1: FAIL no such state" in words, (rc, words))
@@ -3088,14 +3435,29 @@ def selftest() -> int:
         expect("one bx gave no answer of is not judged", rc == EXIT_USAGE and "NOT JUDGED" in words and "ended 75" in words
                and "NOT GENERATED" not in words, (rc, words))
         rc, words, ran = submitted(both, 0)
-        expect("two that read the item run in one call", rc == EXIT_OK and ran == [a_run(both, "0", REGEN, chart)], (rc, ran))
+        expect("two that read the item are asked in one call", rc == EXIT_OK and ran == [a_run(both, "0", REGEN, chart)], (rc, ran))
+        told_of: list[tuple[str, ...]] = []
+
+        def begun(*asked: str) -> str:
+            told_of.append(asked)
+            return "begun"
+
+        rc, words, ran = submitted(sources, 1, True, starts=begun)
+        # Red when a lane that asks alone waits, or leaves the making to who submits its commit.
+        expect("asked alone it is begun, and not waited for", rc == EXIT_OK and ran == [] and told_of == [(sources, "--key", keys[0])]
+               and "reads: begun" in words, (rc, words, told_of))
+        told_of.clear()
+        submitted(sources, 0, True, 1, starts=begun)
+        expect("and not for an item a gate refuses", told_of == [], told_of)
         for what, got in (("nothing a generator reads", submitted(other, 1)), ("no run, asked alone,", submitted(sources, 1, True))):
             expect(f"an item with {what} waits for none", got[0] == EXIT_OK and got[2] == [], got)
         expect("and alone that is said", "is asked where it is submitted" in submitted(sources, 1, True)[1])
         # Red when minutes of the fleet go to an item that is refused anyway.
         expect("nor does one a gate refuses", submitted(sources, 0, says=1)[::2] == (EXIT_FAIL, []), submitted(sources, 0, says=1))
-        asked = generated(root, root, sources, [Generator(REGEN, ["src/a"])], str(root / "nowhere"), 9.0)
-        expect("a bx that does not start is no refusal", asked[0] == "" and "did not run on the merge" in asked[1], asked)
+        # A key nobody kept the merge of, and one that is kept.
+        for key in ("k", keys[0]):
+            asked = previewed(root, sources, key, str(root / "nowhere"), 9.0)
+            expect("a bx that does not start is no refusal", asked[0] == "" and "did not run" in asked[1], asked)
         declares = (REPO_ROOT / BX_TOML).read_text(encoding="utf-8")
         for name, stale_by in GENERATORS:
             action = read_decl_toml(bx_section(declares, f"actions.{name}"))["actions"][name]
@@ -3305,6 +3667,8 @@ def main(argv: list[str]) -> int:
     if argv[:1] in (["--check"], ["--ahead"], ["--tip"]):
         rest, bx, new_round, ledger_only = argv[1:], find_bx(), False, False
         head, base = "HEAD", BASE
+        making: Path | None = None
+        later: Path | None = None
         left: list[str] = []
         checks = argv[0] == "--check"
         while rest:
@@ -3320,22 +3684,30 @@ def main(argv: list[str]) -> int:
                 new_round, rest = True, rest[1:]
             elif checks and rest[0] == "--left" and len(rest) >= 2:
                 left, rest = [*left, rest[1]], rest[2:]
+            # Another name than it had: a folder's land.sh that looks for that one has a land_making.py beside it that
+            # still asks bx's preview (`previewed`), so its items are derived in its call.
+            elif checks and rest[0] == "--apart" and len(rest) >= 2:
+                making, rest = Path(rest[1]), rest[2:]
+            # A folder's land.sh of before it reads the key alone out of --apart's file.
+            elif checks and rest[0] == "--later" and len(rest) >= 2:
+                later, rest = Path(rest[1]), rest[2:]
             else:
                 break
         if not rest and argv[0] == "--tip":
             return run_check(Path.cwd(), None, head=head, base=base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic, alone=True)
+                             clock=time.monotonic, alone=True,
+                             starts=None if bx is None else functools.partial(making_started, Path.cwd(), bx))
         if not rest and not checks:
             return cmd_ahead(Path.cwd(), bx, head, base)
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic, left=tuple(left))
+                             clock=time.monotonic, left=tuple(left), making=making, later=later)
     if argv[:1] == ["--id-of"] and len(argv) in (2, 4) and argv[2:3] in ([], ["--bx"]):
         return cmd_id_of(Path.cwd(), argv[3] if len(argv) == 4 else find_bx(), argv[1])
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
-          "[--base <rev>] [--left <path>]... | --tip [--commit <sha>] [--base <rev>] | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | "
+          "[--base <rev>] [--left <path>]... [--apart <file> | --later <file>] | --tip [--commit <sha>] [--base <rev>] | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | "
           "--id-of <number> [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 

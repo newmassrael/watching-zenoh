@@ -1438,7 +1438,7 @@ def print_count_plan(root: Path, env: dict[str, str], reads: Callable[[GitTree],
     return turns.print_units(COUNTS_SET, env,
                              lambda tip, known, _: count_plan(root, tip, env.get(turns.BASE_ENV, ""), known, reads,
                                                           env.get(turns.UNIT_ENV, "")),
-                             hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
+                             lambda _names: COUNT_UNITS, hand=lambda: turns.by_hand(root, (), lambda _tip, _unit: [], every))
 
 
 class PairRead(NamedTuple):

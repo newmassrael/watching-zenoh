@@ -197,14 +197,15 @@ config WZ_LIMIT_MAX_PENDING_QUERIES
 
 config WZ_LIMIT_LINK_NOTED_REQUESTS
 	int "LINK_NOTED_REQUESTS"
-	range 1 4294967295
+	range 1 1024
 	default 16
 	help
 	  How many queries a peer sent over one link the node remembers the key form of
 	  at once, so that its replies name the key as the query did, when the link names
 	  keys by the shared key ids. A query never ended gives way to the newest, so a
 	  peer cannot grow the table. It sizes a memory, not a bound: a query past it is
-	  still answered.
+	  still answered. A link holds the memory from its making, eight bytes a query; a
+	  run-time document may only lower the build's value.
 
 config WZ_LIMIT_MAX_DECL_OBSERVERS
 	int "MAX_DECL_OBSERVERS"
@@ -1106,8 +1107,8 @@ config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES
 	  deadline passes, or its handle is unregistered. The bound is per querier,
 	  not per session, so one busy querier cannot starve another. 0 is no bound,
 	  which is upstream's behaviour. Unlike the other limits this one sizes no
-	  table: it only refuses the one more. It binds the queriers of the Rust session
-	  API and the replay subscriber of the zenoh-pico interface.
+	  table: it only refuses the one more. It binds the queriers of every interface
+	  and the replay subscriber of the zenoh-pico interface.
 
 config WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US
 	int "TX_NO_PROGRESS_WINDOW_US"
@@ -1451,7 +1452,7 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 	help
 	  How long, in milliseconds, a node waits for the peer's answer to an interest it
 	  sent before it counts the interest as unanswered and goes on. It bounds the
-	  wait of declarations_synced and wait_declarations_stable: a peer that never
+	  wait of declarations_synced: a peer that never
 	  answers an interest does not hold a node unsynced for ever. Under the lose-link
 	  value of declaration-sync-timeout it is also how long a peer's first sync may
 	  go with no declaration before its link is taken as lost. It is read whether or
@@ -1465,8 +1466,7 @@ config WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS
 	help
 	  How long, in milliseconds, a paced declaration replay waits between two of its
 	  turns, when the declaration-sync-pacing policy is on. The session keeps being
-	  served during the wait. Waiting for the declarations to be stable steps by it
-	  whether or not that policy is on. Must be at least 1. The default is that 1: no
+	  served during the wait. Must be at least 1. The default is that 1: no
 	  upstream paces its declarations, so the step is the shortest wait a clock that
 	  counts in milliseconds makes, the step the engines' own looks take.
 

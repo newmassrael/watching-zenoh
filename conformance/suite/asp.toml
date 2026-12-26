@@ -20,7 +20,9 @@
 # A sample's timestamp is two parameters, one for each field of the wire's: `timestamp-time`, its
 # NTP64 time as a number, and `timestamp-id`, the id of the node that stamped it, 1 to 16 bytes in
 # the order of the wire, the last of them not 0. Both are there or neither is, and a request that
-# breaks this is answered `invalid-argument`.
+# breaks this is answered `invalid-argument`. An API family that lets a program give no timestamp but
+# one of its own making carries the one `TIMESTAMP-NEW` last answered with, and answers any other
+# `unsupported`.
 
 format = "wz-conformance-asp"
 format_version = 2
@@ -61,6 +63,13 @@ kind = "request"
 summary = "Report the session's zenoh id; the confirm carries it."
 parameters = [{ name = "session", type = "handle" }]
 
+[[primitive]]
+id = "TIMESTAMP-NEW"
+code = 4
+kind = "request"
+summary = "Make a timestamp of the session's clock; the confirm carries it."
+parameters = [{ name = "session", type = "handle" }]
+
 # ---------------------------------------------------------------------------------------------
 # Publication and subscription
 
@@ -81,6 +90,8 @@ kind = "request"
 summary = "Undeclare a declared key expression."
 parameters = [{ name = "keyexpr", type = "handle" }]
 
+# An `advanced` publisher is the one of zenoh's extensions, which publishes through a publisher of its
+# own; it is asked for here with none of its options, so that it puts what a publisher would.
 [[primitive]]
 id = "PUBLISHER-DECLARE"
 code = 12
@@ -93,6 +104,7 @@ parameters = [
     { name = "congestion", type = "enum", values = ["drop", "block"], optional = true },
     { name = "express", type = "bool", optional = true },
     { name = "reliability", type = "enum", values = ["reliable", "best-effort"], optional = true },
+    { name = "advanced", type = "bool", optional = true },
 ]
 
 [[primitive]]
@@ -124,6 +136,8 @@ summary = "Delete through a publisher."
 parameters = [
     { name = "publisher", type = "handle" },
     { name = "attachment", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
 ]
 
 [[primitive]]
@@ -193,17 +207,22 @@ selection = "N-QUERYABLE"
 summary = "Undeclare a queryable."
 parameters = [{ name = "queryable", type = "handle" }]
 
+# A reply is a sample or an error. `sample-kind` is the sample's, a put where it is left out; a delete
+# has no value, so its `payload` is empty. An error has neither `sample-kind` nor `attachment`. A
+# request that breaks this is answered `invalid-argument`.
 [[primitive]]
 id = "QUERY-REPLY"
 code = 32
 kind = "request"
 selection = "N-QUERYABLE"
-summary = "Reply to a query the upper tester indicated, with a value or an error."
+summary = "Reply to a query the upper tester indicated, with a sample or an error."
 parameters = [
     { name = "query", type = "handle" },
     { name = "keyexpr", type = "keyexpr", optional = true },
     { name = "payload", type = "bytes" },
     { name = "is-error", type = "bool", optional = true },
+    { name = "sample-kind", type = "enum", values = ["put", "delete"], optional = true },
+    { name = "attachment", type = "bytes", optional = true },
 ]
 
 [[primitive]]

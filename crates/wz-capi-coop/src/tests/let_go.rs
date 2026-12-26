@@ -11,7 +11,7 @@ use wz_capi_port::{FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 
-use super::sim::Sim;
+use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
 use crate::engine::BetweenLetGoes;
 
@@ -49,9 +49,8 @@ fn a_let_go_after_a_hold_that_moved_nothing_writes_nothing() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::Nothing), 0);
 }
 
-/// A write of the faces' peer tables moves what the verdicts and the due are read off, so the
-/// let-go after it writes both. Turned red by the verdicts' and the
-/// due's inputs leaving out the count of those writes.
+/// A write of the faces' peer tables moves what the verdicts are read off, so the let-go after it
+/// writes them. Turned red by the verdicts' inputs leaving out the count of those writes.
 #[test]
 fn a_let_go_after_the_faces_were_written_writes_again() {
     let sim = Sim::new(SEED);
@@ -72,8 +71,10 @@ fn a_let_go_asked_to_publish_writes_again() {
 
 /// An entity declared before the session's links come up moves what the verdicts are read off and
 /// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
-/// reads no due. The CONTROL is a write of the faces' tables, which moves both. Turned red by a
-/// let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`).
+/// reads no due, and so does that of a write of the faces' tables. The CONTROL is a matching
+/// listener left owed its telling, which is the session's due and no part of the verdicts. Turned
+/// red by a let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`), or
+/// by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
@@ -99,7 +100,15 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
     let after = written();
     assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
-    assert_eq!(written().1 - after.1, 1, "CONTROL: a write that moves both");
+    let faces = written();
+    assert_eq!((faces.0 - after.0, faces.1 - after.1), (1, 0));
+    assert_eq!(engine.let_goes_written(BetweenLetGoes::ListenerOwed), 1);
+    let owed = written();
+    assert_eq!(
+        (owed.0 - faces.0, owed.1 - faces.1),
+        (0, 1),
+        "CONTROL: a move of the due alone"
+    );
 }
 
 /// A peer's declaration on a key no write filter of the session meets moves nothing the filters'
@@ -121,6 +130,25 @@ fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
     );
 }
 
+/// A peer that declares again an id it holds, on a key no filter meets, lets go of the key it named
+/// before, so the faces' tables are marked written for it and the filter that key opened is judged
+/// again. The CONTROL is the same key declared under an id the peer does not hold, which marks
+/// nothing. Turned red by a declaration answered by its new key alone (`Bound::held`).
+#[test]
+fn a_peers_id_declared_again_marks_the_key_it_named_before() {
+    const ELSEWHERE: &str = "demo/let-go/elsewhere";
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(2, ELSEWHERE)]),
+        1,
+        "CONTROL: the declaration on the second filter's key alone"
+    );
+    assert_eq!(
+        writes_marked_with([Command::DeclareSubscriber(1, ELSEWHERE)]),
+        2,
+        "the id that opened the first filter names another key now"
+    );
+}
+
 /// A peer's declaration of a key alone moves no row its write filters' verdicts are read off, so
 /// it marks the faces' tables written no more than a subscriber on a key no filter meets, though
 /// the key is a filter's own. The CONTROL is the same declaration on the filter's key, of a
@@ -138,6 +166,19 @@ fn a_peers_key_declaration_marks_nothing_written() {
         marked, 1,
         "the subscriber on the second filter's key alone marks the faces' tables written"
     );
+}
+
+/// A peer's declaration answers the filter it opens where it meets it, so the judging after it
+/// searches what the peers declared for the other filter alone, whose answer the count moved past.
+/// A router answers the filters in the faces' stead, so a build with one searches for both.
+/// Turned red by a dispatch that tells the planes no count (`TakenAhead::written`), or by one
+/// that tells another than the one write it counts.
+#[cfg(feature = "push")]
+#[test]
+fn a_peers_declaration_answers_the_filter_it_opens_with_no_search() {
+    let (before, after) = counted_by([], |engine| engine.peer_looks());
+    let searched = if cfg!(feature = "router") { 2 } else { 1 };
+    assert_eq!(after - before, searched);
 }
 
 /// A peer's token moves no row its write filters' verdicts are read off, so its declaration and its
@@ -305,6 +346,43 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
     );
 }
 
+/// The last write filter's undeclaration leaves no verdict of it published, though a session that
+/// keeps no filter judges none, and a filter declared after it, which may take its slot, is judged
+/// anew. The CONTROL is the first filter's own verdict, held back with no peer that declared a
+/// match. Turned red by a let-go that leaves the words of a filter that went
+/// (`FilterVerdicts::clear` left out of `Declarations::write_verdicts_at`).
+#[cfg(feature = "push")]
+#[test]
+fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let filter = || {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                FIRST,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a row is free")
+            .id
+    };
+    let first = filter();
+    assert_eq!(
+        engine.verdict_published(first),
+        (Some(true), true),
+        "CONTROL"
+    );
+    engine.undeclare_write_filter(first);
+    assert_eq!(engine.verdict_published(first), (None, true));
+    let second = filter();
+    assert_eq!(engine.verdict_published(second), (Some(true), true));
+    assert_eq!(engine.verdict_published(first), (None, true));
+}
+
 /// The key of the filter whose opening is the barrier before `writes_marked_with` counts.
 const FIRST: &str = "demo/let-go/first";
 /// The key of the filter whose opening ends what `writes_marked_with` counts.
@@ -318,6 +396,18 @@ fn writes_marked_with(declared: impl IntoIterator<Item = Command>) -> u64 {
 
 /// [`writes_marked_with`], and how often the filters' verdicts were judged meanwhile.
 fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
+    let (before, after) = counted_by(declared, |engine| {
+        (engine.faces_written(), engine.verdict_writes())
+    });
+    (after.0 - before.0, after.1 - before.1)
+}
+
+/// What `count` reads of the session once the filter on [`FIRST`] opened, and once it read
+/// `declared` and then the subscriber on [`SECOND`] that opens the other filter.
+fn counted_by<T>(
+    declared: impl IntoIterator<Item = Command>,
+    count: impl Fn(&SimEngine) -> T,
+) -> (T, T) {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
@@ -346,7 +436,7 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
     sim.steps_until(&engine, 0, "the first filter to open", || {
         !engine.write_filter_active(first)
     });
-    let before = (engine.faces_written(), engine.verdict_writes());
+    let before = count(&engine);
     for command in declared {
         router.send(command);
     }
@@ -354,8 +444,5 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
     sim.steps_until(&engine, 0, "the second filter to open", || {
         !engine.write_filter_active(second)
     });
-    (
-        engine.faces_written() - before.0,
-        engine.verdict_writes() - before.1,
-    )
+    (before, count(&engine))
 }

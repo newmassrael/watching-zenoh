@@ -1227,12 +1227,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
-        "reply-ext-chain",
-        "WZ_POLICY_REPLY_EXT_CHAIN",
-        &["refuse", "read-past"],
-        "refuse",
-    ),
-    (
         "tls-material-at-link",
         "WZ_POLICY_TLS_MATERIAL_AT_LINK",
         &["off", "on"],
@@ -1331,7 +1325,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "declared-key-announce",
         "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
-        &["at-declare", "at-first-entity"],
+        &["at-declare", "at-first-entity", "at-first-match"],
         "at-declare",
     ),
     (
@@ -1498,7 +1492,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-session-rules"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
@@ -1601,8 +1594,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-c", "read-past"),
-    ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh", "read-past"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-c", "off"),

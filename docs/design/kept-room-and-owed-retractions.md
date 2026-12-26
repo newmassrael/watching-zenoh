@@ -1,6 +1,6 @@
 # What each face was told, and what it is owed
 
-Status: reference, 2026-12-14.
+Status: reference, 2026-12-26.
 
 A change of the declarations is made under the session's take, and a write that waited for a
 link's room there would hold every other operation of the session behind it: where the faces
@@ -14,13 +14,14 @@ face and one thread leave nothing behind such a wait.
 
 ## 1. The tables keep what each face was told
 
-Beside each row of the session's tables (key expressions, entities, write filters) the tables
-keep the faces the row was told to, tagged by the row's generation so a slot taken again starts
-told to none (`wz-session-core`, `session_tables/told.rs`, `ToldRows`). A row told to a face
-keeps its slot past its going (`RawSlots::keep` in `slot_map.rs`): it leaves every lookup and
-its callback is let go of as any row's, but no row takes the slot and its generation stays, so
-its told set still names the faces its retraction is owed to, and what that retraction says is
-kept beside the set. Beside them, a mark of the faces that may be owed something. Every form of
+Each row of the session's tables (key expressions, entities, write filters) keeps the faces it was
+told to, in bytes its other fields leave (`wz-session-core`, `session_tables/told.rs`, `RowTold`). A
+row told to a face stays in its slot past its going, retired and pinned by its retraction, as a row
+a call of which runs is pinned by the call (`owe_if_told`): it leaves every lookup and its callback
+is let go of as any row's, but no row takes the slot, so its told set still names the faces its
+retraction is owed to, and what that retraction says is read off the row
+(`SessionTables::owed_retraction`). Over the rows the tables keep which are told, which went, and a
+mark of the faces that may be owed something (`ToldRows`). Every form of
 the coop engine but those of section 6 keeps them (`CoopTables::TOLD_KEPT`); tables that keep
 none (`Untold`, zero bytes) are those forms' and those of the engines outside it, the C ABI
 core's (`wz-capi-core`) among them.
@@ -37,9 +38,9 @@ expression its going let go of.
 
 A decision changes the rows and marks what it changed: a declaration marks every face as maybe
 owed it; a row that goes is owed to the faces it was told to and to no other, marked with the
-order of its going, as the tables take it out (`SessionTables::owe_retraction`, called by the
-undeclarations of each table), and the engine names what the retraction says beside its id
-(`name_retraction`). A declaration retracted before any face was told it is owed to none and
+order of its going, as the tables take it out (`owe_if_told`, in the undeclaration of each table),
+and an entity's row notes then the declaration its retraction names, which may go before the last
+face takes it. A declaration retracted before any face was told it is owed to none and
 its slot is free at once: no face is sent a retraction of an id it never held. A redeclaration
 owes every face the row again (`tell_again`).
 
@@ -77,17 +78,18 @@ operation fails whole fails it whole.
 
 A retraction cannot be refused: most undeclarations come from a drop, which has no caller to
 answer and has already let go of the callback's context. So its local effect is made at once, and
-what its peers are owed is held by the slot its row keeps until every face told the row took the
-retraction (`hold_told_slot`), when the slot is let go of. A face whose link ends holds nothing
+what its peers are owed is held by its row, which stays in its slot until every face told it took
+the retraction (`SessionTables::pay_debt`). An undeclaration waits for the calls of the row that
+run and for no peer (`holds_row`). A face whose link ends holds nothing
 from then on (`forget_told`), so the slots held only for it are let go of too. The retractions
 owed are as many as the tables' rows at most, and none is ever dropped or ends a link for want of
 a place to keep it.
 
-What this costs is a table's room, and it is counted where the row was: a kept slot counts under
-its row's own bound beside the table's rows (`Quota`, written into the told set as the row
-goes), an entity's under its kind's, a write filter's under its owner's and plane's, a key
+What this costs is a table's room, and the text of the row's key until then, and it is counted where
+the row was: a row held so counts under its own bound beside the table's rows (`Quota`, read off
+the row), an entity's under its kind's, a write filter's under its owner's and plane's, a key
 declaration's under the table's alone. So one kind whose peers are slow to take its retractions
-fills its own bound and no other kind's, and a row its kept slots leave no room for is refused at
+fills its own bound and no other kind's, and a row those held leave no room for is refused at
 the declaration as waiting on retractions (`RegisterError::RetractionsOwed`,
 `Refusal::RetractionsOwed`), not as a full table: the standing rows alone would have left it
 room, and the room comes back as the retractions are told, not by an undeclaration. No
@@ -103,37 +105,31 @@ tell, through an operation's legs or through a link lent to the writer, is one b
 
 ## 5. What it costs
 
-A row's told set is its faces' bits, `W` words of eight bytes, and eight bytes beside them
-(the generation, the mark of going and the bound it counts under): `8 + 8W` bytes a row
-(`a_told_set_costs_a_row_eight_bytes_beside_its_faces`). `W` is the words of a bit for each
-face a session holds at most, `ceil((1 + MAX_FACES + GROUP_FACES) / 64)` (`FACE_SLOT_WORDS`
-in `wz-capi-coop`, `arena.rs`), and one word in a build that takes no face beside its dial
-role's (neither `listen` nor `group`, `TAKES_FACES`), whose `MAX_FACES` counts none. The rows are those of the three tables at the build's bounds:
-`MAX_DECLARED_KEYEXPRS` key expressions, `SUBSCRIBER_ROWS` entities and `FILTER_ROWS` write
-filters. Beside them, what each row's retraction says: four bytes a key expression and a write
-filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
+A row's told set is four bytes that count its going and a bit for each face a session holds at most,
+in single bytes (`RowTold`). They lie between the row's other fields, so what a row grows by is what
+those leave no room for (`a_told_set_lies_in_the_bytes_its_row_leaves`), and an entity's row keeps
+beside them, in the bytes its key's fields leave, the two words its retraction names its key by. The
+places counted are `ROW_FACES`: every place of the engine's face table where it holds faces beside
+its dial (`peer-row-pools`), those of its groups among them (`told-group-faces`), and sixteen where
+it holds none; the coop engine asserts that its own count fits (`arena.rs`).
 
-| Form | cfg | `W` at the default bounds | bytes a row |
-|---|---|---|---|
-| threads, the send lock | `wz_send_lock` | 16 | 136 |
-| threads, one lock | `wz_one_lock` | 16 | 136 |
-| threads, plans | `wz_plans` | 16 | 136 |
-| one thread, listen | `wz_one_send_place` | 16 | 136 |
-| any form without `reader-never-waits` | `wz_told_at_once` | none | none (section 6) |
-| one thread, dial alone | `wz_told_at_once` | none | none (section 6) |
-| threads, one lock, dial alone | `wz_one_lock`, neither `listen` nor `group` | 1 | 16 |
-| threads, groups beside links | `group`, `multicast-beside-unicast` | 16 | 136 |
+| Build | places | bytes of the set | a key's row | an entity's | a write filter's |
+|---|---:|---:|---:|---:|---:|
+| the pico library's bounds, one group | 16 or less | 6 | +0 | +0 | +0 |
+| the same bounds, groups beside links | 24 or less | 7 | +0 | +0 | +0 |
+| the default bound of 1,000 faces | 1,002 to 1,017 | 130 to 132 | +128 | +128 | +128 |
+| no told set (section 6) | none | 0 | +0 | +0 | +0 |
 
-At the default bounds (`MAX_FACES` 1000, `MAX_TASKS` 16) every form that takes faces counts
-sixteen words. A build for a small part states its faces: with `MAX_FACES` at most 62 (63 with no
-group) `W` is one and a row costs 16 bytes. A build that takes no face beside its dial role's
-holds that face alone, so it counts one face whatever `MAX_FACES` says, and its rows cost 16
-bytes at every bound (`a_build_that_takes_no_face_counts_its_dial_face_alone`).
+Against the rows as they were before any told set lay in them, on a target of eight-byte words. To
+leave the room, an entity's key keeps its `KeyFacts` and a filter's verdict is two cells and not a
+padded pair. Beside the rows, one set each of the rows told and the rows gone, and one each of the
+faces that may be owed and those up. A build of many faces that counts its memory states its bound of
+them (`MAX_FACES`).
 
 ## 6. The builds that keep nothing of it
 
 Two builds keep nothing of what a face was told (`wz_told_at_once`, `build.rs`): no told set, no
-kept slot, no retraction owed, no face marked. Each change is sent where it is made, to each face
+row held in its slot, no retraction owed, no face marked. Each change is sent where it is made, to each face
 whose link is up, and waits there for that link's room, as zenoh-pico's send waits in its socket's
 write (`engine/replay/at_once.rs`). A change its link makes no room for within the wait of a message
 that may not be dropped is not sent on it, and the link stands, as zenoh-pico's declaration whose

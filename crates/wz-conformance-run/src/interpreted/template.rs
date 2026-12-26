@@ -432,6 +432,14 @@ mod tests {
             ("handle", "<sce:any-value-or-none field='handle'/>"),
             ("detail", "<sce:any-value-or-none field='detail'/>"),
             ("answer", "<sce:any-value-or-none field='answer'/>"),
+            (
+                "timestamp_time",
+                "<sce:any-value-or-none field='timestamp_time'/>",
+            ),
+            (
+                "timestamp_id",
+                "<sce:any-value-or-none field='timestamp_id'/>",
+            ),
         ];
         let matched: String = plain
             .iter()
@@ -447,7 +455,15 @@ mod tests {
     }
 
     fn message(fields: &[(&str, Datum)]) -> Datum {
-        let ids = ["sequence_number", "result", "handle", "detail", "answer"];
+        let ids = [
+            "sequence_number",
+            "result",
+            "handle",
+            "detail",
+            "answer",
+            "timestamp_time",
+            "timestamp_id",
+        ];
         let fields = ids.iter().map(|id| {
             let held = fields.iter().find(|(field, _)| field == id);
             (id.to_string(), held.map(|(_, value)| value.clone()))
@@ -616,6 +632,8 @@ mod tests {
             ("handle", "<sce:omit field='handle'/>"),
             ("detail", "<sce:specific field='detail' value='x'/>"),
             ("answer", "<sce:specific field='answer' value='0a'/>"),
+            ("timestamp_time", "<sce:omit field='timestamp_time'/>"),
+            ("timestamp_id", "<sce:omit field='timestamp_id'/>"),
         ]);
         let template = template(data, &matcher).unwrap();
         assert!(template.is_specific());

@@ -128,7 +128,8 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
 use wz_session_core::session_tables::{
-    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
+    KeyGoes, KeyexprHandle, KeyexprHolds, KeyexprRef, OwnIds, RowCallbacks, SessionTables,
+    KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
 #[cfg(any(
@@ -2187,7 +2188,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
-    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    type Told = wz_session_core::session_tables::told::Untold;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
@@ -2689,7 +2690,7 @@ const _: () = assert!(
 // borrow of the tables reaches. Left to the refusal above in a graph that refuses the policy.
 const _: () = assert!(
     wz_session_core::slot_map::HEAP_TABLES_REFUSED
-        || wz_session_core::session_tables::Keyexprs::<CoreRows, Heap>::ROWS_STAY_APART,
+        || wz_session_core::session_tables::Keyexprs::<Heap>::ROWS_STAY_APART,
     "a key's hold reads its row at its address: the faces' tables keep their rows apart from them"
 );
 
@@ -3353,7 +3354,7 @@ pub struct SessionResources {
 #[cfg(feature = "shared-key-ids")]
 #[derive(Clone)]
 pub struct KeyIdPlan {
-    ids: Option<wz_session_core::shared_key_ids::SharedKeyIds>,
+    ids: Option<wz_session_core::shared_key_ids::KeyIds>,
     forms: wz_session_core::shared_key_ids::LinkKeyForms,
     connect: Vec<String>,
     listen: Vec<String>,
@@ -3468,7 +3469,7 @@ impl KeyIdPlan {
 
     /// The dictionary, when the node holds one.
     fn ids(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
-        self.ids.as_deref()
+        self.ids.as_ref()
     }
 }
 
@@ -6148,23 +6149,23 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_where(&keyexpr, true, |id| self.mapping_id_free(id))
+            .declare_keyexpr_where(&keyexpr, true, self.own_ids())
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true, LinkRestriction::Any);
         Some(declared.id)
     }
 
-    /// Whether a key expression id of this session's may be handed out: an id of the shared
-    /// dictionary names its key in this node's space too, so no declaration takes one.
+    /// The ids this session's declarations of key expressions may take, beside the shared
+    /// dictionary's.
     #[cfg(feature = "shared-key-ids")]
-    fn mapping_id_free(&self, id: ExprId) -> bool {
-        !matches!(self.key_ids.ids(), Some(ids) if ids.reserves(id))
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::beside(self.key_ids.ids())
     }
 
     /// Without the shared dictionary every id is the session's to hand out.
     #[cfg(not(feature = "shared-key-ids"))]
-    fn mapping_id_free(&self, _id: ExprId) -> bool {
-        true
+    fn own_ids(&self) -> OwnIds<'_> {
+        OwnIds::any()
     }
 
     /// Tell every live face `links` admits, the local plane and, for a declaration on no set, every
@@ -6240,13 +6241,7 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_on(
-                &keyexpr,
-                RowLinks::of(links),
-                false,
-                |id| self.mapping_id_free(id),
-                None,
-            )
+            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, self.own_ids(), None)
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
@@ -8573,14 +8568,14 @@ impl SharedSession {
                 continue;
             }
             if held.tokens.contains_key(&id) {
-                state.note_told(slot);
+                state.note_told(slot.map_or(0, |slot| 1 << slot.get()));
             } else {
                 state.owed = true;
             }
         }
         #[cfg(feature = "multicast-transport")]
         if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
-            state.note_told(None);
+            state.note_told(0);
         }
         Some(state)
     }
@@ -11854,9 +11849,7 @@ mod declared_key_put_tests {
         const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
         let resources = || {
             let at_open = KeyIdsAtOpen {
-                ids: Some(Arc::new(
-                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
-                )),
+                ids: Some(KeyIds::new([(1, "wz/other")]).expect("a valid dictionary")),
                 links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
             };
             let mut resources = zenoh_c();
@@ -14029,9 +14022,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(SessionPolicy::of_original(
@@ -14108,9 +14099,7 @@ mod face_reception_tests {
         use wz_session_core::policy::KeyWireForm;
         use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
         let at_open = KeyIdsAtOpen {
-            ids: Some(Arc::new(
-                KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary"),
-            )),
+            ids: Some(KeyIds::new([(1, KEY), (2, PROBE)]).expect("a valid dictionary")),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
         let mut resources = SessionResources::under(policy);

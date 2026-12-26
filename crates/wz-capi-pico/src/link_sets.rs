@@ -669,7 +669,7 @@ pub(crate) unsafe fn subscriber_on(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::door::declare_on(
+        crate::door::declare_stated(
             &crate::pubsub::SUBSCRIBER,
             crate::pubsub::SUBSCRIBER_MOVES,
             zs,
@@ -677,7 +677,7 @@ pub(crate) unsafe fn subscriber_on(
             keyexpr,
             callback.cast(),
             options.cast(),
-            stated_in(zs, ext.cast(), zext_subscriber_options_t::SHAPE),
+            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_subscriber_options_t::SHAPE)),
         )
     }
 }
@@ -718,7 +718,7 @@ pub(crate) unsafe fn queryable_on(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::door::declare_on(
+        crate::door::declare_stated(
             &crate::query::QUERYABLE,
             crate::query::QUERYABLE_MOVES,
             zs,
@@ -726,7 +726,7 @@ pub(crate) unsafe fn queryable_on(
             keyexpr,
             callback.cast(),
             options.cast(),
-            stated_in(zs, ext.cast(), zext_queryable_options_t::SHAPE),
+            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_queryable_options_t::SHAPE)),
         )
     }
 }
@@ -765,7 +765,7 @@ pub(crate) unsafe fn token_on(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::door::declare_on(
+        crate::door::declare_stated(
             &crate::liveliness::TOKEN,
             crate::liveliness::TOKEN_MOVES,
             zs,
@@ -773,7 +773,11 @@ pub(crate) unsafe fn token_on(
             keyexpr,
             core::ptr::null_mut(),
             core::ptr::null(),
-            stated_in(zs, ext.cast(), zext_liveliness_token_options_t::SHAPE),
+            crate::door::Stated::on(&stated_in(
+                zs,
+                ext.cast(),
+                zext_liveliness_token_options_t::SHAPE,
+            )),
         )
     }
 }
@@ -815,7 +819,7 @@ pub(crate) unsafe fn liveliness_subscriber_on(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::door::declare_on(
+        crate::door::declare_stated(
             &crate::liveliness::LIVELINESS_SUBSCRIBER,
             crate::liveliness::LIVELINESS_SUBSCRIBER_MOVES,
             zs,
@@ -823,7 +827,11 @@ pub(crate) unsafe fn liveliness_subscriber_on(
             keyexpr,
             callback.cast(),
             options.cast_const().cast(),
-            stated_in(zs, ext.cast(), zext_liveliness_subscriber_options_t::SHAPE),
+            crate::door::Stated::on(&stated_in(
+                zs,
+                ext.cast(),
+                zext_liveliness_subscriber_options_t::SHAPE,
+            )),
         )
     }
 }
@@ -862,7 +870,7 @@ pub(crate) unsafe fn querier_on(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::door::declare_on(
+        crate::door::declare_stated(
             &crate::querier::QUERIER,
             crate::querier::QUERIER_MOVES,
             zs,
@@ -870,7 +878,7 @@ pub(crate) unsafe fn querier_on(
             keyexpr,
             core::ptr::null_mut(),
             options.cast_const().cast(),
-            stated_in(zs, ext.cast(), zext_querier_options_t::SHAPE),
+            crate::door::Stated::on(&stated_in(zs, ext.cast(), zext_querier_options_t::SHAPE)),
         )
     }
 }

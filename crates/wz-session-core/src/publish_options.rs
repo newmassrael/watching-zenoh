@@ -190,9 +190,6 @@ pub struct PublishOptions<'a> {
     /// it routes out. `None` is the same stack as [`Self::ts_stack`].
     #[cfg(feature = "pubsub-ts-stack")]
     pub wire_ts_stack: Option<crate::ts_stack::TsStack>,
-    /// Whether a publisher declared with these options stamps the messages it is given a time for:
-    /// see [`Self::with_stamp_timestamp`].
-    stamp_timestamp: crate::timestamp_visibility::StampTimestamp,
 }
 
 /// The encoding a publish carries: read where a holder keeps it for as long as the publish runs,
@@ -276,7 +273,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack: self.ts_stack.clone(),
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack: self.wire_ts_stack.clone(),
-            stamp_timestamp: self.stamp_timestamp,
         };
         let encoding = self.encoding.as_ref().map(|encoding| encoding.view());
         (kept, encoding, self.attachment)
@@ -320,7 +316,6 @@ impl<'a> PublishOptions<'a> {
             ts_stack,
             #[cfg(feature = "pubsub-ts-stack")]
             wire_ts_stack,
-            stamp_timestamp,
         } = self;
         (
             PublishOptions {
@@ -352,35 +347,10 @@ impl<'a> PublishOptions<'a> {
                 ts_stack,
                 #[cfg(feature = "pubsub-ts-stack")]
                 wire_ts_stack,
-                stamp_timestamp,
             },
             encoding,
             attachment,
         )
-    }
-
-    /// Whether a publisher declared with these options takes a time per message and stamps it (the
-    /// publisher's `put_at` and `delete_at`). The publisher supplies its own node's identity beside
-    /// the caller's time, so a caller cannot sign a message as another node. When it does not stamp,
-    /// those calls are refused rather than sent without the stamp.
-    ///
-    /// What a declaration that does not say gets is the `entity-timestamp-opt-in` policy of the
-    /// session it is declared on ([`Self::stamp_timestamp_by`]): it stamps when the policy is off,
-    /// which is upstream's behaviour of attaching what it is given.
-    pub fn with_stamp_timestamp(mut self, stamp: bool) -> Self {
-        self.stamp_timestamp = crate::timestamp_visibility::StampTimestamp::Chosen(stamp);
-        self
-    }
-
-    /// What the declaration says about stamping, or `None` when it leaves it to the session.
-    pub fn stamp_timestamp(&self) -> Option<bool> {
-        self.stamp_timestamp.chosen()
-    }
-
-    /// Whether a publisher declared with these options stamps, on a session whose snapshot is
-    /// `policy`: the session resolves it when the publisher is declared.
-    pub fn stamp_timestamp_by(&self, policy: &crate::policy::SessionPolicy) -> bool {
-        self.stamp_timestamp.resolve(policy)
     }
 
     /// Default Put-kind options: `allowed_destination = Any`, `reliability = Reliable`.
@@ -1957,6 +1927,59 @@ mod plain_put_tests {
             "the shared payload is named for a keeper"
         );
         assert_eq!(record.payload, payload);
+    }
+
+    /// Each part of a publish written past its setter is carried, on the wire and to the session's
+    /// own subscribers alike, only where the build carries it, and there both carry it. The express
+    /// bit goes with the QoS that holds it: an engine reads it off the bundle to end a batch, so a
+    /// build without the QoS would else change its frames by a part it does not carry. Turned red
+    /// by a part read past its gate (`metadata_gated!`) in either.
+    #[test]
+    fn a_part_of_a_publish_is_carried_only_where_the_build_carries_it() {
+        let mut opts = PublishOptions::put();
+        opts.timestamp = Some(TimestampHint::new(0x1122_3344_5566_7788, &[0xAA]).expect("an id"));
+        opts.encoding = Some(PublishEncoding::Owned(crate::sample::EncodingHint {
+            packed_id: 13,
+            schema: Some(b"application/json".to_vec()),
+        }));
+        opts.source_info = Some(SourceInfo::new(&[1, 2, 3, 4], 7, 42));
+        opts.attachment = Some(b"meta");
+        let express = QosLevel::from_raw(1 << 4);
+        opts.qos = Some(express);
+        let built = [
+            cfg!(feature = "pubsub-timestamp"),
+            cfg!(feature = "pubsub-encoding"),
+            cfg!(feature = "pubsub-source-info"),
+            cfg!(feature = "pubsub-attachment"),
+            cfg!(feature = "pubsub-qos"),
+        ];
+
+        let wire = opts.push_metadata();
+        assert_eq!(
+            [
+                wire.timestamp.is_some(),
+                wire.encoding.is_some(),
+                wire.source_info.is_some(),
+                wire.attachment.is_some(),
+                wire.qos.is_some(),
+            ],
+            built,
+            "on the wire: timestamp, encoding, source, attachment, QoS"
+        );
+        assert_eq!(wire.is_express(), cfg!(feature = "pubsub-qos"));
+
+        let own = opts.loopback_record("demo/k", b"v");
+        assert_eq!(
+            [
+                own.timestamp.is_some(),
+                own.encoding.is_some(),
+                own.source_info.is_some(),
+                own.attachment.is_some(),
+                own.qos.is_some(),
+            ],
+            built,
+            "to the session's own subscribers"
+        );
     }
 
     /// The constant the engine's tests read the build from is the answer of the function it

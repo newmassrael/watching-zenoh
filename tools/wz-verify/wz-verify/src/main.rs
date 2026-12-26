@@ -44,7 +44,6 @@ mod kept;
 mod parity;
 mod pylib;
 mod ssot;
-mod text;
 mod unmodeled_locks;
 
 use std::io::Write;
@@ -56,6 +55,7 @@ use gate::{default_args, traced_main, Context, Gate, Origin, Report};
 use kept::KeptReports;
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
+use wz_corpus::text;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
@@ -272,10 +272,7 @@ fn trace(cx: &Context, args: &[String]) -> u8 {
 
 /// Print a report; its exit code.
 fn emit(report: Report) -> u8 {
-    // A closed pipe on either stream ends the printing, not the verdict.
-    let _ = std::io::stdout().lock().write_all(report.stdout.as_bytes());
-    let _ = std::io::stderr().lock().write_all(report.stderr.as_bytes());
-    report.code
+    report.emit()
 }
 
 fn usage_error(prog: &str, message: &str) -> u8 {

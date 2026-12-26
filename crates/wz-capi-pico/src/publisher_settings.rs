@@ -78,7 +78,8 @@ pub struct zext_publisher_settings_t {
     /// Zero.
     pub reserved: [u8; 7],
     /// Whether each write carries the session's time; not zero is true. A program whose struct
-    /// ends before this is told nothing of it.
+    /// ends before this is told nothing of it. Where the session's `entity-timestamp-opt-in` is
+    /// `on`, a write that states a time of its own is taken only of a publisher that has it set.
     pub is_timestamped: u8,
     /// Whether a matching listener may be declared on the publisher; not zero is true, as a
     /// publisher is declared. It is where an earlier revision of the struct has a reserved byte,
@@ -1402,6 +1403,153 @@ mod sessions {
             z_publisher_drop(z_publisher_move(&mut publisher));
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
             world.end([dialler, listener]);
+        }
+    }
+
+    /// A put and a delete that state a time of their own, on a publisher not set to timestamp its
+    /// writes, are answered `ZEXT_ERR_UNSUPPORTED` and reach nobody where the session's
+    /// `entity-timestamp-opt-in` is `on`; on the same publisher set to timestamp them they are heard
+    /// with the time they state, and refused again once it is set back. The CONTROLS are the
+    /// publisher's put that states no time and the session's own put that states one, heard under the
+    /// same policy, and every write on a session whose policy is `off`. Turned red by a door that
+    /// does not ask the policy (`publisher_write`), one that does not ask what the publisher is set
+    /// to, or one that asks the policy of a write that states no time or of the session's own put.
+    #[cfg(feature = "config-policy")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the publisher stamps its writes with the host's wall clock, which the interpreter keeps from its run"
+    )]
+    fn a_timed_write_is_refused_by_a_publisher_not_set_to_stamp_where_stamping_is_opted_in() {
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        for (policy, refused) in [(c"on", true), (c"off", false)] {
+            let world = World::new();
+            let heard = Mutex::new(Vec::<Stamped>::new());
+            let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+            // and is let go before the frame ends.
+            unsafe {
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(hear_stamp), None, ctx),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                let at = key("demo/pubstamp/opted");
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*listener),
+                        &mut subscriber,
+                        &at,
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                world.configure_next_open(move |config| {
+                    // The config of the world's next open, loaned mutably.
+                    let stated = crate::config_policy::zext_config_set_policy(
+                        config,
+                        c"entity-timestamp-opt-in".as_ptr(),
+                        policy.as_ptr(),
+                    );
+                    assert_eq!(stated, Z_OK, "the test build's domain holds {policy:?}");
+                });
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+                let zs = z_session_loan(&*dialler);
+                let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_publisher(zs, &mut publisher, &at, core::ptr::null()),
+                    Z_OK
+                );
+                until_heard(&world, "the first put", &publisher, || {
+                    !heard.lock().expect("the list").is_empty()
+                });
+                world.turns_to_rest();
+                let loaned = z_publisher_loan(&publisher);
+                // The times of the samples heard of what `write` sent.
+                let of = |write: &dyn Fn()| {
+                    heard.lock().expect("the list").clear();
+                    write();
+                    world.turns_to_rest();
+                    let heard = heard.lock().expect("the list");
+                    heard.iter().map(|(_, stamp)| *stamp).collect::<Vec<_>>()
+                };
+                let mut stated = crate::pubsub::z_timestamp_t {
+                    valid: true,
+                    id: crate::zid::z_id_t { id: [7; 16] },
+                    time: 42,
+                };
+                let stated = core::ptr::from_mut(&mut stated);
+                let carried = [Some((42, [7; 16]))];
+                let timed_put = || {
+                    let mut options: crate::pubsub::z_publisher_put_options_t = core::mem::zeroed();
+                    crate::pubsub::z_publisher_put_options_default(&mut options);
+                    options.timestamp = stated;
+                    let mut bytes: z_owned_bytes_t = core::mem::zeroed();
+                    assert_eq!(z_bytes_copy_from_str(&mut bytes, c"x".as_ptr()), Z_OK);
+                    z_publisher_put(loaned, z_bytes_move(&mut bytes), &options)
+                };
+                let timed_delete = || {
+                    let mut options: crate::pubsub::z_publisher_delete_options_t =
+                        core::mem::zeroed();
+                    crate::pubsub::z_publisher_delete_options_default(&mut options);
+                    options.timestamp = stated;
+                    crate::pubsub::z_publisher_delete(loaned, &options)
+                };
+                // Both timed writes, as a publisher set to stamp or not answers them.
+                let timed_writes = |refused: bool, when: &str| {
+                    let writes: [(&str, &dyn Fn() -> crate::result::ZResult); 2] =
+                        [("put", &timed_put), ("delete", &timed_delete)];
+                    for (what, write) in writes {
+                        let answer = if refused { ZEXT_ERR_UNSUPPORTED } else { Z_OK };
+                        let times = of(&|| {
+                            assert_eq!(write(), answer, "{policy:?}, {when}: the {what}");
+                        });
+                        let reached = if refused { &[][..] } else { &carried[..] };
+                        assert_eq!(times, reached, "{policy:?}, {when}: the {what}");
+                    }
+                };
+                let set = |on: u8| {
+                    let change = zext_publisher_settings_t {
+                        struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                        stated: ZEXT_QOS_TIMESTAMP,
+                        is_timestamped: on,
+                        ..zext_publisher_settings_t::default()
+                    };
+                    assert_eq!(zext_publisher_set_settings(loaned, &change), Z_OK);
+                };
+                timed_writes(refused, "as declared");
+                assert_eq!(
+                    of(&|| put(&publisher)),
+                    [None],
+                    "CONTROL, {policy:?}: a put that states no time"
+                );
+                let of_the_session = || {
+                    let mut options: crate::pubsub::z_put_options_t = core::mem::zeroed();
+                    crate::pubsub::z_put_options_default(&mut options);
+                    options.timestamp = stated;
+                    let mut bytes: z_owned_bytes_t = core::mem::zeroed();
+                    assert_eq!(z_bytes_copy_from_str(&mut bytes, c"x".as_ptr()), Z_OK);
+                    assert_eq!(
+                        crate::z_put(zs, &at, z_bytes_move(&mut bytes), &options),
+                        Z_OK
+                    );
+                };
+                assert_eq!(
+                    of(&of_the_session),
+                    carried,
+                    "CONTROL, {policy:?}: the session's own put"
+                );
+                set(1);
+                timed_writes(false, "set to stamp");
+                set(0);
+                timed_writes(refused, "set back");
+                z_publisher_drop(z_publisher_move(&mut publisher));
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+            }
         }
     }
 

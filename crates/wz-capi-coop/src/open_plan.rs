@@ -574,6 +574,8 @@ impl PlannedOpen {
             scout_answer: None,
             // A document states no judge of received samples: the ABI that judges names one.
             sample_judge: None,
+            // Nor a table of peers: the ABI whose program names them hands it.
+            peer_slots: None,
             #[cfg(feature = "transport-stats")]
             stats,
             // A plan read for a build without it that stated filters was refused by the key.
@@ -607,8 +609,9 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
 /// alone. Not one whose links do what a node's leave to its router (its namespace,
 /// `CoopConfig::link_namespace`; its traffic policy, `CoopConfig::link_traffic_policy`), as
 /// those links stand by then, nor one that joins a group, whose members were told by then what the
-/// session declared, nor one whose entities may each name the links they are told on
-/// (`entity-link-restriction`), which a router tells to every face alike.
+/// session declared, nor one of a policy whose value the router does not do
+/// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
+/// would answer.
 #[cfg(feature = "router")]
 fn becomes_node(plan: &OpenPlan) -> bool {
     #[cfg(feature = "interceptors")]
@@ -619,7 +622,7 @@ fn becomes_node(plan: &OpenPlan) -> bool {
         && plan.carries.router_node
         && plan.groups.is_empty()
         && plan.namespace.is_none()
-        && !plan.session_policy.entity_link_restriction()
+        && plan.session_policy.kept_from_node().is_none()
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -790,20 +793,33 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
 /// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_peer_connector(endpoint.clone()).await`).
 /// A client's open waits for its one link whatever its endpoints state.
 pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
-    plan.role != WhatAmI::Client
-        && endpoint_policy(plan.dial.policy, endpoint)
-            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
-            == PhaseArm::RetryInBackground
+    dial_arm(plan, endpoint) == Some(PhaseArm::RetryInBackground)
 }
 
-/// Whether the engine's open of `plan` returns with its dials under way, since an endpoint is
-/// connected behind it ([`dialled_behind`]): what the open waits for after that is each endpoint
-/// tried once and its start window (`crate::start_window`). None beside such a one fails the open,
-/// the endpoints of a plan being dialled under one failure policy (`EndpointsPhase::of`).
-fn dials_behind(plan: &OpenPlan) -> bool {
+/// How the open of `plan` treats `endpoint`: `None` for a client's, whose one link is the engine's
+/// open to wait for.
+fn dial_arm(plan: &OpenPlan, endpoint: &str) -> Option<PhaseArm> {
+    (plan.role != WhatAmI::Client).then(|| {
+        endpoint_policy(plan.dial.policy, endpoint)
+            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
+    })
+}
+
+/// Whether the engine's open of `plan` returns with its dials under way: an endpoint is connected
+/// behind it ([`dialled_behind`]), or endpoints that may fail are tried once under a bound of the
+/// connect phase, past which zenoh's open fails and the engine's goes on without them. What the
+/// open waits for after that is each endpoint tried once and its start window
+/// (`crate::start_window`). None beside such a one fails the open, the endpoints of a plan being
+/// dialled under one failure policy (`EndpointsPhase::of`).
+pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
+    let bounded = plan.dial.policy.budget.deadline().is_some();
     plan.connect
         .iter()
-        .any(|endpoint| dialled_behind(plan, endpoint))
+        .any(|endpoint| match dial_arm(plan, endpoint) {
+            Some(PhaseArm::RetryInBackground) => true,
+            Some(PhaseArm::OnceThenSkip) => bounded,
+            Some(PhaseArm::OnceThenFail | PhaseArm::RetryThenFail) | None => false,
+        })
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
@@ -944,7 +960,7 @@ mod tests {
             reply_keys: ReplyKeyDialect::Zenoh,
             wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             #[cfg(not(feature = "liveliness-to-self"))]
             liveliness_to_self: None,
             clock_moves: None,
@@ -1074,9 +1090,10 @@ mod tests {
     /// A peer's plan opens no node and hands the session the one it becomes with its first link to a
     /// remote south of it, as the document states it; a router's, which is a node from its open, and
     /// a client's, which is none, hand it none. Nor does a peer's whose links do for themselves what
-    /// a node's leave to its router, or whose entities name their links. Turned red by a factory
-    /// that leaves `CoopConfig::node_at_south` unset for a peer, or by a rule that reads its role
-    /// alone (`becomes_node`).
+    /// a node's leave to its router, or that states a value the router does not do: one whose
+    /// entities name their links, or that answers no peer's Interest, which no peer does in a build
+    /// without the answer. Turned red by a factory that leaves `CoopConfig::node_at_south` unset for
+    /// a peer, or by a rule that reads its role alone (`becomes_node`).
     #[cfg(feature = "router")]
     #[test]
     fn a_peers_plan_hands_it_the_node_it_becomes() {
@@ -1086,6 +1103,35 @@ mod tests {
         };
         let (node, at_south) = becomes("peer", "");
         assert!(!node, "a peer among peers is no node");
+        let of = |state: &dyn Fn(&mut wz_session_core::policy::SessionPolicy) -> bool| {
+            let mut stating =
+                plan(&alone("peer", ""), Some("peer"), &[]).expect("a document this engine reads");
+            state(&mut stating.session_policy).then(|| {
+                let open = PlannedOpen::of(stating, choices()).expect("the peer opens");
+                open.config.node_at_south.is_some()
+            })
+        };
+        assert_ne!(
+            of(&|policy| {
+                let off = wz_session_core::policy::InterestAnswer::Off;
+                policy.select_interest_answer(off).is_ok()
+            }),
+            Some(true),
+            "a peer that answers no Interest"
+        );
+        assert_ne!(
+            of(&|policy| {
+                let on = wz_session_core::policy::EntityLinkRestriction::On;
+                policy.select_entity_link_restriction(on).is_ok()
+            }),
+            Some(true),
+            "a peer whose entities name their links"
+        );
+        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
+        {
+            assert!(at_south.is_none(), "no session of this build answers one");
+            return;
+        }
         let at_south = at_south.expect("and becomes one");
         assert_eq!(
             at_south.south,
@@ -1099,16 +1145,6 @@ mod tests {
             becomes("peer", r#"namespace: "apart""#),
             (false, None)
         ));
-        let mut restricted =
-            plan(&alone("peer", ""), Some("peer"), &[]).expect("a document this engine reads");
-        if restricted
-            .session_policy
-            .select_entity_link_restriction(wz_session_core::policy::EntityLinkRestriction::On)
-            .is_ok()
-        {
-            let open = PlannedOpen::of(restricted, choices()).expect("the peer opens");
-            assert!(open.config.node_at_south.is_none());
-        }
     }
 
     /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.
@@ -1693,8 +1729,9 @@ mod tests {
     }
 
     /// The open of a peer connects behind it the endpoints that are dialled again, beside one tried
-    /// once, which it tries first and waits for itself whichever is stated first; the material an
-    /// endpoint states stays its own. The CONTROLs are a list all of which is tried once, which the
+    /// once, which it tries first and waits for itself whichever is stated first, and it waits so
+    /// for a list tried once under a bound of its phase; the material an endpoint states stays its
+    /// own. The CONTROLs are a list all of which is tried once, which the
     /// engine's open waits for, and a client's, dialled in the order stated. Turned red by an open
     /// that waits for each endpoint because one is tried once (`dials_behind`), by an order that
     /// keeps the one behind first or takes a row's material to another (`tried_once_first`), or by a
@@ -1749,6 +1786,25 @@ mod tests {
             opened_as(peer, "peer", &[ONCE]),
             (vec![ONCE.to_owned()], (vec![], vec![]), OpenRetry::Endless),
             "CONTROL: the engine's open waits"
+        );
+        let bounded = r#"{ mode: "peer", connect: { timeout_ms: 500 } }"#;
+        assert_eq!(
+            opened_as(bounded, "peer", &[ONCE]),
+            (vec![ONCE.to_owned()], (vec![0], vec![]), OpenRetry::Behind),
+            "a phase whose end fails the open, which the engine's open does not"
+        );
+        assert_eq!(
+            opened_as(
+                r#"{ mode: "peer", connect: { timeout_ms: 500, exit_on_failure: true } }"#,
+                "peer",
+                &[ONCE]
+            ),
+            (
+                vec![ONCE.to_owned()],
+                (vec![], vec![]),
+                OpenRetry::For { ms: 500 }
+            ),
+            "CONTROL: an endpoint the engine's open fails without"
         );
         let client = r#"{ mode: "client", connect: { timeout_ms: -1 } }"#;
         let (texts, rows, _) = opened_as(client, "client", &[AGAIN, ONCE]);

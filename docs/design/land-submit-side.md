@@ -140,8 +140,14 @@ of the fleet and the integrator run a bx that reads it.
 
 A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
 for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
-on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
-hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch.
+
+The filing asks three questions, of the files of a round alone, and they are a crate and a binary of their own:
+`wz-round-prose` (`[actions.wz-round-prose]`), over the reader `wz-corpus` and nothing of the other gates, whose
+three gates grade by its functions too. Of the 190 filings of one day (2026-12-25) the gates binary had 39 keys,
+and the three rules with their reader 13 at most, so a filing waits for a build a third as often, and for a
+smaller one. The integrator's hook and the preflight ask gates that are not among the three, and wait for the
+gates binary where its key is new.
 
 The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
 is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the
@@ -307,20 +313,56 @@ items of 2026-12-24 were submitted unasked by the gates of tools/wz-verify, whos
 hook refused both; the size register was given fifteen seconds and spent them in almost every submission, on a
 git call for each of its rows (`size_register_gate.Git.history` reads the history once now). A binary that is not
 kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
-the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
-fleet answer; past it bx goes on, and the next submission finds the binary.
+the merge's commit for it. Who waits is the next paragraphs' process, never the call that submits.
 
-**An item's generated code is made before it is submitted** (`generated`). The integrator derives out/** and the
-transport chart's modules of its candidate, and a document the generator refuses returned the item minutes after its
-wait. Until 2026-12-26 the preflight asked bx whether it kept a result for the item's inputs and refused the item where
-it kept none, with a command for a person to run once and land again; since the generators became products of actions
-of their own, that question had no key to look by and let every item pass unasked. The preflight now runs the action
-itself, `bx --actions`, once nothing else refuses the item: a kept result is an answer of seconds, a run is one bx keeps, and
-the integrator takes it. It runs on the merge, so the inputs are the candidate's and not a folder's that left main
-before; in a worktree of the clone kept for it (`door-generates`), since bx reads a clone the fleet knows and lays a
-submodule out at the commit the merge records; one submission at a time, behind a lock. What it writes stays there. An
-item stacked on one ahead that changes the same inputs is derived again by the integrator. A run that ends otherwise
-than in 0 or 1 is no refusal of the item's and is said as `NOT JUDGED`. `--tip` runs none and says so.
+**The gates' binary is made before the item is judged by it** (`--later`, `land_making.py --judge`). An item that changes
+tools/wz-verify is judged by a binary of sources nobody had before: the merge of its change and main's. Of 1,389 submissions
+read on 2026-12-26, 51 waited 90 seconds or more for that build, 48 of them such items, and seven ended at `ENDS_SECS`
+unjudged and unsubmitted. The call that submits asks once whether the binary is at hand (`wz-verify.sh --at-hand`: kept here,
+or placed by bx, never built). Where it is not, the gates that need none are asked in the call, and a refusal of theirs ends
+it there. Else the commit is handed to the process below, which makes the binary, asks everything of the commit on the
+same tip of main, and submits what that takes. No gate is passed over: what was not asked in the call is asked there.
+It is judged once. A main that moved meanwhile is the integrator's to judge, so a busy main cannot keep an item from the queue.
+`--tip` has the binary made in the same way, ends NOT JUDGED, and is answered when it is asked again.
+
+**An item's generated code is made before it is submitted** (`previewed`, `scripts/lib/land_making.py`). The integrator
+derives out/** and the transport chart's modules of its candidate. Three places can wait for a result nobody has made:
+
+| who waits | what it holds |
+|---|---|
+| the integrator, in the item's turn | every item behind it |
+| the call that submits | every submission behind it |
+| a process of the item's own | nothing |
+
+It was the second until 2026-12-26: one submission of that day took 902 s, 845.7 of them in this step. It is the
+third now. A result somebody made already is still an answer within the call.
+
+- **The lane begins it.** `--tip` starts the making of a commit it has nothing against, and does not wait. So by the time the
+  commit is submitted, its result is kept or on its way. A round added beside the sources moves nothing the generator
+  reads, so it is the same result; two makings of one key run one after the other, and the second takes what the first kept.
+- **The submission hands the item on.** Once nothing else refuses the item, `land.sh` commits its round, starts the making and
+  waits for `SEAT_SECS`. Past them it prints `LAND_MAKING=<commit>` and ends.
+- **The making submits the item.** The landing's actions that read the item run on its merge with main, as bx runs them for
+  the integrator, which takes the results bx keeps. On 0 the same process submits the
+  item, so nobody has to notice that it is done and submit it again. On 1, what the queue would return it for, and on
+  2, no answer, it does not; `--status` shows both with their words for a day, and `--wait <commit>` ends with them.
+- **It is not lost.** The making's record is on the disk before the call ends. One whose process was killed, or whose machine
+  was turned off, stays in `--status` with the call that goes on with it, until the commit is submitted again, cancelled or in
+  main. What was made of it is kept by its content, so going on makes none of it again.
+- **It can be taken back.** What is being made is no item yet, so `bx --land-cancel` has nothing to name.
+  `land.sh --cancel <commit>` keeps it from being submitted. The cancel and the submission are decided under one lock, so
+  a cancel that says so is never followed by the item, and a later one names the item to cancel in the queue. The derive
+  runs on: a round written again changes nothing it reads, and the next submission takes its result.
+
+The gates that answered in the call are not asked again when a generator's making ends: main may have moved, as it may under
+an item that waits in the queue, and the integrator judges the candidate. An item stacked on one ahead that changes the
+same inputs is derived again by the integrator.
+
+Those actions run in a worktree the preflight keeps for them (`door-generates`), one making at a time. The call that lays
+the candidate out itself is `bx --land-preview <commit> --onto main` (bx RFC 0024, 4.5h), and it was asked for some hours of
+2026-12-26. Up to bx 45 it writes the queue's merge drivers into the clone's `info/attributes`, which every worktree of
+the clone reads over its `.gitattributes`, and gate 0d then refuses each of their merges. bx 46 gives them to the preview's
+own worktree. Once it is installed the preview is asked again and the worktree goes.
 
 **The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
 repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before

@@ -118,6 +118,21 @@ pub struct QueryRef<'a> {
     pub link_peer: Option<crate::session_zid::SessionZid>,
 }
 
+/// A query a queryable's callback is handed before its record is made: the callback makes the
+/// record where it reads it, so a callback that builds a value of its own for its program holds no
+/// record of the query under the program's call.
+pub trait ShownQuery {
+    /// The query as one record.
+    fn shown(&self) -> QueryRef<'_>;
+}
+
+impl ShownQuery for QueryRef<'_> {
+    #[inline(always)]
+    fn shown(&self) -> QueryRef<'_> {
+        *self
+    }
+}
+
 #[cfg(feature = "storage-profile")]
 impl<'a> QueryRef<'a> {
     /// The query `rid` under `keyexpr`, arrived at `qos`, carrying nothing else: no value,
@@ -435,6 +450,21 @@ impl<'a> AnswerParts<'a> {
             #[cfg(feature = "storage-profile")]
             qos: None,
         }
+    }
+
+    /// These parts, stamped by the node's clock where they state no timestamp and the
+    /// `reply-auto-timestamp` policy asks it: an answer a program made, whose metadata is the
+    /// program's to state. An answer the engine makes of its own is sent as named.
+    pub const fn of_program(mut self) -> Self {
+        self.auto_stamp = true;
+        self
+    }
+
+    /// Whether the node's clock is asked for this answer's timestamp: it asks to be stamped and
+    /// states none.
+    #[cfg(feature = "storage-profile")]
+    pub const fn wants_stamp(&self) -> bool {
+        self.auto_stamp && self.timestamp.is_none()
     }
 
     /// A Put of `payload` under the query's own key.
@@ -1312,6 +1342,10 @@ mod tests {
             (Some("k"), None, Some(stamp), Some(attached), Some(qos))
         );
         assert!(!put.auto_stamp && !del.auto_stamp);
+        // A program's answer asks the node for the time it does not state, and only for that.
+        let bare = AnswerParts::keyed_meta("k", b"v", ReplyMeta::new());
+        assert!(!bare.wants_stamp() && bare.of_program().wants_stamp());
+        assert!(!put.of_program().wants_stamp(), "it states a time");
         // An owned hint reads as the same parts an answer carries.
         let hint = crate::sample::EncodingRef {
             packed_id: 9,

@@ -942,7 +942,6 @@ mod tests {
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
         zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(StaleSnChain, End, Keep);
-        zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
@@ -1296,20 +1295,6 @@ mod tests {
             original_default("stale-sn-chain", Original::ZenohC),
             Some("keep")
         );
-        // zenoh-pico refuses a Reply for any extension it carries; zenoh only for a mandatory one,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::Zenoh),
-            Some("read-past")
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohC),
-            Some("read-past")
-        );
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
@@ -1651,13 +1636,6 @@ mod tests {
                     LossClose::ClientSessions
                 );
             }
-            if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
-                assert!(ReplyExtChain::DOMAIN.contains(ReplyExtChain::Refuse));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).reply_ext_chain(),
-                    ReplyExtChain::Refuse
-                );
-            }
             if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
                 assert!(StaleSnChain::DOMAIN.contains(StaleSnChain::End));
                 assert_eq!(
@@ -1964,7 +1942,6 @@ mod tests {
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
         pico!(StaleSnChain, StaleSnChain::End);
-        pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);

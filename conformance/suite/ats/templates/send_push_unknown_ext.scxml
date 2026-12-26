@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one Frame of the reliable channel, of the sequence number `sn`, that holds one Push:
+  a Put of `payload` on the key `key`, written whole (scope 0). Each has extensions of ids the base
+  does not define, M clear: the Frame a 64-bit integer, the Push a byte sequence, and the Put a unit
+  and a byte sequence.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_unknown_ext"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <datamodel>
+    <data id="sn" sce:type="uint64" sce:direction="in"/>
+    <data id="key" sce:type="string[256]" sce:direction="in"/>
+    <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
+  </datamodel>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="frame">
+            <sce:record-match>
+              <sce:specific field="header_r" value="true"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:specific field="sn" param="sn"/>
+              <sce:list-match field="extensions">
+                <sce:record-match>
+                  <sce:specific field="header_ext_id" value="14"/>
+                  <sce:specific field="header_m" value="false"/>
+                  <sce:specific field="header_enc" value="1"/>
+                  <sce:record-match field="body">
+                    <sce:union-match field="arm" variant="body_z64">
+                      <sce:record-match>
+                        <sce:specific field="value" value="300"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:record-match>
+              </sce:list-match>
+              <sce:list-match field="messages">
+                <sce:record-match>
+                  <sce:union-match field="arm" variant="push">
+                    <sce:record-match>
+                      <sce:specific field="header_m" value="false"/>
+                      <sce:record-match field="key">
+                        <sce:specific field="scope" value="0"/>
+                        <sce:specific field="suffix" param="key"/>
+                      </sce:record-match>
+                      <sce:list-match field="extensions">
+                        <sce:record-match>
+                          <sce:union-match field="arm" variant="other">
+                            <sce:record-match>
+                              <sce:specific field="header" value="78"/>
+                              <sce:union-match field="arm" variant="body_zbuf">
+                                <sce:record-match>
+                                  <sce:specific field="value" value="0102030405"/>
+                                </sce:record-match>
+                              </sce:union-match>
+                            </sce:record-match>
+                          </sce:union-match>
+                        </sce:record-match>
+                      </sce:list-match>
+                      <sce:record-match field="body">
+                        <sce:union-match field="arm" variant="put">
+                          <sce:record-match>
+                            <sce:omit field="timestamp"/>
+                            <sce:omit field="encoding"/>
+                            <sce:list-match field="extensions">
+                              <sce:record-match>
+                                <sce:specific field="header_ext_id" value="14"/>
+                                <sce:specific field="header_m" value="false"/>
+                                <sce:specific field="header_enc" value="0"/>
+                                <sce:record-match field="body">
+                                  <sce:union-match field="arm" variant="body_unit">
+                                    <sce:record-match/>
+                                  </sce:union-match>
+                                </sce:record-match>
+                              </sce:record-match>
+                              <sce:record-match>
+                                <sce:specific field="header_ext_id" value="13"/>
+                                <sce:specific field="header_m" value="false"/>
+                                <sce:specific field="header_enc" value="2"/>
+                                <sce:record-match field="body">
+                                  <sce:union-match field="arm" variant="body_zbuf">
+                                    <sce:record-match>
+                                      <sce:specific field="value" value="0102030405"/>
+                                    </sce:record-match>
+                                  </sce:union-match>
+                                </sce:record-match>
+                              </sce:record-match>
+                            </sce:list-match>
+                            <sce:specific field="payload" param="payload"/>
+                          </sce:record-match>
+                        </sce:union-match>
+                      </sce:record-match>
+                    </sce:record-match>
+                  </sce:union-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

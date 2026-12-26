@@ -36,8 +36,8 @@ pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    BodyPlace, CloseTurn, HeldLink, HoldsLink, OnUnit, OpenedLink, SessionDatagramLink,
-    SessionLinks, SharedPump, WaitOn,
+    AfterUnit, BodyPlace, CloseTurn, HeldLink, HeldUnit, HoldsLink, OpenedLink,
+    SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::StreamFlow;
 #[cfg(any(
@@ -582,12 +582,16 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.uses_wake_budget()
     }
 
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.0.recv_with(f)
+    fn next_unit(&self) -> Option<HeldUnit> {
+        self.0.next_unit()
     }
 
-    fn lend(&self, f: OnUnit<'_>) -> bool {
-        self.0.lend(f)
+    fn unit_over(&self, unit: HeldUnit, after: AfterUnit) -> bool {
+        self.0.unit_over(unit, after)
+    }
+
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+        self.0.unit_after(unit)
     }
 
     fn lost(&self) -> Option<LostCause> {
@@ -630,21 +634,9 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.wait_to_read_out();
     }
 
-    fn leave_lent(&self) -> bool {
-        self.0.leave_lent()
-    }
-
-    fn let_go_lent(&self, reads_on: bool) {
-        self.0.let_go_lent(reads_on);
-    }
-
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         self.0.lean_framing();
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        self.0.lends_until_next_receive()
     }
 
     #[cfg(feature = "udp-listen")]

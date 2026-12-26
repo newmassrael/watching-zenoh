@@ -1,0 +1,15 @@
+title = "an open asks every refusal and takes every byte before a table is made, and what makes them refuses nothing"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.14"
+status = "branch"
+branch = "open-two-steps-1226"
+change = "Icb4e56a96014b057668bfea027c4227bc46f6a13"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Step 1 of 3 of the open's second half moved to the start. This step runs both halves inside the
+# open, so it may add instructions and bytes; it is judged with the step that makes the dial role's
+# face where the links open, whose end adds none to the prepare and the start together.
+# Not measured at its tip: sizes and instructions are filed here when they are read.
+deletes = ["assemble_unpublished", "assemble_unpublished_by", "assemble_unpublished_walked", "LendAsks", "claim_handle", "make_value", "keep_in", "ExtRefused", "name_peers", "the refusals of an open past the reserve"]
+after = ["ALLOC-link-rows"]

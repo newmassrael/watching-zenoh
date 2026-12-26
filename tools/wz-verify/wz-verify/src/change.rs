@@ -166,26 +166,40 @@ pub fn command(root: &Path, gates: &[&'static dyn Gate], args: &[String]) -> Rep
 }
 
 #[cfg(test)]
+pub(crate) use tests::{
+    judged, lock_file, program, repository, untimed, FORMS, HOST, LANES, NOT_ASKED, REGISTER,
+    REGISTERED, ROWS, TABLE,
+};
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gates::python_selftest_layer_gate::GATE;
     use wz_corpus::scratch::Fixture;
 
-    const TABLE: &str = "docs/deterministic-tests/python-system-layer.tsv";
-    const HOST: &str =
+    pub(crate) const NOT_ASKED: &str =
+        "change: no gate that answers a change has a moved path for its subject\n";
+    pub(crate) const TABLE: &str = "docs/deterministic-tests/python-system-layer.tsv";
+    pub(crate) const HOST: &str =
         "import subprocess\n\n\ndef selftest():\n    return subprocess.run([\"true\"])\n";
-    const ROWS: &str = "path\tkind\tsources\treason\nscripts/lib/old.py\tsystem\tprocess\tits subject is the host\n";
-    const LANES: &str = "python3 scripts/lib/base_gate.py --check\n";
-    const REGISTER: &str = "deploy/fact_owners.json";
-    const REGISTERED: &str = r#"{"layers": [{"crate": "wz-capi-demo", "layer": "L4",
+    pub(crate) const ROWS: &str = "path\tkind\tsources\treason\nscripts/lib/old.py\tsystem\tprocess\tits subject is the host\n";
+    pub(crate) const LANES: &str = "python3 scripts/lib/base_gate.py --check\n";
+    pub(crate) const REGISTER: &str = "deploy/fact_owners.json";
+    pub(crate) const REGISTERED: &str = r#"{"layers": [{"crate": "wz-capi-demo", "layer": "L4",
  "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "The doors"}}], "outside": [], "primitives": [],
  "facts": [{"id": "places", "what": "the places", "owner": "L4", "modules": ["wz-capi-demo::places"],
  "basis": {"at": "docs/c-abi-architecture.md:1", "quote": "the places"}}], "repay": [], "paid": [],
  "entities": [], "duplicates": [], "carried": []}"#;
     const LAYERS: &str = "deploy/crate_layers.toml";
-    const FORMS: &str = "deploy/image_forms.toml";
+    pub(crate) const FORMS: &str = "deploy/image_forms.toml";
 
-    /// A repository each of the three gates can judge; `scripts/lib/old.py` keeps its row.
-    fn repository() -> (Fixture, String) {
+    /// The module of `text` run as a program: the reach takes no other for a gate.
+    pub(crate) fn program(text: &str) -> String {
+        format!("{text}\n\nif __name__ == \"__main__\":\n    pass\n")
+    }
+
+    /// A repository each gate that answers a change can judge; `scripts/lib/old.py` keeps its row.
+    pub(crate) fn repository() -> (Fixture, String) {
         let fx = Fixture::new();
         let first = fx.commit(
             &[
@@ -194,7 +208,7 @@ mod tests {
                 // A round-fed gate a lane runs, so the population is not empty.
                 (
                     "scripts/lib/base_gate.py",
-                    Some("SUBJECT = \"docs/c-abi-architecture.md\"\n"),
+                    Some(&program("SUBJECT = \"docs/c-abi-architecture.md\"\n")),
                 ),
                 ("scripts/run-ci.sh", Some(LANES)),
                 (
@@ -229,12 +243,19 @@ mod tests {
         (fx, first)
     }
 
-    fn judged(fx: &Fixture, tree: &str, parents: &[&str]) -> Report {
+    /// The change judged by `gate` alone: the cases of a gate stand beside it, so a change of
+    /// another is none of theirs, and the tests of a gate are its cases too.
+    pub(crate) fn judged(
+        gate: &'static dyn Gate,
+        fx: &Fixture,
+        tree: &str,
+        parents: &[&str],
+    ) -> Report {
         let args: Vec<String> = std::iter::once(tree)
             .chain(parents.iter().copied())
             .map(str::to_string)
             .collect();
-        command(fx.root(), crate::gates::ALL, &args)
+        command(fx.root(), &[gate], &args)
     }
 
     /// The lock file cargo writes for the workspace of `fx`, so a run with `--locked` takes it as
@@ -243,7 +264,7 @@ mod tests {
         clippy::disallowed_methods,
         reason = "a fixture's lock file is cargo's own, written once by it"
     )]
-    fn lock_file(fx: &Fixture) -> String {
+    pub(crate) fn lock_file(fx: &Fixture) -> String {
         let made = std::process::Command::new("cargo")
             .args(["generate-lockfile", "--offline"])
             .current_dir(fx.root())
@@ -254,7 +275,7 @@ mod tests {
     }
 
     /// The lines of `text`, the time each gate took taken off.
-    fn untimed(text: &str) -> Vec<String> {
+    pub(crate) fn untimed(text: &str) -> Vec<String> {
         text.lines()
             .map(|line| match line.rfind(" (") {
                 Some(at) if line.ends_with(" s)") || line.ends_with(" s):") => {
@@ -263,80 +284,6 @@ mod tests {
                 _ => line.to_string(),
             })
             .collect()
-    }
-
-    #[test]
-    fn change_refuses_a_selftest_that_reaches_the_host_and_has_no_row() {
-        let (fx, first) = repository();
-        let second = fx.commit(&[("scripts/lib/new.py", Some(HOST))], &[]);
-        let report = judged(&fx, &second, &[&first]);
-        assert_eq!(report.code, 1, "{}{}", report.stdout, report.stderr);
-        let said = untimed(&report.stderr);
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert_eq!(
-            said[0],
-            "change: python_selftest_layer_gate: FAIL -- 1 finding(s) no parent of this change has"
-        );
-        assert!(
-            said[1].starts_with("  - `scripts/lib/new.py` reaches process and has no row:"),
-            "{said:?}"
-        );
-        // Red when the row given in the same change does not answer it.
-        let rows = format!("{ROWS}scripts/lib/new.py\tsystem\tprocess\tthe host too\n");
-        let third = fx.commit(&[(TABLE, Some(&rows))], &[]);
-        let report = judged(&fx, &third, &[&first]);
-        assert_eq!(report.code, 0, "{}", report.stderr);
-        assert_eq!(
-            untimed(&report.stdout),
-            [
-                "change: prose_feature_gate: OK",
-                "change: python_selftest_layer_gate: OK",
-                "change: round_fed_gate_reach: OK",
-                "change: upstream_citation_anchor_gate: OK"
-            ]
-        );
-    }
-
-    #[test]
-    fn change_follows_a_moved_module_to_the_selftests_that_use_it() {
-        let (fx, _) = repository();
-        let before = fx.commit(
-            &[
-                ("scripts/lib/helper.py", Some("def ask():\n    return 1\n")),
-                (
-                    "scripts/lib/user.py",
-                    Some("import helper\n\n\ndef selftest():\n    return helper.ask()\n"),
-                ),
-            ],
-            &[],
-        );
-        let after = fx.commit(
-            &[(
-                "scripts/lib/helper.py",
-                Some("import subprocess\n\n\ndef ask():\n    return subprocess.run([])\n"),
-            )],
-            &[],
-        );
-        // Red when only the moved file is asked: its selftest is none, the caller's is.
-        let report = judged(&fx, &after, &[&before]);
-        assert_eq!(report.code, 1);
-        assert!(
-            report
-                .stderr
-                .contains("`scripts/lib/user.py` reaches process"),
-            "{}",
-            report.stderr
-        );
-        // Red when a module taken away is followed to nothing.
-        let gone = fx.commit(&[("scripts/lib/old.py", None)], &[]);
-        let report = judged(&fx, &gone, &[&after]);
-        assert!(
-            report
-                .stderr
-                .contains("`scripts/lib/old.py` has a row but is not a tracked script"),
-            "{}",
-            report.stderr
-        );
     }
 
     #[test]
@@ -349,286 +296,55 @@ mod tests {
             "def runs():\n    return selftest()\n\n\ndef selftest",
         );
         let next = fx.commit(&[("scripts/lib/new.py", Some(&edited))], &[]);
-        let report = judged(&fx, &next, &[&red]);
+        let report = judged(GATE, &fx, &next, &[&red]);
         assert_eq!(report.code, 0, "{}", report.stderr);
         // Red when a merge is not asked what it combined, or answers for what one side had.
-        assert_eq!(judged(&fx, &next, &[&first]).code, 1);
-        assert_eq!(judged(&fx, &next, &[&first, &red]).code, 0);
-        assert_eq!(
-            judged(&fx, &red, &[&first, &red]).stdout,
-            "change: no gate that answers a change has a moved path for its subject\n"
-        );
-    }
-
-    #[test]
-    fn change_refuses_a_new_gate_no_lane_runs() {
-        let (fx, first) = repository();
-        let fed = "SUBJECT = \"scripts/run-ci.sh\"\n";
-        let second = fx.commit(&[("scripts/lib/fed_gate.py", Some(fed))], &[]);
-        let report = judged(&fx, &second, &[&first]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let said = untimed(&report.stderr);
-        assert_eq!(
-            said[0],
-            "change: round_fed_gate_reach: FAIL -- 1 finding(s) no parent of this change has"
-        );
-        assert!(
-            said[1].starts_with("  - `fed_gate.py` is fed by"),
-            "{said:?}"
-        );
-        let lanes = format!("{LANES}python3 scripts/lib/fed_gate.py --check\n");
-        let third = fx.commit(&[("scripts/run-ci.sh", Some(&lanes))], &[]);
-        assert_eq!(judged(&fx, &third, &[&first]).code, 0);
-        // Red when an edit of a gate that was there asks the whole reach again.
-        let more = format!("{fed}MORE = 1\n");
-        let fourth = fx.commit(&[("scripts/lib/fed_gate.py", Some(&more))], &[]);
-        assert_eq!(
-            untimed(&judged(&fx, &fourth, &[&third]).stdout),
-            [
-                "change: prose_feature_gate: OK",
-                "change: python_selftest_layer_gate: OK",
-                "change: upstream_citation_anchor_gate: OK"
-            ]
-        );
-    }
-
-    #[test]
-    fn change_refuses_rows_kept_where_the_register_gives_no_fact() {
-        let (fx, first) = repository();
-        let lib = "mod places;\npub struct Door {\n    open: bool,\n    waiting: Vec<Call>,\n}\n";
-        let second = fx.commit(&[("crates/wz-capi-demo/src/lib.rs", Some(lib))], &[]);
-        let report = judged(&fx, &second, &[&first]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let said = untimed(&report.stderr);
-        assert_eq!(
-            said[0],
-            "change: fact_owner_gate: FAIL -- 1 finding(s) no parent of this change has"
-        );
-        assert!(
-            said[1].contains("crates/wz-capi-demo/src/lib.rs:4: ")
-                && said[1].contains("Door.waiting keeps rows (Vec)"),
-            "{said:?}"
-        );
-        // Red when the holder the parent has is laid on an edit that only moves its line.
-        let third = fx.commit(
-            &[(
-                "crates/wz-capi-demo/src/lib.rs",
-                Some(&format!("//! Doors.\n{lib}")),
-            )],
-            &[],
-        );
-        assert_eq!(judged(&fx, &third, &[&second]).code, 0);
-    }
-
-    #[test]
-    fn change_clears_what_only_the_screen_of_the_owners_finds() {
-        let (fx, first) = repository();
-        let lib = "mod places;\n#[cfg(test)]\nmod tests;\ntype Seen = u8;\n";
-        let second = fx.commit(
-            &[
-                ("crates/wz-capi-demo/src/lib.rs", Some(lib)),
-                (
-                    "crates/wz-capi-demo/src/tests.rs",
-                    Some("struct Case {\n    rows: Vec<Call>,\n}\n"),
-                ),
-            ],
-            &[],
-        );
-        // Red when a file is judged without what the rest of its crate says of it: that it is a
-        // test's, or what its alias is.
-        assert_eq!(judged(&fx, &second, &[&first]).code, 0);
-        let third = fx.commit(
-            &[(
-                "crates/wz-capi-demo/src/door.rs",
-                Some("pub struct Door {\n    last: [Seen; 2],\n}\n"),
-            )],
-            &[],
-        );
-        assert_eq!(judged(&fx, &third, &[&second]).code, 0);
-        // Red when the rows a moved register no longer owns are not looked for once it is wrong.
-        let moved = REGISTERED.replace(
-            "\"paid\": []",
-            "\"paid\": [\"wz-capi-demo::places::Places.rows\"]",
-        );
-        let fourth = fx.commit(
-            &[(
-                REGISTER,
-                Some(&moved.replace("wz-capi-demo::places\"", "wz-capi-demo::gone\"")),
-            )],
-            &[],
-        );
-        let report = judged(&fx, &fourth, &[&third]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        assert!(
-            report
-                .stderr
-                .contains("wz-capi-demo::places::Places.rows keeps rows"),
-            "{}",
-            report.stderr
-        );
-    }
-
-    #[test]
-    fn change_lists_what_each_form_of_the_tree_links() {
-        let (fx, _) = repository();
-        let lock = lock_file(&fx);
-        let form = |feature: &str| {
-            format!(
-                "[[form]]\nname = \"demo\"\npackage = \"wz-capi-demo\"\nfeatures = [\"{feature}\"]\n"
-            )
-        };
-        let before = fx.commit(
-            &[("Cargo.lock", Some(&lock)), (FORMS, Some(&form("std")))],
-            &[],
-        );
-        // A register that owns the places no more: the screen finds their rows, so the whole
-        // grade runs, its entity stage too, over the tree object the commit carries.
-        let moved = REGISTERED.replace("wz-capi-demo::places\"", "wz-capi-demo::gone\"");
-        let after = fx.commit(&[(REGISTER, Some(&moved))], &[]);
-        let report = judged(&fx, &after, &[&before]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        // Red when the forms of a tree object are refused for want of a work tree.
-        assert!(!report.stderr.contains("cannot judge"), "{}", report.stderr);
-        assert!(
-            report
-                .stderr
-                .contains("wz-capi-demo::places::Places.rows keeps rows"),
-            "{}",
-            report.stderr
-        );
-        // Red when what cargo lists of the tree's form is not read: a feature its package lacks.
-        let broken = fx.commit(&[(FORMS, Some(&form("gone")))], &[]);
-        let report = judged(&fx, &broken, &[&before]);
-        assert!(
-            report
-                .stderr
-                .contains("  - form demo: cargo tree cannot list what it links: "),
-            "{}",
-            report.stderr
-        );
-    }
-
-    #[test]
-    fn change_refuses_a_command_that_names_no_feature() {
-        let (fx, first) = repository();
-        let says =
-            |feature: &str| format!("Run cargo test -p wz-capi-demo --features {feature} here.\n");
-        let second = fx.commit(&[("docs/run.md", Some(&says("gone")))], &[]);
-        let report = judged(&fx, &second, &[&first]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let said = untimed(&report.stderr);
-        assert_eq!(
-            said[0],
-            "change: prose_feature_gate: FAIL -- 1 finding(s) no parent of this change has"
-        );
-        assert!(said[1].starts_with("  - docs/run.md:1: "), "{said:?}");
-        // Red when the command a parent holds is laid on an edit that only moves its line.
-        let third = fx.commit(
-            &[("docs/run.md", Some(&format!("First.\n{}", says("gone"))))],
-            &[],
-        );
-        assert_eq!(judged(&fx, &third, &[&second]).code, 0);
-        let fourth = fx.commit(&[("docs/run.md", Some(&says("std")))], &[]);
-        assert_eq!(judged(&fx, &fourth, &[&first]).code, 0);
-    }
-
-    #[test]
-    fn change_refuses_the_last_anchored_citation_and_no_citation_with_no_anchor() {
-        let (fx, _) = repository();
-        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/");
-        let anchored = format!("`{cited}` @ `fn open`\n");
-        let held = fx.commit(&[("docs/up.md", Some(&anchored))], &[]);
-        let gone = fx.commit(&[("docs/up.md", Some("prose\n"))], &[]);
-        let report = judged(&fx, &gone, &[&held]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let none = "no citation uses the anchored form, so the arm that grades it could never fail";
-        assert!(report.stderr.contains(none), "{}", report.stderr);
-        // Red when a citation with no anchor is refused here: the landing counts it beside main's.
-        let line = format!("{anchored}{cited}:1\n");
-        let added = fx.commit(&[("docs/up.md", Some(&line))], &[]);
-        let report = judged(&fx, &added, &[&held]);
-        assert_eq!(report.code, 0, "{}", report.stderr);
-    }
-
-    #[test]
-    fn change_refuses_a_function_deleted_with_its_calls_left() {
-        let (fx, _) = repository();
-        let library = "lib_open() { :; }\nlib_holds() { lib_open; }\n";
-        let before = fx.commit(
-            &[
-                ("scripts/lib/library.sh", Some(library)),
-                (
-                    "scripts/lane.sh",
-                    Some("source scripts/lib/library.sh\nlib_holds\n"),
-                ),
-            ],
-            &[],
-        );
-        let after = fx.commit(
-            &[("scripts/lib/library.sh", Some("lib_open() { :; }\n"))],
-            &[],
-        );
-        // Red when only the moved file's calls are held: the call is in the one that did not move.
-        let report = judged(&fx, &after, &[&before]);
-        assert_eq!(report.code, 1, "{}", report.stdout);
-        let said = untimed(&report.stderr);
-        assert_eq!(
-            said[0],
-            "change: shell_call_defined_gate: FAIL -- 1 finding(s) no parent of this change has"
-        );
-        assert!(
-            said[1].starts_with("  - `scripts/lane.sh`:2: calls the function `lib_holds`, "),
-            "{said:?}"
-        );
-        // Red when the call a parent holds is laid on an edit that only moves its line.
-        let lane = "source scripts/lib/library.sh\ntrue\nlib_holds\n";
-        let next = fx.commit(&[("scripts/lane.sh", Some(lane))], &[]);
-        assert_eq!(judged(&fx, &next, &[&after]).code, 0);
-        // Red when a script taken away with the definitions in it is no subject.
-        let gone = fx.commit(&[("scripts/lib/library.sh", None)], &[]);
-        let report = judged(&fx, &gone, &[&before]);
-        assert!(
-            report
-                .stderr
-                .contains("sources `scripts/lib/library.sh`, which the tree does not hold"),
-            "{}",
-            report.stderr
-        );
+        assert_eq!(judged(GATE, &fx, &next, &[&first]).code, 1);
+        assert_eq!(judged(GATE, &fx, &next, &[&first, &red]).code, 0);
+        assert_eq!(judged(GATE, &fx, &red, &[&first, &red]).stdout, NOT_ASKED);
     }
 
     #[test]
     fn change_asks_nothing_of_paths_that_are_no_gates_subject() {
         let (fx, first) = repository();
         let second = fx.commit(&[("docs/.atomic/store.json", Some("{}\n"))], &[]);
-        let report = judged(&fx, &second, &[&first]);
+        let report = judged(GATE, &fx, &second, &[&first]);
         assert_eq!(report.code, 0);
-        assert_eq!(
-            report.stdout,
-            "change: no gate that answers a change has a moved path for its subject\n"
-        );
+        assert_eq!(report.stdout, NOT_ASKED);
         assert!(report.stderr.is_empty());
     }
 
-    /// The descriptor of a round, alone in its commit and in a folder nothing else is tracked in.
+    /// What holds of each gate that answers a change, whichever they are.
     #[test]
-    fn change_asks_no_count_of_the_tree_of_a_round_not_filed() {
+    fn change_is_judged_by_every_gate_from_what_it_declares_it_reads() {
         let (fx, first) = repository();
-        let cited = ["io", "zenoh-link", "src", "lib.rs"].join("/") + ":1\n";
-        let second = fx.commit(&[("docs/rounds/pending/a.toml", Some(&cited))], &[]);
-        let report = judged(&fx, &second, &[&first]);
-        assert_eq!(report.code, 0, "{}", report.stderr);
-        // Red when the citation, or the folder that is new with the file, has the whole tree counted.
-        assert_eq!(untimed(&report.stdout), ["change: prose_feature_gate: OK"]);
+        let lib = "mod places;\npub struct Door {\n    open: bool,\n    shut: bool,\n}\n";
+        let second = fx.commit(
+            &[
+                ("crates/wz-capi-demo/src/lib.rs", Some(lib)),
+                ("scripts/lib/plain.py", Some("VALUE = 1\n")),
+                ("scripts/lane.sh", Some("true\n")),
+                ("docs/run.md", Some("prose\n")),
+            ],
+            &[],
+        );
+        let mut asked = 0;
+        for gate in crate::gates::ALL {
+            let report = judged(*gate, &fx, &second, &[&first]);
+            assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
+            asked += usize::from(report.stdout != NOT_ASKED);
+        }
+        assert!(asked > 0);
     }
 
     #[test]
     fn change_names_what_it_cannot_judge() {
         let (fx, first) = repository();
-        assert_eq!(judged(&fx, &first, &[]).code, 2);
-        assert_eq!(command(fx.root(), crate::gates::ALL, &[]).code, 2);
-        assert_eq!(judged(&fx, "no-such-tree", &[&first]).code, 1);
+        assert_eq!(judged(GATE, &fx, &first, &[]).code, 2);
+        assert_eq!(command(fx.root(), &[GATE], &[]).code, 2);
+        assert_eq!(judged(GATE, &fx, "no-such-tree", &[&first]).code, 1);
         let gone = fx.commit(&[(TABLE, None), ("scripts/lib/new.py", Some(HOST))], &[]);
-        let report = judged(&fx, &gone, &[&first]);
+        let report = judged(GATE, &fx, &gone, &[&first]);
         assert_eq!(report.code, 1);
         assert!(
             report

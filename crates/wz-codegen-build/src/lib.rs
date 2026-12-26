@@ -271,13 +271,12 @@ impl SceCodegenBuild {
 /// The build in the checkout: where `scripts/build-sce.sh`'s cargo puts it, at
 /// the place [`artifact_dir_in`] gives the products of the checkout's workspace.
 fn checkout_build(sce_workspace: &Path) -> SceCodegenBuild {
-    let release = artifact_dir_in(
+    let artifacts = artifact_dir_in(
         std::env::var_os(ARTIFACT_ROOT_ENV).as_deref(),
         &checkout_of(sce_workspace),
         sce_workspace,
-    )
-    .join("target/release");
-    SceCodegenBuild::in_dir(&release)
+    );
+    SceCodegenBuild::in_dir(&artifacts.join("target/release"))
 }
 
 /// Which `sce-codegen` a consumer of `sce_workspace` runs, with the store and

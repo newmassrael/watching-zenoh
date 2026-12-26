@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: af5bd328e802894ebd3da150d0ea22a7e06d8d607de8578b4f6412a88e111d9e
+// source-hash: da3a0e96290379d8d03cd575385760fd2de89aab46c5d0fa813cc8ac1d921823
 // source: tmp_request_kind.scxml
 // SCE-MAP: tmp_request_kind.scxml:11 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xaf5bd328e802894e;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xda3a0e96290379d8;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,6 +19,7 @@ pub enum TmpRequestKind {
     SESSIONOPEN = 1,
     SESSIONCLOSE = 2,
     SESSIONZID = 3,
+    TIMESTAMPNEW = 4,
     KEYEXPRDECLARE = 10,
     KEYEXPRUNDECLARE = 11,
     PUBLISHERDECLARE = 12,
@@ -52,6 +53,7 @@ impl TmpRequestKind {
             1 => Some(Self::SESSIONOPEN),
             2 => Some(Self::SESSIONCLOSE),
             3 => Some(Self::SESSIONZID),
+            4 => Some(Self::TIMESTAMPNEW),
             10 => Some(Self::KEYEXPRDECLARE),
             11 => Some(Self::KEYEXPRUNDECLARE),
             12 => Some(Self::PUBLISHERDECLARE),
@@ -79,6 +81,7 @@ impl TmpRequestKind {
             Self::SESSIONOPEN => "SESSION_OPEN",
             Self::SESSIONCLOSE => "SESSION_CLOSE",
             Self::SESSIONZID => "SESSION_ZID",
+            Self::TIMESTAMPNEW => "TIMESTAMP_NEW",
             Self::KEYEXPRDECLARE => "KEYEXPR_DECLARE",
             Self::KEYEXPRUNDECLARE => "KEYEXPR_UNDECLARE",
             Self::PUBLISHERDECLARE => "PUBLISHER_DECLARE",

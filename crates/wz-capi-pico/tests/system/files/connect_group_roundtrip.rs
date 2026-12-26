@@ -315,6 +315,107 @@ mod joined {
         }
     }
 
+    /// The addresses a member's link gave, `(z_link_src, z_link_group)`, as a program reads them.
+    #[cfg(all(feature = "peer", feature = "connectivity"))]
+    unsafe extern "C" fn on_link(
+        link: *mut wz_capi_pico::connectivity::z_loaned_link_t,
+        context: *mut c_void,
+    ) {
+        use wz_capi_pico::connectivity::{z_link_group, z_link_src};
+        use wz_capi_pico::{
+            abi::z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan,
+            z_string_move,
+        };
+        let given = &*(context as *const Mutex<Vec<Vec<u8>>>);
+        let mut src: z_owned_string_t = std::mem::zeroed();
+        assert_eq!(z_link_src(link, &mut src), Z_OK);
+        let mut group: z_owned_string_t = std::mem::zeroed();
+        z_link_group(link, &mut group);
+        for text in [&mut src, &mut group] {
+            let (data, len) = (
+                z_string_data(z_string_loan(text)),
+                z_string_len(z_string_loan(text)),
+            );
+            given.lock().unwrap().push(if len == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec()
+            });
+            z_string_drop(z_string_move(text));
+        }
+    }
+
+    /// Each address a group member's link gives, its source and its group, is one a session opens
+    /// by: a peer that listens on it joins the group again and exchanges puts with the member that
+    /// was asked. Turned red by an address that lacks the `#` its interface stands behind, whose
+    /// open is refused, or by a link that names no group.
+    #[cfg(all(feature = "peer", feature = "connectivity"))]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_members_link_gives_addresses_that_open_its_group_again() {
+        let _program = crate::programs::admit();
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_members_link_gives_addresses_that_open_its_group_again),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
+        let listens = |at: &CStr, key: &'static CStr, says: &'static CStr| unsafe {
+            Member::open(
+                &[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, at)],
+                key,
+                says,
+            )
+        };
+        unsafe {
+            let asked = listens(
+                LOOPBACK_GROUP,
+                c"demo/connect-group/asked",
+                c"from-the-asked",
+            );
+            let other = listens(
+                LOOPBACK_GROUP,
+                c"demo/connect-group/other",
+                c"from-the-other",
+            );
+            exchange(&asked, &other);
+            let given: Mutex<Vec<Vec<u8>>> = Mutex::default();
+            let mut each = std::mem::zeroed();
+            assert_eq!(
+                wz_capi_pico::connectivity::z_closure_link(
+                    &mut each,
+                    Some(on_link),
+                    None,
+                    std::ptr::from_ref(&given).cast_mut().cast(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                wz_capi_pico::connectivity::z_info_links(
+                    z_session_loan(&asked.session),
+                    wz_capi_pico::connectivity::z_closure_link_move(&mut each),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            other.close();
+            let given = given.into_inner().unwrap();
+            assert_eq!(given.len(), 2, "one member, its source and its group");
+            for (at, (key, says)) in given.iter().zip([
+                (c"demo/connect-group/by-source", c"from-the-one-by-source"),
+                (c"demo/connect-group/by-group", c"from-the-one-by-group"),
+            ]) {
+                let at = std::ffi::CString::new(at.as_slice()).expect("an address holds no NUL");
+                let again = listens(&at, key, says);
+                exchange(&asked, &again);
+                again.close();
+            }
+            asked.close();
+        }
+    }
+
     /// Two clients that both connect to the group hear each other's puts: neither listens, so the
     /// group each joined from its connect locator under `connect-joins-group` on is the only
     /// transport between them.

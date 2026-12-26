@@ -1037,7 +1037,8 @@ def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
             continue
         try:
             # Line ends as a text read is given them, as the header was read before it was staged. The
-            # facts are of the library in either threading arm, so each unit holds the lines of both.
+            # facts are of the library in either threading arm, so each unit holds the lines of both,
+            # each block after a line that says whose it is.
             text = capi_headers.numbered_text(path, root).replace("\r\n", "\n")
             both_arms, lines = capi_headers.arm_text(text, capi_headers.BOTH, f"{INCLUDE.as_posix()}/{shown}")
         except capi_headers.Unshippable as err:
@@ -2831,14 +2832,15 @@ def selftest() -> int:
                     put(path, before)
 
             armed = FIXTURE_A.replace(
-                "/* A handle, opaque.\n", "/* A handle, opaque.\n * @arm(multi-threaded)\n * Multi-threaded: m.\n"
-                " * @arm-end\n * @arm(single-threaded)\n * Single-threaded: s, by zp_spin.\n * @arm-end\n")
+                "/* A handle, opaque.\n", "/* A handle, opaque.\n * @arm(multi-threaded)\n * m.\n"
+                " * @arm-end\n * @arm(single-threaded)\n * s, by zp_spin.\n * @arm-end\n")
             put(a_path, armed)
             read = next(h for h in reference_facts(root)[0] if h.shown == "zext/a.h")
             handle = next(u for u in read.units if u.uid == "zext_owned_thing_t")
             under = armed.split("\n").index("  void *_handle; /* opaque */")
-            expect("a unit of the reference holds the lines of both threading arms, without their marks",
-                   handle.doc.startswith("A handle, opaque.\nMulti-threaded: m.\nSingle-threaded: s, by zp_spin.\n"),
+            expect("a unit of the reference holds the lines of both threading arms, each after whose they are",
+                   handle.doc.startswith("A handle, opaque.\nIn the multi-threaded library:\nm.\n"
+                                         "In the single-threaded library:\ns, by zp_spin.\n"),
                    handle.doc)
             expect("a line past a mark is the header's own", handle.line == under, (handle.line, under))
             expect("a header with a block of each arm is no finding", reference_check(root)[1] == [],

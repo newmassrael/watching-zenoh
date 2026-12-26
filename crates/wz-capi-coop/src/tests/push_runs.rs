@@ -11,7 +11,8 @@
 //! | the key the peer's id names | the same |
 //! | the rows or the key of an id kept beside the last | `a_kept_name_is_not_read_past_what_it_stands_on` |
 //! | a Push that says more than the last, or another key's between | the same as the first |
-//! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
+//! | the rows or the naming of an id of a list every node holds | `listed_ids_take_turns`, of the build's and of one given at the open |
+//! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_each_with_the_parts_it_says` |
 //! | its encoding | `a_publishers_changing_encodings_repeat_one_kept_push` |
 //! | its source, or that it says one | `nodes_that_publish_on_one_key_repeat_one_kept_push` |
 //! | whether it is a Put or a Del | `the_puts_and_deletions_of_a_key_repeat_one_kept_push` |
@@ -36,6 +37,8 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{EntityRow, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
+#[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
+use wz_session_core::wire_id::ExprId;
 
 use super::sim::{each_seed, IpEngine, Sim};
 use super::{CatchAll, Command, Said};
@@ -447,8 +450,9 @@ fn a_frame_of_pushes_takes_the_sessions_lock_until_its_key_is_told() {
 /// A Push on another key than the last takes the session's lock once where its key is to be read off
 /// the peer's ids, and none where the rows are told to a read team's threads (`wz_pushes_apart`) and
 /// it says its key whole or on an id told before; one on the same key takes none. The CONTROL is that
-/// each was handed as a repeat. Red on a key named whole read under the lock there, and on a second
-/// take for a key.
+/// each was handed as a repeat. A link whose peer spelled every key out keeps no name, and one thread asks
+/// it for none. Red on a key named whole read under the lock there, on a second take for a key, and on a
+/// Push that asks a link that keeps no name.
 #[cfg(feature = "std")]
 #[test]
 fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
@@ -477,6 +481,8 @@ fn a_push_on_another_key_takes_the_sessions_lock_for_an_id_alone() {
             let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
             assert_eq!(ran, n, "CONTROL: each is a repeat");
             assert_eq!(took, takes, "{one:?} and {other:?}");
+            #[cfg(all(wz_names_kept, not(wz_pushes_apart)))]
+            assert_eq!(engine.takes.names_asked.load(Ordering::SeqCst), 0);
         }
     });
 }
@@ -487,12 +493,13 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
     texts.into_iter().map(|text| &*text.leak()).collect()
 }
 
-/// Keys named by ids that take turns are each read with the session held once, and then handed with no
-/// take of it, as many as the names a link's read keeps (`KeptNames`), where the links are read side by
-/// side; past those, a key whose name was put out is read under the lock again, as each is where the
-/// names' texts are longer than their room together. Every Push is heard on its own key whichever way it
-/// went. The CONTROL is that each was handed as a repeat. Red on a link that knows the last key alone, on
-/// a name read off another's place or text, and on a take for a key told.
+/// Keys named by ids that take turns are each told once, and then handed off the names a link's read
+/// keeps, as many as those: with no take of the session where the links are read side by side
+/// (`KeptNames`), and else under one that tells nothing (`PlacedNames`). A key whose name was put out is
+/// told again, as each is where the names hold their texts and those are longer than their room together.
+/// Every Push is heard on its own key whichever way it went. The CONTROL is that each was handed as a
+/// repeat. Red on a link that knows the last key alone, on a name read off another's place or text, and
+/// on a take for a key told where the names hold their texts.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
@@ -511,34 +518,59 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             elsewhere
         }
     };
-    // What a peer declares, which is no more than one peer may, and the frames it sends.
+    let kept = |told: usize, elsewhere: usize| {
+        if cfg!(wz_names_kept) {
+            told
+        } else {
+            elsewhere
+        }
+    };
+    // What a peer declares, which is no more than one peer may, and the frames it sends, each with the
+    // takes of the session it makes and the keys told.
     let peers = [
         (
             numbered(&all),
             vec![
-                (all.clone(), NAMES, "each is told"),
-                (all.clone(), apart(0, NAMES), "each is known"),
+                (all.clone(), NAMES, NAMES, "each is told"),
+                (
+                    all.clone(),
+                    apart(0, NAMES),
+                    kept(0, NAMES),
+                    "each is known",
+                ),
             ],
         ),
         (
             // The one past them shares the place of the first.
             numbered(&[1, 2, 3, past]),
             vec![
-                (vec![1, 2, 3], 3, "the three are told"),
+                (vec![1, 2, 3], 3, 3, "the three are told"),
                 (
                     vec![1, past, 1, past],
                     apart(3, 4),
+                    kept(3, 4),
                     "two put each other out",
                 ),
-                (vec![2, 3, 2, 3], apart(0, 4), "the others stand"),
+                (
+                    vec![2, 3, 2, 3],
+                    apart(0, 4),
+                    kept(0, 4),
+                    "the others stand",
+                ),
             ],
         ),
         (
             (1..).zip(long).collect(),
             vec![
-                (vec![1, 2, 3, 4], 4, "the long ones are told"),
-                (vec![1, 2, 3, 4], 4, "no room holds the four"),
-                (vec![3, 4, 3, 4], apart(0, 4), "two of them fit"),
+                (vec![1, 2, 3, 4], 4, 4, "the long ones are told"),
+                // No room holds the texts of the four, which a name of a place needs none for.
+                (
+                    vec![1, 2, 3, 4],
+                    4,
+                    apart(4, kept(0, 4)),
+                    "the long ones again",
+                ),
+                (vec![3, 4, 3, 4], apart(0, 4), kept(0, 4), "two of them fit"),
             ],
         ),
     ];
@@ -555,14 +587,17 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             }
             router.send(Command::PushBatch("demo/z", 2));
             sim.reads_until(&engine, "the first two", || count() == 2);
-            for (keys, takes, why) in frames {
+            for (keys, takes, named, why) in frames {
                 let before = count();
+                let named_before = engine.takes.keys_named.load(Ordering::SeqCst);
                 let n = keys.len();
                 let frame = keys.iter().map(|id| (*id, None)).collect();
                 let sent = (Command::PushNamed(frame), n);
                 let (took, ran) = takes_of_a_frame(&sim, &router, &engine, count, sent);
                 assert_eq!(ran, n, "CONTROL: each is a repeat: {why}");
                 assert_eq!(took, *takes, "{why}");
+                let now = engine.takes.keys_named.load(Ordering::SeqCst);
+                assert_eq!(now - named_before, *named, "{why}");
                 let told: Vec<_> = keys
                     .iter()
                     .zip(0u8..)
@@ -613,6 +648,16 @@ fn a_kept_name_is_not_read_past_what_it_stands_on() {
         told.push((b'a', "demo/seven".to_owned(), b"last".to_vec()));
         turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
         turns(&mut told, [(b"a", "demo/other"), (b"a", "demo/eight")]);
+        // The frame that names 7's key by the id takes it back and gives it another: twice, so that the
+        // second learns the name in the frame that ends it.
+        for (key, says) in [
+            ("demo/other", &[None, Some("demo/third")]),
+            ("demo/third", &[None, Some("demo/fourth")]),
+        ] {
+            router.send(Command::PushThenName(7, says));
+            told.extend([0, 1].map(|place| (b'a', key.to_owned(), vec![place])));
+        }
+        turns(&mut told, [(b"a", "demo/fourth"), (b"a", "demo/eight")]);
     });
 }
 
@@ -957,10 +1002,26 @@ const fn plain(payload: &'static [u8]) -> Said {
     }
 }
 
+/// Whether the bodies of two Pushes begin alike: the same header (put or deletion, a time or none, an
+/// encoding or none, a source or an attachment or neither) and, where no time comes between, the same
+/// encoding behind it.
+fn begin_alike(one: &Said, other: &Said) -> bool {
+    let header = |said: &Said| {
+        (
+            said.payload.is_some(),
+            said.time.is_some(),
+            said.encoding.is_some(),
+            said.source.is_some() || said.attachment.is_some(),
+        )
+    };
+    header(one) == header(other) && (one.time.is_some() || one.encoding == other.encoding)
+}
+
 /// Hold the Pushes of `frame` on one key to being heard as what each says, by a session that kept
-/// the first of them before: in one frame, all of them repeats in one delivery; then each in a frame
-/// of its own, a repeat as well; then in one frame again, whichever was the last. What `more` answers
-/// of the session is sent behind them in each frame.
+/// the first of them before: in one frame, all of them repeats, in one delivery for those that follow
+/// each other and begin alike ([`begin_alike`]); then each in a frame of its own, a repeat as well;
+/// then in one frame again, whichever was the last. What `more` answers of the session is sent behind
+/// them in each frame.
 fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said>) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1006,21 +1067,29 @@ fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said
             (repeats(&engine) - before.0, deliveries() - before.1)
         };
         let frame = [frame, &more(&engine)].concat();
+        let turns = frame
+            .windows(2)
+            .filter(|pair| !begin_alike(&pair[0], &pair[1]))
+            .count();
+        assert!(
+            (1..frame.len() - 1).contains(&turns),
+            "CONTROL: some begin alike and some do not"
+        );
         assert_eq!(send(&frame[..1]), (0, 0), "the first is read and kept");
-        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
+        assert_eq!(send(&frame), (frame.len(), 1 + turns), "{frame:?}");
         for said in &frame {
             assert_eq!(send(core::slice::from_ref(said)), (1, 1), "{said:?}");
         }
-        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
+        assert_eq!(send(&frame), (frame.len(), 1 + turns), "{frame:?}");
     });
 }
 
-/// The Pushes of one frame are handed in one delivery, each with its own time, encoding, source and
-/// attachment, whichever of them it says: what one says is not left in the next. Turned red by a
-/// delivery made for each Push that says a part or says another than the last, by one read whole for
-/// it, and by a part of the sample before handed again.
+/// The Pushes of one frame are handed each with its own time, encoding, source and attachment,
+/// whichever of them it says: what one says is not left in the next. Turned red by a delivery made for
+/// each Push that begins as the one before it, by one read whole for a part it says, and by a part of
+/// the sample before handed again.
 #[test]
-fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
+fn the_pushes_of_a_frame_are_handed_each_with_the_parts_it_says() {
     const SCHEMA: Option<(u32, Option<&[u8]>)> = Some((13, Some(b"xy")));
     const NODE: &[u8] = &[0x52; 3];
     const fn said(sn: u32, time: Option<u64>, attachment: Option<&'static [u8]>) -> Said {
@@ -1071,7 +1140,7 @@ fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
 
 /// Pushes of one publisher whose encoding changes with each message, or comes and goes, are repeats
 /// of one kept Push, each handed with its own encoding. Turned red by a Push read whole for its
-/// encoding, by a delivery for each encoding, and by one encoding handed for another.
+/// encoding, by a delivery for each Push of one encoding, and by one encoding handed for another.
 #[test]
 fn a_publishers_changing_encodings_repeat_one_kept_push() {
     const fn said(packed: u32, schema: Option<&'static [u8]>) -> Said {
@@ -1100,8 +1169,8 @@ fn a_publishers_changing_encodings_repeat_one_kept_push() {
 /// the number it says: two that take turns, one of a shorter zid, some that say no source between
 /// them, and one that says the session's own, which the engine hands on as it hands every other
 /// (its reads are not told who the session is: one that is must ask it of a repeat too, before this
-/// is changed). Turned red by a Push read whole for its source, by a delivery for each node, and by
-/// a source of the Push before handed again.
+/// is changed). Turned red by a Push read whole for its source, by a delivery for each node of those
+/// that follow each other, and by a source of the Push before handed again.
 #[test]
 fn nodes_that_publish_on_one_key_repeat_one_kept_push() {
     const fn from(zid: &'static [u8], sn: u32) -> Said {
@@ -1133,8 +1202,9 @@ fn nodes_that_publish_on_one_key_repeat_one_kept_push() {
 }
 
 /// The puts and the deletions of a key repeat one kept Push, each handed as what it is with the time
-/// and the source it says. Turned red by either read whole for it, by a delivery for each turn, and
-/// by a deletion handed as a put or with the payload of the one before.
+/// and the source it says. Turned red by either read whole for it, by a delivery for each of the
+/// deletions that follow each other, and by a deletion handed as a put or with the payload of the one
+/// before.
 #[test]
 fn the_puts_and_deletions_of_a_key_repeat_one_kept_push() {
     const DELETION: Said = Said {
@@ -1446,5 +1516,151 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"
         );
+    });
+}
+
+/// The Pushes a peer names by `ids` in turn, ids of a list it and this session hold that it declares
+/// nothing for, have each key told once, and then are handed with none told again, as many as the names a
+/// link's read keeps, each heard on the key the list gives its id by the subscriber on `all`: a subscriber
+/// more on one of them has every key told anew and reaches both rows, and once it is gone the names stand
+/// as before. An id its peer declares another key is read by that one from there on, and one it lets go of
+/// by the list, in the frame that learned its name as well. The CONTROL is that
+/// each was handed as a repeat. Red on an id of the list told at each message, on a name kept past a move
+/// of the rows or past a declaration, and on a row read at another's place.
+#[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
+pub(super) fn listed_ids_take_turns(
+    sim: &Sim,
+    router: &super::sim::StandIn,
+    engine: &IpEngine,
+    ids: &[(ExprId, &'static str)],
+    all: &str,
+) {
+    /// The row that heard each Push and the key it heard it on, in order.
+    type Told = Vec<(u8, String)>;
+    let heard = Heard::default();
+    // The row each key reaches is not the first, so a place read wrong is another's.
+    hear(engine, &heard, b'z', "demo/none");
+    hear(engine, &heard, b'a', all);
+    hear(engine, &heard, b'd', "demo/d");
+    let kept = ids[0].1;
+    router.send(Command::PushBatch(kept, 2));
+    sim.reads_until(engine, "the first two", || heard.lock().unwrap().len() == 2);
+    let mut told = vec![(b'a', kept.to_owned()); 2];
+    let turn = |told: &mut Told, rows: &dyn Fn(ExprId, &str) -> Told| {
+        let named = engine.takes.keys_named.load(Ordering::SeqCst);
+        let before = repeats(engine);
+        router.send(Command::PushNamed(
+            ids.iter().map(|(id, _)| (*id, None)).collect(),
+        ));
+        for (id, key) in ids {
+            told.extend(rows(*id, key));
+        }
+        sim.reads_until(engine, "the frame", || {
+            heard.lock().unwrap().len() >= told.len()
+        });
+        let each: Vec<_> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(row, key, _)| (*row, key.clone()))
+            .collect();
+        assert_eq!(each, *told);
+        assert_eq!(repeats(engine) - before, ids.len(), "CONTROL: repeats");
+        engine.takes.keys_named.load(Ordering::SeqCst) - named
+    };
+    let alone = |_: ExprId, key: &str| vec![(b'a', key.to_owned())];
+    let (second, both) = (ids[1].0, ids[1].1);
+    assert_eq!(turn(&mut told, &alone), ids.len(), "each is told");
+    assert_eq!(turn(&mut told, &alone), 0, "each is known");
+    let more = hear(engine, &heard, b'b', both);
+    let two = |id: ExprId, key: &str| {
+        let rows: &[u8] = if id == second { b"ab" } else { b"a" };
+        rows.iter().map(|row| (*row, key.to_owned())).collect()
+    };
+    // A list of the rows is asked again for the first key's by its name kept, the session for none.
+    let moved = ids.len() - usize::from(cfg!(wz_pushes_apart));
+    assert_eq!(turn(&mut told, &two), moved, "the rows moved");
+    let _ = engine.undeclare_entity(more);
+    assert_eq!(turn(&mut told, &alone), moved, "and moved again");
+    assert_eq!(turn(&mut told, &alone), 0, "each is known");
+    router.send(Command::DeclareKeyexpr(second, "demo/d"));
+    let other = |id: ExprId, key: &str| {
+        if id == second {
+            vec![(b'd', "demo/d".to_owned())]
+        } else {
+            alone(id, key)
+        }
+    };
+    let declared = turn(&mut told, &other);
+    assert_eq!(
+        declared,
+        ids.len(),
+        "a declaration may name any of them anew"
+    );
+    assert_eq!(turn(&mut told, &other), 0, "each is known by either name");
+    // A frame that learns a name ends what it stands on, its id declared a key, let go of, or both behind
+    // the Pushes: the next frame's are read by what was said last. No name is kept as each but the first
+    // begins, so each learns its own.
+    let (third, own) = ids[2];
+    let frames: [(&[Option<&str>], _, _); 4] = [
+        (&[Some("demo/d")], b'a', own),
+        (&[None], b'd', "demo/d"),
+        (&[Some("demo/none")], b'a', own),
+        (&[None, Some("demo/d")], b'z', "demo/none"),
+    ];
+    for (says, row, key) in frames {
+        router.send(Command::PushThenName(third, says));
+        told.extend([(row, key.to_owned()), (row, key.to_owned())]);
+    }
+    sim.reads_until(engine, "the frames that name", || {
+        heard.lock().unwrap().len() >= told.len()
+    });
+    let last = |id: ExprId, key: &str| {
+        if id == third {
+            vec![(b'd', "demo/d".to_owned())]
+        } else {
+            other(id, key)
+        }
+    };
+    turn(&mut told, &last);
+}
+
+/// The list a session is handed at its open is one whose ids are kept so. Its ids are none its peer declared
+/// and none of the build's table.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn the_ids_of_a_list_given_at_the_open_take_turns_with_each_key_told_once() {
+    use wz_session_core::shared_key_ids::KeyIds;
+    let ids: [(ExprId, &'static str); 14] = [
+        (40, "lab/rig0/speed"),
+        (43, "lab/rig1/speed"),
+        (46, "lab/rig2/speed"),
+        (49, "lab/rig3/speed"),
+        (52, "lab/rig4/speed"),
+        (55, "lab/rig5/speed"),
+        (58, "lab/rig6/speed"),
+        (61, "lab/rig7/speed"),
+        (64, "lab/rig8/speed"),
+        (67, "lab/rig9/speed"),
+        (70, "lab/rig10/speed"),
+        (73, "lab/rig11/speed"),
+        (76, "lab/rig12/speed"),
+        (79, "lab/rig13/speed"),
+    ];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let list = KeyIds::new(ids).expect("a valid list");
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::shared(list),
+            )
+            .expect("the session opens");
+        listed_ids_take_turns(&sim, &router, &engine, &ids, "lab/**");
     });
 }
