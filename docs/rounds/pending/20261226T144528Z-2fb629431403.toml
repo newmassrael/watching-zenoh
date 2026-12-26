@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite expects of wz's library for zenoh-pico's API that a repeated Frame or Fragment is dropped alone, the message under way left as it was. The change that retired the policy `stale-sn-chain` made the library do as zenoh does there (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`), and TP-FRAG-14 and TP-FRAG-17 still said that it fails, as zenoh-pico does, so the live run of the suite's cases was red on main. No test case of the suite expects a failure of wz's library for zenoh-pico's API any more.
+'''
+changes = '''
+- TP-FRAG-14 and TP-FRAG-17 are expected to pass on wz's library for zenoh-pico's API; zenoh-pico is still expected to fail both, by the sources the files already gave
+'''
+verification = '''
+- the cases of the suite on zenoh-pico and on wz's library for its API, live in a network namespace, end as their files say: 1 test passes, which was red on main before with these two cases alone
+- the suite's own 3 tests of its expectations pass
+'''
+carry = '''
+- a change of the product is not told which expected failures of the live runs it closes; TP-FRAG-11 alone still expects one of wz's libraries for zenoh's APIs
+'''
