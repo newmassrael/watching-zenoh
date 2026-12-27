@@ -762,6 +762,12 @@ impl OwedAnswers {
         self.held.lock().replies.holds_for(of)
     }
 
+    /// Whether no reply is held for any link: a reply refused for room before may be held now.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn holds_none(&self) -> bool {
+        self.held.lock().replies.is_empty()
+    }
+
     /// The query the oldest reply held for place `at` answers.
     pub(super) fn first_at(&self, at: usize) -> Option<UnsentFinal> {
         let held = self.held.lock();

@@ -203,7 +203,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 11;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 12;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -260,6 +260,16 @@ pub mod ext_interface {
         pub catalog_replay_depth_max: usize,
     }
 
+    /// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_OVER: u32 = 0;
+    /// `awaits` of `zext_after_answer_t`: room to go on with an answer.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_ROOM: u32 = 1;
+    /// `awaits` of `zext_after_answer_t`: the end of an answer left short, sent no final.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = 2;
+
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
@@ -268,7 +278,7 @@ pub mod ext_interface {
         pub context: *mut core::ffi::c_void,
         pub reserved_next: *mut core::ffi::c_void,
         pub reserved_waits: u32,
-        pub reserved: u32,
+        pub awaits: u32,
     }
 
     core_imports! {
@@ -715,6 +725,25 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
+    /// other.
+    #[repr(C)]
+    pub struct z_owned_query_t {
+        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+    }
+
+    /// A moved query (pico `z_moved_query_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_moved_query_t {
+        _opaque: [u8; 0],
+    }
+
+    /// An error reply's options (pico `z_query_reply_err_options_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_query_reply_err_options_t {
+        _opaque: [u8; 0],
+    }
+
     /// An owned query closure (pico `z_owned_closure_query_t`), three words of the core's.
     #[repr(C)]
     pub struct z_owned_closure_query_t {
@@ -783,6 +812,18 @@ pub mod query {
                 payload: *mut super::abi::z_moved_bytes_t,
                 options: *const z_query_reply_options_t,
             ) -> crate::result::ZResult;
+            pub fn z_query_reply_err(
+                query: *const z_loaned_query_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const z_query_reply_err_options_t,
+            ) -> crate::result::ZResult;
+            pub fn z_query_clone(
+                dst: *mut z_owned_query_t,
+                this_: *const z_loaned_query_t,
+            ) -> crate::result::ZResult;
+            pub fn z_query_loan(this_: *const z_owned_query_t) -> *const z_loaned_query_t;
+            pub fn z_query_move(this_: *mut z_owned_query_t) -> *mut z_moved_query_t;
+            pub fn z_query_drop(this_: *mut z_moved_query_t);
             pub fn z_queryable_move(queryable: *mut z_owned_queryable_t) -> *mut z_moved_queryable_t;
             pub fn z_undeclare_queryable(queryable: *mut z_moved_queryable_t)
                 -> crate::result::ZResult;

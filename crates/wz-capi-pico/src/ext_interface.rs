@@ -51,7 +51,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 11;
+pub const ZEXT_INTERFACE_MINOR: u16 = 12;
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -415,9 +415,20 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
 }
 
+/// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_OVER: u32 = wz_capi_port::Awaited::Over as u32;
+/// `awaits` of `zext_after_answer_t`: room to go on with an answer, once a reply of it was refused
+/// for want of it.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_capi_port::Awaited::Room as u32;
+/// `awaits` of `zext_after_answer_t`: the end of an answer left short, which is sent no final.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = wz_capi_port::Awaited::OverShort as u32;
+
 /// What runs once an answer is over, and what of it the library keeps while it waits
-/// (`zext_after_answer_t`): the caller sets `run` and `context` and zeroes the rest. Added in minor
-/// version 10.
+/// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
+/// in minor version 10.
 #[cfg(feature = "replay-cache")]
 #[repr(C)]
 pub struct zext_after_answer_t {
@@ -428,8 +439,9 @@ pub struct zext_after_answer_t {
     pub reserved_next: *mut c_void,
     /// Zero, then the library's.
     pub reserved_waits: u32,
-    /// Zero.
-    pub reserved: u32,
+    /// What it waits for, a `ZEXT_AFTER_ANSWER_*`. Zero, the end of the answer, before minor version
+    /// 12.
+    pub awaits: u32,
 }
 
 // The struct a program lends is the engine's node.
@@ -448,11 +460,20 @@ const _: () = {
 /// nothing is allocated for either. In a build with the replay cache, whose publisher sends what it
 /// held behind the answer it was held for. Added in minor version 10.
 ///
+/// Since minor version 12 `after` may wait for something else of the query (`awaits`).
+/// `ZEXT_AFTER_ANSWER_ROOM`, asked once a reply to it was refused with
+/// `_Z_ERR_TRANSPORT_TX_FAILED`: it runs once the session holds no reply back for a link with no
+/// room, so one of any size it sends is taken again, or once the answer is over; where that is so
+/// already it is refused with `Z_ERR_ENTITY_UNKNOWN`, and the caller replies again.
+/// `ZEXT_AFTER_ANSWER_OVER_SHORT`: the end of the answer, which takes no reply from here and is sent
+/// no final, whether or not `after` is taken for it, so its requester waits out its get rather than
+/// take the answer for the whole.
+///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
 /// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
 /// gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already; `Z_EINVAL` where `after`
-/// waits for `query` already or its `reserved` is not zero; `ZEXT_ERR_BUSY` where 32 other queries
+/// waits for `query` already or its `awaits` names nothing; `ZEXT_ERR_BUSY` where 32 other queries
 /// of the session are waited for.
 ///
 /// # Safety
@@ -476,11 +497,11 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         };
         // SAFETY: the caller's. Each field is read where it lies, since the engine may be writing
         // the ones it keeps.
-        let (run, reserved) = unsafe { ((*node.as_ptr()).run, (*node.as_ptr()).reserved) };
+        let (run, awaits) = unsafe { ((*node.as_ptr()).run, (*node.as_ptr()).awaits) };
         if run.is_none() {
             return Z_ERR_NULL;
         }
-        if reserved != 0 {
+        if wz_capi_port::Awaited::from_number(awaits).is_none() {
             return Z_EINVAL;
         }
         let Some((session, row)) = query.answered_on() else {
@@ -710,7 +731,7 @@ mod tests {
             context: core::ptr::addr_of_mut!(run).cast::<c_void>(),
             reserved_next: core::ptr::null_mut(),
             reserved_waits: 0,
-            reserved: 0,
+            awaits: ZEXT_AFTER_ANSWER_OVER,
         };
         let after = core::ptr::addr_of_mut!(after);
         // SAFETY: null is the case the door handles itself.
@@ -727,7 +748,7 @@ mod tests {
                     zext_interface_after_answer(query, after),
                     crate::result::Z_ERR_GENERIC
                 );
-                (*after).reserved = 1;
+                (*after).awaits = ZEXT_AFTER_ANSWER_OVER_SHORT + 1;
                 assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
                 (*after).run = None;
                 assert_eq!(zext_interface_after_answer(query, after), Z_ERR_NULL);

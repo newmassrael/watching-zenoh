@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! An answer of the replay cache longer than its link takes while the query's callback runs: it
+//! goes on as the link takes more, and a final says the answer is whole. The link to the asker
+//! takes as many writes as the test gives it room for (`Streams::give_room`), so where the answer
+//! stands is the test's, on every host.
+
+use std::ffi::{c_void, CStr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_pico::replay_publisher::*;
+use wz_capi_pico::{
+    z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_reply_t, z_owned_slice_t, z_query_consolidation_none, z_reply_is_ok,
+    z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
+    z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_OK,
+};
+use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
+
+use super::{config, dial, view, Peer, SUFFIX};
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+/// [`super::KEY`] followed by [`SUFFIX`].
+const ASKED: &CStr = c"demo/replay/one/replay-ask";
+const DEPTH: u32 = 8;
+const INSTANCES: u32 = 4;
+/// The frames a full cache holds, more than a batch of a link and the replies a session holds for it.
+const FRAMES: usize = (DEPTH * INSTANCES) as usize;
+const FRAME_BYTES: usize = 16_000;
+
+/// The parent file's profile of pieces, for frames as long as two bytes count.
+const LONG_SEGMENTS: &str = r#"{"name":"replay-door-long","segments":{"fields":[
+  {"name":"mark","bytes":1,"equals":"0x7E"},
+  {"name":"source","bytes":2},
+  {"name":"seq","bytes":2},
+  {"name":"whole","bytes":2},
+  {"name":"pos","bytes":2}],
+  "stream":["source"],"transfer":"seq","total":"whole","offset":"pos","total_max":65535}}"#;
+/// The bytes a piece has before its chunk.
+const PIECE_HEADER: usize = 9;
+const CHUNK: usize = 4_096;
+
+/// The bytes of the `at`th frame recorded.
+fn long_frame(at: usize) -> Vec<u8> {
+    let mut bytes = vec![at as u8 ^ 0x5c; FRAME_BYTES];
+    bytes[..8].copy_from_slice(&(at as u64).to_le_bytes());
+    bytes
+}
+
+/// The frames `at` counts, one behind the other: what an answer of them hands on.
+fn joined(at: std::ops::Range<usize>) -> Vec<u8> {
+    at.flat_map(long_frame).collect()
+}
+
+/// What a get was handed.
+#[derive(Default)]
+struct Asked {
+    /// The frames' bytes, in the order they came.
+    bytes: Vec<u8>,
+    errors: usize,
+    /// Replies that came behind an error.
+    past_error: usize,
+    done: bool,
+}
+
+unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+    let mut asked = (*context.cast_const().cast::<Mutex<Asked>>())
+        .lock()
+        .unwrap();
+    if !z_reply_is_ok(reply) {
+        asked.errors += 1;
+        return;
+    }
+    if asked.errors > 0 {
+        asked.past_error += 1;
+    }
+    let mut slice: z_owned_slice_t = std::mem::zeroed();
+    let copied = z_bytes_to_slice(z_sample_payload(z_reply_ok(reply)), &mut slice);
+    assert_eq!(copied, Z_OK);
+    let loan = z_slice_loan(&slice);
+    let bytes = std::slice::from_raw_parts(z_slice_data(loan), z_slice_len(loan));
+    let header = match SessionPolicy::from_build().replay_reply_shape() {
+        ReplayReplyShape::FramePerSample => 0,
+        ReplayReplyShape::Segmented => PIECE_HEADER,
+    };
+    asked.bytes.extend_from_slice(&bytes[header..]);
+    z_slice_drop(z_slice_move(&mut slice));
+}
+
+unsafe extern "C" fn on_done(context: *mut c_void) {
+    let asked = Arc::from_raw(context.cast_const().cast::<Mutex<Asked>>());
+    asked.lock().unwrap().done = true;
+}
+
+/// Ask the cache from `session`, for longer than every wait below: a get that ends ends by its
+/// final.
+unsafe fn ask(session: &Node) -> Arc<Mutex<Asked>> {
+    let asked: Arc<Mutex<Asked>> = Arc::default();
+    let mut closure = std::mem::zeroed();
+    let context = Arc::into_raw(Arc::clone(&asked)).cast_mut().cast();
+    assert_eq!(
+        z_closure_reply(&mut closure, Some(on_reply), Some(on_done), context),
+        Z_OK
+    );
+    let key = view(ASKED);
+    let mut options: z_get_options_t = std::mem::zeroed();
+    z_get_options_default(&mut options);
+    options.timeout_ms = 600_000;
+    options.consolidation = z_query_consolidation_none();
+    assert_eq!(
+        z_get(
+            z_session_loan(&**session),
+            z_view_keyexpr_loan(&key),
+            std::ptr::null(),
+            z_closure_reply_move(&mut closure),
+            &mut options,
+        ),
+        Z_OK
+    );
+    asked
+}
+
+/// A session that asks, a peer whose full cache answers it, and the index of the peer's transport.
+struct Pair {
+    world: World,
+    streams: Arc<Streams>,
+    asker: Node,
+    peer: Peer,
+    answers: usize,
+}
+
+impl Pair {
+    unsafe fn new() -> Self {
+        let world = World::new();
+        let streams = Streams::new();
+        let asker = streams.open_listening(&world, &mut config());
+        let answers = streams.next_session();
+        let peer = Peer::shaped(dial(&world, &streams), DEPTH, INSTANCES, FRAME_BYTES);
+        let pair = Self {
+            world,
+            streams,
+            asker,
+            peer,
+            answers,
+        };
+        for at in 0..FRAMES {
+            pair.record(at);
+        }
+        let served = pair.peer.serve_as(SUFFIX, LONG_SEGMENTS, CHUNK);
+        assert_eq!(served, Z_OK);
+        pair.world.for_ms(100);
+        pair
+    }
+
+    /// Record the `at`th frame, on the instances in turn.
+    unsafe fn record(&self, at: usize) {
+        let bytes = long_frame(at);
+        assert_eq!(
+            zext_replay_publisher_record(
+                zext_replay_publisher_loan(&self.peer.cache),
+                at % INSTANCES as usize,
+                at as u64 * 10,
+                bytes.as_ptr(),
+                bytes.len(),
+            ),
+            Z_OK
+        );
+    }
+
+    unsafe fn phase(&self) -> u8 {
+        zext_replay_publisher_get_phase(zext_replay_publisher_loan(&self.peer.cache))
+    }
+
+    /// Ask, the answers' link taking `sends` writes more, until the answer has begun and the link
+    /// has no room for the rest.
+    unsafe fn ask_with_room_for(&self, sends: usize) -> Arc<Mutex<Asked>> {
+        self.streams.give_room(self.answers, Some(sends));
+        let refused = self.streams.refused_for_room();
+        let asked = ask(&self.asker);
+        self.world.until("the answer to fill its link", || {
+            self.phase() == ZEXT_REPLAY_SERVING_ANSWERING
+                && self.streams.refused_for_room() > refused
+        });
+        asked
+    }
+
+    /// Give the answers' link room for one write a turn until `done` holds.
+    fn trickle(&self, what: &str, done: impl Fn() -> bool) {
+        self.world.until(what, || {
+            self.streams.give_room(self.answers, Some(1));
+            done()
+        });
+        self.streams.give_room(self.answers, None);
+    }
+
+    unsafe fn finish(self) {
+        self.peer.finish(&self.world);
+        self.world.close(self.asker);
+    }
+}
+
+/// An answer of more frames than its link and its session take in the callback reaches its asker
+/// whole and in order, its final behind the last of it. The CONTROL is the turns the link takes
+/// nothing in: the asker has less than the whole then, and its get is not over. Turned red by a
+/// cache that ends its answer at the first reply refused, one that sends the refused frame again
+/// from its start or skips it, or one that goes on once and no more.
+#[test]
+fn a_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
+    let _program = crate::programs::admit();
+    // SAFETY: fresh sessions and handles, let go of before the test ends.
+    unsafe {
+        let pair = Pair::new();
+        let asked = pair.ask_with_room_for(2);
+        pair.world.for_ms(100);
+        {
+            let asked = asked.lock().unwrap();
+            assert!(
+                asked.bytes.len() < FRAMES * FRAME_BYTES && !asked.done,
+                "CONTROL: a part of the answer, and no final"
+            );
+        }
+        pair.trickle("the whole answer", || asked.lock().unwrap().done);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.errors, 0);
+            assert!(asked.bytes == joined(0..FRAMES), "every frame, in order");
+        }
+        pair.world.until("the answer to be over", || {
+            pair.phase() == ZEXT_REPLAY_SERVING_IDLE
+        });
+        pair.finish();
+    }
+}
+
+/// Queries that come while an answer goes on are answered after it, in the order they came and each
+/// whole, of the cache as it is at its turn: a frame recorded meanwhile is in theirs and not in the
+/// first's. The CONTROL is the first answer. Turned red by a snapshot taken over the answer under
+/// way, a query that waits left unanswered, or a line served from its other end.
+#[test]
+fn queries_that_come_while_a_long_answer_goes_on_wait_for_their_turn() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let first = pair.ask_with_room_for(2);
+        let second = ask(&pair.asker);
+        pair.world.for_ms(50);
+        let third = ask(&pair.asker);
+        pair.world.for_ms(50);
+        pair.record(FRAMES);
+        let of = |asked: &Mutex<Asked>| {
+            let asked = asked.lock().unwrap();
+            (asked.bytes.len(), asked.done)
+        };
+        pair.trickle("the first answer", || of(&first).1);
+        assert!(first.lock().unwrap().bytes == joined(0..FRAMES), "CONTROL");
+        assert!(!of(&second).1, "the second is behind the first");
+        pair.trickle("the second answer", || of(&second).1);
+        assert!(!of(&third).1, "the third is behind the second");
+        pair.trickle("the third answer", || of(&third).1);
+        // The oldest frame of the first instance gave its place to the new one.
+        let ring = joined(1..FRAMES + 1);
+        for asked in [&second, &third] {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.errors, 0);
+            assert!(asked.bytes == ring, "the ring as it was at its turn");
+        }
+        pair.finish();
+    }
+}
+
+/// A cache dropped while its answer goes on, and while a query waits behind it, tells both askers an
+/// error before their finals and reads nothing more of the program's storage, which the test writes
+/// over. The CONTROL is what came before the error: whole frames of the answer and not all of them.
+/// Turned red by a final alone behind a part of the answer, or a frame read out of the storage after
+/// the drop.
+#[test]
+fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above; the storage is the program's once the cache is dropped.
+    unsafe {
+        let mut pair = Pair::new();
+        let first = pair.ask_with_room_for(2);
+        let second = ask(&pair.asker);
+        pair.world.for_ms(50);
+        zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
+        pair.peer._storage.fill(0xee);
+        pair.trickle("both gets to end", || {
+            [&first, &second]
+                .iter()
+                .all(|asked| asked.lock().unwrap().done)
+        });
+        for (asked, some) in [(&first, true), (&second, false)] {
+            let asked = asked.lock().unwrap();
+            assert_eq!((asked.errors, asked.past_error), (1, 0), "an error, last");
+            assert_eq!(!asked.bytes.is_empty(), some);
+            assert!(
+                asked.bytes.len() < FRAMES * FRAME_BYTES
+                    && joined(0..FRAMES).starts_with(&asked.bytes),
+                "CONTROL: a part of the answer"
+            );
+        }
+        pair.finish();
+    }
+}
+
+/// An answer whose link is lost under way ends, so the next query, over the link dialled again, is
+/// answered whole. The CONTROL is the answer under way before the loss. Turned red by a turn no one
+/// gives back.
+#[test]
+fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let _lost = pair.ask_with_room_for(2);
+        pair.streams.lose();
+        pair.streams.give_room(pair.answers, None);
+        pair.world.until("the answer to be over", || {
+            pair.phase() == ZEXT_REPLAY_SERVING_IDLE
+        });
+        pair.world.until("the link to be up again", || {
+            pair.world.faces_up(&pair.asker) > 0 && pair.world.faces_up(&pair.peer.session) > 0
+        });
+        pair.world.for_ms(100);
+        let asked = ask(&pair.asker);
+        pair.world
+            .until("the next answer", || asked.lock().unwrap().done);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.errors, 0);
+        assert!(asked.bytes == joined(0..FRAMES));
+        drop(asked);
+        pair.finish();
+    }
+}

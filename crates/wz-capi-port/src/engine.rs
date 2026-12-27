@@ -706,7 +706,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// what the program sends from there goes out behind the Final. Run with no lock of the engine
     /// held, on the thread that ended the answer or found it ended; the close of the session runs
     /// what waits still. Several nodes may wait for one query, and one node for several, run once for
-    /// each; the engine allocates for none. Refused, it runs nothing for that query
+    /// each; the engine allocates for none. A node may wait instead for the room to go on with the
+    /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
+    /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first has room already, or no query
+    /// left to answer. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
     /// over, the provided answer.
     ///

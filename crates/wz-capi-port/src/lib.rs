@@ -154,7 +154,7 @@ pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 #[cfg(feature = "replay-cache")]
-pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun};
+pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited};
 pub use wz_session_core::callbacks::EngineDeliveries;
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // A hold on a declaration and what it asks of its session are the core's, where the count it is

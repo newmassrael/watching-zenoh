@@ -90,6 +90,13 @@ typedef uint8_t zext_replay_live_t;
  * reads behind an answer's final is live. That holds of up to 32 queries of one
  * session answered at once, every publisher of it counted together: the final
  * of one past them is not waited for, and what is held may leave before it.
+ * An answer longer than its link takes at once goes on past the query's
+ * callback, each time the session has room again, and the queries that come
+ * meanwhile, up to 32, are answered after it in the order they came. A final
+ * says that every frame of the answer went before it, but behind an error
+ * reply, which ends an answer that cannot be finished: the cache was dropped,
+ * a reply is refused though there is room, or the query came past those 32. An
+ * answer no error can be sent for either is sent no final.
  *
  * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
  * queryable declared on the suffixed key, and asks each such publisher each

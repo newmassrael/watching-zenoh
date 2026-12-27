@@ -24312,15 +24312,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: wz_capi_port::QueryRow,
         node: NonNull<wz_capi_port::AfterAnswer>,
     ) -> Result<(), wz_capi_port::AfterRefused> {
+        use wz_capi_port::Awaited;
         // SAFETY: the caller's.
-        unsafe { self.answered.keep(node, row, |row| self.answers(row)) }
+        let awaited = unsafe { node.as_ref() }.awaited();
+        if awaited == Awaited::OverShort {
+            self.plane
+                .with_holds(|holds| holds.give_up(row.generation, row.rid));
+        }
+        let waits = |row| self.answers(row) && !(awaited == Awaited::Room && self.has_reply_room());
+        // SAFETY: the caller's.
+        unsafe { self.answered.keep(node, row, waits) }
+    }
+
+    /// Whether a reply refused for want of room may be made again: the session holds none back for a
+    /// link that had no room. Where none is ever held, each waited for its link's room in its call.
+    #[cfg(feature = "replay-cache")]
+    fn has_reply_room(&self) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            self.answers_owed.holds_none()
+        }
+        #[cfg(not(wz_owes_answers))]
+        {
+            true
+        }
     }
 
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
     /// here, its Final sent by this call. Without one, what waits for any query of a link whose
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
-    /// the call that ends it alone. Called with nothing of the session held.
+    /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
+    /// once there is some. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
@@ -24332,7 +24355,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None if row.generation == query::LOCAL_QUERY => false,
             None => true,
         };
-        self.answered.run(&|row| names(row) && !self.answers(row));
+        self.answered.run(&|room, row| {
+            if room {
+                self.has_reply_room() || !self.answers(row)
+            } else {
+                names(row) && !self.answers(row)
+            }
+        });
     }
 
     /// Whether the query `row` names is being answered: a callback runs on it, the program keeps

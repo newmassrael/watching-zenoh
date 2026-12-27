@@ -138,6 +138,9 @@ mod replay_types {
         view::query::z_moved_queryable_t => crate::query::z_moved_queryable_t,
         view::query::z_queryable_options_t => crate::query::z_queryable_options_t,
         view::query::z_query_reply_options_t => crate::query::z_query_reply_options_t,
+        view::query::z_owned_query_t => crate::query::z_owned_query_t,
+        view::query::z_moved_query_t => crate::query::z_moved_query_t,
+        view::query::z_query_reply_err_options_t => crate::query::z_query_reply_err_options_t,
         view::get::z_loaned_reply_t => crate::get::z_loaned_reply_t,
         view::get::z_owned_closure_reply_t => crate::get::z_owned_closure_reply_t,
         view::get::z_moved_closure_reply_t => crate::get::z_moved_closure_reply_t,
@@ -390,6 +393,11 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(query::z_declare_queryable(_, _, _, _, _));
     same_fn!(query::z_query_keyexpr(_));
     same_fn!(query::z_query_reply(_, _, _, _));
+    same_fn!(query::z_query_reply_err(_, _, _));
+    same_fn!(query::z_query_clone(_, _));
+    same_fn!(query::z_query_loan(_));
+    same_fn!(query::z_query_move(_));
+    same_fn!(query::z_query_drop(_));
     same_fn!(query::z_queryable_move(_));
     same_fn!(query::z_undeclare_queryable(_));
     same_fn!(ext_interface::zext_interface_declare_history_queryable(
@@ -746,8 +754,9 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
-        run, context, reserved_next, reserved_waits, reserved
+        run, context, reserved_next, reserved_waits, awaits
     );
+    same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(
         view::pubsub::z_owned_closure_sample_t,
         crate::pubsub::z_owned_closure_sample_t

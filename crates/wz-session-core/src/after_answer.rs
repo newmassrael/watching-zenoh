@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a program runs once the answer to a query is over: the nodes that wait ([`AfterAnswer`]),
-//! each in its caller's memory, and the queries they wait for ([`AnswerWaits`]).
+//! each in its caller's memory, and the queries they wait for ([`AnswerWaits`]). A node may wait
+//! instead for the room to go on with an answer its links had none for ([`Awaited`]).
 //!
 //! Several nodes may wait for one query, as every queryable it reaches answers it, and one node for
 //! several, as a queryable answers one query while the Final of another waits for its link's room. So
@@ -17,6 +18,32 @@ use core::ptr::NonNull;
 use crate::bounded::{BoundedVec, SeqsGrow, Static};
 use crate::wire_id::RequestId;
 
+/// What a node waits for of a query, the number a C caller writes in its node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Awaited {
+    /// The end of its answer: its callbacks returned, nothing keeps it, and its Final left.
+    Over = 0,
+    /// Room to go on with its answer after a reply was refused for want of it: the session holds no
+    /// reply back for a link, or the answer is over.
+    Room = 1,
+    /// The end of its answer, which is left short: no Final of it leaves, so its requester waits
+    /// out its get rather than take what it was sent for the whole.
+    OverShort = 2,
+}
+
+impl Awaited {
+    /// The one `number` names.
+    pub const fn from_number(number: u32) -> Option<Self> {
+        match number {
+            0 => Some(Self::Over),
+            1 => Some(Self::Room),
+            2 => Some(Self::OverShort),
+            _ => None,
+        }
+    }
+}
+
 /// A function of a C program and its context, run once for each answer the node waits for, with the
 /// link that keeps it in a session's list meanwhile. Laid out for C, whose caller lends one.
 #[repr(C)]
@@ -27,8 +54,8 @@ pub struct AfterAnswer {
     next: Cell<*const AfterAnswer>,
     /// The queries it waits for, a bit for each place of the table; in the list while any is set.
     waits: Cell<u32>,
-    /// Zero: the word a 64-bit layout pads with, named so that a caller zeroes it.
-    _reserved: u32,
+    /// What it waits for ([`Awaited`]), the same of every query it is kept for.
+    awaited: u32,
 }
 
 impl AfterAnswer {
@@ -37,12 +64,29 @@ impl AfterAnswer {
         run: unsafe extern "C" fn(context: *mut c_void),
         context: *mut c_void,
     ) -> Self {
+        Self::awaiting(run, context, Awaited::Over)
+    }
+
+    /// [`Self::new`], for a node that waits for `awaited` of each query.
+    pub const fn awaiting(
+        run: unsafe extern "C" fn(context: *mut c_void),
+        context: *mut c_void,
+        awaited: Awaited,
+    ) -> Self {
         Self {
             run,
             context,
             next: Cell::new(core::ptr::null()),
             waits: Cell::new(0),
-            _reserved: 0,
+            awaited: awaited as u32,
+        }
+    }
+
+    /// What it waits for; the end of an answer for a number that names nothing.
+    pub const fn awaited(&self) -> Awaited {
+        match Awaited::from_number(self.awaited) {
+            Some(awaited) => awaited,
+            None => Awaited::Over,
         }
     }
 }
@@ -96,6 +140,8 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     last: *const AfterAnswer,
     /// The places of the table a query is waited for in.
     used: u32,
+    /// The places whose query is waited for to have room ([`Awaited::Room`]), the others' to be over.
+    rooms: u32,
     /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
     /// its place: the places are given from the first on, so one past them all is the next row.
     queries: WaitedQueries<P>,
@@ -114,6 +160,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         Self {
             last: core::ptr::null(),
             used: 0,
+            rooms: 0,
             queries,
             closed: false,
         }
@@ -132,11 +179,13 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         self.queries.get(mask.trailing_zeros() as usize).copied()
     }
 
-    /// The place of `query`: the one it is waited for in already, else the first free, which is one
-    /// given before or the next row.
-    fn place_for(&mut self, query: WaitedQuery) -> Option<u32> {
+    /// The place of `query` waited for its `room` or its end: the one it is waited for in already,
+    /// else the first free, which is one given before or the next row.
+    fn place_for(&mut self, query: WaitedQuery, room: bool) -> Option<u32> {
         let places = || (0..u32::BITS).map(|at| 1_u32.rotate_left(at));
-        if let Some(mask) = places().find(|&mask| self.query(mask) == Some(query)) {
+        let waited =
+            |&mask: &u32| self.query(mask) == Some(query) && (self.rooms & mask != 0) == room;
+        if let Some(mask) = places().find(waited) {
             return Some(mask);
         }
         let mask = places().find(|mask| self.used & mask == 0)?;
@@ -144,11 +193,16 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             Some(place) => *place = query,
             None => self.queries.push(query).ok()?,
         }
+        self.rooms = if room {
+            self.rooms | mask
+        } else {
+            self.rooms & !mask
+        };
         Some(mask)
     }
 
-    /// Have `node` run once the answer to `query` is over. The caller has read that it is not, after
-    /// it told whoever ends an answer to look here.
+    /// Have `node` run once what it waits for of `query` has come ([`AfterAnswer::awaited`]). The
+    /// caller has read that it has not, after it told whoever brings it to look here.
     ///
     /// # Safety
     /// `node` is laid out as an [`AfterAnswer`], its function and context set and the rest zero
@@ -163,10 +217,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         if self.closed {
             return Err(AfterRefused::Over);
         }
-        let query = WaitedQuery { generation, rid };
-        let mask = self.place_for(query).ok_or(AfterRefused::Full)?;
         // SAFETY: the caller's.
         let kept = unsafe { node.as_ref() };
+        let query = WaitedQuery { generation, rid };
+        let room = kept.awaited() == Awaited::Room;
+        let mask = self.place_for(query, room).ok_or(AfterRefused::Full)?;
         let waits = kept.waits.get();
         if waits & mask != 0 {
             return Err(AfterRefused::Waits);
@@ -180,9 +235,10 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         Ok(())
     }
 
-    /// Take one run of a node that waits for a query `over` answers for, in no order a caller may
-    /// count on, `None` once no more is to run. The caller runs it with the table let go of, and asks again.
-    pub fn take_over(&mut self, over: &dyn Fn(u64, RequestId) -> bool) -> Option<AfterRun> {
+    /// Take one run of a node that waits for a query `over` answers for, asked with whether the node
+    /// waits for its room and not for its end, in no order a caller may count on, `None` once no more
+    /// is to run. The caller runs it with the table let go of, and asks again.
+    pub fn take_over(&mut self, over: &dyn Fn(bool, u64, RequestId) -> bool) -> Option<AfterRun> {
         let mut left = self.used;
         while left != 0 {
             let mask = 1_u32.rotate_left(left.trailing_zeros());
@@ -190,7 +246,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             let Some(WaitedQuery { generation, rid }) = self.query(mask) else {
                 continue;
             };
-            if !over(generation, rid) {
+            if !over(self.rooms & mask != 0, generation, rid) {
                 continue;
             }
             if let Some(run) = self.take_of(mask) {
@@ -204,7 +260,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// Take one run of any node, as [`Self::take_over`], and keep none from here on.
     pub fn close(&mut self) -> Option<AfterRun> {
         self.closed = true;
-        self.take_over(&|_, _| true)
+        self.take_over(&|_, _, _| true)
     }
 
     /// Take a node's run for the query of the place `mask`: the node leaves the list with the last
@@ -268,7 +324,7 @@ mod tests {
     }
 
     fn run_over<P: SeqsGrow>(waits: &mut AnswerWaits<P>, over: &dyn Fn(u64, RequestId) -> bool) {
-        while let Some(run) = waits.take_over(over) {
+        while let Some(run) = waits.take_over(&|_, generation, rid| over(generation, rid)) {
             run.run();
         }
     }
@@ -297,7 +353,7 @@ mod tests {
         let mut given = [RequestId::from_ne_bytes([OTHER; 4]); MOST_QUERIES];
         assert!(waits.is_empty());
         assert_eq!(rids(), given, "the making wrote one");
-        assert!(waits.take_over(&|_, _| true).is_none());
+        assert!(waits.take_over(&|_, _, _| true).is_none());
         for (ran_before, rid) in [(0, 7), (1, 8)] {
             assert_eq!(ran.get(), ran_before);
             assert_eq!(keep(&mut waits, &node, (1, rid)), Ok(()));
@@ -334,6 +390,48 @@ mod tests {
         assert_eq!(keep(&mut waits, &nodes[0], (1, 7)), Ok(()), "kept again");
         run_over(&mut waits, &|_, _| true);
         assert_eq!(ran[0].get(), 2);
+    }
+
+    /// One query is waited for its room and for its end by two nodes at once, each run by what it waits
+    /// for alone, and the place of the one that ran is given to a wait of the other kind. Turned red
+    /// by a table that names a query's place by the query alone, or that keeps the kind of the wait a
+    /// place held before.
+    #[test]
+    fn a_wait_for_room_and_one_for_the_end_are_apart() {
+        let ran: [Cell<u32>; 2] = Default::default();
+        let end = node(&ran[0]);
+        let context = core::ptr::from_ref(&ran[1]).cast_mut().cast();
+        let room = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
+        let run = |waits: &mut AnswerWaits, room: bool| {
+            while let Some(run) = waits.take_over(&|for_room, _, _| for_room == room) {
+                run.run();
+            }
+        };
+        run(&mut waits, true);
+        assert_eq!(ran.each_ref().map(Cell::get), [0, 1], "the room alone");
+        assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()), "waits again");
+        run(&mut waits, false);
+        assert_eq!(ran.each_ref().map(Cell::get), [1, 1], "the end alone");
+        run(&mut waits, true);
+        assert!(waits.is_empty());
+        assert_eq!(keep(&mut waits, &end, (1, 8)), Ok(()), "a place of a room");
+        run(&mut waits, true);
+        assert_eq!(ran.each_ref().map(Cell::get), [1, 2]);
+        run(&mut waits, false);
+        assert_eq!(ran.each_ref().map(Cell::get), [2, 2]);
+    }
+
+    /// Each number a C caller writes names what it waits for, and no other does. Turned red by two
+    /// that share a number.
+    #[test]
+    fn each_number_names_one_wait() {
+        for awaited in [Awaited::Over, Awaited::Room, Awaited::OverShort] {
+            assert_eq!(Awaited::from_number(awaited as u32), Some(awaited));
+        }
+        assert_eq!(Awaited::from_number(3), None);
     }
 
     /// A node is refused where it waits for the query already, and where as many other queries are
