@@ -455,7 +455,7 @@ The take is a body of its own, `take_for_faces`, whose frame is gone before the 
 | body | what lies on its frame |
 |---|---|
 | `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
-| `put_on_faces` | what the take left (`TakenPut`: the record, the key's name, the faces), the leg, the wait |
+| `put_on_faces` | what the take left (`TakenPut`: the record and the key's name; the faces beside it), the leg, the wait |
 | `put_on_faces_told` | the places of a report, for a put that states one |
 
 | deleted | what stands for it |

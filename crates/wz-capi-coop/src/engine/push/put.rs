@@ -539,7 +539,7 @@ struct TakenPut<'r> {
 #[cfg(wz_face_places)]
 enum TakenTo<'r> {
     /// To the faces its take found up, its key as the session's tables name it on each one's leg.
-    Faces(NamedKey<'r>, DroppedOn),
+    Faces(NamedKey<'r>),
     /// To the groups' rows alone, those named or, where `None`, every one: every face rests, and no
     /// table of the session names the key.
     #[cfg(feature = "group")]
@@ -3137,7 +3137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")] routed: bool,
         #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
-        let taken = match self.take_for_faces(
+        let (taken, reached) = match self.take_for_faces(
             put,
             droppable,
             #[cfg(feature = "router")]
@@ -3163,8 +3163,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_write_reports)]
             report: reported,
         };
-        let (named, reached) = match &taken.to {
-            TakenTo::Faces(named, reached) => (*named, reached),
+        let reached = &reached;
+        let named = match &taken.to {
+            TakenTo::Faces(named) => *named,
             #[cfg(feature = "group")]
             TakenTo::Groups(groups_to) => {
                 return (
@@ -3301,9 +3302,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The take of [`Self::put_on_faces`]: it answers `put` (`Self::decide_put`), names its key on
     /// the faces' legs, reads the faces and the groups it goes to and notes them in `reported`, and
-    /// keeps the plan of a bare put that found none. What the legs read of the put, or what the put
-    /// is answered where none is sent: with `None` where the take was not made, as no row the put
-    /// may reach is awake or the session is closed.
+    /// keeps the plan of a bare put that found none. What the legs read of the put, with the faces it
+    /// reached, none for a put to the groups alone; or what the put is answered where none is sent:
+    /// with `None` where the take was not made, as no row the put may reach is awake or the
+    /// session is closed.
     // Out of line: the legs are sent once this frame is gone, so what the decision is made from
     // lies under no send.
     #[cfg(wz_face_places)]
@@ -3314,7 +3316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
         #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
-    ) -> Result<TakenPut<'p>, (Option<Answer<'p>>, Result<usize, FanoutError>)> {
+    ) -> Result<(TakenPut<'p>, DroppedOn), (Option<Answer<'p>>, Result<usize, FanoutError>)> {
         // A session whose transport is its group builds no face's leg: its put is the group's one
         // write, and no face's row is looked at.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
@@ -3436,12 +3438,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(report) = reported {
                 core.0.note_group_members(report, groups_to);
             }
-            return Ok(TakenPut {
+            let taken = TakenPut {
                 put: publication,
                 to: TakenTo::Groups(groups_to),
                 #[cfg(any(feature = "multicast-beside-unicast", wz_atomic_tx))]
                 beside: None,
-            });
+            };
+            return Ok((taken, DroppedOn::none(0)));
         }
         // An empty key names nothing a link carries.
         let Some(named) = Self::named_of(&core.0, &publication, &reach) else {
@@ -3486,15 +3489,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let reached = &reached;
             self.keep_plan(&core.0, put, &publication, named, reached, deciding);
         }
-        Ok(TakenPut {
+        let taken = TakenPut {
             put: publication,
-            to: TakenTo::Faces(named, reached),
+            to: TakenTo::Faces(named),
             #[cfg(all(
                 feature = "group",
                 any(feature = "multicast-beside-unicast", wz_atomic_tx)
             ))]
             beside: groups_to,
-        })
+        };
+        Ok((taken, reached))
     }
 
     /// The faces' part of `put` where every face shares the session's send lock
