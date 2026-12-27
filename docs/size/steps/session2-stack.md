@@ -1750,3 +1750,26 @@ The two chains, in bytes, each step's share estimated from the slot tables:
 
 The answer's chain is still 78 over by this count: what is left of it is found once the frames of
 this step are read.
+
+### 9.35 S2K-12: each kind of change is written in a function of its own
+
+What fills the four frames a change of the declarations is told through was read at 892e2b20e2e
+(one-thread named profile, the replay of the watch scene): 1,072 bytes, of which 170 are read again
+after the send. Of the rest 300 belong to arms the change does not take.
+
+- `write_change` calls one function a kind: `write_entity`, `write_declaration` (a key expression's
+  declaration, and a retraction), `write_interest` and `end_transfer`. The parts of a retraction, the
+  names of an interest and the message of a transfer's end lie under no entity's declaration.
+- `send_told` takes its six arguments in registers, so `Reach::send` lays no closure and no value of
+  it. A change that goes with its key's message goes through `send_with_key`, whose frame alone holds
+  that message.
+
+| frame | read | expected |
+|---|--:|--:|
+| `write_declaration`, now `write_entity` | 192 | 112 |
+| the closure of `Reach::send`, now `send_told` | 192 | 64 |
+| `Reach::send` | 96 | 48 |
+
+Expected 256 bytes less under every declaration told to a link, in either session. A change with its
+key beside it holds `send_with_key` besides, about 100. What `walk_owed` (592) and `declare_row`
+(704) hold for a refusal and for a row told ahead are the next steps of this row.
