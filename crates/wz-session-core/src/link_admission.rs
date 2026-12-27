@@ -245,7 +245,9 @@ pub fn judge_second_link_by(
 ///
 /// 1. [`LinkAdmission::open`]: a link of this direction exists (before any zid is known).
 /// 2. [`LinkAdmission::reserve`]: the zid of the node on the other end is known (the initiator at
-///    the InitAck, the acceptor at the OpenSyn). `false` closes the link.
+///    the InitAck, the acceptor at the OpenSyn). `false` closes the link, but one that waits for
+///    the end of this node's own dial to the same node ([`LinkAdmission::waits`]), which is asked
+///    again then.
 /// 3. [`LinkAdmission::confirm`]: the initiator is about to take the OpenAck. `false` closes the
 ///    link, which a rival that the rule prefers has superseded since the reservation. The acceptor
 ///    has nothing to confirm: its reservation is its admission.
@@ -289,6 +291,13 @@ pub trait LinkAdmission: Send + Sync {
     fn has_row(&self, _token: u64) -> bool {
         true
     }
+    /// Whether the link `token`, which [`Self::reserve`] did not admit, waits for the end of a
+    /// link this node dialled to the same node in place of being refused: it is answered nothing
+    /// yet, and [`Self::reserve`] is asked of it again once that dial was confirmed or released.
+    /// An admission that answers every link at once has none that waits, the default.
+    fn waits(&self, _token: u64) -> bool {
+        false
+    }
 }
 
 /// A link's place in a node's [`LinkAdmission`], released when the link's session is dropped.
@@ -328,6 +337,7 @@ enum LeaseAsk<'z> {
     Confirm(u64),
     Release(u64),
     HasRow(u64),
+    Waits(u64),
 }
 
 /// `ask` put to `admission`: a token as it is, a verdict as 0 or 1, and 0 for a release.
@@ -347,6 +357,7 @@ fn answer_lease<A: LinkAdmission + ?Sized>(admission: &A, ask: LeaseAsk<'_>) -> 
             0
         }
         LeaseAsk::HasRow(token) => u64::from(admission.has_row(token)),
+        LeaseAsk::Waits(token) => u64::from(admission.waits(token)),
     }
 }
 
@@ -476,6 +487,11 @@ impl LinkLease {
     /// See [`LinkAdmission::has_row`].
     pub fn has_row(&self) -> bool {
         self.authority.asked(LeaseAsk::HasRow(self.token)) != 0
+    }
+
+    /// See [`LinkAdmission::waits`].
+    pub fn waits(&self) -> bool {
+        self.authority.asked(LeaseAsk::Waits(self.token)) != 0
     }
 
     /// See [`LinkAdmission::release`]. Called by the node when the link's face leaves, and by the
@@ -632,8 +648,24 @@ fn rival_says(
 /// - One that is still in its handshake and went the other way is two nodes that dialled each
 ///   other at the same moment. Each end sees the two reservations in an order of its own, so the
 ///   rule reads only what both ends read alike, the zids ([`judge_second_link_by`]): the link the
-///   lower zid dialled is kept, and the other is SUPERSEDED, which its initiator learns at
+///   lower zid dialled is kept. A new link the rule keeps over the node's own dial, whose OpenSyn
+///   is sent, WAITS for that dial's end where the engine asks for it again then
+///   ([`LinkBook::wait_for_own_dials`]); elsewhere the dial is SUPERSEDED, which it learns at
 ///   [`LinkBook::confirm`] and closes on before it has declared anything.
+///
+/// # A peer that does not know the rule
+///
+/// Upstream's node asks none of this of its own dial: it answers every OpenSyn it has room for,
+/// holds the link as established from there, and keeps two links that crossed in one transport. An
+/// OpenSyn sent to it cannot be taken back. A dial closed after it, at the OpenAck, is a transport
+/// that node had up and saw closed, the link it dialled itself with it
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `pub(crate) async fn del_link(&self, link: Link) -> ZResult<()> {`).
+/// So the node's own dial is let end first and the peer's link is answered by how it ended: refused
+/// with `MAX_LINKS` before any OpenAck where the peer took the dial, and admitted where the dial was
+/// refused, closed or not answered in time. The peer sees one link established and none closed after.
+/// Two nodes of this rule end as before: the one whose dial the rule keeps refuses the other's at
+/// its OpenSyn, waiting for nothing, so the two never wait for each other.
 ///
 /// Only a link whose acceptor admitted it and whose initiator confirmed it carries a declaration
 /// in either direction, because the acceptor answers the OpenSyn it admitted and the initiator
@@ -689,6 +721,9 @@ pub struct LinkBook<P: Storage = Heap> {
     /// off, only the dial role's link is asked about, and refused by an established link to its
     /// node alone ([`Self::judge_links`]).
     judges: bool,
+    /// Whether a link the rule keeps over a dial of this node still in its handshake waits for the
+    /// dial's end ([`Self::wait_for_own_dials`]).
+    waits: bool,
     /// Whether a link taken off a port takes the place of each link held to the same node: the
     /// answer of the node's package where its `link-takeover` is `package`, else none
     /// ([`Self::take_over_links`]).
@@ -784,6 +819,7 @@ impl<P: SeqsGrow> LinkBook<P> {
             rows: rows.most,
             links: rows.links,
             judges: true,
+            waits: false,
             #[cfg(feature = "carries-link-takeover")]
             takes_over: None,
         }
@@ -795,6 +831,15 @@ impl<P: SeqsGrow> LinkBook<P> {
     /// node it reaches ([`Self::open_dial_role`]). A table judges every link until told.
     pub fn judge_links(&mut self, judges: bool) {
         self.judges = judges;
+    }
+
+    /// Have a link the rule keeps over a dial of this node still in its handshake wait for the
+    /// dial's end where `waits`, in place of superseding the dial: the peer may have taken the
+    /// dial's OpenSyn already (the table's own documentation). Stated by an engine that asks the
+    /// table for each link that waits ([`Self::waits`]) again once a dial of the node ended or was
+    /// confirmed; a table whose engine asks once supersedes, as it does until told.
+    pub fn wait_for_own_dials(&mut self, waits: bool) {
+        self.waits = waits;
     }
 
     /// Have a link taken off a port take the place of each link held to the same node that
@@ -849,6 +894,17 @@ impl<P: SeqsGrow> LinkBook<P> {
         self.links.iter_mut().find(|link| link.token == token)
     }
 
+    /// See [`LinkAdmission::waits`]: a link taken off a port that has named its node and is
+    /// neither let through nor refused.
+    pub fn waits(&self, token: u64) -> bool {
+        self.links.iter().any(|link| {
+            link.token == token
+                && !link.dialled
+                && link.zid.is_some()
+                && link.state == LinkState::Handshaking
+        })
+    }
+
     /// See [`LinkAdmission::reserve`].
     pub fn reserve(&mut self, token: u64, remote_zid: &[u8]) -> bool {
         // A link with no row has no place to hold a node in.
@@ -900,6 +956,21 @@ impl<P: SeqsGrow> LinkBook<P> {
                 .iter()
                 .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Refuse))
             {
+                // A link that waited is refused by the dial it waited for, and waits no more.
+                if let Some(link) = self.row_mut(token) {
+                    link.zid = None;
+                }
+                return false;
+            }
+            if self.waits
+                && self
+                    .links
+                    .iter()
+                    .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Replace))
+            {
+                if let Some(link) = self.row_mut(token) {
+                    link.zid = Some(key);
+                }
                 return false;
             }
             for rival in self.links.iter_mut() {
@@ -1034,6 +1105,13 @@ where
         self
     }
 
+    /// The admission with a link the rule keeps over a dial of this node waiting for the dial's end
+    /// ([`LinkBook::wait_for_own_dials`]): of an engine that asks for it again then.
+    pub fn waiting_for_own_dials(self) -> Self {
+        R::with_mutex_mut(&self.book, |book| book.wait_for_own_dials(true));
+        self
+    }
+
     /// The admission with a link taken off a port taking the place of each link held to the same
     /// node that `takes_over` answers it does, the node's `link-takeover`
     /// ([`LinkBook::take_over_links`]).
@@ -1098,6 +1176,10 @@ where
 
     fn has_row(&self, token: u64) -> bool {
         LinkBook::has_row(token)
+    }
+
+    fn waits(&self, token: u64) -> bool {
+        R::with_mutex_mut(&self.book, |book| book.waits(token))
     }
 }
 
@@ -1919,6 +2001,9 @@ mod book_tests {
             fn has_row(&self, token: u64) -> bool {
                 token == 4
             }
+            fn waits(&self, token: u64) -> bool {
+                token == 5
+            }
         }
         static NAMED: Named = Named;
         let asked = Authority::Placed(PlacedAdmission::of(crate::placed::PlacedRef::of_static(
@@ -1939,6 +2024,7 @@ mod book_tests {
             );
             assert_eq!(asked.asked(LeaseAsk::Confirm(token)), u64::from(token == 3));
             assert_eq!(asked.asked(LeaseAsk::HasRow(token)), u64::from(token == 4));
+            assert_eq!(asked.asked(LeaseAsk::Waits(token)), u64::from(token == 5));
             assert_eq!(asked.asked(LeaseAsk::Release(token)), 0);
         }
     }
@@ -2156,6 +2242,152 @@ mod book_tests {
         assert_eq!(
             recorded, 2,
             "CONTROL: acceptors judging alone close an admitted link in two orders"
+        );
+    }
+
+    /// The table of the node `local_zid` whose links wait for the end of its own dials.
+    fn waiting(local_zid: &[u8]) -> LinkBook {
+        let mut node = book(local_zid);
+        node.wait_for_own_dials(true);
+        node
+    }
+
+    /// The node with the higher zid holds a dial past its OpenSyn when the node it dialled asks to
+    /// be let in: the link waits, asked however often, and the dial's end answers it, refused once
+    /// the dial was confirmed and admitted once it was released. The dial is never superseded, as
+    /// its confirm says. Turned red by a table that supersedes the dial, one that refuses the link
+    /// while the dial's end is open, or a refused link that reads as waiting still.
+    #[test]
+    fn a_link_kept_over_this_nodes_own_dial_waits_for_the_dials_end() {
+        for taken_by_the_peer in [true, false] {
+            let mut node = waiting(&HIGH);
+            let dial = node.open(true);
+            assert!(node.reserve(dial, &LOW));
+            let link = node.open(false);
+            assert!(!node.waits(link), "nothing asked of it yet");
+            for _ in 0..2 {
+                assert!(!node.reserve(link, &LOW), "not let through beside the dial");
+                assert!(node.waits(link), "and not refused");
+            }
+            if taken_by_the_peer {
+                assert!(node.confirm(dial), "the dial is not superseded");
+                assert!(!node.reserve(link, &LOW), "refused by the dial's link");
+            } else {
+                node.release(dial);
+                assert!(node.reserve(link, &LOW), "admitted with the dial gone");
+            }
+            assert!(!node.waits(link), "answered: taken {taken_by_the_peer}");
+        }
+    }
+
+    /// What waits is the one link the rule keeps over a dial of the node: the node with the lower
+    /// zid refuses the crossing link at once; a second link of the peer beside one that waits, and
+    /// a new dial to the peer, are refused; and a node whose engine asks once supersedes its dial,
+    /// the CONTROL. Turned red by a table where both nodes wait for each other, by one that lets a
+    /// dial past the link that waits, or by a table that waits untold.
+    #[test]
+    fn only_the_link_the_rule_keeps_waits() {
+        let mut low = waiting(&LOW);
+        let dial = low.open(true);
+        assert!(low.reserve(dial, &HIGH));
+        let link = low.open(false);
+        assert!(!low.reserve(link, &HIGH) && !low.waits(link));
+        assert!(low.confirm(dial));
+
+        let mut high = waiting(&HIGH);
+        let dial = high.open(true);
+        assert!(high.reserve(dial, &LOW));
+        let link = high.open(false);
+        assert!(!high.reserve(link, &LOW) && high.waits(link));
+        let second = high.open(false);
+        assert!(!high.reserve(second, &LOW) && !high.waits(second));
+        high.release(dial);
+        let again = high.open(true);
+        assert!(!high.reserve(again, &LOW) && !high.waits(again));
+        assert!(high.reserve(link, &LOW), "the link that waited is let in");
+
+        let mut once = book(&HIGH);
+        let dial = once.open(true);
+        assert!(once.reserve(dial, &LOW));
+        let link = once.open(false);
+        assert!(once.reserve(link, &LOW), "CONTROL: admitted at once");
+        assert!(!once.confirm(dial), "CONTROL: the dial is superseded");
+    }
+
+    /// The two crossing links of `order` between A (`LOW`) and B (`HIGH`), B's table waiting for
+    /// its own dial where `b_waits` and A's judging its links where `a_judges`, else taking each as
+    /// upstream's node does. A link that waits is asked again after every step, and its initiator
+    /// reads the OpenAck once the acceptor sent it: how many links both ends took up, and how many
+    /// an acceptor answered with its OpenAck that were closed after.
+    fn cross_waiting(order: &[Step], a_judges: bool, b_waits: bool) -> (usize, usize) {
+        let zids = [LOW, HIGH];
+        let mut nodes = [waiting(&LOW), book(&HIGH)];
+        nodes[0].judge_links(a_judges);
+        nodes[1].wait_for_own_dials(b_waits);
+        // Link `at` is dialled by node `at` and accepted by the other.
+        let tokens = [
+            [nodes[0].open(true), nodes[1].open(false)],
+            [nodes[1].open(true), nodes[0].open(false)],
+        ];
+        let mut dead = [false; 2];
+        let mut asked = [false; 2];
+        let mut admitted = [false; 2];
+        let mut reads = [false; 2];
+        let mut carried = [false; 2];
+        for step in order {
+            match *step {
+                Step::InitiatorReserve(at) => {
+                    dead[at] = !nodes[at].reserve(tokens[at][0], &zids[1 - at]);
+                }
+                Step::AcceptorReserve(at) => asked[at] = !dead[at],
+                Step::InitiatorConfirm(at) => reads[at] = !dead[at],
+            }
+            // What ends one link may answer the other, so each is looked at twice.
+            for at in [0, 1, 0, 1] {
+                if !dead[at] && asked[at] && !admitted[at] {
+                    admitted[at] = nodes[1 - at].reserve(tokens[at][1], &zids[at]);
+                    dead[at] = !admitted[at] && !nodes[1 - at].waits(tokens[at][1]);
+                }
+                if !dead[at] && admitted[at] && reads[at] && !carried[at] {
+                    carried[at] = nodes[at].confirm(tokens[at][0]);
+                    dead[at] = !carried[at];
+                }
+                if dead[at] {
+                    nodes[at].release(tokens[at][0]);
+                    nodes[1 - at].release(tokens[at][1]);
+                }
+            }
+        }
+        (
+            carried.iter().filter(|up| **up).count(),
+            (0..2).filter(|&at| admitted[at] && !carried[at]).count(),
+        )
+    }
+
+    /// In every order two crossing handshakes interleave in, a node that waits for its own dial
+    /// ends with one link and closes none its peer had up, whether the peer knows the rule or
+    /// takes each link as upstream's node does. The CONTROL is the same node superseding its dial
+    /// beside the peer that takes each: in some order it closes a link the peer had up, which
+    /// upstream's node ends the whole session with. Turned red by a wait nothing ends (no link
+    /// left), or by a dial superseded under the wait.
+    #[test]
+    fn a_node_that_waits_for_its_own_dial_closes_no_link_its_peer_had_up() {
+        for order in interleavings() {
+            for a_judges in [true, false] {
+                assert_eq!(
+                    cross_waiting(&order, a_judges, true),
+                    (1, 0),
+                    "order {order:?}, the peer judges {a_judges}"
+                );
+            }
+        }
+        let closed: usize = interleavings()
+            .iter()
+            .map(|order| cross_waiting(order, false, false).1)
+            .sum();
+        assert!(
+            closed > 0,
+            "CONTROL: a superseded dial is closed at the peer"
         );
     }
 
