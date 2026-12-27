@@ -3315,6 +3315,39 @@ mod tests {
         ));
     }
 
+    /// The root document of an admin space reports `metadata` as upstream writes the value it
+    /// holds, from the document of the open and from a written one alike: the keys sorted, the
+    /// last of a repeated key kept, each number as the reader took it. A number upstream's reader
+    /// takes for none is refused by the key. Turned red by a statement that hands on the
+    /// document's own spelling of the value.
+    #[test]
+    fn the_metadata_of_an_admin_space_is_the_value_as_upstream_writes_it() {
+        let stated = r#"metadata: { name: 'strawberry', floor: 1.50, at: { y: 2, b: 0x10 },
+                                   floor: 1e3, location: "Penny Lane" }"#;
+        let upstreams =
+            r#"{"at":{"b":16,"y":2},"floor":1000.0,"location":"Penny Lane","name":"strawberry"}"#;
+        let plan = plan_of::<Everything>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            &format!("{{ {OFF}, adminspace: {{ enabled: true }}, {stated} }}"),
+        )
+        .expect("opens");
+        let space = plan.admin_space.expect("the document enables it");
+        assert_eq!(space.metadata_json, upstreams);
+        let parsed = |text: &str| wz_session_core::json5::parse(text).expect("json5");
+        let written = AdminSpaceStatement::of_written(parsed(&format!("{{ {stated} }}")))
+            .expect("the reader takes it");
+        assert_eq!(written.metadata_json, upstreams);
+        assert!(matches!(
+            AdminSpaceStatement::of_written(parsed("{ metadata: { big: 0x100000000 } }")),
+            Err(ConfigIngestError::UnreadableNumber {
+                path: "metadata",
+                ..
+            })
+        ));
+    }
+
     /// A node that joins a group with its compression on is refused by an engine without the
     /// wrap, and carried by one with it; a node that joins no group opens on either.
     #[test]
