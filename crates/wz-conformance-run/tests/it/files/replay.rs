@@ -79,6 +79,15 @@ fn a_record_that_is_not_of_the_run_gives_no_verdict() {
     assert_eq!(*failed(&replayed(&unread).0).0, At::Record);
 }
 
+/// The log is handed before the record is found to be another run's, so its verdict is not the run's.
+#[test]
+fn the_log_of_a_record_that_is_not_of_the_run_tells_a_verdict_the_run_has_not() {
+    let (outcome, log) = replayed(&recorded("suite", "case", &[3], CONFORMS));
+    assert_eq!(*failed(&outcome).0, At::Record);
+    let (last, _) = log.last().expect("the log of the run");
+    assert!(last.contains("\"kind\":\"test-case-ended\""), "{last}");
+}
+
 #[test]
 fn a_cancelled_replay_gives_no_verdict() {
     let record = recorded("suite", "case", &[1], CONFORMS);

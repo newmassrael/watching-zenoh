@@ -321,7 +321,7 @@ the bodies of the seams, what is judged and what is carried.
   of the revision `vendor/sce` pins, reached as every consumer reaches the pinned binary
   (`sce_codegen_ensure` and `sce_codegen_binary` of
   `scripts/lib/sce-codegen-oracle.sh`). It reads the modules beside the manifest, pins TLC 1.7.4
-  and Apalache by digest in `sce-build/src/formal/toolchain.json`, fetches nothing
+  and Apalache by digest in `tools/formal/toolchain.json`, fetches nothing
   (`sce-codegen formal install` does), refuses a manifest that names a tool, and leaves with 15 when
   a tool is missing.
 - wz keeps no judge of its own: a second reader of TLC's answers would judge what the judge judges,

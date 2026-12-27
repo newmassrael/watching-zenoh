@@ -278,7 +278,7 @@ LONG = {"Z": 3813, "Cmut:session-core-establishment": 10280, "Cmut:session-core-
 #: in the one turn measured, so 40 are 45 minutes of one place in the band everything else goes before.
 FILL = 40
 #: How many of the forms the landings ask for a turn takes, the first in the order `leg_forms` ranks them in; the rest wait among the
-#: others. bx runs the units of a turn the shortest first, so a rank says nothing within one, and a turn of 600 forms took 143
+#: others. The lines of a turn say no rank of theirs, so bx gives them out by the age of their answers, and a turn of 600 forms took 143
 #: minutes on 2026-12-26: the forms eight breaks of main stood in were its 24th to its 574th answer, and the 3rd to the 12th by
 #: rank of five of them.
 FRONT = 40
@@ -524,14 +524,19 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
                tell: Callable[[str], None] = lambda _: None, whole: set[str] | None = None) -> list[dict]:
     """The units of a turn of the lanes' set at `tip`, as the lines of a bx plan: the parts of `LANES` whose last answer is
     of another stamp. `whole` is given every part of them. They say no `cache`: a lane hangs on tools of its machine too,
-    so bx keeps none of its passes for another set, as `[checks.ci]` does not."""
+    so bx keeps none of its passes for another set, as `[checks.ci]` does not. A line's rank is its lane's place by the
+    oldest answer among the parts asked for: bx gives the smallest rank out first and, of one rank, the unit whose answer is
+    the oldest, so a turn begins the parts of one lane before those of the next."""
     rows = {row["id"]: row for row in rows_of(lanes, list(LANES), tip)}
     if whole is not None:
         whole.update(rows)
     judged = to_judge(known, {i: ledger.split_id(i)[0] for i in rows}, list(rows),
                       lambda units: {u: str(rows[u]["digest"]) for u in units}, 0)
     tell(f"{len(judged)} of {len(rows)} unit(s) of {', '.join(LANES)} moved since their last answer")
-    return [lane_line(rows[u], stamp) for u, stamp in judged]
+    lane = {u: ledger.split_id(u)[0] for u, _ in judged}
+    oldest = {name: min(known.get(u, Last()).at for u in lane if lane[u] == name) for name in lane.values()}
+    order = sorted(oldest, key=lambda name: (oldest[name], LANES.index(name)))
+    return [{**lane_line(rows[u], stamp), "rank": order.index(lane[u])} for u, stamp in judged]
 
 
 def lane_line(row: dict, stamp: str) -> dict:
@@ -1891,7 +1896,22 @@ def selftest() -> int:
         answered_all = {u: line(u, **pass_at(9, f"d{u}")) for u in every_lane}
         expect("with nothing known the lanes' turn asks for every part", sorted(lanes_of("")[0]) == every_lane, lanes_of(""))
         expect("a line of it is the lane's unit with its digest, and says nothing of a cache", plan_lanes(tip, {}, lane_rows)[0]
-               == {"name": done, "argv": ["run", done], "stamp": f"d{done}", **({"exclusive": list(shares_of(done))} if shares_of(done) else {})}, plan_lanes(tip, {}, lane_rows)[0])
+               == {"name": done, "argv": ["run", done], "stamp": f"d{done}", "rank": 1, **({"exclusive": list(shares_of(done))} if shares_of(done) else {})}, plan_lanes(tip, {}, lane_rows)[0])
+        # Red if a lane that waited longest is given out after another, one never answered among them, or two parts of one lane apart.
+        def ranked(known_text: str) -> dict[str, int]:
+            return {u["name"]: u["rank"] for u in plan_lanes(tip, known_units(known_text), lane_rows)}
+
+        by_lane = {name: [u for u in every_lane if ledger.split_id(u)[0] == name] for name in LANES}
+        by_lane = {name: units for name, units in by_lane.items() if units}
+        in_table = list(by_lane)
+        ages = {u: len(by_lane) - at for at, name in enumerate(in_table) for u in by_lane[name]}
+        old_stamps = "\n".join(line(u, **pass_at(at, "old")) for u, at in ages.items())
+        expect("the lane whose answer is the oldest is given out first, and its parts together",
+               ranked(old_stamps) == {u: at - 1 for u, at in ages.items()}, ranked(old_stamps))
+        with_parts = next(name for name, units in by_lane.items() if len(units) > 1)
+        one_late = "\n".join(line(u, **pass_at(at, "old")) for u, at in ages.items() if u != by_lane[with_parts][-1])
+        expect("a lane with a part that never answered goes before every lane that did", {ranked(one_late)[u] for u in by_lane[with_parts]} == {0}, ranked(one_late))
+        expect("where all waited alike they go in the order of the table", ranked("") == {u: in_table.index(ledger.split_id(u)[0]) for u in every_lane}, ranked(""))
         # Red if the planner's one name for every lane reaches a turn's line, a lane that shares nothing waits for another, or
         # two that share a directory run at once.
         planned_row = {"id": "C0s", "unit": {"name": "C0s", "argv": ["x"], "exclusive": [runci_plan.EXCLUSIVE]}}
@@ -2054,7 +2074,9 @@ def selftest() -> int:
         lane_asks.clear()
         parted = f"{LANES[0]}:one"
         got_alone = sought_alone(print_lanes, parted, lane_rows, lambda _: ["one", "two"])
-        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, [u for u in plan_lanes(tip, {}, lane_rows) if u["name"] == parted], "")
+        # A line asked for alone has no others to be given out before or after, so it says no rank.
+        in_turn_of_lanes = [{key: value for key, value in u.items() if key != "rank"} for u in plan_lanes(tip, {}, lane_rows) if u["name"] == parted]
+        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, in_turn_of_lanes, "")
                and lane_asks[0] == [parted], (got_alone, lane_asks))
         # Red if a name the tree has no unit of empties the plan or ends it: bx takes no line as nothing to judge.
         for unit in ("C1bnl:gone", f"{WAITING_LANES[0]}:gone.z", f"{leg_forms.FORM_UNIT}:gone", MEMORY_UNIT, "gone"):

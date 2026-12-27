@@ -31,20 +31,10 @@ use core::ops::Range;
 
 use crate::bounded::ZeroEmpty;
 use crate::caps;
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 use crate::declare_form::DeclaredKind;
 use crate::get_legs::{clear_bit, first_bit_from, owed_bit, set_bit};
 use crate::locality::Locality;
 use crate::named_key::KeyShape;
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 use crate::named_key::NamedKey;
 use crate::wire_id::{EntityId, ExprId};
 
@@ -561,24 +551,13 @@ impl EntitySays {
             };
             return Some(X::ask(self.id, key, form, self.facts.history));
         }
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        ))]
-        return Some(X::entity(
+        Some(X::entity(
             declared_kind(self.row.table)?,
             self.id,
             Some(named),
             self.facts.complete,
             self.facts.origin,
-        ));
-        #[cfg(not(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )))]
-        None
+        ))
     }
 }
 
@@ -2041,30 +2020,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         table: DeclaredTable,
         row: &'t Subscriber<F, P>,
     ) -> Option<X> {
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        ))]
-        {
-            let key = super::text(&row.key.key);
-            let (_, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
-            Some(X::entity_gone(
-                declared_kind(table)?,
-                row.id,
-                names.map(|names| names.names(key)),
-                Some(key),
-            ))
-        }
-        #[cfg(not(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )))]
-        {
-            let _ = (table, row);
-            None
-        }
+        let key = super::text(&row.key.key);
+        let (_, names) = super::retraction_names::<P>(self.keyexprs(), &row.key);
+        Some(X::entity_gone(
+            declared_kind(table)?,
+            row.id,
+            names.map(|names| names.names(key)),
+            Some(key),
+        ))
     }
 
     /// A change withdrew an entity from the peers while its row stands (`ToldChange::Withdrawn`):
@@ -2087,23 +2050,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             DeclaredTable::Interests | DeclaredTable::LivelinessSubscribers => {
                 Some(X::interest_ends(gone.id))
             }
-            #[cfg(any(
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token"
-            ))]
             table => Some(X::entity_gone(
                 declared_kind(table)?,
                 gone.id,
                 gone.names,
                 gone.key,
             )),
-            #[cfg(not(any(
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token"
-            )))]
-            _ => None,
         }
     }
 
@@ -2165,20 +2117,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let form = self.wire_of(key);
             return Some(X::ask(asks.id(), key.as_str(), form, asks.history()));
         }
-        #[cfg(not(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )))]
-        {
-            let _ = (table, telling);
-            None
-        }
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        ))]
         Some(X::entity(
             declared_kind(table)?,
             row.id,
@@ -2405,11 +2343,6 @@ pub trait OwedAs<'t>: Sized {
     /// A subscriber, a queryable or a token declared as `id`, taking the traffic of `origin`;
     /// `key` is `None` for a key the tables name no more, and `complete` whether a queryable
     /// answers for the whole of its key.
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity(
         kind: DeclaredKind,
         id: EntityId,
@@ -2437,11 +2370,6 @@ pub trait OwedAs<'t>: Sized {
 
     /// An entity is retracted, with the declaration and the rest of the key its retraction names,
     /// and its key whole, where its row handed it.
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
@@ -2453,11 +2381,6 @@ pub trait OwedAs<'t>: Sized {
     fn interest_ends(id: EntityId) -> Self;
 }
 
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 /// The kind an entity of the rows of `table` is told and retracted as: `None` for a table of no
 /// entity a peer is told, and for a kind the build declares none of.
 fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {

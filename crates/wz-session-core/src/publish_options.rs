@@ -1457,9 +1457,9 @@ pub enum PublishError {
     /// without a time. No wire bytes were emitted; it may be sent once the host reports the clock
     /// synchronised.
     ClockUntrusted,
-    /// The publication may be dropped, another sender held its conduit, and the session's queue
-    /// profile drops it at once ([`SendWireError::HeldConduit`]): a congestion drop the profile
-    /// reports to the caller, as zenoh-pico's put does. No wire bytes were emitted. Under zenoh's
+    /// The publication may be dropped, and was: another sender held its conduit, or its link had
+    /// no room for it within its wait ([`SendWireError::HeldConduit`]), a congestion drop the
+    /// session's queue profile reports to the caller, as zenoh-pico's put does. Under zenoh's
     /// profile a congestion drop is the publication's success, and this is never answered.
     HeldConduit,
     /// An advanced publisher's sample was refused because its cache keeps samples as records of
@@ -1526,8 +1526,8 @@ impl core::fmt::Display for PublishError {
             ),
             PublishError::HeldConduit => write!(
                 f,
-                "PublishError: another sender held this droppable Push's conduit \
-                 and the queue profile drops it at once; the Push was not emitted"
+                "PublishError: this droppable Push was dropped, another sender \
+                 holding its conduit or its link having no room within its wait"
             ),
             PublishError::ExceedsCacheRoom => write!(
                 f,

@@ -187,6 +187,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/put.rs` | S8 | |
 | `crates/wz-capi-c/src/querier.rs` | S8 | |
 | `crates/wz-capi-c/src/query.rs` | S8 | |
+| `crates/wz-capi-c/src/refused_moves.rs` | excluded: test | The values a refused call takes, by the doors that refuse; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/reply_keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/result.rs` | S8 | |
 | `crates/wz-capi-c/src/revision_generated.rs` | excluded: generated | generated from docs/abi/capi-c/register.toml |

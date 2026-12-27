@@ -977,20 +977,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
-    // Where an accessor reads it: a lending build that reads no control kind off
-    // the wire (no `rx-control`, no lent ResponseFinal) has no record to lend.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        all(
-            feature = "codec-frame",
-            any(
-                feature = "rx-control",
-                all(feature = "codec-response-final", feature = "rx-response")
-            )
-        )
-    ))]
     record: RecordView<'a, 'f>,
     // The member of a group that sent the record, by whose own ids the keys it names are read
     // (0: the one peer of a link). Only a group that lends its records and keeps its members apart
@@ -1045,18 +1031,6 @@ pub enum RecordKind {
 /// it, each under its own registry's features); a build without it still has
 /// the type, so that the record's accessors are the same API in every build,
 /// and may construct no variant.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    all(
-        feature = "codec-frame",
-        any(
-            feature = "rx-control",
-            all(feature = "codec-response-final", feature = "rx-response")
-        )
-    )
-))]
 #[cfg_attr(
     not(any(feature = "session-unicast", wz_group_frames)),
     allow(dead_code)
@@ -1660,18 +1634,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// What the record is, as data: the one question a sink switches on to hand the record to the
     /// one plane that reads it, as zenoh-pico's dispatch switches on the record's tag
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`).
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        all(
-            feature = "codec-frame",
-            any(
-                feature = "rx-control",
-                all(feature = "codec-response-final", feature = "rx-response")
-            )
-        )
-    ))]
     pub fn kind(&self) -> RecordKind {
         match self.record {
             RecordView::Never(never, _) => match never {},
@@ -2867,6 +2829,15 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             _ => return false,
         };
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
+    }
+
+    /// Whether a dispatch lends the reader's own space to resolve what it names: where it names its
+    /// key by an id of that space ([`Self::names_own_space`]), and always in a build of the shared
+    /// key ids, whose dictionary lies beside that space and names an id of either space, the key an
+    /// undeclaration carries among them.
+    #[inline(always)]
+    pub fn reads_own_space(self) -> bool {
+        cfg!(feature = "shared-key-ids") || self.names_own_space()
     }
 
     /// Whether it declares or undeclares a key: what binds the sender's aliases, and no plane of
