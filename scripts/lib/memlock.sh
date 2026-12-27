@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# The locked memory a lane's tests need: raising RLIMIT_MEMLOCK, as one spelling with more than
+# R<landing> (no register item) -- the locked memory a lane's tests need: raising RLIMIT_MEMLOCK, as one spelling with more than
 # one caller (Layers C1cc and E18 of run-ci.sh, and the action of bx.toml that runs E18's
 # shared-memory differential).
 #
