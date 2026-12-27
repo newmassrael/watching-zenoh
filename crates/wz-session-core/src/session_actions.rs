@@ -6311,9 +6311,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // for its answer settles it.
             #[cfg(wz_ring_place)]
             crate::transport_tx::Lend::Dropped => Ok(()),
-            crate::transport_tx::Lend::NoSlot | crate::transport_tx::Lend::Refused(_) => {
-                Err(self.tx.refuse(crate::link::LinkDropCause::NoTxSlot))
-            }
+            crate::transport_tx::Lend::Refused => Err(crate::link::LinkDropCause::NoTxSlot),
         }
     }
 

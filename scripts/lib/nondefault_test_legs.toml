@@ -1439,6 +1439,12 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
 
+# What a face's record keeps of its link (`engine::up_facts_tests::`) where a session shares a
+# dictionary with its peers (`shared-key-ids`): whether every standing face shares it.
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae" = "wz-capi-coop|hook|engine::up_facts_tests::|"
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae connectivity" = ""
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae shared-key-ids" = ""
+
 # A write that falls back to its node's groups and reports its sends (`publish-fallback`,
 # `link-report`): its reach names its node and walks the groups, and what this engine refuses of
 # either statement by its name (`engine::filter_scope::fallback_tests::`,
@@ -3188,6 +3194,16 @@
 "wz-capi-coop:tests::key_table:::4bc9aec2 rx-key-plans" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 static-key-ids" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 std" = ""
+
+# A key told to the links whose peer declared it (`tests::key_told_by_link::`) where the session
+# shares a dictionary with its peers: a key of the dictionary is named by its id on the links whose
+# peer holds it, and waits for a match on the others. `query` and `queryable` join for the asks
+# that name such a key.
+"wz-capi-coop:tests::key_told_by_link:::707ab829" = "wz-capi-coop|hook|tests::key_told_by_link::|"
+"wz-capi-coop:tests::key_told_by_link:::707ab829 listen" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 query" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 queryable" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 shared-key-ids" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
@@ -6731,8 +6747,8 @@
 
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
-# sets, their group rows named by id with `named-link-sets`); the leg above reads the build
-# without a key set.
+# sets, their group rows named by id with `named-link-sets`), an entity declared with the open among
+# them (`open-declared`); the leg above reads the build without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -6744,6 +6760,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 named-link-sets" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 open-declared" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 session-step" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 time-base" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"

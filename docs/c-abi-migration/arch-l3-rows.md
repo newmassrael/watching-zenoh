@@ -510,7 +510,7 @@ holder.
   compared. A row held again is named by another id, so an answer to the get it held before finds
   none; an id is held again only when its row's generation wraps.
 - Every leg to a peer, a link's or a group's, carries the get's id; the link's and the group's
-  request counters are not read by a get. A peer's Response is read through its face's key gate
+  request counters are not read by a get. A peer's Response is read through the tables' key gate
   and then found in the tables by its id, whatever face it came by, as zenoh-pico finds a reply's
   query among the session's by its id alone; a snapshot's row is never a Response's. A face's legs
   keep the id for its Finals and for the loss of the face.

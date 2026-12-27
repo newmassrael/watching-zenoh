@@ -93,7 +93,7 @@ use super::{DispatchDelivery, SubscriberRow};
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
-use wz_session_core::session_tables::{Answering, PendingGetHandle};
+use wz_session_core::session_tables::{GetKind, PendingGetHandle};
 #[cfg(any(wz_group_senders, all(feature = "group", feature = "liveliness-get")))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -175,12 +175,6 @@ pub(super) type LinkNotes =
 /// See the form of a build that asks gets: a build that asks none keeps no column.
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
-
-/// The state's gets' part (`SessionParts::Gets`): how the replies of the session's own queryables
-/// are read, as a face reads its peer's (the key gate of the session's key-set policy). A get's
-/// legs are its row's column ([`GetColumn`]), so this is all the part holds.
-#[cfg(feature = "local-queryable")]
-pub(super) type OwnReplies = wz_session_core::reply::ReplyReceive;
 
 /// The get whose leg on the session's own queryables a reply or a Final of theirs carrying `rid`
 /// answers: the row the id names, while its column holds [`LOCAL_PLACE`]. `None` for an id that
@@ -450,11 +444,11 @@ mod departed_tests {
 }
 
 /// Admit `reply`, come from the face at place `at` (and from `member` of the group there, where
-/// the engine names the member a group's reply came from), to the get `get` names under the key
-/// gate `answers` carries, its standing, that face's leg, its gate and its consolidation
-/// (`SessionTables::admit_reply`, the one admission): the call begun
-/// on its row for a reply let through, to make once the session is let go of; none for one held
-/// back or dropped.
+/// the engine names the member a group's reply came from), to the get `get` names, of the kind
+/// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
+/// leg, its gate and its consolidation (`SessionTables::admit_reply`, the one admission): the call
+/// begun on its row for a reply let through, to make once the session is let go of; none for one
+/// held back or dropped.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
 /// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
@@ -462,7 +456,7 @@ mod departed_tests {
 fn admit_to<Abi: EngineCallbacks>(
     tables: &mut super::CoopTables<Abi>,
     get: PendingGetHandle,
-    answers: Answering<'_>,
+    answers: GetKind,
     at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
@@ -497,9 +491,9 @@ fn arrived_stack_in<Abi: EngineCallbacks>(
 }
 
 /// The face a peer's Response came by, looked up once for the reply's whole hand
-/// (`Dispatch::reply_face`): its set, which the reply is read over and whose key gate admits it,
-/// and the session's tables, which hold the get's row it is admitted to. Every step of the hand
-/// reads the face through it, so none looks the face up again by its handle.
+/// (`Dispatch::reply_face`): its set, which the reply is read over, and the session's tables, whose
+/// key gate admits it and which hold the get's row it is admitted to. Every step of the hand reads
+/// the face through it, so none looks the face up again by its handle.
 #[cfg(feature = "query")]
 pub(super) struct ReplyFace<'d, Abi: EngineCallbacks> {
     at: usize,
@@ -555,7 +549,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     }
 
     /// Admit `reply`, lent (`Self::lend`) or projected (`Self::project`), to the get its id
-    /// names (the face's key gate, then the get's row the id carries, compared whole by the
+    /// names (the tables' key gate, then the get's row the id carries, compared whole by the
     /// admission), under the get's standing, the face's leg, its gate and its consolidation
     /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
     /// make once the session is let go of. A reply held back, dropped, or of a face the get's row
@@ -565,22 +559,15 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
-        // key gate, the row and the face's leg are read by the one admission.
+        // Every leg to a peer carries its get's one id: the handle is read off it, and the
+        // tables' key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
         let member = sender.as_ref().map(SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
-        admit_to(
-            self.tables,
-            get,
-            Answering::Reply(&mut self.set.replies),
-            self.at,
-            member,
-            reply,
-        )
+        admit_to(self.tables, get, GetKind::Query, self.at, member, reply)
     }
 }
 
@@ -664,8 +651,9 @@ impl Default for TokenRoom {
     }
 }
 
-/// How a face reads its peer's Responses, a column of its row: its key gate and shared memory where
-/// the session asks gets, nothing where it asks none.
+/// How a face reads its peer's Responses, a column of its row: the receive side of shared memory
+/// where the session asks gets, nothing where it asks none. Which keys a Response may be on is the
+/// tables' gate's, one for the session (`SessionTables::admit_reply`).
 #[cfg(feature = "query")]
 pub(super) type Replies = wz_session_core::reply::ReplyReceive;
 #[cfg(not(feature = "query"))]
@@ -2286,9 +2274,17 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// How many times this thread asked a face whether its peer declared a key ([`face_declares`]).
+    pub(crate) static FACES_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+    #[cfg(all(test, feature = "std"))]
+    FACES_ASKED.set(FACES_ASKED.get() + 1);
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -2301,6 +2297,19 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,
     }
+}
+
+/// Whether the peer of the face whose row is `face` declared a subscriber or a queryable whose key
+/// meets `key` or one beneath it: what a key told for a peer's match is told the face for
+/// (`SessionTables::tells_by_match`).
+#[cfg(not(wz_told_at_once))]
+pub(super) fn face_reaches(face: &FaceRow, key: &str) -> bool {
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    [Plane::Subscribers, queryables]
+        .into_iter()
+        .any(|plane| face_declares(face, plane, key, KeyRule::Beneath))
 }
 
 /// Whether `links` admits the face whose row is `face` and its peer holds a token, as
@@ -3128,7 +3137,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Reply(&mut self.state.gets),
+            GetKind::Query,
             LOCAL_PLACE,
             None,
             reply,
@@ -3146,19 +3155,18 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
     }
 
-    /// Admit `reply`, which the router routed to the session's get its leg on the router names,
-    /// read through `receive`, as [`ReplyFace::admit`] admits a peer's.
+    /// Admit `reply`, which the router routed to the session's get its leg on the router names, as
+    /// [`ReplyFace::admit`] admits a peer's.
     #[cfg(all(feature = "query", feature = "router"))]
     pub(super) fn admit_routed_reply(
         &mut self,
-        receive: &mut wz_session_core::reply::ReplyReceive,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Reply(receive),
+            GetKind::Query,
             ROUTER_PLACE,
             None,
             reply,
@@ -3299,7 +3307,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Token,
+            GetKind::Snapshot,
             at,
             None,
             reply,
@@ -3582,8 +3590,7 @@ pub(super) mod test_faces {
     }
 
     /// A session's state of `app`, what the faces' departures count `departed`, the table of its faces
-    /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
-    /// state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
+    /// `faces`, and the key store `keys`, as the engine's state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
         wz_face_spans,
@@ -3594,7 +3601,6 @@ pub(super) mod test_faces {
         departed: Departed,
         faces: FaceTable<LinklessParts>,
         keys: super::super::KeyStore,
-        gets: super::super::GetsStore,
     ) -> super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks> {
         #[cfg(feature = "queryable")]
         let plane = {
@@ -3652,7 +3658,6 @@ pub(super) mod test_faces {
             plane,
             #[cfg(not(feature = "queryable"))]
             plane: (),
-            gets,
             holds: (),
         }
     }
@@ -4232,13 +4237,7 @@ mod tests {
                 NonNull::from(&mut table).cast::<FaceTable<LinklessParts>>(),
                 places,
             );
-            super::test_faces::state_of(
-                app,
-                Departed::default(),
-                table.assume_init(),
-                keys,
-                Default::default(),
-            )
+            super::test_faces::state_of(app, Departed::default(), table.assume_init(), keys)
         };
         Ok(Held {
             state,

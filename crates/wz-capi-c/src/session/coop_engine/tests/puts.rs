@@ -968,6 +968,116 @@ fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
     }
 }
 
+/// The document's `declared-key-announce` `at-first-match` holds a declared key and its publisher's
+/// back until a peer subscribes to it, and under `write-filter-scope` `link` tells it on that
+/// peer's link alone, the other's as it subscribes too. The puts of the publisher, which its filter
+/// holds back on no link, name the key whole on both while one was not told it, and by its id after.
+/// Told by how often the text of the key is in what the publishing session wrote at each step: the
+/// declarations, the first subscriber, two puts, the second subscriber and a put. CONTROL: under
+/// `session` the first match tells it on both links, and under `at-declare` it is told on both as it
+/// is declared. Turned red by a document whose value does not reach the session's tables, or a key
+/// told to a link whose peer declared nothing (`Offer::passes_over`).
+#[test]
+fn a_declared_key_is_told_on_the_link_of_a_peer_that_subscribed() {
+    use crate::abi::z_owned_keyexpr_t;
+    use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_loan, z_undeclare_keyexpr};
+
+    const KEY: &str = "wz/coop/told/by/match";
+    for (announce, scope, told) in [
+        ("at-first-match", "link", [0, 1, 4, 1, 0]),
+        ("at-first-match", "session", [0, 2, 0, 0, 0]),
+        ("at-declare", "link", [2, 0, 0, 0, 0]),
+    ] {
+        let world = World::new();
+        let at = format!("[\"{}\"]", World::locator(0));
+        let policies = format!(
+            r#"{{ policies: {{ "key-declaration-demand": "every-link",
+                "declared-key-announce": "{announce}", "write-filter-scope": "{scope}" }} }}"#
+        );
+        let listener = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", at.clone()),
+                ("zext", policies),
+            ],
+            "the publishing peer listens under the stated policies",
+        );
+        let peers = [(); 2].map(|()| {
+            world.opened(
+                &[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", "[]".to_owned()),
+                    ("connect/endpoints", at.clone()),
+                ],
+                "a peer dials it",
+            )
+        });
+        world.turns_to_rest();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            world.tap(&listener);
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            on_key(KEY, |ke| {
+                assert_eq!(
+                    z_declare_keyexpr(z_session_loan(&*listener), &mut declared, ke),
+                    Z_OK
+                );
+            });
+            let publisher =
+                publisher_on(&listener, z_keyexpr_loan(&declared), std::ptr::null_mut());
+            let named = || {
+                world.turns_to_rest();
+                let wrote = world.tapped();
+                let texts = wrote.windows(KEY.len());
+                texts.filter(|bytes| *bytes == KEY.as_bytes()).count()
+            };
+            let puts = || {
+                let mut payload = payload_of(1);
+                assert_eq!(
+                    crate::publisher::z_publisher_put(
+                        crate::publisher::z_publisher_loan(&publisher),
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<crate::abi::z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+            };
+            let heard: [&'static Heard; 2] = [(); 2].map(|()| &*Box::leak(Box::default()));
+            let declared_told = named();
+            let first = subscriber_of(&peers[0], KEY, heard[0]);
+            let first_told = named();
+            puts();
+            puts();
+            let first_put = named();
+            let second = subscriber_of(&peers[1], KEY, heard[1]);
+            let second_told = named();
+            puts();
+            let both_put = named();
+            assert_eq!(
+                (
+                    [declared_told, first_told, first_put, second_told, both_put],
+                    heard.map(|heard| heard.samples.load(SeqCst)),
+                ),
+                (told, [3, 1]),
+                "{announce}, {scope}"
+            );
+            undeclare_publisher(publisher);
+            assert_eq!(
+                z_undeclare_keyexpr(
+                    z_session_loan(&*listener),
+                    (&mut declared as *mut z_owned_keyexpr_t).cast()
+                ),
+                Z_OK
+            );
+            undeclare_subscriber(first);
+            undeclare_subscriber(second);
+        }
+        let [one, other] = peers;
+        world.end([one, other, listener]);
+    }
+}
+
 /// A put by a key joined to a declared one reaches the subscriber of the whole key and no other: the
 /// peer reads the declaration's id and the bytes of the key past what it covers. Turned red by a
 /// joined key that keeps the declaration's text alone, or a key sent by the id with the rest left

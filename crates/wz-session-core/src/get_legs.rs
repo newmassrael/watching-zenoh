@@ -11,8 +11,9 @@
 //! callback, how many of its legs still owe a Final) is its row's, and so are its legs: no leg is
 //! held anywhere but in its get's row, so nothing outlives the row and a get's end, its cancel and
 //! its sweep have no leg to forget. A face's answer finds the get by the id it carries and ends a
-//! leg while that face's bit is set. How a face reads its peer's Responses (its key gate and shared
-//! memory) is the face's, not a leg's ([`crate::reply::ReplyReceive`]).
+//! leg while that face's bit is set. How a face reads its peer's Responses (the receive side of
+//! shared memory) is the face's, not a leg's ([`crate::reply::ReplyReceive`]); which keys a reply may
+//! be on is the tables', once for the session ([`crate::session_tables::SessionTables::set_key_gate`]).
 
 use crate::bounded::{rows_of, rows_of_mut};
 

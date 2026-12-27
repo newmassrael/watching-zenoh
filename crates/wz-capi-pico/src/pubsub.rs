@@ -65,8 +65,8 @@ use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset}
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_SESSION_CLOSED, Z_ERR_TIMESTAMP_GENERATION_FAILED,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{filtered_at, FilterHandle, WriteFilter};
@@ -1434,12 +1434,13 @@ pub unsafe extern "C" fn z_timestamp_new(
     zs: *const z_loaned_session_t,
 ) -> ZResult {
     guarded(|| {
+        // pico's one refusal of the three, a null pointer as a session that holds none
+        // (`vendor/zenoh-pico/src/api/api.c` @ `if ((ts == NULL) || (zs == NULL) || _Z_RC_IS_NULL(zs)) {`).
         if ts.is_null() {
-            return Z_ERR_NULL;
+            return Z_EINVAL;
         }
-        let state = match session_handle(zs) {
-            Some(s) => s,
-            None => return Z_ERR_NULL,
+        let Some(state) = session_handle(zs) else {
+            return Z_EINVAL;
         };
         // pico clears the timestamp before it reads the clock, so one it refuses is not valid.
         *ts = z_timestamp_t {
@@ -3271,7 +3272,7 @@ pub(crate) unsafe fn publisher_on<'a>(
     publisher: *const z_loaned_publisher_t,
 ) -> Result<PublisherOn<'a>, ZResult> {
     // SAFETY: the caller's.
-    let handle = unsafe { filtered_at(publisher.cast()) }.ok_or(Z_ERR_NULL)?;
+    let handle = unsafe { filtered_at(publisher.cast()) }.ok_or(crate::result::Z_ERR_NULL)?;
     handle.reach().ok_or(Z_ERR_SESSION_CLOSED)
 }
 
@@ -6929,6 +6930,7 @@ pub unsafe extern "C" fn z_sample_clone(
 mod tests {
     use super::*;
     use crate::keyexpr::keyexpr_str;
+    use crate::result::Z_ERR_NULL;
 
     /// The kept sample `keep_sample` makes of the sample the cell `src` lends, by the handle an
     /// owned sample names it with, or the code of its refusal.

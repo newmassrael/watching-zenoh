@@ -570,7 +570,7 @@ mod ways {
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod held;
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
-pub use held::{HeldPuts, Kept, PutSlots};
+pub use held::{HeldPuts, Kept, PutPlaces, PutSlots};
 #[cfg(test)]
 mod tests {
     use super::*;
