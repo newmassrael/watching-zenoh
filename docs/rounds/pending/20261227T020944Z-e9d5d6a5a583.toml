@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The clock a test gives a program decides that every thread waits by reading their files in /proc, and a thread may end, or take another program, between two of these reads. What a file then answers differs by the file: `EACCES` for `syscall` and `fd`, nothing for `maps`, `ENOENT` for `exe`, `ENOENT` or `ESRCH` for each of them once the parent has let go of it. The first of these is also what a process that hides itself answers for as long as it lives, so an error alone does not say which it is, and one place that read it wrong ended a run now and then with no verdict. Every read of a task's files goes through one judgement now. A read that shows nothing is of a task that is ending where the task's `stat`, which is shown to anyone for as long as the task is there, says that it ended or gave its memory up, and the clock then looks at all of them anew. It is an error, which names the file and ends the run, where the task lives and did not run meanwhile; one that did run is asked again, as it may have been taking another program. The table of each file by each state of a task stands with that judgement, and a test makes each state and reads every file of it. Two ways to read wrong that no run had shown are closed with it. A process whose first thread has ended while others live has no memory to look the clock's library up in by its number, and passed for one on the clock: what the threads of a process have in common is asked of one that lives. That no socket waited for an acknowledgement was kept from a look that a thread ran in, so it is kept only from one in which none did. A number the kernel gives to another process is told apart by when the task began. No cell of the table is left that /proc does not decide, so the processes are neither traced nor held by descriptors of their own.
+'''
+changes = '''
+- crates/wz-test-clock/src/task.rs: the reads of a task's files, the table of what each answers in each state of the task, and the one judgement of a read that shows nothing
+- crates/wz-test-clock/src/stillness.rs and src/keeper.rs read a task's files through it alone, and a signal to a thread that is gone is no error
+- the descriptors and the clock's library of a process are asked of a thread of it that lives
+- a list of threads that is not as long as the process says it has is read again
+- docs/deterministic-tests.md section 13: how a thread that ends meanwhile is told from one that hides itself
+'''
+verification = '''
+- each state of a task, one that lives, one that hides itself, one that ended, a process whose first thread ended and one let go of, made and every file of it read; the probe on the clock; the readings of the kernel's files: 39 tests pass
+- the conformance cases on zenoh, zenoh-c and wz's library for each, live and on the clock: pass
+- the conformance cases on zenoh-pico and wz's library for its API, live and on the clock, before main was merged in: pass
+- clippy with all targets, no warning: wz-test-clock
+'''
+carry = '''
+- a task that gave its memory up and has not ended yet is no state a test can hold one in; a test holds that the text of its `stat` is read as that of one that is ending
+'''
