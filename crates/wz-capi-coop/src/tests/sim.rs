@@ -4932,7 +4932,11 @@ impl Sim {
 
     /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
     /// on, as a secure channel's is; a host none is stated for proves nobody.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "listen",
+        feature = "query"
+    ))]
     pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
         self.net.state().proven.insert(host, zid);
     }
