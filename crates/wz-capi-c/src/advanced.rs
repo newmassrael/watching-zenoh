@@ -82,7 +82,7 @@ use wz_session_core::publish_options::PublishError;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
-    z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
+    z_moved_closure_sample_t, z_owned_subscriber_t, Handle,
 };
 use crate::bytes::{take_outbound, take_payload, Outbound};
 use crate::entity::z_entity_global_id_t;
@@ -2528,7 +2528,7 @@ mod tests {
         DETECTED.store(0, Ordering::SeqCst);
         DETECTION_DROPS.store(0, Ordering::SeqCst);
         let mut callback = z_moved_closure_sample_t {
-            _this: z_owned_closure_sample_t {
+            _this: crate::abi::z_owned_closure_sample_t {
                 context: std::ptr::null_mut(),
                 call: Some(count_detection),
                 drop: Some(count_detection_drop),

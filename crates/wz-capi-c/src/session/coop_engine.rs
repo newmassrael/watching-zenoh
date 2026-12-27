@@ -2411,9 +2411,10 @@ mod tests {
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
-    /// drops as nothing, and no slot or no config is `Z_ENULL` with the config left to its
-    /// owner. The refusal is a client's with nothing to dial, which every build of this engine
-    /// refuses. Turned red by a handle written for a session that was not opened.
+    /// drops as nothing, and no slot or no config is `Z_ENULL`, the config taken all the same. The
+    /// refusal is a client's with nothing to dial, which every build of this engine refuses. Turned
+    /// red by a handle written for a session that was not opened, and by a config an open with no
+    /// slot leaves behind.
     #[test]
     #[cfg_attr(
         miri,
