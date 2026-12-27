@@ -179,7 +179,7 @@ mod tests {
     /// for where it states none or more.
     #[test]
     fn as_many_are_put_off_as_the_limits_state() {
-        use wz_session_core::limits::Quota;
+        use wz_session_core::limit_binding::Quota;
         let most = |limit: Quota| {
             let mut limits = SessionLimits::BUILD;
             limits.select_max_inbound_sub_interests(limit).ok()?;

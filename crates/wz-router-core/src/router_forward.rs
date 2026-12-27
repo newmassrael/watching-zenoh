@@ -9817,19 +9817,16 @@ impl<
                 InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
             if body.r() {
-                match body
-                    .keyexpr
-                    .as_option()
-                    .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
-                    .and_then(into_canon_form)
-                {
-                    Some(ke) => Some(ke),
-                    // An alias the face never declared names no key, and the interest is
-                    // answered with nothing, a CURRENT one too: zenoh returns before any hat
-                    // sees it (`zenoh/src/net/routing/dispatcher/face.rs` @
-                    // `fn with_mapped_expr`).
-                    None => return None,
-                }
+                // An alias the face never declared names no key, and the interest is
+                // answered with nothing, a CURRENT one too: zenoh returns before any hat
+                // sees it (`zenoh/src/net/routing/dispatcher/face.rs` @
+                // `fn with_mapped_expr`).
+                Some(
+                    body.keyexpr
+                        .as_option()
+                        .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
+                        .and_then(into_canon_form)?,
+                )
             } else {
                 None
             }
