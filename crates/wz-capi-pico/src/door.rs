@@ -182,6 +182,32 @@ impl EntityFacts {
         keys.rule(self.keyed)
     }
 
+    /// What the declaration of an entity of the kind states of its key, on a session whose
+    /// `entity-key-declaration` is `keys` and whose role is `role`: `held` the declaration the
+    /// caller's key is, `announced` whether the entity is announced on it, `owner` of the loan of its
+    /// key ([`crate::keyexpr::row_owner`]), and `needs_link` as [`declare_by`] reads it. `None` for
+    /// a kind whose retraction reads a role the declaration does not know.
+    #[inline(always)]
+    fn stated(
+        &self,
+        keys: EntityKeys,
+        role: Option<WhatAmI>,
+        held: Option<wz_capi_port::HeldDeclaration>,
+        announced: bool,
+        owner: *const (),
+        needs_link: bool,
+    ) -> Option<KeyStated> {
+        Some(KeyStated {
+            cut: self.key_rule(keys).own,
+            held,
+            retracts: self.retraction.names_key(role)?,
+            announced,
+            gated: true,
+            needs_link,
+            owner,
+        })
+    }
+
     /// Whether the kind is announced on the caller's key on a session whose
     /// `entity-key-declaration` is `keys`; else on its own declaration.
     pub(crate) fn announced_on_callers(&self, keys: EntityKeys) -> bool {
@@ -531,28 +557,22 @@ unsafe fn declare_entity(
     let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
-    let mut order;
-    let ask = match moves {
-        Moves::Listener(order_of) => {
-            let then = out
-                .is_null()
-                .then(|| EngineHold::into_let_go(engine.clone()));
-            // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
-            order = Some(unsafe { order_of(callback, options, engine, then) }?);
-            RowAsk::Listener(&mut order)
-        }
-        // SAFETY: the caller's, for the facts' kind.
-        Moves::Filter(asks) => unsafe {
-            asks(
-                options,
-                encoding.as_ref().map(OwnedEncoding::view),
-                handle,
-                node,
-            )
-        }?,
-        #[cfg(any(feature = "connectivity", test))]
-        Moves::Written(_) => return Err(Z_ERR_GENERIC),
+    let mut order = None;
+    let then = || {
+        out.is_null()
+            .then(|| EngineHold::into_let_go(engine.clone()))
     };
+    // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
+    let ask = unsafe {
+        ask_of(
+            moves,
+            &mut order,
+            (callback, options, encoding.as_ref()),
+            handle,
+            node,
+            then,
+        )
+    }?;
     let keys = handle.ext.entity_keys();
     let declared = declare_by(
         facts,
@@ -604,6 +624,134 @@ unsafe fn declare_entity(
     Ok(())
 }
 
+/// What the kind of `moves` asks of the session of `handle`: a listener's order, made of the closure
+/// `callback` and of what `then` lets go of after it, left in `order`, or a filter's ask with its
+/// moved `encoding` and the one `node` its door stated; each by the `options` where they lie.
+///
+/// # Safety
+/// `callback` is a valid moved closure of the kind, null for a kind that takes none, adopted here
+/// once; `options` is null or valid options of the kind.
+#[inline(always)]
+unsafe fn ask_of<'k, 'o>(
+    moves: Moves,
+    order: &'o mut Option<Order>,
+    (callback, options, encoding): (*mut c_void, *const c_void, Option<&'k OwnedEncoding>),
+    handle: &PicoSessionHandle,
+    node: Option<SessionZid>,
+    then: impl FnOnce() -> Option<LetGo>,
+) -> Result<RowAsk<'k, 'o>, ZResult> {
+    match moves {
+        Moves::Listener(order_of) => {
+            let engine = crate::session::engine_held(handle);
+            // SAFETY: the caller's.
+            *order = Some(unsafe { order_of(callback, options, engine, then()) }?);
+            Ok(RowAsk::Listener(order))
+        }
+        // SAFETY: the caller's.
+        Moves::Filter(asks) => unsafe {
+            asks(options, encoding.map(OwnedEncoding::view), handle, node)
+        },
+        #[cfg(any(feature = "connectivity", test))]
+        Moves::Written(_) => Err(Z_ERR_GENERIC),
+    }
+}
+
+/// Declare an entity into the session of `handle`, which its open prepared and whose engine is not
+/// made yet, as [`declare`] declares one of the same facts into an open session: the entity's row
+/// is put in the session's tables, which the engine is then made with, and no lock, link or router
+/// is met. States no set of links and no node; the set the entity's own row of the closed key set
+/// names is its set, as at every door. The closure is consumed whatever is answered, and the block
+/// written once the entity is declared.
+///
+/// # Safety
+/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it;
+/// `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a kind
+/// that takes none), `options` null or valid options of it, `out` a writable owned block of it.
+#[cfg(feature = "open-declared")]
+#[inline(never)]
+pub(crate) unsafe fn declare_prepared(
+    (facts, moves): (&EntityFacts, Moves),
+    handle: &PicoSessionHandle,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    out: *mut c_void,
+) -> ZResult {
+    let encoding = facts
+        .encoding_at
+        // SAFETY: the caller's: a filter's options hold their moved encoding where its facts say.
+        .and_then(|at| unsafe { moved_encoding(options, usize::from(at)) });
+    // SAFETY: the caller's.
+    let key = match unsafe { crate::keyexpr::key_of(keyexpr) } {
+        Ok(key) => key,
+        Err(code) => {
+            cold_path();
+            // SAFETY: the caller's: every closure lies as the block they share.
+            unsafe { crate::abi::closure_drop(callback.cast()) };
+            return code;
+        }
+    };
+    let links = EntityLinks::ANY;
+    #[cfg(feature = "entity-link-table")]
+    let links = links.with_set(handle.ext.entity_sets.entity_set(
+        facts.gated_kind(),
+        key,
+        links.set(),
+    ));
+    let engine = crate::session::engine_held(handle);
+    let mut order = None;
+    // SAFETY: the caller's: the closure is adopted here, once.
+    let ask = unsafe {
+        ask_of(
+            moves,
+            &mut order,
+            (callback, options, encoding.as_ref()),
+            handle,
+            None,
+            || None,
+        )
+    };
+    let ask = match ask {
+        Ok(ask) => ask,
+        Err(code) => return code,
+    };
+    let keys = handle.ext.entity_keys();
+    let Some(stated) = facts.stated(
+        keys,
+        Some(crate::write_filter::session_mode(handle)),
+        // No declaration of a session not opened stands for the caller's key to name.
+        None,
+        facts.announced_on_callers(keys),
+        crate::keyexpr::row_owner(engine),
+        false,
+    ) else {
+        cold_path();
+        return Z_ERR_GENERIC;
+    };
+    // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
+    let declared =
+        unsafe { crate::session::Engine::declare_prepared(engine, key, stated, links, ask) };
+    let declared = match declared {
+        Ok(declared) => declared,
+        Err(refused) => {
+            cold_path();
+            return crate::refusal::declare_refusal_code(refused, facts.door, || Z_ERR_GENERIC);
+        }
+    };
+    // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, as in
+    // `declare_entity`.
+    unsafe {
+        if let Moves::Filter(_) = moves {
+            out.cast::<FilterHandle>()
+                .write(EntityHandle::of(engine, WriteFilter::declared(declared)));
+        } else {
+            out.cast::<EntityHandle>()
+                .write(EntityHandle::declared(engine, declared.0));
+        }
+    }
+    Z_OK
+}
+
 /// Declare an entity of `facts`' kind on `engine`, whose `entity-key-declaration` is `keys` and
 /// whose role is `role`, on `keyexpr`
 /// (`existing` when the caller's key is already a declaration, which is shared rather than declared
@@ -635,19 +783,11 @@ fn declare_by(
     owner: *const (),
     needs_link: bool,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
-    let Some(retracts) = facts.retraction.names_key(role) else {
+    let held =
+        existing.and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set())));
+    let Some(stated) = facts.stated(keys, role, held, announced, owner, needs_link) else {
         cold_path();
         return Err(Z_ERR_GENERIC);
-    };
-    let stated = KeyStated {
-        cut: facts.key_rule(keys).own,
-        held: existing
-            .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
-        retracts,
-        announced,
-        gated: true,
-        needs_link,
-        owner,
     };
     match engine.declare_row(keyexpr, stated, links, ask) {
         Ok(declared) => Ok(declared),
