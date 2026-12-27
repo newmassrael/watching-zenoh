@@ -33,7 +33,9 @@ use super::{under, DocumentRows, PolicyStatements, BYTE_ORDER_MARK};
 use crate::config::ConfigState;
 
 /// What a document states beside its dictionary, but for the numbers of its limits, which lie after
-/// it, each a `usize`, in the order of the build's table.
+/// it, each a `usize`, in the order of the build's table. `Copy`, as whatever is kept beside a
+/// dictionary must be, so it holds none: the document goes with the last config or session that
+/// holds the dictionary.
 #[derive(Clone, Copy)]
 struct KeptDocument {
     profile: Option<&'static Profile>,

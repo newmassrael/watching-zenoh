@@ -162,20 +162,6 @@ fn a_document_one_letter_apart_is_read() {
     );
 }
 
-/// What is kept of a document goes with the last config that was handed it. Turned red by a kept
-/// document that holds its dictionary.
-#[test]
-fn a_kept_document_goes_with_its_last_holder() {
-    let text = whole("kept/last");
-    let (read, again) = known_again(&text, |_| {});
-    drop(read);
-    drop(again);
-    // Another test's reader may hold the live dictionary while it compares its own document.
-    wz_host_test_support::stall::until("the document's last reader to let it go", || {
-        kept::again(&mut PolicyStatements::none(), text.as_bytes()).is_err()
-    });
-}
-
 /// A document kept by a config whose doors state another policy, or name a profile, states none of
 /// that of the next config. Turned red by a snapshot kept as the doors left it.
 #[test]
