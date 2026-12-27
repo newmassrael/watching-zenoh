@@ -208,6 +208,10 @@ pub(crate) struct StatedGroups {
 }
 
 impl StatedGroups {
+    /// No row.
+    #[cfg(feature = "config-document")]
+    pub(crate) const NONE: Self = Self { rows: Vec::new() };
+
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.
@@ -263,10 +267,11 @@ pub unsafe extern "C" fn zext_group_options_default(options: *mut zext_group_opt
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for a `struct_size` under the
 /// struct, text that is not UTF-8, a locator that names no group pico's listen joins (one that
 /// names no interface, and one past `MAX_GROUP_ENDPOINT_LEN`, among them), an id outside the name rule, a loopback code no constant
-/// names, a member cap of 0 or past `MAX_GROUP_MEMBERS`, a batch under 64 and a reserved byte set;
+/// names, a member cap past `MAX_GROUP_MEMBERS`, a batch of 1 to 63 bytes and a reserved byte set;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `struct_size` with a byte set past this library's;
-/// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows (the group slots) and `id` replaces
-/// none, or the heap has no room for the row. A refused call leaves the config as it was.
+/// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds as many rows as the build's
+/// `MAX_SESSION_GROUPS` (the group slots) and `id` replaces none, or the heap has no room for the
+/// row. A refused call leaves the config as it was.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `id` and `locator` are null or NUL-terminated
@@ -394,6 +399,15 @@ fn composed<'c>(
         )
 }
 
+/// Whether `cfg` has a row for [`admit_at_open`] to judge: a config whose tables state something else
+/// joins no group of a row, and its open asks nothing more of them.
+#[inline(always)]
+pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
+    !(door_rows(cfg).is_empty()
+        && cfg.policies.document_groups().is_empty()
+        && cfg.policies.document_listened_groups().is_empty())
+}
+
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
 /// in the order of their slots, or the code `z_open` answers, judged before anything is bound or
 /// dialled: `Z_ERR_CONFIG_INVALID_VALUE` for more groups, `listened` among them, than the
@@ -401,6 +415,7 @@ fn composed<'c>(
 /// twice, and a batch past the session's multicast batch; `ZEXT_ERR_UNSUPPORTED` for a loopback
 /// stated for a group that rides the program's transport (`rides_program`), whose sockets are the
 /// program's; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy.
+#[inline(never)]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     listened: Option<&str>,
@@ -543,8 +558,11 @@ mod tests {
         key: Option<&str>,
         limits: &SessionLimits,
     ) -> Result<Vec<String>, ZResult> {
-        admit_at_open(cfg, key, limits, |_| false)
-            .map(|groups| groups.into_iter().map(|group| group.endpoint).collect())
+        let admitted = admit_at_open(cfg, key, limits, |_| false);
+        if !states_a_row(cfg) {
+            assert_eq!(admitted.as_ref().map(Vec::len).ok(), Some(0), "no row");
+        }
+        admitted.map(|groups| groups.into_iter().map(|group| group.endpoint).collect())
     }
 
     /// The default states the session's own of every member, no further than the program's

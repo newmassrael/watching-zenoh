@@ -321,26 +321,6 @@ impl ConnectPhase {
     }
 }
 
-/// Whether `features`, as `zenoh::FEATURES` lists them, run the sessions on the cooperative
-/// engine: it is on and the tokio one is not, the one form in which the zenoh crate opens on it
-/// (its `build.rs`, `select_engine`).
-fn runs_the_cooperative_engine(features: &str) -> bool {
-    let on = |feature: &str| features.split_whitespace().any(|word| word == feature);
-    on("zenoh/engine-coop") && !on("zenoh/engine-tokio")
-}
-
-/// Why a run asked of the cooperative engine is refused by this build: its zenoh crate runs the
-/// tokio engine, which another feature turned on beside the cooperative one.
-pub(crate) fn tokio_engine_refusal() -> Option<String> {
-    (!runs_the_cooperative_engine(zenoh::FEATURES)).then(|| {
-        format!(
-            "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
-             the cooperative run refuses it",
-            zenoh::FEATURES
-        )
-    })
-}
-
 /// The endpoints a session of the run opens with: the one it listens on, or those it dials.
 #[derive(Debug, Clone, Copy)]
 enum Endpoints<'a> {
@@ -488,6 +468,46 @@ impl<'a> LinkMaterial<'a> {
         .filter_map(|(key, path)| path.map(|path| (key, json_text(path))))
         .collect()
     }
+}
+
+/// The certificate material the arguments of a mesh node name, as the members of the one block
+/// ([`LinkMaterial`]): a node listens and dials, so it holds both halves, and `--tls-mtls` asks the
+/// clients of its listeners for a certificate, verified against `--tls-ca` (upstream's
+/// `enable_mtls` with `root_ca_certificate`). Refused where a flag and its QUIC twin name two files,
+/// and for `--tls-mtls` with no root to verify against.
+pub(crate) fn mesh_material(args: &[String]) -> io::Result<Vec<(&'static str, String)>> {
+    let named = |flag: &str| crate::args::parse_pair(args, flag);
+    let (tls_ca, quic_ca) = (named("--tls-ca"), named("--quic-ca"));
+    let (tls_cert, quic_cert) = (named("--tls-cert"), named("--quic-cert"));
+    let (tls_key, quic_key) = (named("--tls-key"), named("--quic-key"));
+    let (cert, key) = (named("--tls-connect-cert"), named("--tls-connect-key"));
+    let material = LinkMaterial {
+        root_ca_certificate: one_of(
+            ("--tls-ca", tls_ca.as_deref()),
+            ("--quic-ca", quic_ca.as_deref()),
+        )?,
+        listen_certificate: one_of(
+            ("--tls-cert", tls_cert.as_deref()),
+            ("--quic-cert", quic_cert.as_deref()),
+        )?,
+        listen_private_key: one_of(
+            ("--tls-key", tls_key.as_deref()),
+            ("--quic-key", quic_key.as_deref()),
+        )?,
+        connect_certificate: cert.as_deref(),
+        connect_private_key: key.as_deref(),
+    };
+    let mut members = material.members();
+    if args.iter().any(|arg| arg == "--tls-mtls") {
+        if material.root_ca_certificate.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tls-mtls requires --tls-ca, the root a client's certificate is verified against",
+            ));
+        }
+        members.push(("transport/link/tls/enable_mtls", "true".to_owned()));
+    }
+    Ok(members)
 }
 
 /// The file a TLS flag and its QUIC twin name together: either one, or both naming the same file.
@@ -737,9 +757,6 @@ async fn reached(session: &Session) -> bool {
 
 /// Run the single session `run` asks, as the tokio run does on its own engine.
 pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = run.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(
@@ -1579,7 +1596,6 @@ fn declare_advanced_publisher(
 }
 
 /// A line of the run's log.
-#[cfg(feature = "advanced")]
 fn log_line(line: &str) {
     log::info!("{line}");
 }
@@ -1672,12 +1688,6 @@ fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
 /// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
 /// `answers` says.
 async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerSpec) {
-    let QueryEmitSpec {
-        keyexpr,
-        parameters,
-        attachment,
-        after_ms,
-    } = spec;
     if !reached(&session).await {
         log::warn!(
             "wz-ap-demo: query_task gave up waiting for the session to reach a node after {}ms",
@@ -1685,10 +1695,26 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
         );
         return;
     }
-    if let Some(ms) = after_ms {
+    if let Some(ms) = spec.after_ms {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         log::info!("wz-ap-demo: query_task hold elapsed after {ms}ms");
     }
+    emit_query(&session, spec, &answers, log_line);
+}
+
+/// Emit the get of `spec`. A line for each reply goes to `say` where `answers` asks for them.
+fn emit_query(
+    session: &Session,
+    spec: QueryEmitSpec,
+    answers: &ReplyConsumerSpec,
+    say: impl Fn(&str) + Send + Sync + 'static,
+) {
+    let QueryEmitSpec {
+        keyexpr,
+        parameters,
+        attachment,
+        after_ms: _,
+    } = spec;
     let selector = match &parameters {
         Some(parameters) => format!("{keyexpr}?{parameters}"),
         None => keyexpr.clone(),
@@ -1700,10 +1726,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
     );
     let replies = answers.on_query_reply;
     let attachment_pairs = attachment.as_ref().map_or(0, Vec::len);
-    let asked = session
+    let get = session
         .get(selector.as_str())
-        .attachment(query_attachment(attachment.as_deref()))
-        .timeout(Duration::from_millis(u64::from(answers.query_timeout_ms)))
+        .attachment(query_attachment(attachment.as_deref()));
+    // 0 is the session's own timeout here, and to the zenoh API it is a get already out of time.
+    let get = match answers.query_timeout_ms {
+        0 => get,
+        ms => get.timeout(Duration::from_millis(u64::from(ms))),
+    };
+    let asked = get
         .callback(move |reply: zenoh::query::Reply| {
             // The callback holds the log of the end, so the end is logged when it is let go.
             let _ = &final_log;
@@ -1711,15 +1742,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
                 return;
             }
             match reply.result() {
-                Ok(sample) => log::info!(
+                Ok(sample) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED keyexpr='{}' body=Put payload={:?}",
                     sample.key_expr(),
                     String::from_utf8_lossy(&sample.payload().to_bytes()),
-                ),
-                Err(error) => log::info!(
+                )),
+                Err(error) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED body=Err payload={:?}",
                     String::from_utf8_lossy(&error.payload().to_bytes()),
-                ),
+                )),
             }
         })
         .wait();
@@ -1777,42 +1808,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    /// Only a build whose features turn the cooperative engine on and the tokio one off runs on
-    /// it. Turned red by a check that reads `engine-coop` alone, which would let a build whose
-    /// features also turn the tokio engine on run there while it says it runs here.
-    #[test]
-    fn only_the_cooperative_engine_alone_is_read_as_running() {
-        assert!(runs_the_cooperative_engine(" zenoh/engine-coop"));
-        assert!(runs_the_cooperative_engine(
-            " zenoh/transport_tcp zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/default"
-        ));
-        assert!(!runs_the_cooperative_engine(""));
-        assert!(!runs_the_cooperative_engine(" zenoh/engine-coop-extra"));
-    }
-
-    /// The test build of `engine-coop` is one whose features run on it, but where
-    /// `preset-ap-full` asks the zenoh crate for its default engine too (`wz/api-compat-rust`):
-    /// that build runs the tokio one, and the cooperative run is refused there by its reason.
-    /// Turned red by a build of the preset that opens on the cooperative engine, one without it
-    /// that does not, or a refusal given where the run is not refused.
-    #[test]
-    fn this_build_runs_the_cooperative_engine_unless_the_full_preset_asks_for_tokio() {
-        let tokio_asked = cfg!(not(coop_sessions));
-        assert_eq!(
-            runs_the_cooperative_engine(zenoh::FEATURES),
-            !tokio_asked,
-            "{}",
-            zenoh::FEATURES
-        );
-        assert_eq!(tokio_engine_refusal().is_some(), tokio_asked);
     }
 
     fn words(words: &[&str]) -> Vec<String> {
@@ -2757,9 +2752,7 @@ mod tests {
     }
 
     /// What two sessions of a run do once they reached each other, asked in a simulated world: no
-    /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
-    /// has no world.
-    #[cfg(coop_sessions)]
+    /// socket and no clock of the host's.
     mod met {
         use super::*;
         #[cfg(feature = "advanced")]
@@ -2897,6 +2890,64 @@ mod tests {
                 ];
                 expected.extend((2..5).map(sample));
                 assert_eq!(*heard.lock().expect("no line was half said"), expected);
+            });
+        }
+
+        /// The lines of the replies the dialler's get of `demo/test` is given, asked with
+        /// `query_timeout_ms` of a listener whose queryable answers it, or of one that has none.
+        fn replies(world: &Arc<World>, query_timeout_ms: u32, answered: bool) -> Vec<String> {
+            use std::sync::Mutex;
+
+            let [listener, dialler] = listener_and_dialler(world);
+            let _queryable = answered.then(|| {
+                let spec = QueryableSpec {
+                    keyexpr: "demo/**".to_owned(),
+                    reply: QueryableReply::Ok {
+                        text: "hi".to_owned(),
+                        keyexprs: Vec::new(),
+                    },
+                    complete: false,
+                };
+                declare_queryable(&listener, spec).expect("declares")
+            });
+            world.turns_to_rest();
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let hears = Arc::clone(&heard);
+            let asked = QueryEmitSpec {
+                keyexpr: "demo/test".to_owned(),
+                parameters: None,
+                attachment: None,
+                after_ms: None,
+            };
+            let answers = ReplyConsumerSpec {
+                on_query_reply: true,
+                on_query_final: false,
+                query_timeout_ms,
+                sweep_cadence_ms: 100,
+            };
+            emit_query(&dialler, asked, &answers, move |line| {
+                hears
+                    .lock()
+                    .expect("no line was half said")
+                    .push(line.to_owned());
+            });
+            world.turns_to_rest();
+            let heard = heard.lock().expect("no line was half said").clone();
+            heard
+        }
+
+        /// A get asked without `--query-timeout-ms` waits the session's own timeout, so its
+        /// answer reaches it, as it does a get with a timeout stated. Turned red by the absent
+        /// flag's 0 handed to the session as the get's timeout.
+        #[test]
+        fn a_get_without_a_stated_timeout_waits_for_its_answer() {
+            let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+            each_seed(|seed| {
+                for query_timeout_ms in [0, 2_000] {
+                    let world = World::seeded(seed);
+                    assert_eq!(replies(&world, query_timeout_ms, true), [put]);
+                    assert!(replies(&World::seeded(seed), query_timeout_ms, false).is_empty());
+                }
             });
         }
 

@@ -44,7 +44,7 @@
         the records can say. Equal digests are equal for every machine read at both.
     report() -> str
         one line of where this process's analyses came from (made, from the store, carried) and
-        of the store files it wrote; every command but --selftest and --check prints it on stderr.
+        of the store files it wrote; every command but --selftest prints it on stderr.
     program_digest(root, rev, path, argv, *, cwd="", env=(), env_reader=None) -> str | None
         the digest of what a run of the python program `path` of `rev`'s tree reads, run as
         `argv`, or of a gate run through `WZ_VERIFY` (`path` is the wrapper, and the word
@@ -84,12 +84,6 @@
                                        the same for the change from A to B applied to R
                                        (`plan_for_diff`); with --explain, why that unit
                                        moves there or not
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest and
-                                                    names what HEAD holds, no presubmit lane is opaque, and a line added to
-                                                    one crate's tests moves some unit and not a
-                                                    unit of `_GUARD_UNMOVED`, explaining one it
-                                                    moves (`_guard_selection`); prints the plan's
-                                                    seconds and where they went
     python3 scripts/lib/lane_digest.py --selftest
 
 `--root` (default: the repository holding this file) names another checkout; R, B and H default
@@ -211,7 +205,7 @@ declaration that does not hold is a DigestError.
 A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
 that tree fails before it judges anything, and reading it whole would only make every lane opaque
 and so selected without saying why. Reading the tree is a DigestError naming where it does not
-parse: `--check` fails at HEAD, and a base that does not parse leaves the lanes selected
+parse: `lane_digest_check.py` fails at HEAD, and a base that does not parse leaves the lanes selected
 (`explain`, `select`).
 
 The script is an input whole (`unit` "file", `why` saying why, and `--explain` printing it) when
@@ -5907,7 +5901,7 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
 #: which targets cargo discovers, for a lane that reads the package graph.
 PRESENT = "present"
 #: What a part of a lane of `runci_plan.LEG_TABLE_PARTED` lists its table of legs with in place of
-#: its blob: this prefix and the sha256 of its leg's name and row (`_leg_narrow`).
+#: its blob: this prefix and the sha256 of its legs' names and rows (`_leg_narrow`).
 LEG_ROWS = "leg-rows:"
 #: The budgets of the python tools and the module that holds a tool to its own, which every tool
 #: imports: a unit that reads the table through that module alone reads the rows of the tools it runs,
@@ -5919,10 +5913,6 @@ TOOL_ROWS = "tool-rows:"
 BY_TOOLS = "tool rows"
 #: What a script that reads the table by itself says of it.
 _TABLE_READER = re.compile(r"tool_budgets|tool_memory\.(?:TABLE|read_table|parse)\b|from tool_memory import")
-
-#: The tables a lane of `runci_plan.LEG_TABLE_PARTED` deals its legs to shards by. A part is one leg
-#: on no shard, which opens neither (`nondefault_legs.weights_of`), so no part's key holds them.
-LEG_WEIGHTS = ("scripts/lib/c1bnl_leg_weights.tsv", "scripts/lib/c1bnl_build_weights.tsv")
 
 
 class Analysis(NamedTuple):
@@ -6425,29 +6415,22 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask, opened: bool 
 _LEGS = git_tree.Bounded(8 << 20, lambda key, legs: len(key) + git_tree.held_bytes(legs))
 
 
-def _legs(text: str) -> dict[str, row_table.Leg]:
-    """{part: its leg} of a table of legs, the first leg of a part where two name one; a
-    table's parts are asked one after another, and reading it takes longer than a part does."""
-    def made() -> dict[str, row_table.Leg]:
-        out: dict[str, row_table.Leg] = {}
-        for leg in row_table.legs(row_table.parse(text)):
-            out.setdefault(row_table.leg_part(leg.name), leg)
-        return out
-
-    return _LEGS.take(text, made)
+def _legs(text: str) -> dict[str, list[row_table.Leg]]:
+    """`row_table.legs_by_part` of a table of legs; a table's parts are asked one after another, and reading it takes longer
+    than a part does."""
+    return _LEGS.take(text, lambda: row_table.legs_by_part(row_table.legs(row_table.parse(text))))
 
 
 def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analysis, frozenset[str], frozenset[str]]:
-    """(the analysis, the sources its build's scans read, the table of legs) of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
-    legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
-    builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
+    """(the analysis, the sources its build's scans read, the table of legs) of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: the legs of one build of the table of
+    legs its entry declares (`legs`), those `row_table.legs_by_part` puts in it. The part
+    builds their package alone, in the form they share, so of the files of local packages it keeps
     what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
     gates, which is a selection the night's whole run of the lane holds), and it reads the table
-    for that leg's rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
-    of its blob, so a row another leg owns moves no other part. It keeps what
+    for those legs' rows alone: the table is listed with them (`LEG_ROWS` and their hash) in place
+    of its blob, so a row of another part's leg moves this one not. It keeps what
     that build names outside the packages and what is the lane's own (`_lanes_own`): what another
-    leg's package names is that leg's. It holds no table of
-    weights (`LEG_WEIGHTS`). Its scripts and its
+    part's package names is that part's. Its scripts and its
     definitions are the whole lane's.
     DigestError for a part no leg of the table is, or of a package that is no one member of
     `crates/`."""
@@ -6455,12 +6438,12 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     table = entry.legs if entry is not None else ""
     try:
         legs = _legs(ctx.tree.text(table) or "") if table else {}
-    except row_table.Malformed as err:
+    except ValueError as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {table}: {err}") from err
-    leg = legs.get(part)
-    if leg is None:
-        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
-                          "(row_table.leg_part)")
+    if part not in legs:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no part of {table or 'its table'} "
+                          "(row_table.legs_by_part)")
+    leg = legs[part][0]
     found = lane_graph.product_package(ctx.spaces, leg.package)
     if len(found) != 1:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
@@ -6469,9 +6452,9 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
     own = _lanes_own(ctx, whole)
     files = {p for p in whole.files if (p in reach.files and p not in left_out) or own(p)}
     scripts = dict(whole.scripts)
-    rows = "\0".join((leg.name, leg.row))
+    rows = "\0".join(word for leg in legs[part] for word in (leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
-    files -= {table, *LEG_WEIGHTS}
+    files.discard(table)
     views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
     views.update(_table_view(ctx.tree, whole.why, whole.scripts, files, TOOL_TABLE in reach.files))
     return (Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
@@ -7187,7 +7170,9 @@ def report() -> str:
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
                f"narrowing {COUNTS['narrowed']} part(s) {SPENT['narrowing']:.1f}, "
                f"analysing {SPENT['analysing']:.1f} "
-               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else ""))
+               f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)}); {_memory()}" if MADE_BY else "")
+            # For the plan of a turn, which adds them to its own (`postsubmit_forms.py`).
+            + f"\nlane_digest: spent {','.join(f'{name}={seconds:.1f}' for name, seconds in SPENT.items())}")
 
 
 def _memory() -> str:
@@ -9090,9 +9075,10 @@ def _store_parts(tree: GitTree, argv: list[str], parts: list[str]) -> None:
 #: Where what a program of the tree printed is kept by `program_digest`; None keeps none. In
 #: the clone's plan store (`plan_store.py`).
 PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
-#: The variables of this process's environment a program's run is keyed by: the tree's own and
-#: the toolchain's. A run gets the whole environment; any other variable it reads is not keyed.
-_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST)")
+#: The variables of this process's environment a program's run is keyed by: the tree's own, the
+#: toolchain's, and the action of bx it runs in, which every tool held to a budget looks at. A run
+#: gets the whole environment; any other variable it reads is not keyed.
+_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST|BX_ACTION$)")
 #: The variables that say what of its machine a run may take: what bx granted it, and what holds it
 #: to its memory (`tool_memory.py`, whose HELD_ENV is the id of the process that asks). They bound
 #: how a program runs and not what it prints, so they are in no key and a read of one costs none.
@@ -12527,12 +12513,12 @@ def selftest() -> int:
     # changed would land unjudged), reads another package than its leg's closure, or reads of that
     # closure what its leg's build does not compile: an optional dependency its features leave off,
     # a dependency's tests, a module they gate off. The fixture's lane W becomes C1bnl, whose entry declares a table of
-    # four legs: two of core, and two of app, whose feature `x` turns on its dependency on leaf.
+    # five legs: two of core, and three of app, whose feature `x` turns on its dependency on leaf and two of which are one build.
     table_of = "scripts/lib/legs.toml"
     app_manifest, graph_lock = "crates/app/Cargo.toml", "crates/Cargo.lock"
 
-    def legs_table(core_tokens: str) -> str:
-        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||"])
+    def legs_table(core_tokens: str, beside: str = "n::") -> str:
+        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||", f"app|hook||{beside}|"])
 
     leg_files = {**parted_files,
                  RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bnl layer_w_workspace"),
@@ -12545,8 +12531,8 @@ def selftest() -> int:
                  + '\n[features]\nx = ["dep:leaf"]\n',
                  graph_lock: FIXTURE[graph_lock].replace(' "core",\n "support",\n', ' "core",\n "leaf",\n "support",\n'),
                  table_of: legs_table("-default,y")}
-    one_leg = {leg.name: row_table.leg_part(leg.name)
-               for leg in row_table.legs(row_table.parse(leg_files[table_of]))}
+    one_leg = {legs[0].name: part
+               for part, legs in row_table.legs_by_part(row_table.legs(row_table.parse(leg_files[table_of]))).items()}
     expect("the leg fixture renames lane W, declares its table and C1bnl is parted by its legs",
            f'legs = "{table_of}"' in leg_files[lane_decl.DECL_PATH]
            and 'x = ["dep:leaf"]' in leg_files[app_manifest] and ' "leaf",\n "support"' in leg_files[graph_lock]
@@ -12647,10 +12633,9 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
-        # Red if a table of weights moves a leg, which is dealt to no shard, or stops moving the lane.
-        weighed = leg_files[RUNCI].replace("layer_w_workspace() {\n", "layer_w_workspace() {\n    cat " + LEG_WEIGHTS[0] + "\n")
-        light, heavy = (fx6.commit({RUNCI: weighed, LEG_WEIGHTS[0]: f"core:*:0 {n}\n"}, None) for n in (1, 2))
-        expect("a table of weights moves the lane and no leg of it", moved(light, heavy) == [None], moved(light, heavy))
+        # Red if a part keeps its key when a leg that is not its first changes, or another part's moves with it.
+        retold = fx6.commit({table_of: legs_table("-default,y,z", "o::")}, None)
+        expect("a change of any leg of a build moves that build's part alone", moved(elsewhere, retold) == [None, "app:*:3"], moved(elsewhere, retold))
         # Red if a leg reads what another leg's package names outside the packages, or leaves out
         # what its own closure or the lane's text names there.
         legs6 = list(one_leg)
@@ -12671,13 +12656,13 @@ def selftest() -> int:
                    [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
         finally:
             _LEG_REACH.most, _GATED_OFF.most = mosts
-        for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
+        for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000", row_table.leg_part("app:n:::4")):
             try:
                 digest(fx6.root, start, f"C1bnl:{bad}", env_reader=reader)
                 refused = False
             except DigestError:
                 refused = True
-            expect(f"a part that is no leg of the table has no digest ({bad})", refused)
+            expect(f"a part that is no build of the table has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.
@@ -13286,6 +13271,17 @@ def selftest() -> int:
                [n for n, _ in recorded.values()] == [0, 2, 1] and "moves G, and no lane may read them"
                in recorded["read"][1] and "does not move C" in recorded["read"][1]
                and "does not move C" in recorded["blind"][1], recorded)
+        alone_ = {}
+        for name, only in (("moved", ("G",)), ("unmoved", ("C",))):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                alone_[name] = (_guard_records(fx3.root, context(fx3.root, noted), paths=("docs/notes/a.md",),
+                                               readers=("G",) if name == "unmoved" else ("O",), any_path="zz-any-change",
+                                               tables=tables, only=only), said.getvalue())
+        # Red if the record guard asked of some units leaves one of them, or its first reader, unasked, or
+        # answers of a unit it was not asked about.
+        expect("the record guard asked of a unit alone finds what it finds of it among all",
+               [n for n, _ in alone_.values()] == [1, 0] and "moves G, and no lane may read them" in alone_["moved"][1]
+               and "moves C" not in alone_["moved"][1], alone_)
         opaque3 = record(fx3.root, noted, "O", env_reader=reader)
         # Red if an opaque record's whole tree is read again for each unit, or its bytes, encoded
         # once, differ from the record's own encoding.
@@ -13553,7 +13549,7 @@ def selftest() -> int:
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
                 'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\nh = os.environ.get("BX_GRANT_MEM_MB")\n'
-                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\n')
+                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\nj = os.environ.get("BX_ACTION")\n')
     got_env = sorted(read.rsplit(" (", 1)[0] for read in (python_refs(env_text) or PyRefs([], [], [], False, {})).environ)
     # Red if a variable the key does not hold, or the whole environment, is read and not said, or
     # a variable the key holds, one that bounds the run or a write of the environment is said.
@@ -13569,6 +13565,14 @@ def selftest() -> int:
                 for text in (jobs_text, jobs_text + '\n_ANY = sys.modules.get("tool_memory")\n')]
     expect("jobs.py reads each variable of the environment by a constant's name, and a computed name unnames them",
            jobs_env[0] == () and any("a variable no constant names" in read for read in jobs_env[1]), jobs_env)
+    # Red if a module most programs a lane captures import reads a variable their key does not hold, or
+    # by a name that is computed or that a computed name elsewhere in it unnames: none of them then
+    # has a key, and a plan runs each every time.
+    for shared in ("tool_memory.py", "wz_config.py"):
+        shared_env = (python_refs((Path(__file__).resolve().parent / shared).read_text(encoding="utf-8"))
+                      or PyRefs([], [], [], False, {})).environ
+        expect(f"{shared} names every variable of the environment it reads",
+               not any("no constant names" in read or "BX_ACTION" in read for read in shared_env), shared_env)
     # Red if the packaging rule, run by every package build (wz_package, pico_windows_package),
     # reads its caller's whole environment where it reads a few variables of it: its reads are said
     # by line, and none of them may fall in the functions that resolve its prefixes.
@@ -13961,7 +13965,7 @@ def selftest() -> int:
     expect("a lane reads the table that holds the set it names, and not the other",
            forms_tables_read(of_lane, {"a.toml": of_table, "b.toml": '# t\n\n"forms o" = "o"\n"forms o k" = "k"\n'})
            == {"a.toml"})
-    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
+    fcalls = cargo_calls('cargo test -p wz-capi-coop --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
     # Red if a computed value is read as known, or `--all-features` as unknown.
@@ -14851,118 +14855,21 @@ def _asked_of_lanes(lanes: list[str], units: list[tuple[str, str | None]]) -> di
     return out
 
 
-def check(root: Path) -> int:
-    """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host, every entry names what HEAD holds, and no presubmit lane is opaque; prints how many lanes are opaque,
-    each a debt of its entry."""
-    def fixed(channel: str | None) -> dict[str, str]:
-        return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
-
-    try:
-        ctx = context(root, "HEAD")
-    except DigestError as err:
-        print(f"lane_digest: FAIL -- {err}", file=sys.stderr)
-        return 1
-    failed = 0
-    opaque: dict[str, list[str]] = {}
-    began, steps = time.monotonic(), []
-
-    def step(what: str) -> None:
-        # How long the check took so far, less the steps before: what its time limit is spent on.
-        steps.append((what, time.monotonic() - began - sum(seconds for _, seconds in steps)))
-
-    # The selection guard plans a change of HEAD, which reads HEAD's units: made with the lanes in
-    # one pool, the parts are there to carry to the changed tree, which then makes only the
-    # analyses that read what the change touched.
-    try:
-        units = [_split_id(u["name"]) for u in _planned(root, "HEAD")[1]]
-    except (DigestError, lane_graph.GraphError, GitError):
-        units = []  # the guard's own plan says why
-    step("planning")
-    asked = _asked_of_lanes(list(ctx.dispatch), units)
-    analyse_all(ctx, [pair for pairs in asked.values() for pair in pairs] + units)
-    step("analysing")
-    for lane, pairs in asked.items():
-        try:
-            recs = [record(root, "HEAD", lane if part is None else f"{lane}:{part}", env_reader=fixed)
-                    for _, part in pairs]
-        except (DigestError, lane_graph.GraphError, KeyError) as err:
-            print(f"lane_digest: FAIL -- lane {lane}: {err}", file=sys.stderr)
-            failed += 1
-            continue
-        why = list(dict.fromkeys(reason for rec in recs for reason in rec["opaque"]))
-        if why:
-            opaque[lane] = why
-    for finding in declaration_findings(ctx.decls, ctx.tree, ctx.spaces) + tier_findings(ctx.decls, opaque):
-        print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
-        failed += 1
-    step("digesting the lanes")
-    failed += _guard_selection(root, ctx)
-    step("the selection guard")
-    failed += _guard_records(root, ctx, opaque=tuple(opaque))
-    step("the record guard")
-    failed += _guard_programs(root, ctx, env_reader=fixed)
-    step("the program guard")
-    print(f"lane_digest: the check took {time.monotonic() - began:.1f} s: "
-          + ", ".join(f"{what} {seconds:.1f}" for what, seconds in steps), file=sys.stderr)
-    if failed:
-        return 1
-    print(f"lane_digest: OK -- {len(ctx.dispatch)} lane(s) digested at HEAD; {len(opaque)} opaque "
-          f"(always selected): {' '.join(opaque) or 'none'}")
-    return 0
-
-
-#: The change `--check` plans at HEAD to guard the selection: a line added to each integration
-#: test of one crate, which builds nothing but that crate's tests. None of these is moved by it: a
-#: lint that reads python alone; the selftest of a module that imports the configuration reader,
-#: whose top-level paths join the root with crates/ for readers that selftest never calls; and
-#: one that asks cargo about the graph, which reads that a test is there and not what it holds.
-_GUARD_TESTS = "crates/wz-session-mcu/tests"
-_GUARD_UNMOVED = ("C0:python_floor_lint", "C0:doc_rows.selftest", "C0:build_normalization.selftest")
-#: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
-#: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
-#: reads the tree's declarations, or asks cargo about the graph, alone.
-_GUARD_PROGRAMS = ("scripts/wz-verify.sh nostd_workspace_members",)
-#: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
-#: platform declaration reads crate sources too): a plan reads each back while those stand.
-_GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
-                "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
-                "scripts/lib/offline_build.py --firmware-field mcu-admin-node target",
-                "scripts/lib/fuzz_seeds.py --reads pcap", "scripts/lib/wz_config.py --build-cargo-args coop",
-                "scripts/lib/wz_config.py --resolve-build pico")
-#: The runs `--check` holds keyless: what each prints is the machine's (its environment), which no
-#: key of the tree holds.
-_GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready", "scripts/lib/wz_config.py --pico-config-h query")
-_GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
-
-
-#: The test records (`scripts/lib/test_sets.py`): a verification run commits pending files there and
-#: every landing folds them, so a lane that read them would run again after each, for nothing; the
-#: layers print what they ran and the judgement against the records is made outside the lanes. The
-#: change `--check` plans writes a record, a removal, a pending file of each kind and a timing.
-_GUARD_RECORDS = ("deploy/test-sets/C1ay.txt", "deploy/test-sets/removed.toml",
-                  "deploy/test-sets/pending/C1ay.000000000000.txt",
-                  "deploy/test-sets/pending/gone/C1ay.000000000000.txt",
-                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt")
-#: The units that read the records on purpose: the static legs that hold the tables' form, the
-#: completeness criterion that counts a suite's recorded tests, and the paths a landing's filing of
-#: them writes, each a part of C0 named by its first leg. The first must move, or the change is not one the planner sees and the guard holds nothing.
-_GUARD_RECORD_READERS = ("C0:test_sets.selftest", "C0:completeness_gate.selftest",
-                         "C0:derive_outputs_gate.selftest")
-#: A file no unit names: the units its addition moves read the whole tree, and move for any change.
-_GUARD_ANY = ".lane-digest-guard-any-change"
-
-
 @_scratch_scoped
-def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECORDS,
-                   readers: tuple[str, ...] = _GUARD_RECORD_READERS, any_path: str = _GUARD_ANY,
-                   opaque: tuple[str, ...] = (), tables: dict | None = None) -> int:
+def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...], readers: tuple[str, ...], any_path: str,
+                   opaque: tuple[str, ...] = (), tables: dict | None = None, only: tuple[str, ...] = ()) -> int:
     """Plans a change of `paths` at ctx's commit; the number of findings: a unit it moves that is
     not one of `readers`, is not an opaque lane, and is not moved by adding `any_path` alone (a
-    reader of the whole tree), each explained; and the first of `readers` not moved."""
+    reader of the whole tree), each explained; and the first of `readers` not moved. With `only`,
+    of those units and that first reader alone."""
     try:
         changed = _paths_changed(root, ctx.tree.commit, list(paths))
-        moved, _ = _plan_changed(root, ctx.tree.commit, changed, tables=tables)
+        if only:
+            asked = list(dict.fromkeys([*readers[:1], *only]))
+            analyse_all(context(root, changed), [_split_id(u) for u in asked])
+            moved = _moved(root, ctx.tree.commit, changed, [{"id": u} for u in asked], None)
+        else:
+            moved, _ = _plan_changed(root, ctx.tree.commit, changed, tables=tables)
         suspects = [u for u in sorted(set(moved) - set(readers)) if u.partition(":")[0] not in opaque]
         if suspects:
             # Asked of these alone: a plan of every unit would take as long again to say it of the rest.
@@ -14980,8 +14887,7 @@ def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECO
         said = explain(root, ctx.tree.commit, changed, unit, env_reader=_one_machine)
         findings.append(f"it moves {unit}, and no lane may read them:\n{said}")
     for finding in findings:
-        print(f"lane_digest: FAIL -- a change of the test records ({len(paths)} file(s) under "
-              f"deploy/test-sets): {finding}", file=sys.stderr)
+        print(f"lane_digest: FAIL -- a change of the test records ({len(paths)} file(s)): {finding}", file=sys.stderr)
     return len(findings)
 
 
@@ -14993,9 +14899,8 @@ def _guard_argv(command: str) -> tuple[str, list[str]]:
 
 
 @_scratch_scoped
-def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
-                    source: str = _GUARD_SOURCE, keyed: tuple[str, ...] = _GUARD_KEYED,
-                    unkeyed: tuple[str, ...] = _GUARD_UNKEYED, env_reader: EnvReader | None = None) -> int:
+def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...], source: str, keyed: tuple[str, ...],
+                    unkeyed: tuple[str, ...], env_reader: EnvReader | None = None) -> int:
     """Keys a run of each of `programs` (a path and the words it is given) at ctx's commit and at
     that commit with a line added to `source`, and each of `keyed` and `unkeyed` at ctx's
     commit; the number of findings: a program of `programs` with no key or one the line moves,
@@ -15051,8 +14956,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
 
 
 @_scratch_scoped
-def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS,
-                     unmoved: tuple[str, ...] = _GUARD_UNMOVED, tables: dict | None = None) -> int:
+def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str, unmoved: tuple[str, ...], tables: dict | None = None) -> int:
     """Plans a line added to each Rust source under `tests_dir` at ctx's commit and prints what it
     moves and how long the plan took; the number of findings: no source to change, nothing moved,
     or a unit of `unmoved` moved, which it explains (`explain`)."""
@@ -15095,7 +14999,6 @@ def main() -> int:
                     help="with --keyed or --digest, read a lane --rev does not declare by REV's entry")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--selftest", action="store_true")
-    group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
     group.add_argument("--keyed", nargs="?", const="", metavar="IDS",
                        help="each unit of IDS, comma-separated, or every one, with its digest")
@@ -15112,21 +15015,16 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
-            (args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
+            (args.selftest, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
              args.select, args.range, args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
             return selftest()
-    if args.check:
-        try:
-            return check(args.root)
-        finally:
-            print(report(), file=sys.stderr)
-    if not any((args.selftest, args.check, args.lanes, args.keyed is not None, args.digest, args.digests,
+    if not any((args.selftest, args.lanes, args.keyed is not None, args.digest, args.digests,
                 args.record, args.explain, args.tests, args.select, args.range, args.plan_for_paths,
                 args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --check, --lanes, --keyed, --digest, --digests, --record, --explain, "
+        ap.error("say what to do: --selftest, --lanes, --keyed, --digest, --digests, --record, --explain, "
                  "--tests, --select, --range, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "

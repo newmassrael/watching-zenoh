@@ -10,6 +10,9 @@
 //! which is a fault of the test system ([`crate::fault::Fault::Untapped`]) and changes nothing on
 //! the link.
 //!
+//! A tap may keep how the implementation ended a connection, too ([`Tap::ended`]), which no octet
+//! shows.
+//!
 //! What a tap is told of one link in one direction is counted from 0, in the order it is told,
 //! and a [`TapSpan`] names a message by the first and the last of those counts it crossed as.
 
@@ -19,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::fault::Fault;
+use crate::stream_link::Closed;
 
 /// Which way octets crossed a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +80,16 @@ pub trait Tap: Send + Sync {
         at: Duration,
         octets: &[u8],
     ) -> io::Result<()>;
+
+    /// The implementation ended `link`, a connection, `how`: read `at` after the run's logical 0,
+    /// behind every octet of the link. An end the lower tester made itself is told to no tap.
+    ///
+    /// Provided as a tap that keeps octets alone. An error says the tap did not keep it, as of
+    /// octets.
+    fn ended(&self, link: &TappedLink, at: Duration, how: Closed) -> io::Result<()> {
+        let _ = (link, at, how);
+        Ok(())
+    }
 }
 
 /// The reads or writes of one link that one message crossed as.

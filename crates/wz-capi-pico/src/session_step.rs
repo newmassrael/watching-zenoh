@@ -119,13 +119,7 @@ pub unsafe extern "C" fn zext_session_step(
         };
         match out {
             None => step_unreported(handle, timeout_ms),
-            Some(out) => match step_reported(handle, timeout_ms) {
-                Ok(report) => {
-                    out.put(&report);
-                    Z_OK
-                }
-                Err(code) => code,
-            },
+            Some(out) => step_reported(handle, timeout_ms, &out),
         }
     })
 }
@@ -144,18 +138,21 @@ fn step_unreported(handle: &crate::session::PicoSessionHandle, timeout_ms: u32) 
     result_of(handle.drive.step_once(timeout_ms))
 }
 
-/// One step of `handle`'s session and what it did and left, or the code it was refused with.
+/// One step of `handle`'s session, what it did and left written to `out`, or the code it was refused
+/// with, `out` left as it was.
+#[inline(always)]
 fn step_reported(
     handle: &crate::session::PicoSessionHandle,
     timeout_ms: u32,
-) -> Result<zext_session_step_report_t, ZResult> {
+    out: &Out<zext_session_step_report_t>,
+) -> ZResult {
     // One call of the engine's step, with a drive thread or without: a second would keep the step a
     // body of its own, which this one door calls.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let stepping = match handle.drive_thread.as_ref() {
         Some(drive_thread) => {
             if let Some(code) = drive_thread.refuses_step() {
-                return Err(code);
+                return code;
             }
             Some((drive_thread, drive_thread.begin_step()))
         }
@@ -174,14 +171,17 @@ fn step_reported(
     #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let sends_not_made = 0;
     match stepped {
-        Ok(done) => Ok(zext_session_step_report_t {
-            next_due_ms: done.next_due_ms,
-            sends_not_made,
-            writes_not_sent: done.writes_not_sent,
-            faces_up: done.faces_up,
-            ..Default::default()
-        }),
-        Err(refused) => Err(result_of(Err(refused))),
+        Ok(done) => {
+            out.put_in_line(|| zext_session_step_report_t {
+                next_due_ms: done.next_due_ms,
+                sends_not_made,
+                writes_not_sent: done.writes_not_sent,
+                faces_up: done.faces_up,
+                ..Default::default()
+            });
+            Z_OK
+        }
+        Err(refused) => result_of(Err(refused)),
     }
 }
 

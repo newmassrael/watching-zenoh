@@ -17,9 +17,9 @@ fails.
 Each case's library as the size gate leaves it (`capability_cost_gate.case_lib`, built by its
 `--measure`), read with `nm -S -C --defined-only`. Its code bodies are the size gate's
 (`capability_cost_gate.code_bodies`: a symbol with a size, of a text type, one per address). A body
-belongs to the tokio engine when its demangled name names one of the engine's crates anywhere:
+belongs to the tokio engine when its demangled name names one of the engine's crates:
 
-    the size gate's TOKIO_ENGINE pattern (wz_capi_core, wz_runtime_tokio), and
+    the size gate's TOKIO_ENGINE pattern (wz_runtime_tokio), and
     tokio and the tokio_* crates (tokio_util, tokio_rustls, ...)
 
 anywhere in the name, generic arguments included: an instance of another crate's generic body for
@@ -197,16 +197,16 @@ def selftest() -> int:
             failures.append(label)
 
     listing = _listing(
-        (0x1000, 0x100, "T", "wz_capi_core::drive::open_blocking"),
+        (0x1000, 0x100, "T", "wz_runtime_tokio::drive::open_blocking"),
         (0x1100, 0x80, "t", "<wz_runtime_tokio::session::Session>::put"),
         (0x1180, 0x40, "t", "tokio::runtime::park::wake"),
         (0x11c0, 0x20, "t", "tokio_rustls::client::connect"),
-        (0x11e0, 0x10, "t", "core::ptr::drop_in_place::<wz_capi_core::faces::SharedSession>"),
+        (0x11e0, 0x10, "t", "core::ptr::drop_in_place::<wz_runtime_tokio::group::Group>"),
         (0x1200, 0x200, "T", "wz_session_core::session::Session::step"),
         (0x1400, 0x30, "t", "wz_capi_coop::drive::turn"),
         (0x1430, 0x08, "t", "my_tokio::not_the_engine"),
-        (0x1000, 0x100, "T", "wz_capi_core::drive::alias_of_the_first"),
-        (0x2000, 0x400, "D", "wz_capi_core::DATA"),
+        (0x1000, 0x100, "T", "wz_runtime_tokio::drive::alias_of_the_first"),
+        (0x2000, 0x400, "D", "wz_runtime_tokio::DATA"),
     )
     engine, code = share(listing)
     expect("the engine's bodies are counted by name, generic arguments included, and no other",

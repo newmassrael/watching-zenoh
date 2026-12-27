@@ -11,6 +11,7 @@ use sce_rust_runtime::test::{
     Instant, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
 };
 use wz_codegen_build::data_dir;
+use wz_conformance_lt::adapter::Asked;
 use wz_conformance_lt::clock::instant_of;
 use wz_conformance_lt::stream_link::Closed;
 use wz_conformance_suite::expected;
@@ -47,6 +48,8 @@ macro_rules! faults {
 }
 
 faults! {
+    /// It answers an Interest with what it matches of the kinds it does not ask for, too.
+    AnswersEveryKind,
     /// It answers no Interest.
     AnswersNoInterest,
     /// It answers under another id than the Request's.
@@ -55,6 +58,10 @@ faults! {
     AnswersTwice,
     /// It answers a Request that reaches none of its queryables before it ends it.
     AnswersUnmatched,
+    /// It answers an InitSyn with an InitSyn of its own.
+    AnswersWithInitSyn,
+    /// It says of a put to drop that it blocks.
+    BlocksDropped,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
     /// Its Close is of another reason than generic.
@@ -67,6 +74,8 @@ faults! {
     CountsFragments,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
+    /// More than one message of its own is on its way as it reads the Close of its peer.
+    CrossesClose,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
@@ -82,6 +91,8 @@ faults! {
     DialsAsPeer,
     /// It takes nothing of the best-effort channel.
     DropsBestEffort,
+    /// It drops a Reply that has a consolidation.
+    DropsConsolidated,
     /// It indicates no reply that is an error.
     DropsErrors,
     /// It drops a network message that has an optional extension it does not know.
@@ -92,14 +103,28 @@ faults! {
     DropsFragments,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
+    /// It takes no Request of a consolidation the base does not name.
+    DropsUnnamedMode,
+    /// It takes no Request that leaves its target unsaid.
+    DropsUntargeted,
+    /// It gives up no message in the middle: one its link has no room for whole, it drops.
+    DropsWhole,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
+    EndsCutMessage,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends the link before the lease its peer stated has passed.
+    EndsLeaseEarly,
+    /// It ends the link with a message it gives up, as one that took a batch in part must end.
+    EndsLinkAtCut,
+    /// It ends the session over a Request of a target it does not know.
+    EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
     EndsOverUnread,
     /// It ends a Request twice.
@@ -108,6 +133,8 @@ faults! {
     EndsUnsaid,
     /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
     ForgetsTold,
+    /// It gives the encoding of an error as the beginning of its payload.
+    GivesEncodingToo,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
     /// It gives every reply and every end to the first of its gets that has not ended.
@@ -116,6 +143,12 @@ faults! {
     GivesHeldCookie,
     /// It gives the messages of a Frame from the last to the first.
     GivesLastFirst,
+    /// It gives a sample of an attachment as one of none.
+    GivesNoAttachment,
+    /// It gives a query of a body as one of none.
+    GivesNoBody,
+    /// It gives a sample of an encoding as one of none.
+    GivesNoEncoding,
     /// Its subscriber gets no sample.
     GivesNoSample,
     /// It indicates no query and no reply.
@@ -126,11 +159,15 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It answers an Interest that asks for aggregated replies with each declaration it matches.
+    IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
     /// Fragment asks.
     IgnoresMarkers,
     /// It sends a message larger than its peer takes in one Frame.
     IgnoresSize,
+    /// It gives the number of the Fragment it gave up a message at to the next message.
+    JoinsCutMessage,
     /// It rejoins what came of a message a Fragment of which is missing.
     JoinsOverGap,
     /// It rejoins the Fragments of all the priorities of a channel as those of one.
@@ -145,6 +182,8 @@ faults! {
     KeepsFragments,
     /// It goes on telling what follows an Interest after the Interest of mode final.
     KeepsInterest,
+    /// It sends one KeepAlive in each lease it stated.
+    KeepsLate,
     /// It takes a Close of the link alone for none.
     KeepsLinkAlone,
     /// It sends no KeepAlive.
@@ -161,12 +200,30 @@ faults! {
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
     LeavesAfterKeepAlive,
-    /// It leaves the attachment of a reply that deletes unsent.
+    /// It leaves the attachment of a put, or of a reply, unsent.
     LeavesAttachment,
+    /// It sends a get with no body, whatever its user gave.
+    LeavesBody,
+    /// It writes the body of a query with no encoding before it.
+    LeavesBodyEncoding,
+    /// It does not say of a queryable that it is complete.
+    LeavesComplete,
+    /// It sends a get with no consolidation, whatever its user gave.
+    LeavesConsolidation,
+    /// It sends a put with no encoding, whatever its user gave.
+    LeavesEncoding,
+    /// It leaves its group at a Join it refuses, and joins it anew a while after.
+    LeavesGroup,
     /// It is done with a session its peer closed, and leaves the link.
     LeavesLink,
+    /// It names no parameters, of a get it sends or of a query it gives.
+    LeavesParameters,
     /// It numbers what it sends of each priority apart, and does not say the priority.
     LeavesPriorityUnsaid,
+    /// It sends the encoding of a put with no schema, whatever its user gave.
+    LeavesSchema,
+    /// It sends a get with no timeout, whatever its user gave.
+    LeavesTimeout,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.
@@ -187,6 +244,9 @@ faults! {
     MatchesAnyEnd,
     /// A chunk `**` of its key expressions matches at least one chunk.
     MatchesNotNone,
+    /// It declares a key expression just before what it puts by it, and names those of its other
+    /// declarations whole.
+    NamesAtUse,
     /// It names a key expression after one it declared before its last.
     NamesOneOfSeveral,
     /// It names another key expression than the user's.
@@ -223,12 +283,18 @@ faults! {
     OtherSizes,
     /// Its InitSyn is of another version.
     OtherVersion,
+    /// It goes on with a link its peer said nothing on for the lease the peer stated.
+    OutlivesLease,
     /// A next sequence number of its Join is past the resolution.
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
     PriorityPassesResolution,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// It tells its user that a put it gave up in the middle failed.
+    RefusesCutMessage,
+    /// It closes every link it accepts, at the InitSyn.
+    RefusesLink,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It gives every entity the id of its first.
@@ -245,8 +311,16 @@ faults! {
     RoutesTwice,
     /// It sends a Push on to a face that declared nothing the Push matches.
     RoutesUnmatched,
+    /// It says the quality of service of a put that has the default one.
+    SaysDefaultQos,
+    /// It says of every queryable that it is complete.
+    SaysEveryComplete,
     /// It says the priority of a message on the first of its Fragments alone.
     SaysPriorityOnce,
+    /// It sends the timeout of a get in seconds.
+    SaysTimeoutInSeconds,
+    /// It sends a Request to the best matching queryable on to every one that matches.
+    SendsBestToAll,
     /// It confirms and sends nothing.
     SendsNothing,
     /// It sends another payload than the user's.
@@ -273,6 +347,8 @@ faults! {
     StampsOnlyPuts,
     /// It stamps with a time of its own what its user gave one.
     StampsOwnTime,
+    /// Its InitAck states 64 bits for each resolution an InitSyn leaves unsaid.
+    StatesMostUnsized,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -287,6 +363,8 @@ faults! {
     StatesPriorities,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Request of any target.
+    TakesAnyTarget,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -299,6 +377,8 @@ faults! {
     TakesHalfOn,
     /// It sends a Request to all complete to a queryable that is not complete.
     TakesIncomplete,
+    /// It takes a message that says no quality of service for one of the last it was told.
+    TakesLastQos,
     /// It gives a reply that comes after the end of its get.
     TakesLateReply,
     /// It steps over a mandatory extension it does not know.
@@ -315,6 +395,8 @@ faults! {
     TakesRepeated,
     /// It answers an InitSyn of the reserved role.
     TakesReservedRole,
+    /// It takes a lease its peer states in seconds for one in milliseconds.
+    TakesSecondsForLess,
     /// It takes a Frame that says no priority for one of the priority 0.
     TakesUnsaidApart,
     /// It opens over an InitAck wider than its InitSyn.
@@ -337,6 +419,8 @@ faults! {
     UndeclaresUnsaid,
     /// It undeclares an entity it had not declared to its peer.
     UndeclaresUntold,
+    /// It answers a put its link has no room for once it has.
+    WaitsForRoom,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
 }
@@ -390,17 +474,44 @@ struct Implementation {
     fragments: [[Vec<u8>; PRIORITIES]; 2],
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
+    /// What its link still takes while its peer reads nothing, in batches. None while it reads.
+    room: Option<usize>,
+    /// The batches the link holds while its peer reads nothing.
+    line: Vec<Vec<u8>>,
+    /// The number of the command it answers once its peer reads again.
+    owed: Option<u16>,
+    /// The quality of service of the last Push that said one.
+    told_qos: Option<u8>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
+    /// What it holds of the time on the link of a session it dialled, while the session is open.
+    idle: Option<Idle>,
 }
+
+/// The time on a link, as one end of it reckons.
+struct Idle {
+    /// The lease its peer stated.
+    lease: Instant,
+    /// When it last took a batch of its peer.
+    heard: Instant,
+    /// When it last sent one.
+    spoke: Instant,
+}
+
+/// The lease the made implementation states, and how often it keeps an idle link in one, which is
+/// what a pico-family build answers the PICS.
+const LEASE: Instant = 10_000_000;
+const KEEPS_PER_LEASE: Instant = 3;
 
 /// A subscriber, a queryable or a token of the made implementation.
 struct Entity {
     handle: u8,
     /// The id of its declaration's kind, after which comes that of its undeclaration.
     kind: u8,
+    /// Whether its declaration says that it is complete, which a queryable may be.
+    complete: bool,
     /// The id it declared it under.
     id: u8,
     key: String,
@@ -414,9 +525,24 @@ const DATA: usize = 5;
 /// The header of the QoS extension of a Frame or a Fragment: id 1, M and a 64-bit integer.
 const SAID: u8 = 0x31;
 
+/// The congestion control of a put that waits for room.
+const BLOCK: u8 = 1;
+/// The flag of a Put that an encoding follows.
+const ENCODED: u8 = 0x40;
+/// The flag of what extensions follow.
+const EXTENDED: u8 = 0x80;
+/// The header of an attachment beside a Put and of the body of a Query: id 3 and a byte sequence.
+const BESIDE: u8 = 0x43;
+/// The encodings the made implementation has a name for. An id is of its own choice.
+const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
+
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
+/// The kind of a declaration, and whether it says of a queryable that it is complete.
+type Declared = (u8, bool);
+/// True, in CBOR.
+const TRUE: u8 = 0xf5;
 
 /// A get of the made implementation.
 struct Get {
@@ -440,13 +566,82 @@ impl Implementation {
         // Nothing arrives at the instant of what it answers, and no two things at one instant.
         let last = self.sent.iter().map(|(at, ..)| *at).max();
         let at = last.unwrap_or(now).max(now) + 1000;
+        if let (Some(idle), true) = (&mut self.idle, port == self.link) {
+            idle.spoke = at;
+        }
         self.sent.push((at, port, octets));
+    }
+
+    /// When the lease its peer stated ends, and when its link is to be kept, where nothing comes and
+    /// nothing goes before. Neither while its peer reads nothing, or once the session is over.
+    fn due(&self) -> Option<(Instant, Instant)> {
+        /// So many leases as no test case lasts.
+        const NEVER: Instant = 100;
+        let is_idle = self.room.is_none() && !self.closed;
+        let idle = self.idle.as_ref().filter(|_| is_idle)?;
+        let lease = match self.fault {
+            Fault::EndsLeaseEarly => idle.lease * 3 / 4,
+            Fault::OutlivesLease => idle.lease * NEVER,
+            _ => idle.lease,
+        };
+        let kept = match self.fault {
+            Fault::KeepsLate => LEASE,
+            Fault::KeepsNothing => LEASE * NEVER,
+            _ => LEASE / KEEPS_PER_LEASE,
+        };
+        Some((idle.heard + lease, idle.spoke + kept))
+    }
+
+    /// Ends the link whose lease has passed by `now`, or keeps it where it was idle.
+    fn idles(&mut self, now: Instant) {
+        match self.due() {
+            Some((ends, _)) if ends <= now => self.ends_link(now),
+            Some((_, keeps)) if keeps <= now => self.keeps(now),
+            _ => {}
+        }
+    }
+
+    /// Sends what keeps its link.
+    fn keeps(&mut self, now: Instant) {
+        match self.fault {
+            Fault::KeepsNothing => {}
+            Fault::KeepsReserved => self.puts(now, &[0x24]),
+            // The final Interest of an id nothing has.
+            Fault::KeepsByFrames => self.frames(now, &[0x19, 1]),
+            _ => self.puts(now, &[0x04]),
+        }
     }
 
     fn puts(&mut self, now: Instant, message: &[u8]) {
         let mut batch = u16::try_from(message.len()).unwrap().to_le_bytes().to_vec();
         batch.extend_from_slice(message);
-        self.says(self.link, now, batch);
+        match &mut self.room {
+            Some(room) => {
+                *room = room.saturating_sub(1);
+                self.line.push(batch);
+            }
+            None => self.says(self.link, now, batch),
+        }
+    }
+
+    /// Its peer reads nothing of the link from here on, or reads on.
+    fn held(&mut self, held: bool, now: Instant) {
+        /// A put of 2000 bytes in batches of 256, and the first Fragments of another.
+        const ROOM: usize = 11;
+        if held {
+            self.room = Some(ROOM);
+            return;
+        }
+        self.room = None;
+        for batch in std::mem::take(&mut self.line) {
+            self.says(self.link, now, batch);
+        }
+        if self.fault == Fault::EndsLinkAtCut && self.closed {
+            self.says("ac", now, Vec::new());
+        }
+        if let Some(number) = self.owed.take() {
+            self.confirms(now, number, 0);
+        }
     }
 
     /// The upper tester's message of the variant `of`, whose record is the CBOR `record`.
@@ -457,7 +652,7 @@ impl Implementation {
         self.says("ut", now, octets);
     }
 
-    fn confirms(&mut self, now: Instant, number: u8, result: u8) {
+    fn confirms(&mut self, now: Instant, number: u16, result: u8) {
         let (of, to) = (text("result"), text("sequence_number"));
         self.answers(
             now,
@@ -466,14 +661,14 @@ impl Implementation {
         );
     }
 
-    fn confirms_made(&mut self, now: Instant, number: u8, handle: u8) {
+    fn confirms_made(&mut self, now: Instant, number: u16, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
         let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
         self.answers(now, "confirm", &record);
     }
 
     /// Confirms the command `number` with an entity it makes.
-    fn makes(&mut self, now: Instant, number: u8) -> bool {
+    fn makes(&mut self, now: Instant, number: u16) -> bool {
         if self.fault == Fault::MakesNoEntity {
             self.confirms(now, number, 5);
             return false;
@@ -522,7 +717,10 @@ impl Implementation {
     /// Sends `messages` in a Frame of the priority `priority`, where the session has them, or in
     /// Fragments where its peer takes no batch that large.
     fn frames_of(&mut self, priority: usize, now: Instant, messages: &[u8]) {
-        const EXTENDED: u8 = 0x80;
+        // Every message of its own while the link takes no more is one it may drop.
+        if self.room == Some(0) {
+            return;
+        }
         let priority = if self.of_priorities { priority } else { DATA };
         let says = priority != DATA && self.fault != Fault::LeavesPriorityUnsaid;
         let said = [SAID, u8::try_from(priority).unwrap()];
@@ -542,11 +740,28 @@ impl Implementation {
         if self.fault == Fault::EndsFragmentsEarly {
             parts.pop();
         }
+        if self.fault == Fault::DropsWhole && self.room.is_some_and(|room| room < parts.len()) {
+            self.room = Some(0);
+            return;
+        }
         let apart = self.fault == Fault::CountsFragments;
         if apart {
             std::mem::swap(&mut self.numbered, &mut self.cut);
         }
         for (at, part) in parts.iter().enumerate() {
+            if self.room == Some(0) {
+                return match self.fault {
+                    Fault::JoinsCutMessage => {}
+                    // A last Fragment of no bytes, which has room of its own.
+                    Fault::EndsCutMessage => {
+                        let number = self.number(priority);
+                        self.puts(now, &[&[0x26], &number[..]].concat());
+                    }
+                    Fault::EndsLinkAtCut => self.closed = true,
+                    // The number of the Fragment that did not leave.
+                    _ => drop(self.number(priority)),
+                };
+            }
             let number = self.number(priority);
             let more = if at + 1 < parts.len() { 0x40 } else { 0 };
             let first = match self.fault {
@@ -573,10 +788,6 @@ impl Implementation {
 
     /// The flags N and M and the wire expression of `key`, which it first declares a part of.
     fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
-        let of_text = |scope: u8, text: &str| {
-            let length = u8::try_from(text.len()).unwrap();
-            [&[scope, length], text.as_bytes()].concat()
-        };
         let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
         let key = match self.fault {
             Fault::NamesOther => "a/c",
@@ -592,7 +803,13 @@ impl Implementation {
         // One id for one text, whichever key expressions it named before.
         let id = before.as_bytes()[0] & 0x0f;
         let after = &key[before.len()..];
-        if self.fault == Fault::NamesWhole {
+        // Whole, too, where nothing may come between two messages.
+        let whole = [
+            Fault::NamesWhole,
+            Fault::JoinsCutMessage,
+            Fault::EndsCutMessage,
+        ];
+        if whole.contains(&self.fault) {
             return (0x20, of_text(0, key));
         }
         self.frames(now, &declares(id, before));
@@ -609,6 +826,79 @@ impl Implementation {
             _ => id,
         };
         (0x60, of_text(scope, after))
+    }
+
+    /// The encoding `text`, as a Put carries it.
+    fn encoded(&self, text: &str) -> Vec<u8> {
+        let (name, schema) = text.split_once(';').unwrap_or((text, ""));
+        let id = ENCODINGS.iter().position(|of| *of == name).unwrap();
+        let id = u8::try_from(id).unwrap() << 1;
+        match (self.fault, schema) {
+            (Fault::LeavesEncoding, _) => Vec::new(),
+            (Fault::LeavesSchema, _) | (_, "") => vec![id],
+            _ => {
+                let length = u8::try_from(schema.len()).unwrap();
+                [&[id | 1, length], schema.as_bytes()].concat()
+            }
+        }
+    }
+
+    /// What a Put of its user's has before its payload, after the flags of its header that say so:
+    /// its encoding and its attachment, each where there is one.
+    fn before_payload(&self, encoding: &[u8], attachment: Option<&[u8]>) -> (u8, Vec<u8>) {
+        let attachment = attachment.filter(|_| self.fault != Fault::LeavesAttachment);
+        let extension = attachment.map_or(Vec::new(), beside);
+        let encoded = if encoding.is_empty() { 0 } else { ENCODED };
+        let extended = if extension.is_empty() { 0 } else { EXTENDED };
+        (encoded | extended, [encoding, &extension].concat())
+    }
+
+    /// The Query of a get: its consolidation, its parameters and its body, each where its user gave
+    /// one.
+    fn query(&self, consolidation: Option<u8>, parameters: &str, body: Option<&[u8]>) -> Vec<u8> {
+        let consolidation = consolidation.filter(|_| self.fault != Fault::LeavesConsolidation);
+        let parameters = match self.fault {
+            Fault::LeavesParameters => "",
+            _ => parameters,
+        };
+        let mut query = vec![0x03];
+        if let Some(consolidation) = consolidation {
+            query[0] |= 0x20;
+            query.push(consolidation);
+        }
+        if !parameters.is_empty() {
+            query[0] |= 0x40;
+            query.push(u8::try_from(parameters.len()).unwrap());
+            query.extend(parameters.bytes());
+        }
+        if let Some(body) = body.filter(|_| self.fault != Fault::LeavesBody) {
+            // The encoding of the id 0, with no schema.
+            let encoding: &[u8] = match self.fault {
+                Fault::LeavesBodyEncoding => &[],
+                _ => &[0],
+            };
+            query[0] |= EXTENDED;
+            query.extend(beside(&[encoding, body].concat()));
+        }
+        query
+    }
+
+    /// The extensions of the Request of a get: its timeout in milliseconds, where its user gave one.
+    fn timed(&self, timeout: Option<u16>) -> Vec<u8> {
+        const TIMEOUT: u8 = 0x26;
+        let timeout = match self.fault {
+            Fault::LeavesTimeout => None,
+            Fault::SaysTimeoutInSeconds => timeout.map(|timeout| timeout / 1000),
+            _ => timeout,
+        };
+        let Some(timeout) = timeout else {
+            return Vec::new();
+        };
+        let low = u8::try_from(timeout & 0x7f).unwrap();
+        match u8::try_from(timeout >> 7).unwrap() {
+            0 => vec![TIMEOUT, low],
+            high => vec![TIMEOUT, low | 0x80, high],
+        }
     }
 
     /// The timestamp a command gives, as a body carries it: none where it gives none.
@@ -639,7 +929,8 @@ impl Implementation {
         now: Instant,
         key: &str,
         extensions: &[u8],
-        stamp: &[u8],
+        // What stands before its payload, and the flags of the Put that say it is there.
+        (flags, before): (u8, &[u8]),
         payload: &[u8],
     ) {
         let mut payload = payload.to_vec();
@@ -651,8 +942,7 @@ impl Implementation {
             0 => vec![length],
             high => vec![length | 0x80, high],
         };
-        let head = if stamp.is_empty() { 0x01 } else { 0x21 };
-        let put = [&[head], stamp, &length, &payload].concat();
+        let put = [&[0x01 | flags], before, &length, &payload].concat();
         self.pushes(now, key, extensions, &put);
     }
 
@@ -694,10 +984,20 @@ impl Implementation {
 
     /// The octets of the first of the Pushes on a key written whole that `messages` holds.
     fn length_of_push(messages: &[u8]) -> usize {
-        let body = 3 + usize::from(messages[2]);
-        let payload = messages[body + 1];
+        let keyed = &messages[3 + usize::from(messages[2])..];
+        let body = match messages[0] & EXTENDED {
+            0 => keyed,
+            _ => past_extensions(keyed),
+        };
+        let encoded = &body[past_encoding(body)..];
+        let rest = match body[0] & EXTENDED {
+            0 => encoded,
+            _ => past_extensions(encoded),
+        };
+        let length = messages.len() - rest.len();
+        let payload = messages[length];
         assert!(payload < 0x80, "a payload of a one-byte length");
-        body + 2 + usize::from(payload)
+        length + 1 + usize::from(payload)
     }
 
     /// Takes the Frame of two Pushes `messages`, whose batch must have left as two writes, the
@@ -729,11 +1029,12 @@ impl Implementation {
     /// The length of the payload of the Push `message`, and what the message holds of it.
     fn payload_of(message: &[u8]) -> (usize, &[u8]) {
         let body = &message[3 + usize::from(message[2])..];
-        match body[1] {
-            short @ 0..0x80 => (usize::from(short), &body[2..]),
+        let rest = &body[past_encoding(body)..];
+        match rest[0] {
+            short @ 0..0x80 => (usize::from(short), &rest[1..]),
             low => (
-                usize::from(low & 0x7f) | (usize::from(body[2]) << 7),
-                &body[3..],
+                usize::from(low & 0x7f) | (usize::from(rest[1]) << 7),
+                &rest[2..],
             ),
         }
     }
@@ -766,7 +1067,6 @@ impl Implementation {
         now: Instant,
     ) {
         const MORE: u8 = 0x40;
-        const EXTENDED: u8 = 0x80;
         const FIRST: u8 = 0x02;
         const DROP: u8 = 0x03;
         let (marker, bytes) = match header & EXTENDED {
@@ -842,14 +1142,25 @@ impl Implementation {
         held.map(|(_, key)| key.as_str())
     }
 
-    /// Indicates the sample of the Push `message` to each subscriber whose key expression matches.
-    fn takes_push(&mut self, message: &[u8], now: Instant) {
+    /// Indicates the sample of the Push `message` to each subscriber whose key expression matches,
+    /// with `attachment` beside its payload and of the quality of service `qos`, where it says one.
+    fn takes_push(
+        &mut self,
+        message: &[u8],
+        attachment: Option<&[u8]>,
+        qos: Option<u8>,
+        now: Instant,
+    ) {
         const NAMED: u8 = 0x20;
         const PUT: u8 = 0x01;
         assert!(message[0] & NAMED != 0);
         let (key, body) = message[3..].split_at(usize::from(message[2]));
-        assert_eq!(body[0], PUT);
+        assert_eq!(body[0] & !ENCODED, PUT);
         let (length, payload) = Self::payload_of(message);
+        let encoding = match self.fault {
+            Fault::GivesNoEncoding => String::new(),
+            _ => encoding_text(&body[..past_encoding(body)]),
+        };
         let key = std::str::from_utf8(key).unwrap();
         let before = match message[1] {
             0 => "",
@@ -880,14 +1191,36 @@ impl Implementation {
             .map(|of| of.handle)
             .collect();
         let key = text(key);
+        let encoding = match &encoding[..] {
+            "" => Vec::new(),
+            said => [text("encoding"), text(said)].concat(),
+        };
+        let attachment = attachment.filter(|_| self.fault != Fault::GivesNoAttachment);
+        let attachment =
+            attachment.map_or(Vec::new(), |of| [text("attachment"), bytes_of(of)].concat());
+        let last = self.told_qos;
+        self.told_qos = qos.or(last);
+        let qos = match self.fault {
+            Fault::TakesLastQos => qos.or(last),
+            _ => qos,
+        };
+        let priority = [
+            text("priority"),
+            vec![qos.map_or(DATA as u8, |of| of & 0x07)],
+        ]
+        .concat();
+        let fields = 5 + u8::from(!encoding.is_empty()) + u8::from(!attachment.is_empty());
         for handle in matching {
-            let sample: [&[u8]; 10] = [
-                &[0xa4],
+            let sample: [&[u8]; 13] = [
+                &[0xa0 | fields],
                 &keyexpr,
                 &key,
                 &of,
                 count,
                 payload,
+                &encoding,
+                &priority,
+                &attachment,
                 &subscriber,
                 &[handle],
                 &kind,
@@ -933,8 +1266,9 @@ impl Implementation {
         };
         let holds = |of: &str| after(of).is_some();
         let number = after("sequence_number").map_or(0, |rest| match rest[0] {
-            0x18 => rest[1],
-            short => short,
+            0x18 => u16::from(rest[1]),
+            0x19 => u16::from_be_bytes([rest[1], rest[2]]),
+            short => u16::from(short),
         });
         if self.fault == Fault::NoUpperTester {
             return;
@@ -975,13 +1309,19 @@ impl Implementation {
             }
         } else if holds("SUBSCRIBER_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, SUBSCRIBER, keyexpr);
+            self.declares(now, number, (SUBSCRIBER, false), keyexpr);
         } else if holds("QUERYABLE_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, QUERYABLE, keyexpr);
+            let complete = after("complete").is_some_and(|of| of[0] == TRUE);
+            let complete = match self.fault {
+                Fault::LeavesComplete => false,
+                Fault::SaysEveryComplete => true,
+                _ => complete,
+            };
+            self.declares(now, number, (QUERYABLE, complete), keyexpr);
         } else if holds("TOKEN_DECLARE") {
             let keyexpr = after("keyexpr").map(read_text).unwrap();
-            self.declares(now, number, TOKEN, keyexpr);
+            self.declares(now, number, (TOKEN, false), keyexpr);
         } else if holds("KEYEXPR_DECLARE") {
             self.makes(now, number);
         } else if holds("SUBSCRIBER_UNDECLARE") {
@@ -999,20 +1339,46 @@ impl Implementation {
                 self.frames(now, &[0x79, 1, 0x32, 0, 3, b'a', b'/', b'b']);
             }
         } else if holds("SESSION_PUT") {
-            self.confirms(now, number, 0);
+            if self.fault == Fault::EndsLinkAtCut && self.closed {
+                return self.confirms(now, number, 5);
+            }
+            if self.fault == Fault::WaitsForRoom && self.room == Some(0) {
+                self.owed = Some(number);
+                return;
+            }
+            // Told once it is seen how much of the put left.
+            let refuses = matches!(self.fault, Fault::EndsLinkAtCut | Fault::RefusesCutMessage);
+            let told_after = refuses && self.room.is_some();
+            if !told_after {
+                self.confirms(now, number, 0);
+            }
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
-            // Its quality of service, where the command gives a priority: that, and block.
-            let qos = after("priority").map(|priority| [0x21, 0x08 | priority[0]]);
+            // Its quality of service, where the command gives a priority: that, and whether it
+            // blocks.
+            let blocks = self.fault == Fault::BlocksDropped
+                || after("congestion").is_some_and(|congestion| congestion[0] == BLOCK);
+            let qos = after("priority").map(|priority| u8::from(blocks) << 3 | priority[0]);
+            let qos = qos.filter(|of| *of != DATA as u8 || self.fault == Fault::SaysDefaultQos);
+            let qos = qos.map(|of| [0x21, of]);
             let qos: &[u8] = qos.as_ref().map_or(&[], |qos| qos);
             let staged = match self.fault {
                 Fault::ClosesFirst | Fault::LosesLastPut => self.staged.replace((keyexpr, payload)),
                 _ => Some((keyexpr, payload)),
             };
+            let encoding = after("encoding").map(read_text);
+            let encoding = encoding.map_or(Vec::new(), |of| self.encoded(&of));
+            let attachment = after("attachment").map(read_octets);
             if let Some((keyexpr, payload)) = staged {
-                self.puts_on(now, &keyexpr, qos, &[], &payload);
+                let (flags, before) = self.before_payload(&encoding, attachment.as_deref());
+                self.puts_on(now, &keyexpr, qos, (flags, &before), &payload);
+            }
+            if told_after {
+                let failed = if self.room == Some(0) { 5 } else { 0 };
+                self.confirms(now, number, failed);
             }
         } else if holds("SESSION_CLOSE") {
+            self.idle = None;
             if self.fault != Fault::ClosesUnsaid {
                 let reason = u8::from(self.fault == Fault::ClosesOtherReason);
                 self.puts(now, &[0x23, reason]);
@@ -1023,7 +1389,7 @@ impl Implementation {
             self.confirms(now, number, 0);
             if let (Fault::ClosesFirst, Some((keyexpr, payload))) = (self.fault, self.staged.take())
             {
-                self.puts_on(now, &keyexpr, &[], &[], &payload);
+                self.puts_on(now, &keyexpr, &[], (0, &[]), &payload);
             }
         } else if holds("PUBLISHER_PUT") {
             self.confirms(now, number, 0);
@@ -1034,7 +1400,8 @@ impl Implementation {
                 _ => &[0x21, 0x1a],
             };
             let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), false);
-            self.puts_on(now, "a/b", qos, &stamp, &payload);
+            let stamps = if stamp.is_empty() { 0 } else { 0x20 };
+            self.puts_on(now, "a/b", qos, (stamps, &stamp), &payload);
         } else if holds("PUBLISHER_DELETE") {
             self.confirms(now, number, 0);
             let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), true);
@@ -1075,7 +1442,9 @@ impl Implementation {
                 }
             } else {
                 let length = u8::try_from(payload.len()).unwrap();
-                [&[0x01, length], &payload[..]].concat()
+                let attachment = after("attachment").map(read_octets);
+                let (flags, before) = self.before_payload(&[], attachment.as_deref());
+                [&[0x01 | flags], &before[..], &[length], &payload].concat()
             };
             if self.fault != Fault::SendsNothing {
                 self.answers_request(now, request, &keyexpr, &body);
@@ -1087,7 +1456,14 @@ impl Implementation {
         } else if holds("GET") {
             let selector = after("selector").map(read_text).unwrap();
             if self.makes(now, number) && self.fault != Fault::SendsNothing {
-                let (flags, key) = self.names(now, &selector);
+                let (key, parameters) = selector.split_once('?').unwrap_or((&selector, ""));
+                let (flags, key) = self.names(now, key);
+                let consolidation = after("consolidation").map(|of| of[0]);
+                let body = after("payload").map(read_octets);
+                let timeout = after("query_timeout").map(|of| {
+                    assert_eq!(of[0], 0x19, "a timeout of two bytes");
+                    u16::from_be_bytes([of[1], of[2]])
+                });
                 // Ids of two bytes, from 300 on.
                 let after = match self.fault {
                     Fault::RepeatsRequestId => 0,
@@ -1099,16 +1475,20 @@ impl Implementation {
                     id,
                     ended: false,
                 });
-                let head = [0x1c | flags, id, 0x02];
-                self.frames(now, &[&head[..], &key, &[0x03]].concat());
+                let query = self.query(consolidation, parameters, body.as_deref());
+                let timed = self.timed(timeout);
+                let extended = if timed.is_empty() { 0 } else { EXTENDED };
+                let head = [0x1c | extended | flags, id, 0x02];
+                self.frames(now, &[&head[..], &key, &timed, &query].concat());
             }
         } else if holds("reset") {
             self.confirms(now, number, 0);
         }
     }
 
-    /// Declares an entity of the kind `kind` on `keyexpr`, which the command `number` asked for.
-    fn declares(&mut self, now: Instant, number: u8, kind: u8, keyexpr: String) {
+    /// Declares an entity on `keyexpr`, which the command `number` asked for.
+    fn declares(&mut self, now: Instant, number: u16, declared: Declared, keyexpr: String) {
+        let (kind, complete) = declared;
         let made = self.makes(now, number);
         let id = match self.fault {
             Fault::RepeatsId => 1,
@@ -1121,17 +1501,18 @@ impl Implementation {
             && self.fault != Fault::SendsNothing;
         match interest {
             Some(interest) if self.fault == Fault::TellsLaterUnderId => {
-                self.tells_under(now, interest, kind, id, &keyexpr);
+                self.tells_under(now, interest, declared, id, &keyexpr);
             }
-            _ if told => self.tells(now, kind, id, &keyexpr),
+            _ if told => self.tells(now, declared, id, &keyexpr),
             _ => {}
         }
         if told && self.fault == Fault::DeclaresTwice {
-            self.tells(now, kind, id + 0x10, &keyexpr);
+            self.tells(now, declared, id + 0x10, &keyexpr);
         }
         self.entities.push(Entity {
             handle: self.handle,
             kind,
+            complete,
             id,
             key: keyexpr,
             told,
@@ -1139,16 +1520,35 @@ impl Implementation {
     }
 
     /// Sends the declaration of an entity.
-    fn tells(&mut self, now: Instant, kind: u8, id: u8, keyexpr: &str) {
-        let (flags, key) = self.names(now, keyexpr);
-        self.frames(now, &[&[0x1e, kind | flags, id], &key[..]].concat());
+    fn tells(&mut self, now: Instant, declared: Declared, id: u8, keyexpr: &str) {
+        let declaration = self.declaration(now, declared, id, keyexpr);
+        self.frames(now, &[&[0x1e], &declaration[..]].concat());
     }
 
     /// Sends the declaration of an entity under the id of the Interest `interest`.
-    fn tells_under(&mut self, now: Instant, interest: u8, kind: u8, id: u8, keyexpr: &str) {
-        let (flags, key) = self.names(now, keyexpr);
-        let head = [0x3e, interest, kind | flags, id];
-        self.frames(now, &[&head[..], &key].concat());
+    fn tells_under(
+        &mut self,
+        now: Instant,
+        interest: u8,
+        declared: Declared,
+        id: u8,
+        keyexpr: &str,
+    ) {
+        let declaration = self.declaration(now, declared, id, keyexpr);
+        self.frames(now, &[&[0x3e, interest], &declaration[..]].concat());
+    }
+
+    /// The declaration of an entity, with the queryable info where it is complete.
+    fn declaration(&mut self, now: Instant, of: Declared, id: u8, keyexpr: &str) -> Vec<u8> {
+        let (flags, key) = match self.fault {
+            Fault::NamesAtUse => (0x20, of_text(0, keyexpr)),
+            _ => self.names(now, keyexpr),
+        };
+        let (extended, info): (u8, &[u8]) = match of {
+            (_, true) => (EXTENDED, &[0x21, 1]),
+            _ => (0, &[]),
+        };
+        [&[of.0 | flags | extended, id], &key[..], info].concat()
     }
 
     /// The id of the Interest of its peer's that asks for what follows of the kind `kind` on
@@ -1171,15 +1571,15 @@ impl Implementation {
         }
         let entities = self.entities.iter();
         let told: Vec<_> = entities
-            .map(|of| (of.kind, of.id, of.key.clone()))
+            .map(|of| ((of.kind, of.complete), of.id, of.key.clone()))
             .collect();
         for entity in &mut self.entities {
             entity.told = true;
         }
-        for (kind, id, key) in told {
-            self.tells(now, kind, id, &key);
+        for (declared, id, key) in told {
+            self.tells(now, declared, id, &key);
             if self.fault == Fault::DeclaresTwice {
-                self.tells(now, kind, id + 0x10, &key);
+                self.tells(now, declared, id + 0x10, &key);
             }
         }
     }
@@ -1241,6 +1641,10 @@ impl Implementation {
     /// Ends the link its peer closed the session of.
     fn ends_link(&mut self, now: Instant) {
         self.closed = true;
+        if self.fault == Fault::CrossesClose {
+            self.puts(now, &[0x04]);
+            self.puts(now, &[0x04]);
+        }
         match self.fault {
             Fault::LeavesLink => return,
             Fault::KeepsSession => {
@@ -1252,6 +1656,9 @@ impl Implementation {
             Fault::EndsUnsaid => {}
             // A Close of the reason expired, as zenoh-pico answers one.
             _ => self.puts(now, &[0x23, 0x07]),
+        }
+        if self.fault == Fault::SpeaksClosed {
+            self.puts(now, &[0x04]);
         }
         self.says("ac", now, Vec::new());
     }
@@ -1309,6 +1716,8 @@ impl Implementation {
         const NAMED: u8 = 0x20;
         const ERR: u8 = 0x05;
         const REPLY: u8 = 0x04;
+        const CONSOLIDATED: u8 = 0x20;
+        const REPLY_CONSOLIDATED: u8 = REPLY | CONSOLIDATED;
         const PUT: u8 = 0x01;
         assert_eq!(message[2], 0x02, "the id of a Request");
         let Some(handle) = self.asked(message[1]) else {
@@ -1321,21 +1730,28 @@ impl Implementation {
                 (Some(String::from_utf8(key.to_vec()).unwrap()), body)
             }
         };
-        let (failed, payload) = match body {
-            [ERR, payload @ ..] => (self.fault != Fault::GivesErrorAsSample, payload),
-            [REPLY, PUT, payload @ ..] => (false, payload),
+        let is_error = body[0] & !ENCODED == ERR;
+        let payload = match body {
+            _ if is_error => &body[past_encoding(body)..],
+            [REPLY_CONSOLIDATED, ..] if self.fault == Fault::DropsConsolidated => return,
+            [REPLY, PUT, payload @ ..] | [REPLY_CONSOLIDATED, _, PUT, payload @ ..] => payload,
             other => panic!("{other:?} is no body of a Response"),
         };
-        if body[0] == ERR && self.fault == Fault::DropsErrors {
+        if is_error && self.fault == Fault::DropsErrors {
             return;
+        }
+        let failed = is_error && self.fault != Fault::GivesErrorAsSample;
+        // The payload after its length of one byte.
+        let mut payload = payload[1..][..usize::from(payload[0])].to_vec();
+        if is_error && self.fault == Fault::GivesEncodingToo {
+            payload.splice(..0, body[1..past_encoding(body)].iter().copied());
         }
         let mut record = vec![0xa3 + u8::from(key.is_some())];
         record.extend([text("get"), vec![handle]].concat());
         if let Some(key) = key {
             record.extend([text("keyexpr"), text(&key)].concat());
         }
-        record.extend([text("payload"), vec![0x40 | payload[0]]].concat());
-        record.extend(&payload[1..]);
+        record.extend([text("payload"), bytes_of(&payload)].concat());
         record.extend([text("is_error"), vec![0xf4 + u8::from(failed)]].concat());
         self.indicates(now, "REPLY", &[&record]);
         if self.fault == Fault::GivesTwice {
@@ -1355,6 +1771,8 @@ impl Implementation {
         const FUTURE: u8 = 0x40;
         const FINAL: u8 = 0x19;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        const AGGREGATE: u8 = 0x80;
+        const QUERYABLES_ALONE_ON_A_KEY: u8 = 0x34;
         // With the key expressions, whose declarations `names` makes as it needs them.
         const QUERYABLES_ON_A_KEY: u8 = 0x35;
         const TOKENS_ON_A_KEY: u8 = 0x38;
@@ -1375,9 +1793,10 @@ impl Implementation {
         assert_eq!(message[3..5], [0, 4], "a key expression written whole");
         let before = std::str::from_utf8(&message[5..]).unwrap();
         let before = before.strip_suffix("**").expect("what ends in **");
-        let asked = match message[2] {
+        let aggregate = message[2] & AGGREGATE != 0 && self.fault != Fault::IgnoresAggregate;
+        let asked = match message[2] & !AGGREGATE {
             SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
-            QUERYABLES_ON_A_KEY => QUERYABLE,
+            QUERYABLES_ON_A_KEY | QUERYABLES_ALONE_ON_A_KEY => QUERYABLE,
             TOKENS_ON_A_KEY => TOKEN,
             other => panic!("{other} is no kind a case asks for"),
         };
@@ -1401,14 +1820,27 @@ impl Implementation {
             self.frames(now, &ends);
         }
         let every = self.fault == Fault::DeclaresUnmatched;
-        let entities = self.entities.iter_mut().filter(|of| of.kind == asked);
+        let kinds = self.fault == Fault::AnswersEveryKind;
+        let entities = self.entities.iter_mut();
+        let entities = entities.filter(|of| kinds || of.kind == asked);
         let mut held = Vec::new();
         for entity in entities.filter(|of| every || of.key.starts_with(before)) {
             entity.told |= future;
-            held.push((entity.id, entity.key.clone()));
+            held.push((
+                (entity.kind, entity.complete),
+                entity.id,
+                entity.key.clone(),
+            ));
         }
-        for (id, key) in held {
-            self.tells_under(now, interest, asked, id, &key);
+        if aggregate {
+            // One declaration of the kind asked for, on the key expression of the Interest.
+            held.truncate(1);
+            for (_, _, key) in &mut held {
+                *key = format!("{before}**");
+            }
+        }
+        for (declared, id, key) in held {
+            self.tells_under(now, interest, declared, id, &key);
         }
         if !matches!(self.fault, Fault::EndsFirst | Fault::NeverEnds) {
             self.frames(now, &ends);
@@ -1417,8 +1849,10 @@ impl Implementation {
 
     /// Takes a message of the establishment its peer began, or of the session after it.
     fn accepts(&mut self, message: &[u8], now: Instant) {
-        const INIT_SYN: u8 = 0x41;
-        const EXTENDED: u8 = 0x80;
+        const INIT_SYN: u8 = 0x01;
+        const SIZED: u8 = 0x40;
+        // What an Init states that leaves S clear.
+        const DEFAULTS: [u8; 3] = [0x0a, 0xff, 0xff];
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
@@ -1427,11 +1861,14 @@ impl Implementation {
             _ => &[7; COOKIE],
         };
         match message[0] {
-            of if of & !EXTENDED == INIT_SYN && self.fault == Fault::Silent => {}
-            of if of & !EXTENDED == INIT_SYN => {
+            of if of & !(EXTENDED | SIZED) == INIT_SYN && self.fault == Fault::Silent => {}
+            of if of & !(EXTENDED | SIZED) == INIT_SYN => {
                 let (version, of) = (message[1], message[2]);
                 if version != 9 && self.fault != Fault::TakesOtherVersion {
                     return self.puts(now, &[0x23, 0x02]);
+                }
+                if self.fault == Fault::RefusesLink {
+                    return self.puts(now, &[0x23, 0x00]);
                 }
                 assert_eq!(of & 0xfc, 0x70, "a zenoh id of 8 bytes");
                 match of & 0x03 {
@@ -1440,17 +1877,27 @@ impl Implementation {
                     0b11 => return,
                     other => panic!("{other} is no client's role"),
                 }
-                let (sizes, extensions) = message[11..].split_at(SIZES.len());
-                assert_eq!(sizes[1..], SIZES[1..], "the batch size of the PICS");
+                let unsaid = message[0] & SIZED == 0;
+                let (sizes, extensions) = match &message[11..] {
+                    extensions if unsaid => (&DEFAULTS[..], extensions),
+                    rest => rest.split_at(SIZES.len()),
+                };
+                let of_pics = unsaid || sizes[1..] == SIZES[1..];
+                assert!(of_pics, "the batch size of the PICS");
                 assert!(matches!(extensions, [] | [0x27, 1]), "no patch or 1");
                 self.peer_takes = usize::from(u16::from_le_bytes([sizes[1], sizes[2]]));
                 let least = |of: u8| (sizes[0] & of).min(SIZES[0] & of);
                 let stated = match self.fault {
                     Fault::StatesOwnIds => SIZES[0] & 0x0c | least(0x03),
                     Fault::StatesOwnSizes => SIZES[0],
+                    Fault::StatesMostUnsized if unsaid => 0x0f,
                     _ => least(0x0c) | least(0x03),
                 };
                 let sizes = [stated, sizes[1], sizes[2]];
+                if self.fault == Fault::AnswersWithInitSyn {
+                    let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &sizes];
+                    return self.puts(now, &syn.concat());
+                }
                 let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
@@ -1490,6 +1937,9 @@ impl Implementation {
             Fault::DropsExtended => return,
             _ => {}
         }
+        let target = target_of(message);
+        let held = held_beside(message);
+        let qos = qos_of(message);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -1509,6 +1959,13 @@ impl Implementation {
                 _ => {}
             },
             REQUEST if self.fault == Fault::GivesNothing => {}
+            REQUEST if self.fault == Fault::DropsUntargeted && target.is_none() => {}
+            REQUEST if self.fault == Fault::DropsUnnamedMode && asked_of(message).0 > 3 => {}
+            REQUEST if self.fault != Fault::TakesAnyTarget && target.is_some_and(|of| of > 2) => {
+                if self.fault == Fault::EndsOverTarget {
+                    self.ends_link(now);
+                }
+            }
             REQUEST => {
                 let Some(key) = self.key_of_request(message) else {
                     return self.ends_request(now, message[1]);
@@ -1522,10 +1979,29 @@ impl Implementation {
                 self.handle += 1;
                 self.queries.push((self.handle, message[1]));
                 let (query, selector) = (text("query"), text("selector"));
+                let key = match asked_of(message).1 {
+                    "" => key,
+                    _ if self.fault == Fault::LeavesParameters => key,
+                    parameters => format!("{key}?{parameters}"),
+                };
                 let (queryable, key) = (text("queryable"), text(&key));
                 let (handle, of) = ([self.handle], [reached]);
-                let record: [&[u8]; 7] =
-                    [&[0xa3], &query, &handle, &selector, &key, &queryable, &of];
+                let body = held.filter(|_| self.fault != Fault::GivesNoBody);
+                // What follows the encoding, which has no schema.
+                let body = body.map_or(Vec::new(), |body| {
+                    [text("payload"), bytes_of(read_number(&body).1)].concat()
+                });
+                let fields = 3 + u8::from(!body.is_empty());
+                let record: [&[u8]; 8] = [
+                    &[0xa0 | fields],
+                    &query,
+                    &handle,
+                    &body,
+                    &selector,
+                    &key,
+                    &queryable,
+                    &of,
+                ];
                 self.indicates(now, "QUERY", &record);
             }
             RESPONSE if self.fault == Fault::GivesNothing => {}
@@ -1540,7 +2016,7 @@ impl Implementation {
                     self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
                 }
             }
-            _ => self.takes_push(message, now),
+            _ => self.takes_push(message, held.as_deref(), qos, now),
         }
     }
 
@@ -1570,6 +2046,9 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
+        if let Some(idle) = &mut self.idle {
+            idle.heard = now;
+        }
         let mut rest = batch;
         while !rest.is_empty() {
             let (message, after) = rest.split_at(Self::length_of_message(rest));
@@ -1597,7 +2076,6 @@ impl Implementation {
         const FRAME: u8 = 0x05;
         const FRAGMENT: u8 = 0x06;
         const RELIABLE: u8 = 0x20;
-        const EXTENDED: u8 = 0x80;
         match message[0] & 0x1f {
             _ if self.closed => return,
             CLOSE if message[0] & EXTENDED != 0 && self.fault == Fault::DropsExtended => return,
@@ -1619,16 +2097,24 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
+                const IN_SECONDS: u8 = 0x40;
                 self.handle = 1;
-                // The lease is of one byte, and the first number is the one after `taken`.
-                let (first, _) = read_number(&message[2..]);
+                let (lease, rest) = read_number(&message[1..]);
+                let of_one = match message[0] & IN_SECONDS {
+                    0 => 1000,
+                    _ if self.fault == Fault::TakesSecondsForLess => 1000,
+                    _ => 1_000_000,
+                };
+                self.idle = Some(Idle {
+                    lease: Instant::try_from(lease).unwrap() * of_one,
+                    heard: now,
+                    spoke: now,
+                });
+                // The first number is the one after `taken`.
+                let (first, _) = read_number(rest);
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
-                return match self.fault {
-                    Fault::KeepsNothing => {}
-                    Fault::KeepsReserved => self.puts(now, &[0x24]),
-                    _ => self.puts(now, &[0x04]),
-                };
+                return self.keeps(now);
             }
             of @ (FRAME | FRAGMENT) => {
                 let channel = match message[0] & RELIABLE {
@@ -1730,18 +2216,18 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
 }
 
 /// `number` as an unsigned integer in CBOR.
-fn uint(number: u8) -> Vec<u8> {
-    match number {
-        0..24 => vec![number],
-        _ => vec![0x18, number],
+fn uint(number: u16) -> Vec<u8> {
+    match number.to_be_bytes() {
+        [0, few @ 0..24] => vec![few],
+        [0, number] => vec![0x18, number],
+        [high, low] => vec![0x19, high, low],
     }
 }
 
-/// What follows the chain of extensions that begins `octets`.
-fn past_extensions(octets: &[u8]) -> &[u8] {
-    const CHAINED: u8 = 0x80;
+/// What follows the extension that begins `octets`.
+fn past_extension(octets: &[u8]) -> &[u8] {
     let (header, body) = (octets[0], &octets[1..]);
-    let rest = match header >> 5 & 0x03 {
+    match header >> 5 & 0x03 {
         0b00 => body,
         0b01 => read_number(body).1,
         0b10 => {
@@ -1749,11 +2235,66 @@ fn past_extensions(octets: &[u8]) -> &[u8] {
             &bytes[usize::try_from(length).unwrap()..]
         }
         _ => panic!("{header} is of the reserved encoding"),
-    };
-    match header & CHAINED {
+    }
+}
+
+/// What follows the chain of extensions that begins `octets`.
+fn past_extensions(octets: &[u8]) -> &[u8] {
+    let rest = past_extension(octets);
+    match octets[0] & EXTENDED {
         0 => rest,
         _ => past_extensions(rest),
     }
+}
+
+/// The wire expression of the scope `scope` and the suffix `text`.
+fn of_text(scope: u8, text: &str) -> Vec<u8> {
+    let length = u8::try_from(text.len()).unwrap();
+    [&[scope, length], text.as_bytes()].concat()
+}
+
+/// The extension of the header `BESIDE`, the last of its chain, that holds `bytes`.
+fn beside(bytes: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(bytes.len()).unwrap();
+    assert!(length < 0x80, "a length of one byte");
+    [&[BESIDE, length], bytes].concat()
+}
+
+/// What the extension of the header `BESIDE` holds of the Put a Push has or of the Query a Request
+/// has: an attachment or a body. None where there is no such extension, or where `message` is
+/// another.
+fn held_beside(message: &[u8]) -> Option<Vec<u8>> {
+    const REQUEST: u8 = 0x1c;
+    const PUSH: u8 = 0x1d;
+    const PUT: u8 = 0x01;
+    let mut of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    match message[0] & 0x1f {
+        PUSH => of.takes(of.past_key(1)),
+        REQUEST => of.takes(of.past_key(of.past_number())),
+        _ => return None,
+    }
+    let body = of.rest;
+    if body[0] & EXTENDED == 0 {
+        return None;
+    }
+    // No case sends a Query that has extensions after its consolidation or its parameters.
+    let before = if body[0] & 0x1f == PUT {
+        past_encoding(body)
+    } else {
+        1
+    };
+    let mut extensions = &body[before..];
+    while extensions[0] & !EXTENDED != BESIDE {
+        if extensions[0] & EXTENDED == 0 {
+            return None;
+        }
+        extensions = past_extension(extensions);
+    }
+    let (length, bytes) = read_number(&extensions[1..]);
+    Some(bytes[..usize::try_from(length).unwrap()].to_vec())
 }
 
 /// A network message read to be given without its extensions.
@@ -1767,7 +2308,6 @@ struct Plain<'a> {
 impl Plain<'_> {
     /// Takes a header and the `before - 1` octets that stand before its extensions.
     fn takes(&mut self, before: usize) {
-        const EXTENDED: u8 = 0x80;
         let (taken, rest) = self.rest.split_at(before);
         self.plain.push(taken[0] & !EXTENDED);
         self.plain.extend(&taken[1..]);
@@ -1793,6 +2333,80 @@ impl Plain<'_> {
     }
 }
 
+/// The octets of the Put or the Err `body` up to the end of its encoding: its header, and the
+/// encoding if it has one.
+fn past_encoding(body: &[u8]) -> usize {
+    const SCHEMED: u8 = 0x01;
+    match body[0] & ENCODED {
+        0 => 1,
+        _ if body[1] & SCHEMED == 0 => 2,
+        _ => 3 + usize::from(body[2]),
+    }
+}
+
+/// The text of the encoding in `before`, what a Put has before its payload. Empty when it has none.
+fn encoding_text(before: &[u8]) -> String {
+    let [_, id, rest @ ..] = before else {
+        return String::new();
+    };
+    let name = ENCODINGS[usize::from(id >> 1)];
+    match rest {
+        [] => name.to_string(),
+        [_, schema @ ..] => format!("{name};{}", std::str::from_utf8(schema).unwrap()),
+    }
+}
+
+/// The consolidation of the Query in the Request `message`, 0 when it says none, and its parameters,
+/// empty when it says none.
+fn asked_of(message: &[u8]) -> (u8, &str) {
+    const CONSOLIDATED: u8 = 0x20;
+    const PARAMETERED: u8 = 0x40;
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let body = &message[of.past_key(of.past_number())..];
+    let (consolidation, rest) = match body[0] & CONSOLIDATED {
+        0 => (0, &body[1..]),
+        _ => (body[1], &body[2..]),
+    };
+    let parameters = match body[0] & PARAMETERED {
+        0 => "",
+        _ => std::str::from_utf8(&rest[1..][..usize::from(rest[0])]).unwrap(),
+    };
+    (consolidation, parameters)
+}
+
+/// The target a Request says, when `message` is one and has no extension before that of the target.
+fn target_of(message: &[u8]) -> Option<u8> {
+    const REQUEST: u8 = 0x1c;
+    const TARGET: u8 = 0x34;
+    if message[0] & (EXTENDED | 0x1f) != EXTENDED | REQUEST {
+        return None;
+    }
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let extensions = &message[of.past_key(of.past_number())..];
+    (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
+}
+
+/// The value of the QoS extension of the Push `message`, where it begins with one.
+fn qos_of(message: &[u8]) -> Option<u8> {
+    const PUSH: u8 = 0x1d;
+    const QOS: u8 = 0x21;
+    if message[0] & (EXTENDED | 0x1f) != EXTENDED | PUSH {
+        return None;
+    }
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let extensions = &message[of.past_key(1)..];
+    (extensions[0] & !EXTENDED == QOS).then(|| extensions[1])
+}
+
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
 /// takes it. A message that nothing here reads with an extension is given back as it is.
 fn without_extensions(message: &[u8]) -> Vec<u8> {
@@ -1802,6 +2416,8 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
     const PUSH: u8 = 0x1d;
     const DECLARE: u8 = 0x1e;
     const REPLY: u8 = 0x04;
+    const CONSOLIDATED: u8 = 0x20;
+    const ERR: u8 = 0x05;
     let mut of = Plain {
         plain: Vec::new(),
         rest: message,
@@ -1813,10 +2429,14 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
         }
         REQUEST | RESPONSE => {
             of.takes(of.past_key(of.past_number()));
-            let replies = of.rest[0] & 0x1f == REPLY;
-            of.takes(1);
-            if replies {
-                of.takes(1);
+            let body = of.rest[0];
+            match body & 0x1f {
+                REPLY => {
+                    of.takes(if body & CONSOLIDATED == 0 { 1 } else { 2 });
+                    of.takes(1);
+                }
+                ERR => of.takes(past_encoding(of.rest)),
+                _ => of.takes(1),
             }
         }
         RESPONSE_FINAL => of.takes(of.past_number()),
@@ -1850,6 +2470,13 @@ fn read_octets(octets: &[u8]) -> Vec<u8> {
     rest[..length].to_vec()
 }
 
+/// A byte string of fewer than 24 bytes in CBOR.
+fn bytes_of(bytes: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(bytes.len()).unwrap();
+    assert!(length < 24, "a length its header holds");
+    [&[0x40 | length], bytes].concat()
+}
+
 /// A text of fewer than 24 bytes in CBOR.
 fn text(text: &str) -> Vec<u8> {
     let mut octets = vec![0x60 | u8::try_from(text.len()).unwrap()];
@@ -1866,8 +2493,13 @@ impl SystemAdapter for Implementation {
                     system_port, "ac",
                     "a message of a codec crosses as its octets"
                 );
-                let split = (control::control("ac".to_string()).split_of)(message);
-                self.first_write = Some(usize::from(split.expect("a split").first_octets));
+                let asked = (control::control("ac".to_string()).asked_of)(message);
+                match asked.expect("a message of the port") {
+                    Asked::Split(split) => {
+                        self.first_write = Some(usize::from(split.first_octets));
+                    }
+                    Asked::Hold(held) => self.held(held, now),
+                }
                 return;
             }
         };
@@ -1879,10 +2511,13 @@ impl SystemAdapter for Implementation {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        self.sent.iter().map(|(at, ..)| *at).min()
+        let sent = self.sent.iter().map(|(at, ..)| *at);
+        let due = self.due().map(|(ends, keeps)| ends.min(keeps));
+        sent.chain(due).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
+        self.idles(now);
         let mut due = Vec::new();
         self.sent.retain(|(at, port, octets)| {
             if *at <= now && port.starts_with("ac") {
@@ -1957,8 +2592,13 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         taken: [[0; PRIORITIES]; 2],
         fragments: Default::default(),
         staged: None,
+        room: None,
+        line: Vec::new(),
+        owed: None,
+        told_qos: None,
         first_write: None,
         closed: false,
+        idle: None,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
@@ -2084,7 +2724,12 @@ fn a_case_sends_on_a_link_it_does_not_dial_once_something_arrived_on_it() {
     for (id, faults) in &verdicts() {
         let prepared = prepared(id);
         let links = prepared.links().iter();
-        let accepted = links.filter(|link| link.end == ComponentEnd::Accepts);
+        let accepted = links.filter(|link| {
+            matches!(
+                link.end,
+                ComponentEnd::Accepts | ComponentEnd::AcceptsNarrow
+            )
+        });
         // A component names its port as the configuration names the link's.
         let accepted: Vec<&str> = accepted.map(|link| link.name.as_str()).collect();
         for (fault, _) in faults {
@@ -2173,6 +2818,23 @@ fn a_lease_longer_than_the_case_watches_a_link_is_judged_in_no_way() {
     };
     for (lease, expected) in [("11000", Verdict::Fail), ("11001", Verdict::Inconclusive)] {
         let result = verdict(lease);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+#[test]
+fn three_leases_longer_than_the_case_are_judged_in_no_way() {
+    let mut pics = pics("pico");
+    for (lease, expected) in [
+        ("15000", Verdict::Pass),
+        ("15001", Verdict::Inconclusive),
+        // One in which the made implementation keeps its link too seldom.
+        ("9000", Verdict::Fail),
+    ] {
+        let of = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), of);
+        let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
+        let (result, _) = recorded_of(&prepared, Fault::None);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
     }
 }

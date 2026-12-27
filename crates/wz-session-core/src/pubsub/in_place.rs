@@ -151,7 +151,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
+    let source_info = body.source_info;
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a
@@ -206,7 +206,7 @@ impl<'v, Q: Storage> crate::table_view::TableView<'v, SubscriberPeer<Q>> {
     pub fn declared_key(self, parts: &ViewedParts<'_>) -> Option<&'v str> {
         let (table, keys) = self.parts();
         let spaces = table.naming.spaces(keys).from_sender(0);
-        planned_row_of(parts, &spaces).map(|(key, _)| key)
+        crate::wireexpr_resolve::declared_row_of(parts, &spaces).map(|(key, _, _)| key)
     }
 }
 
@@ -1219,6 +1219,7 @@ mod tests {
         let rows = crate::peer_tables::PeerPoolRows {
             aliases: 4,
             remote_decls: 4,
+            shared_decls: 0,
             interests: 4,
         };
         crate::peer_tables::lend_peer_pools(

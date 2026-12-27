@@ -400,7 +400,7 @@ nor the implementor's type, so each is read again there:
   parameter, the plan's walk would be copied for each.
 - `ReplyOut`: an implementor in each crate that answers a query, several in one build.
 - `PieceOut`: a blanket implementation over every `TextOut` beside two of its own.
-- `ArenaMemory`: the arena keeps its memory as a trait object chosen at the open, by the program.
+- `ArenaMemory`: the arena keeps its memory as a value chosen at the open, by the program (3.6.6).
 - `StepClock`: a step that reads with no clock would be a second instance of the read's walk.
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
@@ -426,16 +426,16 @@ the caller once per implementor:
 | `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
 | `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
 | `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
-| `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | a closed list of an operation's messages | S2V-1 |
 | `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
-| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | its calls in a value (3.6.6) | RL-8d2 |
 | `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
-| `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
+| `ReadySet` | `EpollSet` | 72 | its calls in a value (3.6.7) | RL-8d1 |
 | `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
-| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
-| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
-| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
-| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
+| `Transport` (TLS) | `Below` | 40 | the stream by its type (3.6.7) | RL-8d1 |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | its calls in a value (3.6.6) | RL-8d2 |
+| `DrawsEntropy` | `DrawnShared` | 32 | its call in a value (3.6.7) | RL-8d1 |
+| `BodyPlace` | `MaybeUninit` | 32 | stays: some 200 places name it, and the cell is won without it | |
 | `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
 
 RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
@@ -478,11 +478,61 @@ Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at 
   does nothing in place of its own. The watch is stopped (`TimeBaseWatch::stop`), which its drop is.
 - **Not taken.** The four wakers left (128 B): a `RawWakerVTable` is a static by its type. Two of
   them, of one record (`READER_VTABLE`, `INPUT_VTABLE`), can be one with a mark in the pointer; that
-  is a branch at each wake, counted in instructions before it is taken. `NO_CELLS` (24 B) and
-  `DrawsEntropy` (32 B) cost RAM to remove.
+  is a branch at each wake, counted in instructions before it is taken.
 - **zenoh-pico.** A Close it receives is logged by its error code alone
   (`src/transport/unicast/rx.c:312`).
 - **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
+
+#### 3.6.5 The key set of no key (RL-25)
+
+Read on the shared library at `e9f28af64ac7` (coordinator's reading), which is the first to hold a
+closed key set: a table of link sets asks for one (`entity-link-table`).
+
+- **The constant** (80 B). `KeyCatalogue::EMPTY` is the table a closed session with none held for it
+  is gated by: five slices, four of them empty, which name no address, and the row of offsets of
+  one zero, which does. One address has the whole of it laid out in `.data.rel.ro`.
+- **The form.** The fifth slice is empty too. A selection's offsets are read past a key of the
+  table (`KeyCatalogue::cell`), and this one has none, so nothing asked the row it held.
+- **zenoh-pico** has no key set.
+- **Deleted.** The row of offsets of the table of no key.
+
+#### 3.6.6 A session's memory, held as its place and its function (RL-8d2)
+
+A borrow of a trait's object points at a table of the type's calls, a constant that names their
+addresses: `.data.rel.ro`, whatever it is made from. The same borrow as a value of a place and the
+function its reader calls is made by code, which takes a function's address relative to itself, so
+the library holds no table.
+
+- **The memory of an arena** (`ArenaMemory`, a table for the host's pages and one for a program's
+  region, 128 B) and **of a link's queue** (`LinkQueueMemory`, the host's pages, 40 B). Each is asked
+  at an open, at a link's start or end past the first, and at a session's end: no message passes one.
+- **The form.** `AnyMemory` and `AnyQueueMemory`: the memory's place, and one function that answers
+  what is asked of it. Two words, as the borrow was.
+- **No static holds one**, for a static that names a function is relocated in turn: the C ABI's
+  constant of an open (`PRESET_OPEN`) no longer names its memory, which each open names.
+- **zenoh-pico** calls `z_malloc` where it needs memory, and has no other to choose.
+- **Deleted.** Every `&'static dyn ArenaMemory` and `&'static dyn LinkQueueMemory`, and
+  `PresetOpen::memory`.
+
+#### 3.6.7 A call lent as its place and its functions (RL-8d1)
+
+The form of 3.6.6 for the borrows a turn, a record and an open make. The value lies in the reader's frame, or in the row that kept the
+borrow's two words; no static holds one, for a static that names a function is relocated in turn.
+
+| table | B | read by | now |
+|---|---:|---|---|
+| the TLS stream's `Transport` | 40 | a record sent or read | the channel's calls take the stream by its type; Mbed TLS, which calls back, is lent its place and two calls (`Lent`) |
+| an executor with no task cell | 24 | a turn | the walks are compiled where the build has cells |
+| `ReadySet` of a platform's set | 72 | an owner's turn | `AnySet`: the set's place and the one function that answers its six calls |
+| the shared TLS identity | 32 | a session's TLS policy | the policy names the type its values are kept in (`Keeps`) |
+| `DrawsEntropy` | 32 | an open's draws | `Drawer`: the source's place and one call |
+| `PaceClock` | 32 | a paced fragment | a call by its code address (3.2.1) |
+
+zenoh-pico's own link value holds its functions so (`_z_link_t`, filled as the link is made).
+
+**Deleted.** `&dyn ReadySet` and its box, `&mut dyn DrawsEntropy` with `EntropyCount` and
+`BareHandle`, `&mut dyn Transport` of the channel, `Shared` of the TLS policy, the executor's
+`NO_CELLS` with the three walks over none.
 
 ### 3.7 Generated tables (RL-7)
 
@@ -604,7 +654,7 @@ branch's base.
 | `owners.rs` `seat` :1927, `owe_held` :1118 | `register.push`, `state.owed.push` | a give of a run not registered; a seat's owe | two run places and an owed word in each session's engine, made at its open and linked into the pool's list under its lock | 2 |
 | `owners.rs` `sync` :1475, `reclaim` :1784, :1812 | the `unheld` lists and the two lists of the owed's partition | every change of an owner's share; every stop | none: a run taken off is let go of after the lock, one at a time; the owed word cleared in place | 2 |
 | `owners.rs` `sync` :1506, :1520 | `entries.push`, `entry.mine.faces.push` | a row taken in | each row's own record (`Owned`) in its run place, the owner's by its mark; the owner walks the pool's list | 3 |
-| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`Box<dyn ReadySet>`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
+| `owners.rs` `spawn` :1303, :1306; `engine.rs` `ready_set` | the stack's set (`AnySet`) and the box of it | an owner's first thread, after the open | made with the owner, by the open | 4 |
 | `owners.rs` `spawn` :1318 | the owner's thread | a give or an owe that found every owner holding a face, a blocked owner, a turn while every other is in one; again after each linger | the width's owners made by the open that first needs them, kept while a session is in the pool | 4 |
 | `owners.rs` `start_made` :831, `drive_owners` :801 | a box of each owner handed to the driver; a box of the driver | each owner made; the program's call | handed by the open that makes them; the driver kept by value in the pool's place | 4 |
 
@@ -679,8 +729,8 @@ The steps, each landed as it is ready with its tests green, step 4 before step 3
    (`a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other`,
    `a_wait_counted_for_faces_that_moved_ends_with_the_move`) start it at two, named one wide
    while their faces are given, and two wide again. A test of the C ABI that widened the
-   process's pool once its listener had started (`wz-capi-c`'s `blocked_callback`) names the
-   width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
+   process's pool once its listener had started (gone since, its fact held in the engine's own
+   tests) named the width before it, in a process of its own (`wz_host_test_support::child_test`), as a width
    fixed at the first start is a process's, which a test beside it in one process could fix first.
    Unlike the form withdrawn in 3.8 (the pool on the heap at the capacity, its bytes moved and
    none taken off), the places past the width are taken off. Estimated from the layout, measured
@@ -821,12 +871,32 @@ program's link row, each made on the stack and moved into a row that is already 
 `of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
 statements (624 B) and writes them back; that is the config's door, before the open.
 
+### 3.11 The C the library hides, and the statics that start at zero (RL-26, RL-27)
+
+Read on the shared library at `da8726c649a`: neither is a trait's table, and both are bytes the file
+carries as written data.
+
+- **RL-26.** The C of the TLS channel and of Mbed TLS was compiled with its functions visible, so the
+  library held an entry of its offset table for each of the fifteen `wz_tls_*` functions its own Rust
+  calls: 120 B of `.got`, written by the loader. They are compiled hidden on a Unix
+  (`c_hides_its_symbols`), and the calls are direct.
+- **RL-27.** A static that does not start at zero lies in `.data`; one that does lies in `.bss`, and the
+  file carries none of it.
+
+| static | B | why it was not zero | now |
+|---|---:|---|---|
+| the TLS arena, its made roots and its open identities | 96 | a tag the compiler chose, and an empty `Vec`, which names an address | the tag is `repr(u8)` with the empty state first; a table is absent until its first entry |
+| the process's runtime limits | 96 | the build's rows | the rows a statement left, none while the build's stand |
+
+RAM is what it was: the same bytes lie in `.bss`.
+
+**Deleted.** The process's copy of the build's rows.
+
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step
-removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`, the executor's
-`NO_CELLS`), which `core::task::Waker` requires as a static table; the compiler's panic
-`Location`s.
+removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`), which `core::task::Waker` requires as a static
+table; the compiler's panic `Location`s.
 
 ## 5. Order and verdict
 
@@ -1384,34 +1454,85 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-12)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-21)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
-plain cell and the profile. None is built.
+plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
+the whole line is gone.
 
-- **OD-7, a document read before is not read again.** A config's place goes back to its pool with
-  the policies it composed and a text room past its values, and the next config takes the lowest
-  free place, the same one. The pool keeps one word that says the place still holds a document of
-  policies and limits alone; the word goes when the place is taken by anything else. The next
-  document of the same bytes, stated on a config that stated the same before it, takes the policies
-  as they lie. No memory is added but the word. A text with no room is not kept, nor one that
-  states a key, an endpoint or a credential. 1,900 and, with the dictionary's own keeping, 4,235.
+- **OD-7, a document with a dictionary is not read again.** The dictionary of key ids keeps the
+  document's text and, past it, what the document states beside its key ids in the build's places:
+  its profile, its policies, its limits, its transport and its node's address, 2 to 10 B each. A
+  document of the same bytes is known before it is checked as UTF-8 and stated from those rows. The
+  block is as wide as it was, and what is kept goes with the dictionary's last holder. One that
+  states a key of the config, a link's form, a link set, a group, a gossip key or `zext/e2e` is not
+  kept, nor one a door states a policy over. 4,235 instructions of a second session's prepare under
+  a profile. A first session pays for the keeping, about 35 code lines.
+- **OD-21, a document with no dictionary is known by its config's place.** A config's place goes back
+  to its pool with a text room past its values, and the next config takes the place given back last,
+  the same one. The document and OD-22's record lie at a fixed place of that room, 512 B in, and one
+  word names the slot that holds them. Only the config in a slot reads or writes the word for it: it
+  is taken out before a value, or a copy's values, reach that far, and when the pools are given up. No
+  memory is added but the word. A document past 1,024 B with its record, or of a config whose values
+  reach there, is not kept. The record is written and read back by the one body the dictionary's
+  place uses (`kept_text`). 2,070 instructions of the plain cell (E); a build whose cells hand no
+  document gains nothing.
+- **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
+  pass: it searched the text for the list its reader had just read, moved the place of each key, and
+  wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a
+  profile (M). The dictionary's place now takes the document whole in place of its list, the keys'
+  places counted from the document's start, and past it one copied record of what it states and the
+  numbers of the limits stated. The process looks for a dictionary once and names one once. Only a
+  dictionary in the pool's place keeps its document: one of the heap would take more memory for it.
+  The pool has one place, so while one document is kept, a second, other one is read each time.
+  The open judges the key forms by the statements themselves, and asks for group rows only of a
+  config that states one. At least 1,250 instructions and 72 lines of LL of a first session, and
+  about 500 instructions of a second, are what it owes (E).
 - **OD-8, the frame of the document's reader.** The rows of `DocumentKeys` (24 B a key) become a
   place in the table and an offset in the text (8 B), and the listener entries one checked slice
   read again where they are written. `apply_document` 2,208 B to about 320.
 - **OD-9, the assembly without what the build prepares.** A policy value's name is compared with
-  those of its length only (300), the kind of a session is told by the schemes the insert read
-  (343), `assemble_read` hands the build what it holds rather than copy it (300, and 336 B of its
-  frame), and a config let go drops what it filled (300). It repays what OD-5 and OD-6 added.
+  those of its length only (300), the config's dials are counted once and only where the kind reads
+  them, and a config let go drops what it filled (300). What `assemble_read` hands the build is
+  written in the session's own place by the build's lane, which counts its 300 and the 336 B of
+  frame; the images OD-5 and OD-6 added go with that hand-over, not here.
 - **OD-10, a row of a key list read by the shape of the row before.** The names of a row and their
   order are the same in each row: their bytes are compared at once, and a row that differs is read
-  as now, so the grammar stays. About 3,000 of a first session's 24 rows.
-- **OD-11, the open's values read by a table.** `read_open_in` and `assemble_read` touch 87 and 84
-  code lines of 1,327 (M), each once. A row a value, its key, its form and its place, and one loop
-  over them, in place of the straight code: about 90 lines.
-- **OD-12, a refusal's code made behind one cold door.** OE-F moved the branches; what makes each
-  code and lets go of what was held is still in the bodies. Tried on `read_open_in` first, kept
-  only where the lines fall and no image grows. How many lines it takes is not known.
+  as now, so the grammar stays. About 3,000 of a first session's 24 rows. Built with the
+  dictionary's rows, by the lane that holds them.
+- **OD-11, withdrawn.** The open's values as rows of one table: of the 948 instructions the two
+  bodies run, about 40 look a value up. The rest carry answers and refusals, which a table does not
+  shorten.
+- **OD-12, withdrawn.** A refusal's code behind one cold door is OD-14's: a body no config of the
+  session asks for is not entered, so its refusals are not laid beside the open's.
+- **OD-13, the plan of a config kept with its place.** The judgement of the policies, the limits,
+  the session's kind and its links' layers answers the same for a config that states the same. It is
+  parted from the endpoints and the session's id, which differ, and its answer stays in the config's
+  place under OD-7's one word. No memory is added. About 110 lines of a second session, some of them
+  the build's lane's.
+- **OD-14, a statement asked for once.** A config answers once whether it states any table, and the
+  open enters the body that admits them only then. `read_open_in` is 89 lines as it is laid, 56
+  without what no config of the cells states, and `place_in` 69 and 50.
+- **OD-15, an endpoint read in one pass.** Nine bodies walk the text of an endpoint again and again,
+  55 lines (M): one pass writes its scheme, its address, its port and where its options lie, about
+  20 (E). The old bodies go with their last callers.
+- **OD-16, the pools' layout read where it lies.** `Reserved::lay` copies the build's plan, a
+  constant, into the head of the region, 24 code lines and 18 data lines of a process's first
+  session (M). The head keeps the plan's address, and the C locale is made by the first door that
+  reads a number.
+- **OD-17, an unstated limit is not written.** The numbers of a config's limits are read only under
+  the bit that says each was stated, so a config that states none writes the bits alone: 114
+  instructions of a prepare, the set zeroed as the config is made and again as its document is read.
+- **OD-18, the plan of the build's own policies as a constant** is the build's lane's, counted there.
+- **OD-19, the assembly's two halves run one after the other.** The config's half makes the
+  engine's input and the links' parts in the open's room and returns; the engine's half prepares
+  the session and makes its handle. The open's deepest chain in one thread is 3,144 B (M) with
+  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E).
+- **OD-20, one loop over the document's one table.** The table names what each member is read into,
+  but eight members open their own object, find their own names and step over their own commas. A
+  row of the table says the value's form and its place, and one loop writes it there. The document
+  is 240 code lines of a first session's prepare under a profile (M), about 111 so (E). The grammar
+  and the refusals stay.
 
 ### 7.4 The rest of the cell, by owner
 
@@ -1480,10 +1601,10 @@ first is RL-12's to design, the second another lane's.
 | `ChainSiteRule`s of the generated codecs (29, a site's address each) | 464 | 0 | SCE (7.7): integers alone once the site is a number; accepted, its landing awaited | -464 | 0 |
 | pointer structures of wz (`resolve_layers_into`'s layers 128, `Role::named` 120, `read_link_config` 72, `PathTasks::of` 48) | 368 | 0 | RL-10 step 2, RL-4 | -368 est. | 0 |
 | capi-pico's entity statics (18 x 24) | 432 | 0 | RL-5 (3.5) | -432 | 0 |
-| `NO_CELLS`, a `&str` array and format pieces of the engine and the C ABI | 56 | 0 | RL-4 | -32 est. | 24 |
+| a `&str` array and format pieces of the engine and the C ABI | 32 | 0 | RL-4 | -32 est. | 0 |
 | C tables (Mbed TLS) | 824 | 1,168 | none: under the reference's same files | 0 | 824 |
 | alignment | 144 | 48 | none of its own: measured again once the tables are gone | not read | 144 |
-| sum | 7,200 | 1,216 | | -6,016 est. | 1,184 est. |
+| sum | 7,176 | 1,216 | | -6,016 est. | 1,160 est. |
 
 So .data.rel.ro wins, narrowly, when every step lands and SCE's change for the request lands:
 about 1,184 B against 1,216 B, estimated. SCE accepted the request (its probe asserts no

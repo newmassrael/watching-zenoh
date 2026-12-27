@@ -105,13 +105,13 @@ use wz_runtime_coop::link_storage::TxRegion;
     wz_initial_final
 ))]
 use wz_runtime_coop::session_drive::LinkListener;
-#[cfg(all(wz_owners, feature = "driven-reader"))]
-use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
     AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
     LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
     StackWake, WaitOn,
 };
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+use wz_runtime_coop::session_drive::{AnySet, ReadySet};
 use wz_runtime_coop::stream_link::{
     NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
 };
@@ -265,8 +265,12 @@ fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) 
 /// the pool's places, and the sessions of the tests that run beside the search fill and empty those
 /// of the process's, so a run that read them would not reproduce the one it replays.
 #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
-pub(super) fn owned_in_the_search<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &Session<L, C>,
+pub(super) fn owned_in_the_search<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: wz_capi_port::EngineCallbacks,
+>(
+    engine: &Session<L, C, Abi>,
 ) {
     if let Some(pool) = WORLD.with(|world| world.searched_pool.get()) {
         engine.use_pool(pool);
@@ -510,6 +514,9 @@ struct NetState {
     /// The accepted stream ends that end their stream once their first write left.
     end_after_write: BTreeSet<usize>,
     writes_lost: BTreeSet<SocketAddr>,
+    /// The zids of the keys the hosts' streams prove (`Sim::prove`).
+    #[cfg(feature = "session-close-ingress")]
+    proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
@@ -1210,6 +1217,13 @@ impl NetState {
         self.streams.get(&id).is_some_and(|end| end.shut)
     }
 
+    /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
+    fn takes_no_more(&self, id: usize) -> bool {
+        self.streams
+            .get(&id)
+            .is_some_and(|end| end.shut || end.ended)
+    }
+
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
     fn shut_end(&self, on: WaitOn) -> bool {
         matches!(on, WaitOn::Socket(id) if self.shut(id))
@@ -1796,10 +1810,13 @@ pub(super) fn answer_inside_the_write() {
 
 /// The datagrams sent to `at` on this thread's world, as `Sim::addressed_to` counts them, where no
 /// borrow of the simulation reaches: inside a callback of the session.
-#[cfg(all(
-    feature = "queryable",
-    feature = "query-replies-with-final",
-    any(feature = "threads", feature = "listen", feature = "group")
+#[cfg(any(
+    all(
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        any(feature = "threads", feature = "listen", feature = "group")
+    ),
+    all(feature = "push", feature = "lease-beside-read", feature = "model")
 ))]
 pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
@@ -1915,7 +1932,7 @@ pub(super) fn unbound_streams() {
 #[cfg(all(
     feature = "threads",
     any(
-        all(feature = "push", feature = "model", not(wz_in_place)),
+        all(feature = "push", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -2192,7 +2209,7 @@ impl LinkWaits for SimWaits {
     // A set of the network's, made where the world reads a session as a team; the world's
     // allocation, as a wake's is.
     #[cfg(all(wz_owners, feature = "driven-reader"))]
-    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+    fn ready_set(&self) -> Option<AnySet> {
         uncounted(|| {
             let mut state = self.net.state();
             if !state.makes_sets {
@@ -2201,10 +2218,10 @@ impl LinkWaits for SimWaits {
             let id = state.handle();
             state.sets.insert(id, SetHeld::default());
             drop(state);
-            Some(Box::new(SimSet {
+            Some(AnySet::new(SimSet {
                 net: self.net.clone(),
                 id,
-            }) as Box<dyn ReadySet>)
+            }))
         })
     }
 
@@ -2761,6 +2778,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
+    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
         feature = "group",
@@ -2889,6 +2908,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
+        if self.net.state().writes_lost.contains(&to) {
+            return Err(SocketRefused::WriterGone);
+        }
         self.net.deliver(self.local, to, bytes);
         Ok(())
     }
@@ -2906,7 +2928,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn lost_datagram(error: &SocketRefused) -> Option<DatagramLoss> {
         match error {
-            SocketRefused::Address(AddressHeld) => None,
+            SocketRefused::Address(AddressHeld) | SocketRefused::WriterGone => None,
             #[cfg(any(
                 feature = "group",
                 all(
@@ -3165,6 +3187,11 @@ impl StreamSocket for SimStream {
         Ok(!self.net.state().opening.contains(&self.id))
     }
 
+    #[cfg(feature = "session-close-ingress")]
+    fn peer_credential_zid(&self) -> Option<[u8; 16]> {
+        self.net.state().proven.get(&self.peer.ip()).copied()
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
@@ -3179,20 +3206,20 @@ impl StreamSocket for SimStream {
         self.net.state().stream_waits += 1;
     }
 
-    // A wait on an end its own side shut ends at once, as a host's stack wakes it, whether the
-    // shutdown came before the wait or inside it.
+    // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
+    // ends at once, as a host's stack wakes it for the write that fails, whether the end came before
+    // the wait or inside it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let (room, shut) = {
+        let ends = || {
             let state = self.net.state();
-            (state.has_room(WaitOn::Socket(self.id)), state.shut(self.id))
+            state.has_room(WaitOn::Socket(self.id)) || state.takes_no_more(self.id)
         };
-        if room || shut {
+        if ends() {
             return (true, 0);
         }
         if timeout_us > 0 {
             run_beside_withheld_room();
-            let state = self.net.state();
-            if state.has_room(WaitOn::Socket(self.id)) || state.shut(self.id) {
+            if ends() {
                 return (true, 0);
             }
         }
@@ -3559,7 +3586,10 @@ struct Handed {
 pub(super) type OwnsLock = Rc<dyn Fn(usize) -> bool>;
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
-pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+pub(super) fn opened_on<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
+    engine: &Session<L, SetClock, Abi>,
+    host: IpAddr,
+) {
     #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
     owned_in_the_search(engine);
     let zid = engine.session_zid();
@@ -3600,7 +3630,9 @@ fn zids_apart(session: &[u8], stand_in: u8) {
 }
 
 /// The key the world knows an engine by: where it lies, which its holds share.
-fn engine_key<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> usize {
+fn engine_key<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
+    engine: &Session<L, SetClock, Abi>,
+) -> usize {
     core::ptr::from_ref(engine).cast::<()>() as usize
 }
 
@@ -3894,7 +3926,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -3921,7 +3953,7 @@ impl Sim {
             policy,
             key_ids,
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -3962,7 +3994,7 @@ impl Sim {
         opening(&config);
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
@@ -3984,7 +4016,7 @@ impl Sim {
     }
 
     /// The session `config` makes on the simulated network with none of its links opened, as the
-    /// ABI makes one it holds back to the program's start (`Session::hold_links_to_start`).
+    /// ABI makes one it holds back to the program's start (`Prepared::hold_links_to_start`).
     pub(super) fn assembled(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_under(config, policy)
@@ -4027,7 +4059,7 @@ impl Sim {
         opening(&config);
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
@@ -4093,7 +4125,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )?;
@@ -4139,7 +4171,7 @@ impl Sim {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -4203,6 +4235,39 @@ impl Sim {
     where
         L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
     {
+        self.open_over_as(links, host, config, policy, key_ids)
+    }
+
+    /// [`Self::open_ip`] over the callbacks `Abi`, under the policy its config resolves to.
+    #[cfg(all(feature = "threads", feature = "model", feature = "push"))]
+    pub(super) fn open_ip_as<Abi: wz_capi_port::EngineCallbacks>(
+        &self,
+    ) -> EngineHold<Session<SimIpLinks, SetClock, Abi>> {
+        let config = self.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let links = self.ip_links(SESSION_HOST);
+        self.open_over_as(
+            links,
+            SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens")
+    }
+
+    /// [`Self::open_over`] over the callbacks `Abi`.
+    fn open_over_as<L, Abi: wz_capi_port::EngineCallbacks>(
+        &self,
+        links: L,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<Session<L, SetClock, Abi>>, crate::OpenError>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         Session::open_made_in(
             links,
@@ -4212,7 +4277,7 @@ impl Sim {
             policy,
             key_ids,
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -4228,7 +4293,7 @@ impl Sim {
         opening(&config);
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
@@ -4907,6 +4972,13 @@ impl Sim {
             .count()
     }
 
+    /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
+    /// on, as a secure channel's is; a host none is stated for proves nobody.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
+        self.net.state().proven.insert(host, zid);
+    }
+
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its
     /// whole bound of the clock and finds none, as a stream to a peer that reads nothing fills. What
     /// the peer sends is still carried. A datagram end has room whatever is withheld, as a UDP
@@ -5397,10 +5469,10 @@ impl Sim {
         queue.insert(at, last);
     }
 
-    /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
-    /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
-    /// good: a session learns of it only from the drop of its first write after, which closes its
-    /// link's gate to the sends that follow.
+    /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
+    /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
+    /// fail for good: a session learns of it only from the drop of its first write after, which
+    /// closes its link's gate to the sends that follow.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
@@ -5704,6 +5776,63 @@ impl Sim {
     /// (`Self::beside_withheld_room`).
     pub(super) fn clock(&self) -> SetClock {
         self.clock.clone()
+    }
+
+    /// A time base whose program tells the world's time ([`Self::clock`]), and says it moved on only
+    /// where the test has it say so (`TimeBaseHold::advanced`).
+    #[cfg(all(
+        feature = "threads",
+        feature = "model",
+        feature = "time-base",
+        any(feature = "link-tasks", feature = "lease-beside-read")
+    ))]
+    pub(super) fn program_time(&self) -> wz_node_time::time_base::TimeBaseHold {
+        use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};
+
+        struct Tells(SetClock);
+
+        impl ProgramTime for Tells {
+            fn now_ns(&self) -> u64 {
+                self.0.now_us() * 1000
+            }
+        }
+
+        TimeBaseHold::new(
+            Box::leak(Box::new(TimeBaseStorage::new())),
+            Box::new(Tells(self.clock())),
+        )
+        .expect("a storage of its own")
+    }
+
+    /// Move the program's `time` ([`Self::program_time`]) eight ticks of `tick_ms` on, on a thread of
+    /// a run of [`every_schedule`], each in two words one after the other, so the second may be said
+    /// while the thread that sends the keep-alives answers the first: the stand-in hears the session
+    /// for each tick, though the host's time moved a millisecond in it. The first tick may have
+    /// spoken in the bring-up, and owes nothing.
+    #[cfg(all(
+        feature = "threads",
+        feature = "model",
+        feature = "time-base",
+        any(feature = "link-tasks", feature = "lease-beside-read")
+    ))]
+    pub(super) fn heard_in_program_time(
+        &self,
+        time: &wz_node_time::time_base::TimeBaseHold,
+        tick_ms: u64,
+    ) {
+        for tick in 0..8 {
+            let left = self.addressed_to(STAND_IN_AT);
+            for part_ms in [tick_ms / 2, tick_ms - tick_ms / 2] {
+                self.advance_ms(part_ms);
+                time.advanced();
+            }
+            // The model's clock moves only once every other thread of the run sleeps.
+            wz_host_sync::sleep_ms(1);
+            assert!(
+                tick == 0 || self.addressed_to(STAND_IN_AT) > left,
+                "tick {tick} of the program's time ended silent"
+            );
+        }
     }
 
     /// Turn the world until `done`, the clock standing still: how a test whose sessions are all
@@ -6121,9 +6250,9 @@ impl Sim {
     /// standing still: the waits of the reads turn the world. What a read answers is not looked
     /// at, as a program that reads in a loop does not look at it. How many reads it took, which
     /// a test of what one read hands out counts.
-    pub(super) fn reads_until<L: CoopLinks + 'static>(
+    pub(super) fn reads_until<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
         &self,
-        engine: &Session<L, SetClock>,
+        engine: &Session<L, SetClock, Abi>,
         what: &str,
         mut done: impl FnMut() -> bool,
     ) -> usize {

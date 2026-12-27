@@ -14,13 +14,12 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL};
 use crate::result::{Z_EINVAL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};
 use wz_capi_coop::HistoryShareRefused;
-use wz_session_core::caps::MAX_HISTORY_QUERYABLES;
 
 /// State how many of the rows `session`'s open kept for history caches the caches take from now
 /// on, `share` of them. A lower share keeps the caches declared; the next cache past it takes a
 /// row of `MAX_QUERYABLES`, as an application's queryable does, and the kept rows it no longer
 /// covers stay out of an application's reach. `Z_OK`; `Z_ERR_NULL` for a NULL session;
-/// `ZEXT_ERR_UNSUPPORTED` for every share in a build that keeps no row for caches; `Z_EINVAL` for a
+/// `ZEXT_ERR_UNSUPPORTED` for every share where the open kept no row for caches; `Z_EINVAL` for a
 /// share past the rows kept, with nothing changed; `Z_ERR_SESSION_CLOSED` for a closed session.
 ///
 /// # Safety
@@ -34,11 +33,9 @@ pub unsafe extern "C" fn zext_session_set_history_queryables(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        if MAX_HISTORY_QUERYABLES == 0 {
-            return ZEXT_ERR_UNSUPPORTED;
-        }
         match handle.drive.share_history_queryables(share) {
             Ok(()) => Z_OK,
+            Err(HistoryShareRefused::PastKept { reserved: 0 }) => ZEXT_ERR_UNSUPPORTED,
             Err(HistoryShareRefused::PastKept { .. }) => Z_EINVAL,
             Err(HistoryShareRefused::Closed) => Z_ERR_SESSION_CLOSED,
         }

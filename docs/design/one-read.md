@@ -572,7 +572,7 @@ a group's look included. A session of one face has one read: where reads lead, t
 read's step is left out of its wait, and a driver is handed the rows the read gathers.
 
 **5b** has one wait and one loop for every step. A step whose door found its look standing but for a
-mark (`Session::stands_quiet`) gathers nothing: the entries and the dues of that look are its own, its
+mark (`Session::door`) gathers nothing: the entries and the dues of that look are its own, its
 links' stack is asked which rows hold input, and the pump's loop passes the rows not told of. Any
 other step that waits for nothing gathers first and asks the stack in place of the wait
 (`Session::links_tell`). The look a turning step was made by is left to the steps after it, until the
@@ -645,7 +645,7 @@ ended; the front between two units of one place, read twice since 5d, is read on
 192 (nostd), 304 (pdef), 304 (api) and 288 (ship) at 5d; that is paid at the sum of the steps below.
 
 **5e** turns the rows a mark names with nothing gathered. The step's door read the look standing but
-for the marks (`Session::stands_quiet`); the pump reads the marks once more in the seat
+for the marks (`Session::door`); the pump reads the marks once more in the seat
 (`Session::rows_named`) and its loop takes the rows off the entries the seat holds, each entry's link
 named by its bit. A port's or a dial's mark is no row's: that step waits on the entries as they lie,
 as a dial answered since they were put names none of its own again.
@@ -655,14 +655,78 @@ as a dial answered since they were put names none of its own again.
 | `links_tell` and the set of ready rows on a step a mark called for | the bit of each entry (`Session::next_named`) |
 | the marked arms of `pump_wait` | `rows_named`, before it |
 
-`links_tell` stays for a step that gathered its wait. What is left of the pump:
+`links_tell` stays for a step that gathered its wait.
+
+**5f** has a step with nothing to do end by one word. `QuietKept` keeps the due the last look left; the
+same word says that a look is under way, and that something a look reads was moved. A writer beside the
+seat makes its write and then takes the look away (`stir`), so the door (`Session::door`) asks none of
+what the writers wrote.
+
+Of a step with nothing to do, read on main `81988fb4501` with threads: `zext_session_step` 129
+instructions and `step_at` 134. What the door read then and reads now:
+
+| read | before | now |
+|---|---|---|
+| the look's due and marks (`QuietKept`) | twice | twice with threads, once without |
+| the links' marks | once | once |
+| the clock, by the program's call | once | once |
+| the session's due word, each row's due word | once | once |
+| `stirred`, beside the look | once | deleted: `QuietKept::stir` |
+| the closed word | once | the close stirs (`Session::close`, `end_with_links`) |
+| the read task's run | once | a task begun stirs (`begin_run`), and no look is kept beside one (`keep_look`) |
+| each row's bytes owed to its stack | once a row | the row's due word is read anew (`begins_to_owe`) |
+| each row's end asked | once a row | the row's due word is read anew (`DirectEnd::abort`) |
+
+What may be moved beside the seat, and why no step ends by a look that missed it:
+
+| the move | when | why |
+|---|---|---|
+| any write, then `stir` | before a look began | the look reads what was written |
+| the same | while a look is under way | `keep` finds the word moved and keeps nothing |
+| the same | after a look was kept | the door finds no look |
+| the same | between the door's two readings | the second reading differs; one that finds the same due finds a look made since, which read the write |
+| a row's or the session's due word | at any of these | the door reads the words themselves, in any order with the look: a due only a look lets go of |
+| a link's mark | at any of these | the door reads it after the look's bits, and it stands until the link is read |
+
+Each order is walked by the searches of `faces.rs` over `QuietKept`, and each writer by a test of
+`app_step`.
+
+A row's word is read anew by the row only while a link holds it, which the word's mark says
+(`due_word::rearm_lent`), however often a row ended a lend before it placed its next link. The
+writers' part is compiled only over a stack that tells what it holds (`Session::look_moved`,
+`DirectEnd::abort`).
+
+| deleted by 5f | what does its work |
+|---|---|
+| `Stirred`, a word of its own | the look's own word |
+| the row's look at the end asked and at the bytes owed (`DirectFace`) in the door | the row's due word |
+| the reads of the closed word and of the task's run in the door | their writers |
+
+**5f2** makes the wait of a step that waits for nothing as every other read's: the stack finds the rows
+ready by the links' marks, with no lock (`AppWaits::wait_ready`), and the pump marks what was found
+once. What is left to the steps after it is one body behind that wait (`Session::look_stands`): the bits
+of what the entries name, and nothing where a mark cannot stand for one of them. A look left is made of
+no entry a dial answered since has taken out, so a wait on the entries as they lie leaves none.
+
+| deleted by 5f2 | what does its work |
+|---|---|
+| `links_tell`, a second look for what the links hold and a second marking of the rows found | `wait_rows` and `Session::mark_found` |
+| `LinkWaits::holds` and `LinkHolds`, the stack's second answer beside its marks | `LinkWaits::mark_of` and `marks` |
+| `ReaderOwn::asks_links`, `SessionWaits::UNTOLD` | an entry `mark_of` names no bit for leaves no look |
+| the arms `told` and `looks_anew` of `pump_wait` | the one wait |
+
+The set of ready rows and the walk of every row stay: a wait that found a row turns the rows whose due
+came as well, which no entry names. `ReaderOwn::others` stays: it is what sends a port's or a dial's
+mark to the wait.
+
+What is left of the pump and of the take:
 
 | step | what goes |
 |---|---|
-| 5f | the walk of the rows on a step with nothing to do: the earliest due, the marks to look at and one word of flags lie together in one line of the session |
+| 5i | the second loop of a read: `Session::walk_read` over `RowRx::take_held` |
 
-The four images hold neither `links_tell` nor the look that stands, so 5e and 5f owe them what 5a and
-5d left from `row_step`, `walk_read` and the take alone.
+The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
+`row_step`, `walk_read` and the take alone.
 
 ## 7. Risks
 

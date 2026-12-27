@@ -860,23 +860,10 @@ pub const LOOK_US: u64 = 1_000;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[inline]
 pub fn wait_ms(timeout_us: u64) -> u32 {
-    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer, and a
-    // bound the sum stops short of is past a `u32` either way.
-    u32::try_from(timeout_us.saturating_add(999) / 1_000).unwrap_or(u32::MAX)
-}
-
-/// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
-/// entry its stack has no word on is no entry that holds something: read so, a session over the
-/// system's sockets would turn each row and make each receive call at every step.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkHolds {
-    /// Nothing to read.
-    Nothing,
-    /// Something to read, which the next read of the link takes.
-    Something,
-    /// The stack keeps no word of it: only a wait finds out.
-    Untold,
+    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer. Held to
+    // the most first, so neither the sum nor the quotient is past its word.
+    const MOST_US: u64 = u32::MAX as u64 * 1_000;
+    (timeout_us.min(MOST_US).wrapping_add(999) / 1_000) as u32
 }
 
 /// The waits of one stack's links, made by a thread that does not drive them and with nothing of
@@ -988,31 +975,23 @@ pub trait LinkWaits: Send + Sync {
         true
     }
 
-    /// Whether this stack ever tells what an entry holds ([`Self::holds`]): a session over one
+    /// Whether this stack ever marks what an entry holds ([`Self::mark_of`]): a session over one
     /// that never does leaves the asking out of its build. The provided form never does.
     const TELLS: bool = false;
 
-    /// What `on`, a link, a port or an opening of this stack's, holds to read now, told with no
-    /// lock, no call of the system's and no wake kept. What came to it before the look is seen by
-    /// it, and stays to be seen until a read left `on` with nothing, so a session that looks at
-    /// every step misses nothing that comes between two looks. [`LinkHolds::Untold`] for an entry
-    /// the stack has no word of its own on, which only a wait finds out; the provided form's
-    /// answer, and one a stack gives an entry for as long as it stands.
-    fn holds(&self, on: WaitOn) -> LinkHolds {
-        let _ = on;
-        LinkHolds::Untold
-    }
-
-    /// The bits of [`Self::marks`] that say `on` holds something ([`Self::holds`]), for as long as
-    /// `on` stands; `None` for an entry this stack marks in no word, the provided form's answer.
+    /// The bits of [`Self::marks`] that say `on`, a link, a port or an opening of this stack's,
+    /// holds something to read, for as long as `on` stands; `None` for an entry this stack marks in
+    /// no word, whose input a wait alone finds, the provided form's answer.
     fn mark_of(&self, on: WaitOn) -> Option<u32> {
         let _ = on;
         None
     }
 
-    /// What every link of this stack's holds, one word read once: a link whose bits
-    /// ([`Self::mark_of`]) are clear holds nothing, as [`Self::holds`] tells it. A bit may be shared,
-    /// so one that is set has its link asked. The provided form marks none.
+    /// What every link of this stack's holds, one word read once, with no lock, no call of the
+    /// system's and no wake kept: a link whose bits ([`Self::mark_of`]) are clear holds nothing. What
+    /// came to a link stays marked until a read left it with nothing, so a session that looks at every
+    /// step misses nothing that comes between two looks. A bit may be shared, so one that is set has
+    /// its link asked. The provided form marks none.
     fn marks(&self) -> u32 {
         0
     }
@@ -1032,7 +1011,7 @@ pub trait LinkWaits: Send + Sync {
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
     /// has none, whose links the session's reader keeps waiting on as it gathers its waits; the
     /// provided form has none.
-    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+    fn ready_set(&self) -> Option<AnySet> {
         None
     }
 
@@ -1088,6 +1067,132 @@ pub trait ReadySet: Send + Sync {
     /// none.
     fn handle(&self) -> Option<usize> {
         None
+    }
+}
+
+/// A readiness set of any type, owned: what a `Box<dyn ReadySet>` is but for its table of
+/// functions, which a library loaded at any address writes as it is loaded.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct AnySet {
+    /// The set, a box of its own ([`Self::new`]).
+    at: NonNull<()>,
+    /// [`Self::answer`] of the set's type.
+    answer: unsafe fn(NonNull<()>, SetAsk<'_>) -> Option<usize>,
+}
+
+/// What an [`AnySet`] asks of its set, each the [`ReadySet`] call of its name.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+enum SetAsk<'a> {
+    Hold {
+        on: WaitOn,
+        key: usize,
+        room: bool,
+    },
+    LetGo(WaitOn),
+    Wake,
+    Wait {
+        keys: &'a mut [usize],
+        timeout_ms: u32,
+    },
+    WaitAwake {
+        keys: &'a mut [usize],
+        budget_ns: u64,
+    },
+    Handle,
+    /// Drop the set and give its box back.
+    End,
+}
+
+// SAFETY: the set is `Send` and `Sync` (`ReadySet`'s bounds), owned by this value alone and reached
+// through shared references but for its end, which has it alone.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl Send for AnySet {}
+// SAFETY: as for `Send` above.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe impl Sync for AnySet {}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl AnySet {
+    /// `set`, in a box of its own.
+    pub fn new<S: ReadySet + 'static>(set: S) -> Self {
+        Self {
+            at: NonNull::from(Box::leak(Box::new(set))).cast::<()>(),
+            answer: Self::answer::<S>,
+        }
+    }
+
+    /// The set at `at` asked `ask`: `Some` for a link held, for a wait's count and for a handle.
+    ///
+    /// # Safety
+    /// `at` is the box of an `S` that [`Self::new`] made, not given back, and nothing reaches it
+    /// during or after a [`SetAsk::End`].
+    unsafe fn answer<S: ReadySet>(at: NonNull<()>, ask: SetAsk<'_>) -> Option<usize> {
+        let at = at.cast::<S>();
+        if let SetAsk::End = ask {
+            // SAFETY: the caller's contract: the box is given back once, reached by nothing else.
+            drop(unsafe { Box::from_raw(at.as_ptr()) });
+            return None;
+        }
+        // SAFETY: the caller's contract: the set stands, reached by shared references alone.
+        let set = unsafe { at.as_ref() };
+        match ask {
+            SetAsk::Hold { on, key, room } => set.hold(on, key, room).then_some(0),
+            SetAsk::LetGo(on) => {
+                set.let_go(on);
+                None
+            }
+            SetAsk::Wake => {
+                set.wake();
+                None
+            }
+            SetAsk::Wait { keys, timeout_ms } => Some(set.wait(keys, timeout_ms)),
+            SetAsk::WaitAwake { keys, budget_ns } => set.wait_awake(keys, budget_ns),
+            SetAsk::Handle => set.handle(),
+            SetAsk::End => None,
+        }
+    }
+
+    fn ask(&self, ask: SetAsk<'_>) -> Option<usize> {
+        // SAFETY: `answer` is of the type `at` was made of (`Self::new` sets both and nothing else
+        // sets either), and the box stands until this value's drop, the one asker of an end.
+        unsafe { (self.answer)(self.at, ask) }
+    }
+
+    /// [`ReadySet::hold`].
+    pub fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool {
+        self.ask(SetAsk::Hold { on, key, room }).is_some()
+    }
+
+    /// [`ReadySet::let_go`].
+    pub fn let_go(&self, on: WaitOn) {
+        self.ask(SetAsk::LetGo(on));
+    }
+
+    /// [`ReadySet::wake`].
+    pub fn wake(&self) {
+        self.ask(SetAsk::Wake);
+    }
+
+    /// [`ReadySet::wait`].
+    pub fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
+        self.ask(SetAsk::Wait { keys, timeout_ms }).unwrap_or(0)
+    }
+
+    /// [`ReadySet::wait_awake`].
+    pub fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+        self.ask(SetAsk::WaitAwake { keys, budget_ns })
+    }
+
+    /// [`ReadySet::handle`].
+    pub fn handle(&self) -> Option<usize> {
+        self.ask(SetAsk::Handle)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl Drop for AnySet {
+    fn drop(&mut self) {
+        self.ask(SetAsk::End);
     }
 }
 
@@ -4430,6 +4535,10 @@ pub struct SessionPump<
 /// runs; a driver that keeps its links in rows of its own holds the record in the row and steps it
 /// itself, with no loop and no runtime. Under `session-slot` it lies in the pump, and the pump in a
 /// cell of a `PumpSlots` table, so a datagram costs the heap nothing.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the end of the transport and the start of
+/// the session are what each step reads.
+#[repr(C)]
 pub struct LinkRecord<
     C: ClockSource,
     L: SessionDatagramLink,
@@ -4437,8 +4546,8 @@ pub struct LinkRecord<
     R = DefaultRouter,
     K: LockKind = crate::sync::Shared,
 > {
-    session: LinkSession<C, L, D, K>,
     transport: UnicastTransport<R>,
+    session: LinkSession<C, L, D, K>,
 }
 
 /// The iteration cap of a pump's loop (`SessionDriveConfig::max_iters`): how many iterations it
@@ -5591,19 +5700,19 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
     }
 }
 
-/// A link's own buffers, one for each reliability (`wz_session_core::face_rejoin`), are their own
+/// A link's own buffers, one for each channel (`wz_session_core::face_rejoin`), are their own
 /// maker: the pump holds them as the receive's stage, and nothing is lent to it.
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-impl<const SLOTS: usize, const CAP: usize, S>
-    MakeRouter<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>
-    for wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+impl<const SLOTS: usize, const CAP: usize, S, P>
+    MakeRouter<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>>
+    for wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>
 where
     S: wz_session_core::chain_staging::ChainStaging<SLOTS, CAP>,
 {
     fn make_in(
         self,
-        place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>,
-    ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S> {
+        place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>>,
+    ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S, P> {
         place.write(self)
     }
 }
@@ -8641,6 +8750,90 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(most_us - 1), u32::MAX, "the last a u32 holds");
         assert_eq!(wait_ms(most_us + 1), u32::MAX, "one past it");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod any_set_tests {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{AnySet, ReadySet, WaitOn};
+
+    /// What the set below was asked, one decimal digit a call, and how many of it were dropped.
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    fn asked(digit: usize) {
+        let _ = ASKED.try_update(Ordering::SeqCst, Ordering::SeqCst, |was| {
+            Some(was.wrapping_mul(10).wrapping_add(digit))
+        });
+    }
+
+    /// A set that answers from what it was asked with, of bytes of its own.
+    struct Echo(usize);
+
+    impl ReadySet for Echo {
+        fn hold(&self, _on: WaitOn, key: usize, room: bool) -> bool {
+            asked(1);
+            key == self.0 && room
+        }
+
+        fn let_go(&self, _on: WaitOn) {
+            asked(2);
+        }
+
+        fn wake(&self) {
+            asked(3);
+        }
+
+        fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
+            asked(4);
+            keys[0] = self.0;
+            timeout_ms as usize
+        }
+
+        fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+            asked(5);
+            keys[1] = self.0;
+            usize::try_from(budget_ns).ok().filter(|&found| found > 0)
+        }
+
+        fn handle(&self) -> Option<usize> {
+            asked(6);
+            Some(self.0)
+        }
+    }
+
+    impl Drop for Echo {
+        fn drop(&mut self) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Each call of an owned set reaches the set's call of that name with what it was asked, and
+    /// brings back its answer, "none" and zero told apart; the set is dropped once, with its owner.
+    /// Turned red by an ask answered by another call, a refusal read as a link held, or a set left
+    /// or dropped twice.
+    #[test]
+    fn an_owned_set_answers_as_the_set_it_was_made_of() {
+        let set = AnySet::new(Echo(7));
+        let on = WaitOn::AppLink(3);
+        let mut keys = [0usize; 2];
+        assert!(set.hold(on, 7, true));
+        assert!(!set.hold(on, 7, false), "the set's refusal");
+        assert!(!set.hold(on, 8, true), "the key handed on");
+        set.let_go(on);
+        set.wake();
+        assert_eq!(set.wait(&mut keys, 0), 0);
+        assert_eq!(set.wait(&mut keys, 2), 2);
+        assert_eq!(set.wait_awake(&mut keys, 0), None, "a budget passed");
+        assert_eq!(set.wait_awake(&mut keys, 1), Some(1));
+        assert_eq!(keys, [7, 7], "written by the set");
+        assert_eq!(set.handle(), Some(7));
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1_112_344_556);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "CONTROL: held");
+        drop(set);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
     }
 }
 

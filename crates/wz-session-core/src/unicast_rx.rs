@@ -20,7 +20,7 @@
 
 use core::mem::MaybeUninit;
 
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use wz_runtime_core::TimeSource;
 
 #[cfg(feature = "reassembly")]
@@ -36,11 +36,11 @@ use crate::drive::{FragmentUnit, UnitRead};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use crate::link::SessionRuntime;
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::ReassemblyDispatcher;
-#[cfg(feature = "codec-frame")]
+#[cfg(any(feature = "reassembly", feature = "rx-in-place"))]
 use crate::session_actions::SessionLinkActions;
 
 /// What a unicast receive stages its fragments in: a reassembly Router (`ReassemblyDispatcher`,
@@ -69,16 +69,6 @@ pub trait RxReassembly {
         engine: &mut SessionEngine<R, T>,
         on_event: &mut F,
     ) -> UnitRead;
-
-    /// The SN gate dropped a `Frame` of the channel of `priority` and `reliable`: the message the
-    /// channel has under way here is ended.
-    #[cfg(feature = "codec-frame")]
-    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    );
 }
 
 /// A receive that rejoins no fragment: every outcome is reported as it is, and a fragment is
@@ -101,15 +91,6 @@ impl RxReassembly for () {
             engine,
             on_event,
         )
-    }
-
-    #[cfg(feature = "codec-frame")]
-    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        _actions: &SessionLinkActions<R, T>,
-        _priority: crate::qos::Priority,
-        _reliable: bool,
-    ) {
     }
 }
 
@@ -141,24 +122,16 @@ where
             on_event,
         )
     }
-
-    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        crate::drive::abort_rejected_channel(self, actions, priority, reliable);
-    }
 }
 
-/// A receive whose fragments rejoin in its face's own buffers, one for each reliability: a
+/// A receive whose fragments rejoin in its face's own buffers, one for each channel: a
 /// message under way waits for its next fragment with no deadline, so there is no chain to sweep.
 #[cfg(feature = "reassembly")]
-impl<const SLOTS: usize, const CAP: usize, S> RxReassembly
-    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+impl<const SLOTS: usize, const CAP: usize, S, P> RxReassembly
+    for crate::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>
 where
     S: ChainStaging<SLOTS, CAP>,
+    P: core::borrow::BorrowMut<crate::face_rejoin::PeerRejoin<S::Chain>>,
 {
     fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {}
 
@@ -178,20 +151,11 @@ where
             on_event,
         )
     }
-
-    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        _actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        self.clear_channel(reliable, priority);
-    }
 }
 
 /// What a receive stages its fragments in where its session chooses at its open between the two:
 /// the face's reassembly Router (`Router`, lent for each step through a `RouterLend`), or the
-/// link's own buffers, one for each reliability (`Own`, a `FaceRejoin`).
+/// link's own buffers, one for each channel (`Own`, a `FaceRejoin`).
 /// A build that carries both makes every receive of a session the same choice, the one its
 /// session's policy states, so each delegates to the stage it holds.
 #[cfg(feature = "reassembly")]
@@ -237,18 +201,6 @@ impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
         match self {
             Self::Router(router) => router.take_fragment(fragment, actions, peer, engine, on_event),
             Self::Own(own) => own.take_fragment(fragment, actions, peer, engine, on_event),
-        }
-    }
-
-    fn frame_dropped<R2: SessionRuntime, T: TimeSource>(
-        &mut self,
-        actions: &SessionLinkActions<R2, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        match self {
-            Self::Router(router) => router.frame_dropped(actions, priority, reliable),
-            Self::Own(own) => own.frame_dropped(actions, priority, reliable),
         }
     }
 }
@@ -366,16 +318,6 @@ where
         self.with(|router| router.take_fragment(fragment, actions, peer, engine, on_event))
             .unwrap_or(unreached)
     }
-
-    #[cfg(feature = "codec-frame")]
-    fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-        &mut self,
-        actions: &SessionLinkActions<R, T>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        let _ = self.with(|router| router.frame_dropped(actions, priority, reliable));
-    }
 }
 
 /// The units a receive in place dispatched, by the path they took
@@ -463,15 +405,18 @@ impl RxPathCounts {
 }
 
 /// The receive half of one unicast session's transport. See the module documentation.
+///
+/// Laid out as declared (`repr(C)`), the reader's place, which each step reads, last (`peer_row`, "Lines").
+#[repr(C)]
 pub struct UnicastRx<Router> {
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
+    paths: RxPathCounts,
     router: Router,
     /// What the receive keeps from one datagram to the next: the one record an inbound record is
     /// decoded into, made once with the receive, and where the dispatch of a datagram its link
     /// keeps stopped.
     #[cfg(feature = "rx-in-place")]
     reader: DatagramReader,
-    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
-    paths: RxPathCounts,
 }
 
 impl<Router> UnicastRx<Router> {
@@ -703,14 +648,6 @@ mod tests {
                 on_event: &mut F,
             ) -> UnitRead {
                 ().take_fragment(fragment, actions, peer, engine, on_event)
-            }
-
-            fn frame_dropped<R: SessionRuntime, T: TimeSource>(
-                &mut self,
-                _actions: &SessionLinkActions<R, T>,
-                _priority: crate::qos::Priority,
-                _reliable: bool,
-            ) {
             }
         }
 

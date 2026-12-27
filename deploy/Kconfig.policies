@@ -432,8 +432,10 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  reopened and the sync is redone, and a jump after that is accepted. `always`
 	  treats every forward jump on the reliable channel as a lost link. The frame
 	  that showed the jump is dropped, and the supervisor of a reconnecting session
-	  opens the session again and redoes the declaration sync. A frame that does not
-	  advance the number is dropped as before, and the best-effort channels are not
+	  opens the session again and redoes the declaration sync. One number left out
+	  before a fragment that carries nothing is no loss under any value: a sender
+	  that dropped the rest of a message for want of room tells its peer so. A frame
+	  that does not advance the number is dropped as before, and the best-effort channels are not
 	  affected. Only the tokio engine
 	  reconnects, so another engine ends the link and leaves it to the application.
 	  The tokio and cooperative engines report the end of the peer's declarations;
@@ -1548,49 +1550,6 @@ config WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP_ALLOWS_DROP
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `drop` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-choice WZ_POLICY_STALE_SN_CHAIN
-	prompt "stale-sn-chain"
-	default WZ_POLICY_STALE_SN_CHAIN_END
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  What a node does with the message it is rejoining from fragments on a channel
-	  when a Frame or a Fragment arrives on that channel whose sequence number does
-	  not follow the channel's last: a duplicate, or one older than the last. The
-	  stale Frame or Fragment is dropped under both values, unicast and in a group.
-	  `end` drops the message being rejoined with it, as zenoh-pico clears its
-	  buffer on an out-of-order message, so the fragments that follow it in order are
-	  dropped until the next First. `keep` leaves the message as it was, as zenoh
-	  does, and the next fragment in order goes on rejoining it.
-	  A build without the zenoh-session-rules capability has only end.
-	  Upstream: Drops a Frame or a Fragment whose sequence number does not follow
-	  its channel's last and leaves the message being rejoined on that channel as it
-	  was, so the fragment that follows it in order completes it.
-
-config WZ_POLICY_STALE_SN_CHAIN_END
-	bool "end"
-
-config WZ_POLICY_STALE_SN_CHAIN_KEEP
-	bool "keep"
-
-endchoice
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_END
-	bool "stale-sn-chain allows end" if !WZ_POLICY_STALE_SN_CHAIN_END
-	default y
-	help
-	  Whether `end` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_STALE_SN_CHAIN_ALLOWS_KEEP
-	bool "stale-sn-chain allows keep" if !WZ_POLICY_STALE_SN_CHAIN_KEEP
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `keep` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -3797,44 +3756,6 @@ config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-choice WZ_POLICY_HELD_REPLIES_AT_DEADLINE
-	prompt "held-replies-at-deadline"
-	default WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
-	help
-	  What a get that asked for the latest reply of each key hands its program when
-	  its deadline passes before its last final arrived. `deliver` hands the replies
-	  it held back, then the timeout, as zenoh does. `discard` lets go of them unread
-	  and hands the timeout alone, as zenoh-pico does, so a program hears a held reply
-	  only when every final came. A get ended by its last final hands what it held
-	  under either value, and a get of any other consolidation holds nothing back.
-	  The library is built with one value, which no session or document chooses.
-	  Upstream: Hands a get asked for the latest reply of each key the replies it
-	  held back when its deadline passes before its last final, then the timeout
-	  reply (`zenoh/src/api/session.rs` @
-	  `Timeout on query {}! Send error and close.`).
-
-config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
-	bool "deliver"
-
-config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
-	bool "discard"
-
-endchoice
-
-config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER
-	bool "held-replies-at-deadline allows deliver" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
-	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
-	help
-	  Whether `deliver` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
-
-config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
-	bool "held-replies-at-deadline allows discard" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
-	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
-	help
-	  Whether `discard` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
-
 choice WZ_POLICY_CONSOLIDATION_TIE
 	prompt "consolidation-tie"
 	default WZ_POLICY_CONSOLIDATION_TIE_FIRST
@@ -4148,48 +4069,6 @@ config WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `omit` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-choice WZ_POLICY_CONSOLIDATION_NUMBERING
-	prompt "consolidation-numbering"
-	default WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  How the Request of a get numbers the consolidation mode its asker states.
-	  `auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
-	  `monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
-	  its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
-	  writes the field for a mode left to the default. A peer reads the byte in its
-	  own numbering, so the sessions of one deployment state the same.
-	  A build without the zenoh-session-rules capability has only none-at-zero.
-	  Upstream: Numbers the consolidation field of a Query `Auto` 0 and the modes
-	  `None`, `Monotonic` and `Latest` 1 to 3
-	  (`commons/zenoh-codec/src/zenoh/query.rs` @
-	  `ConsolidationMode::Latest => 3,`).
-
-config WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
-	bool "none-at-zero"
-
-config WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
-	bool "auto-at-zero"
-
-endchoice
-
-config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO
-	bool "consolidation-numbering allows none-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
-	default y
-	help
-	  Whether `none-at-zero` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO
-	bool "consolidation-numbering allows auto-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `auto-at-zero` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -5081,6 +4960,9 @@ choice WZ_POLICY_KEEP_ALIVE_PACE
 	  after-last-send: one interval after the link last sent anything, as zenoh does,
 	  so the link is never silent for longer than an interval, whatever the lease's
 	  division.
+	  A blocking send waits for a full link within what the lease leaves past that
+	  silence, and at least one interval: where the pace alone uses the lease up, a
+	  wait of nothing would keep no lease and only fail the send.
 	  A build without the keep-alive-after-send capability has only tick.
 	  Upstream: zenoh's link writer restarts its keep-alive at each batch it writes
 	  and sends a KeepAlive when it runs out

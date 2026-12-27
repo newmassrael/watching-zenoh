@@ -222,14 +222,14 @@ fn the_hosts_waits_make_the_ready_sets_they_tell() {
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod ready_set {
-    use wz_runtime_coop::session_drive::ReadySet;
+    use wz_runtime_coop::session_drive::AnySet;
 
     use super::*;
 
     /// `LONG_US` in the milliseconds a set's wait takes.
     const LONG_MS: u32 = 3_600_000;
 
-    fn set() -> Box<dyn ReadySet> {
+    fn set() -> AnySet {
         PosixWaits.ready_set().expect("the host makes a set")
     }
 

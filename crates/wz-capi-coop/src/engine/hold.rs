@@ -32,6 +32,16 @@ impl<E> EngineHold<E> {
         Self(shared)
     }
 
+    /// Count the holder promised of the engine `this` holds in place of this one
+    /// ([`Shared::keep_promise`]).
+    ///
+    /// # Safety
+    /// As [`Shared::keep_promise`]'s.
+    pub(super) unsafe fn keep_promise(this: Self) {
+        // SAFETY: the caller's.
+        unsafe { Shared::keep_promise(this.0) }
+    }
+
     /// Where the engine lies.
     pub fn as_ptr(this: &Self) -> *const E {
         Shared::as_ptr(&this.0).as_ptr().cast_const()

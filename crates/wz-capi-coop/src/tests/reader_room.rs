@@ -470,7 +470,7 @@ fn silent_subscriber(engine: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::
 /// owed to it, never counted as told when its send found no room. CONTROL: a put of the callback
 /// was refused for room before the retraction was made, and the retraction is answered as made.
 /// Turned red by a retraction whose send found no room and was taken as sent
-/// (`ControlMsg::send_to`), which the peer never hears. A session that keeps nothing of what its
+/// (`replay::send_change`), which the peer never hears. A session that keeps nothing of what its
 /// link was told ends the link instead (the tests of `wz_told_at_once` below).
 #[cfg(not(wz_told_at_once))]
 #[test]

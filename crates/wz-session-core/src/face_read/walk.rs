@@ -152,10 +152,14 @@ pub trait HandedRx: FaceRx {
 /// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
 /// receive, and the takes of the link's input its walks made, counted modulo `usize` so the
 /// difference of two readings is the takes made between them.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the count beside what lies ahead of the
+/// read in its row, and the receive, whose end each step reads, beside the start of the records.
+#[repr(C)]
 pub struct FaceRead<R, B = ()> {
+    taken: usize,
     rx: R,
     beside: B,
-    taken: usize,
 }
 
 impl<R> FaceRead<R> {

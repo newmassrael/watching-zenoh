@@ -1780,8 +1780,9 @@ impl<St: Storage> Writer<'_, St> {
         if run.0 == 0 && self.table.count(parent, number) == 0 {
             return Ok(());
         }
-        proto_write::put_tag(out, number, proto_write::WIRE_LEN);
-        proto_write::put_varint(out, run.0 as u64);
+        if !proto_write::put_head(out, number, run.0) {
+            return Ok(());
+        }
         for at in self.table.values(parent, number) {
             if let Some(wire) = self.wire_of(field, self.slot(at), at)? {
                 wire.put(out);
@@ -1813,8 +1814,9 @@ impl<St: Storage> Writer<'_, St> {
         };
         let mut length = Count::default();
         self.message(inner, parent_of(at), &mut length)?;
-        proto_write::put_tag(out, field.number, proto_write::WIRE_LEN);
-        proto_write::put_varint(out, length.0 as u64);
+        if !proto_write::put_head(out, field.number, length.0) {
+            return Ok(());
+        }
         self.message(inner, parent_of(at), out)
     }
 

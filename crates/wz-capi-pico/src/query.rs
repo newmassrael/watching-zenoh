@@ -169,7 +169,7 @@ fn door_answer<'a, R>(
     parts: &'a SendParts,
     (timestamp, source_info, query_qos): (
         Option<&'a wz_session_core::sample::TimestampHint>,
-        Option<wz_session_core::sample::SourceRef<'a>>,
+        Option<&'a SourceInfo>,
         wz_session_core::sample::QosLevel,
     ),
     hand: impl FnOnce(&QueryAnswer<'_>) -> R,
@@ -570,7 +570,7 @@ impl QueryMarshal {
         ];
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
-            crate::bytes::Block::laid(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
+            crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(crate::bytes::NoRoom)?;
         Ok(EscapedParts { block, starts })
     }
 
@@ -879,7 +879,7 @@ unsafe fn clone_query_marshal(
     // lets the copies go with the place, at the one refusal below.
     let escaped = match marshal.escaped_parts(into) {
         Ok(parts) => keep_escaped(call).map(|held| (held, parts)),
-        Err(no_room) => Err(no_room.code()),
+        Err(no_room) => Err(crate::bytes::no_room_code(no_room)),
     };
     let (held, parts) = escaped?;
     // SAFETY: the copy writes a whole `QueryMarshal` at the slot's place, bound there.
@@ -1337,12 +1337,10 @@ impl PlainQueryable {
     pub(crate) fn declare(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        complete: bool,
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
-        Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
+        Self::declare_as(session, keyexpr, false, sink, links)
     }
 
     /// Declare the queryable of a history cache on `keyexpr`, answered by `sink` and incomplete,
@@ -1355,16 +1353,14 @@ impl PlainQueryable {
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
-        Self::declare_as(session, keyexpr, None, false, true, sink, links)
+        Self::declare_as(session, keyexpr, true, sink, links)
     }
 
-    /// Declare a queryable on `keyexpr` answered by `sink` on the links of `links`, a history
-    /// cache's with `history`.
+    /// Declare an incomplete queryable on `keyexpr` answered by `sink` on the links of `links`, a
+    /// history cache's with `history`.
     fn declare_as(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
-        complete: bool,
         history: bool,
         sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::EntityLinks,
@@ -1373,20 +1369,16 @@ impl PlainQueryable {
         // the default origin.
         let (row, _) = crate::door::declare_part(
             &QUERYABLE_FACTS,
-            session.engine(),
-            session.handle.ext.entity_keys(),
-            Some(session.mode()),
+            session.parts(),
             keyexpr,
-            existing,
-            false,
+            None,
             crate::session::RowAsk::Listener(&mut Some(crate::session::Order::queryable(
                 crate::locality::default_locality!("local-queryable"),
-                complete,
+                false,
                 history,
                 sink,
             ))),
             links,
-            core::ptr::null(),
         )?;
         Ok(Self { row })
     }
@@ -1698,11 +1690,11 @@ unsafe fn send_reply(
             Ok(Some(payload)) => payload.flat().unwrap_or_default(),
             // A reply of no payload is one of no bytes, as zenoh-pico's is.
             Ok(None) => &[][..],
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(*no_room),
         };
         let attachment = match parts.sent_attachment() {
             Ok(attachment) => attachment,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         let Some(marshal) = query_marshal(query) else {
             return crate::abi::vacant_code(query, Z_EINVAL);
@@ -1732,11 +1724,7 @@ unsafe fn send_reply(
             payload,
             attachment,
             &parts,
-            (
-                timestamp.as_ref(),
-                source_info.as_ref().map(SourceInfo::view),
-                marshal.qos,
-            ),
+            (timestamp.as_ref(), source_info.as_ref(), marshal.qos),
             |answer| marshal.reply(answer),
         )
     })
@@ -2015,11 +2003,7 @@ pub(crate) mod tests {
                     &[1],
                     None,
                     &parts,
-                    (
-                        timestamp.as_ref(),
-                        source_info.as_ref().map(SourceInfo::view),
-                        qos,
-                    ),
+                    (timestamp.as_ref(), source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
@@ -2031,11 +2015,7 @@ pub(crate) mod tests {
                     &[],
                     None,
                     &parts,
-                    (
-                        timestamp.as_ref(),
-                        source_info.as_ref().map(SourceInfo::view),
-                        qos,
-                    ),
+                    (timestamp.as_ref(), source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
@@ -2048,11 +2028,7 @@ pub(crate) mod tests {
                 &[1],
                 None,
                 &parts,
-                (
-                    timestamp.as_ref(),
-                    source_info.as_ref().map(SourceInfo::view),
-                    query_qos,
-                ),
+                (timestamp.as_ref(), source_info.as_ref(), query_qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
@@ -2081,7 +2057,7 @@ pub(crate) mod tests {
             // SAFETY: the options are a live local of the struct the row reads.
             let parts = unsafe { SendParts::of(options, row) };
             let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
-            let source_info = source_info.as_ref().map(SourceInfo::view);
+            let source_info = source_info.as_ref();
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
             let stamps = (timestamp.as_ref(), source_info, qos);
             door_answer(kind, "a/b", &[], None, &parts, stamps, |answer| {
@@ -2159,11 +2135,7 @@ pub(crate) mod tests {
                 moved.as_slice(),
                 sent,
                 &parts,
-                (
-                    timestamp.as_ref(),
-                    source_info.as_ref().map(SourceInfo::view),
-                    qos,
-                ),
+                (timestamp.as_ref(), source_info.as_ref(), qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
@@ -2188,7 +2160,7 @@ pub(crate) mod tests {
             let mut owned = z_owned_encoding_t::null_value();
             // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
             assert_eq!(
-                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain;s".as_ptr()) },
                 Z_OK
             );
             owned
@@ -2245,8 +2217,9 @@ pub(crate) mod tests {
                 parts.source_info().as_ref().map(|info| info.eid()),
                 Some(0x11)
             );
+            drop(parts);
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            assert!(crate::encoding::spent(&coding));
 
             let (mut attachment, mut ts) = (bytes(c"del"), stamp(22));
             let mut del: z_query_reply_del_options_t = core::mem::zeroed();
@@ -2280,7 +2253,8 @@ pub(crate) mod tests {
             assert!(parts.encoding().is_some(), "the Err reply's encoding");
             assert!(parts.timestamp().is_none() && parts.source_info().is_none());
             assert!(!parts.is_express());
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            drop(parts);
+            assert!(crate::encoding::spent(&coding));
         }
     }
 
@@ -2400,7 +2374,7 @@ pub(crate) mod tests {
             let mut payload = bytes(c"e");
             let mut coding = crate::encoding::z_owned_encoding_t::null_value();
             assert_eq!(
-                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain".as_ptr()),
+                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain;s".as_ptr()),
                 Z_OK
             );
             let mut err: z_query_reply_err_options_t = core::mem::zeroed();
@@ -2419,7 +2393,7 @@ pub(crate) mod tests {
                 row(&REPLY_ERR_SEND),
                 "z_query_reply_err reads by its row"
             );
-            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+            assert!(crate::encoding::spent(&coding));
         }
     }
 
@@ -3361,21 +3335,30 @@ mod kept_query_tests {
         }
     }
 
-    /// One get of the asking session: the data replies it heard, and whether it ended.
+    /// One get of the asking session: the data replies it heard before its end and after it, which
+    /// is none of them, the errors it heard, and whether it ended.
     #[derive(Default)]
     struct Asking {
         replies: AtomicUsize,
+        late: AtomicUsize,
+        errors: AtomicUsize,
         ended: core::sync::atomic::AtomicBool,
     }
 
-    /// A get's callback: each data reply is counted on its own `Asking`.
+    /// A get's callback: each reply is counted on its own `Asking`.
     unsafe extern "C" fn asking_heard(reply: *mut z_loaned_reply_t, context: *mut c_void) {
         // SAFETY: the context is the test's `Asking` of this get, which outlives it.
         let asking = unsafe { &*context.cast::<Asking>() };
         // SAFETY: the reply is the callback's own.
-        if unsafe { z_reply_is_ok(reply) } {
-            asking.replies.fetch_add(1, Ordering::SeqCst);
-        }
+        let data = unsafe { z_reply_is_ok(reply) };
+        let counted = if asking.ended.load(Ordering::SeqCst) {
+            &asking.late
+        } else if data {
+            &asking.replies
+        } else {
+            &asking.errors
+        };
+        counted.fetch_add(1, Ordering::SeqCst);
     }
 
     /// A get's drop: its end.
@@ -3697,15 +3680,14 @@ mod kept_query_tests {
     }
 
     /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
-    /// holds its Final, hands what it held as the library's `held-replies-at-deadline` says: its
-    /// reply under `deliver`, and the timeout alone under `discard`, zenoh-pico's own value, which a
-    /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
-    /// its reply under either value, and the reply of the timed-out get sent while it stood.
-    /// Turned red by an engine that hands what a get held at its deadline whatever the policy
-    /// says (`GetFate::hands_held`), or by one that keeps no reply of a get its Final ends.
+    /// holds its Final, hands the one reply it held and then ends, told of its deadline by no reply:
+    /// zenoh-pico lets go of what it held unread. The CONTROL is a get of the same kind ended by
+    /// its Final, which hands its reply, and the reply of the timed-out get sent while it stood.
+    /// Turned red by an engine that lets go of what a get held at its deadline
+    /// (`SessionTables::take_get`), one that ends the get before it handed that, or by one that
+    /// keeps no reply of a get its Final ends.
     #[test]
-    fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
-        use wz_session_core::policy::HeldRepliesAtDeadline;
+    fn a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends() {
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
         let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
@@ -3841,14 +3823,11 @@ mod kept_query_tests {
                 world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
                 "the deadline ends the get"
             );
-            let expected = match crate::session::opening_policy().held_replies_at_deadline() {
-                HeldRepliesAtDeadline::Deliver => 1,
-                HeldRepliesAtDeadline::Discard => 0,
-            };
+            let heard = [&asked[get].replies, &asked[get].errors, &asked[get].late];
             assert_eq!(
-                asked[get].replies.load(Ordering::SeqCst),
-                expected,
-                "what a get its deadline ends hands of what it held"
+                heard.map(|count| count.load(Ordering::SeqCst)),
+                [1, 0, 0],
+                "the reply it held before its end, no error, and nothing after its end"
             );
             z_query_drop(z_query_move(&mut timed));
 

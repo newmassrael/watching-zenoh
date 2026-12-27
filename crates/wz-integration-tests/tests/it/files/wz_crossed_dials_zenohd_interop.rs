@@ -47,9 +47,9 @@ use std::time::{Duration, Instant};
 use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, line_with, parse_zenoh_admin_sessions,
-    spawn_counting_relay, spawn_on_ephemeral_port, spawn_zenohd_on_ephemeral_tcp_listeners,
-    wait_for_substring, wz_ap_demo_binary, zenohd_binary, ChildGuard, CountingRelay,
-    PortReservation, RelayFault, ZenohSession,
+    spawn_counting_relay_to_a_later_upstream, spawn_on_ephemeral_port,
+    spawn_zenohd_on_ephemeral_tcp_listeners, wait_for_substring, wz_ap_demo_binary, zenohd_binary,
+    ChildGuard, CountingRelay, PortReservation, ZenohSession,
 };
 use wz_integration_tests::wire_tap::Side;
 use wz_session_core::close_reason::CloseReason;
@@ -146,8 +146,8 @@ fn settle(relays: &[CountingRelay; 2], pair: &str) {
 /// `at`'s dial to the OTHER node's port.
 fn crossed_relays(ports: [u16; 2]) -> [CountingRelay; 2] {
     [
-        spawn_counting_relay(ports[1], T_MID_CLOSE, RelayFault::None),
-        spawn_counting_relay(ports[0], T_MID_CLOSE, RelayFault::None),
+        spawn_counting_relay_to_a_later_upstream(ports[1], T_MID_CLOSE),
+        spawn_counting_relay_to_a_later_upstream(ports[0], T_MID_CLOSE),
     ]
 }
 

@@ -256,6 +256,11 @@ pub const QUERY_ATTACHMENT_MAX_BYTES: usize = generated::QUERY_ATTACHMENT_MAX_BY
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_PENDING_QUERIES: usize = generated::MAX_PENDING_QUERIES;
 
+/// The pending queries a session opens with room for where nothing states a number: the build's
+/// [`MAX_PENDING_QUERIES`] but in a zenoh preset's build, which lets a session state more than it
+/// opens with.
+pub const MAX_PENDING_QUERIES_UNRAISED: usize = generated::MAX_PENDING_QUERIES_UNRAISED;
+
 /// How many queries a peer sent over one link the link remembers the key form of at once
 /// (`crate::shared_key_ids::LinkKeys`), so that a reply names its key as the query did. The
 /// queries are the peer's, not this node's, so the count is not [`MAX_PENDING_QUERIES`]: a query
@@ -450,17 +455,6 @@ const _: () = assert!(
     CONFIG_ENTRIES >= 1 && CONFIG_ENTRIES <= 255 && CONFIG_TEXT_BYTES >= 1,
     "a config holds at least one key, at most one row for each key but one, and some text"
 );
-
-/// Maximum number of concurrently-outstanding pending liveliness GET
-/// (snapshot) queries in a
-/// `crate::declare::liveliness_get::LivelinessGetRegistry`. Bounds the
-/// registry's pending table on the no-alloc backing; a `register` past
-/// this is rejected (`RegisterError::TableFull`) rather than growing the
-/// table; the table of finalized gets beside it shares the same rows. A liveliness
-/// snapshot get is short-lived (one CURRENT Interest, drained on the
-/// terminating `Declare(DeclFinal)`), so few are outstanding at once;
-/// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
-pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
 
 /// Maximum number of inbound SUBSCRIBER `Interest`s one
 /// [`crate::pubsub::SubscriberRegistry`] remembers — zenoh's per-face

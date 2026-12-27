@@ -124,8 +124,10 @@ or definition of zenoh-pico (no `#if` reads it), so it moves no function of the 
 
 ### 2.2 What it does not hold
 
-Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
-functions are and are no function: a cell needs a call. The single-threaded profile
+The well-known encodings (`ZP_ENCODING_*`) are data a program links as it links a function, and no
+function: a cell needs a call. One program that names every one zenoh-pico's header declares holds
+wz's library to the real one's (`pico_encoding_values_twice_and_diff.rs`). `ENCODING_VALUES_ID_TO_STR`,
+which zenoh-pico's library exports beside them, is in none of its headers. The single-threaded profile
 (`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
 inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
 the functions it calls are, where the headers declare them under a name a program may write.
@@ -370,6 +372,15 @@ gate cannot read is a test that compares by hand and holds two answers without t
 whose test runs both libraries through neither the doors nor `--compare` is therefore counted,
 `--check` prints the number, and `--added` refuses a range that raises it.
 
+An answer that parts from zenoh-pico's is a change of the public interface, so the same arm asks for
+its record. A cell `compared` at one end of the range and `stronger` or `pico-defect` at the other
+is refused where the range writes no pending record of the pico family (`docs/abi/pending`) and does
+not move the register a landing files one into. Where only the judgement was wrong, the record is a
+`correction` of the revision whose words said it, or the `meaning` no revision said. The rule reads
+verdicts, so it sees no answer of wz's own doors (`zext_*`), none of a policy past the cell its
+`defect` names, and none that changes under a verdict that stands; their records are their author's
+to write.
+
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
 lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
 reaches it.
@@ -531,7 +542,8 @@ red.
 2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
    refused unless the commit's drawing gained the function, read from the two commits as
    `abi_register.py --added BASE..HEAD` reads them, and asked by the landing's preflight (gate
-   `pico-diff`). Built.
+   `pico-diff`). Built, with the record it asks of a verdict that parts from zenoh-pico's or comes
+   back to it.
 3. The inventory drawn from the reference (2.1), its `missing` cells, and Layer Zpu's leg
    `pico-reference` that holds the committed drawing to the tree it builds. Built; the census
    reading its names from the same drawing is not.

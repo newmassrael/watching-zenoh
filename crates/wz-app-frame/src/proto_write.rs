@@ -65,7 +65,7 @@ use crate::proto_types::{
 const WIRE_VARINT: u64 = 0;
 const WIRE_I64: u64 = 1;
 /// The wire type of a length-delimited value: a string, bytes, a message or a packed run.
-pub const WIRE_LEN: u64 = 2;
+const WIRE_LEN: u64 = 2;
 const WIRE_I32: u64 = 5;
 
 /// One value as the wire carries it, before its tag.
@@ -164,6 +164,13 @@ pub trait Out {
     fn put_byte(&mut self, byte: u8);
     /// Append `bytes`.
     fn put_slice(&mut self, bytes: &[u8]);
+
+    /// Whether `bytes` more bytes are put by their number alone: a place that keeps a count takes
+    /// them, and the value they are is not gone over a second time to be counted again. One that
+    /// keeps the bytes themselves takes nothing and is then given them.
+    fn put_counted(&mut self, _bytes: usize) -> bool {
+        false
+    }
 }
 
 impl Out for Vec<u8> {
@@ -187,6 +194,11 @@ impl Out for Count {
 
     fn put_slice(&mut self, bytes: &[u8]) {
         self.0 = self.0.saturating_add(bytes.len());
+    }
+
+    fn put_counted(&mut self, bytes: usize) -> bool {
+        self.0 = self.0.saturating_add(bytes);
+        true
     }
 }
 
@@ -245,6 +257,15 @@ pub fn put_varint<O: Out + ?Sized>(out: &mut O, mut v: u64) {
 /// Append the tag of field `number` for a value of `wire_type`.
 pub fn put_tag<O: Out + ?Sized>(out: &mut O, number: u64, wire_type: u64) {
     put_varint(out, (number << 3) | wire_type);
+}
+
+/// Append what stands before a length-delimited value of field `number` whose
+/// own `bytes` bytes were counted: the tag and the length. Whether the value
+/// itself is still to be put: a count has taken it by its length.
+pub fn put_head<O: Out + ?Sized>(out: &mut O, number: u64, bytes: usize) -> bool {
+    put_tag(out, number, WIRE_LEN);
+    put_varint(out, bytes as u64);
+    !out.put_counted(bytes)
 }
 
 /// Append field `number` holding `value`: its tag and the value, whatever the

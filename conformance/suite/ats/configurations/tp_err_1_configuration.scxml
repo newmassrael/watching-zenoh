@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  CF-UC-IUT-DIALS for TP-ERR-1: one lower tester component, the main one, which holds the
+  test management protocol's end and the test link's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-configuration" name="tp_err_1_configuration">
+  <sce:import kind="test-component" src="../components/tp_err_1_lt.scxml" as="Lt"/>
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:mtc type="Lt"/>
+  <sce:system-port id="ut" type="TmpPort"/>
+  <sce:system-port id="link" type="WirePort"/>
+  <sce:map component="mtc" port="ut" system-port="ut"/>
+  <sce:map component="mtc" port="link" system-port="link"/>
+</scxml>

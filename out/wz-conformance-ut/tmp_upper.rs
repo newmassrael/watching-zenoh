@@ -1,11 +1,16 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 54a2e975d74b59cdc9bfaa24b3fc353558e32bec40b473661e98529fb30687e8
+// source-hash: 9feb02c1964a54cb93f797c2ff6bdd4ea904858fe94718d49bc530e7b603cbd5
 // source: tmp_upper.scxml
 // SCE-MAP: tmp_upper.scxml:11 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec" sce:encoding="cbor")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x9feb02c1964a54cb;
 
 use sce_forge_runtime::cbor;
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceSink};
@@ -210,6 +215,7 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
     let mut held_t_compression: Option<bool> = None;
     let mut held_t_patch: Option<bool> = None;
     let mut held_t_qos: Option<bool> = None;
+    let mut held_t_gives_up: Option<bool> = None;
     let mut held_n_query: Option<bool> = None;
     let mut held_n_queryable: Option<bool> = None;
     let mut held_n_token: Option<bool> = None;
@@ -307,6 +313,13 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
                     return Err(CodecError::CborDuplicateKey);
                 }
                 held_t_qos = Some(cbor::read_bool(c)?);
+            }
+            "T_GIVES_UP" => {
+                // A key given twice is not one map entry.
+                if held_t_gives_up.is_some() {
+                    return Err(CodecError::CborDuplicateKey);
+                }
+                held_t_gives_up = Some(cbor::read_bool(c)?);
             }
             "N_QUERY" => {
                 // A key given twice is not one map entry.
@@ -408,6 +421,7 @@ fn decode_record_tmp_pics(c: &mut SceCursor<'_>) -> Result<tmp_pics::TmpPicsPayl
         t_compression: held_t_compression,
         t_patch: held_t_patch,
         t_qos: held_t_qos,
+        t_gives_up: held_t_gives_up,
         n_query: held_n_query,
         n_queryable: held_n_queryable,
         n_token: held_n_token,
@@ -461,6 +475,9 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
         count += 1;
     }
     if record.t_qos.is_some() {
+        count += 1;
+    }
+    if record.t_gives_up.is_some() {
         count += 1;
     }
     if record.n_query.is_some() {
@@ -551,6 +568,10 @@ fn encode_record_tmp_pics<S: SceSink + ?Sized>(w: &mut S, record: &tmp_pics::Tmp
     if let Some(value) = &record.t_frag_max {
         cbor::write_text(w, "T_FRAG_MAX")?;
         cbor::write_uint(w, *value)?;
+    }
+    if let Some(value) = &record.t_gives_up {
+        cbor::write_text(w, "T_GIVES_UP")?;
+        cbor::write_bool(w, *value)?;
     }
     if let Some(value) = &record.n_queryable {
         cbor::write_text(w, "N_QUERYABLE")?;

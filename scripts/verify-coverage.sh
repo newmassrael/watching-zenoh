@@ -26,7 +26,7 @@ coverage() {
     local tools
     tools="$(rustc "+$channel" --print sysroot)/lib/rustlib/$host/bin"
     if [[ ! -x "$tools/llvm-profdata" || ! -x "$tools/llvm-cov" ]]; then
-        echo "verify.sh: no llvm-profdata or llvm-cov in $tools (the llvm-tools component)" >&2
+        echo "verify-coverage.sh: no llvm-profdata or llvm-cov in $tools (the llvm-tools component)" >&2
         exit 2
     fi
     read_units coverage provision
@@ -52,7 +52,7 @@ coverage() {
         if ! (cd "$repo_root/crates" && env "${ue[@]}" cargo "+$channel" test --locked --no-run \
             --message-format=json-render-diagnostics --target "$host" --target-dir "$target_dir" \
             -p "$crate" "${ca[@]}") >"$report"; then
-            echo "verify.sh: FAIL coverage $id $crate -- the build failed" >&2
+            echo "verify-coverage.sh: FAIL coverage $id $crate -- the build failed" >&2
             left+=("$id/$crate")
             continue
         fi
@@ -74,15 +74,15 @@ coverage() {
     # What the units that passed reach is a measurement all the same: it is exported under another
     # name, which the lane's floor is never judged by, and its rows are printed to fill the table by.
     if ((${#left[@]})); then
-        echo "verify.sh: FAIL coverage -- ${#left[@]} of ${#unit_lines[@]} unit(s) did not pass:" "${left[@]}" >&2
+        echo "verify-coverage.sh: FAIL coverage -- ${#left[@]} of ${#unit_lines[@]} unit(s) did not pass:" "${left[@]}" >&2
         if ((${#objects[@]} == 0)); then
-            echo "verify.sh: coverage -- no unit passed, so no export is written" >&2
+            echo "verify-coverage.sh: coverage -- no unit passed, so no export is written" >&2
             return 1
         fi
         export_to="$home/export-passed.json"
     fi
     if ((${#profiles[@]} == 0)); then
-        echo "verify.sh: FAIL coverage -- the tests wrote no profile" >&2
+        echo "verify-coverage.sh: FAIL coverage -- the tests wrote no profile" >&2
         return 1
     fi
     "$tools/llvm-profdata" merge -sparse "${profiles[@]}" -o "$home/merged.profdata"
@@ -96,7 +96,7 @@ coverage() {
     "$tools/llvm-cov" export -format=text -skip-expansions -instr-profile="$home/merged.profdata" \
         -ignore-filename-regex='(/\.cargo/|/\.rustup/|^/rustc/|/vendor/|/target/)' \
         "${object_args[@]}" >"$export_to"
-    echo "verify.sh: coverage -- $((${#unit_lines[@]} - ${#left[@]})) unit(s) of ${#unit_lines[@]}," \
+    echo "verify-coverage.sh: coverage -- $((${#unit_lines[@]} - ${#left[@]})) unit(s) of ${#unit_lines[@]}," \
         "${#objects[@]} test executable(s), ${#profiles[@]} profile(s); export $export_to"
     if ((${#left[@]})); then
         (cd "$repo_root" && plain bash scripts/wz-verify.sh coverage_floor_gate --fill "$export_to") \

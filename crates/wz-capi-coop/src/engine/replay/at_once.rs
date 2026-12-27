@@ -24,8 +24,6 @@
 //! what stands then, so the peer, which forgot every declaration of the link that ended, holds
 //! them again: a change is kept nowhere but in the tables.
 
-use core::cell::Cell;
-
 use wz_capi_port::EngineCallbacks;
 #[cfg(not(wz_in_place))]
 use wz_runtime_coop::faces::FaceWire;
@@ -42,16 +40,18 @@ use wz_session_core::session_tables::DeclaredRow;
 
 use super::super::{tables, CoopLinks, CoopTables, EngineState};
 #[cfg(not(wz_in_place))]
-use super::super::{LinkSessionOf, SinkOf, Timing};
+use super::super::{LinkSessionOf, Timing};
 #[cfg(not(wz_in_place))]
-use super::SendTo;
-use super::{Delta, Legs, OwedSend, PushId, Said, TurnEnd};
+use super::RoomAsk;
+use super::{Delta, Legs, PushId, TurnEnd, Wrote};
 
 /// What the link made of a change.
 enum Sent {
     /// It took it, or the face has no link to take it, or the link was ended for it, for the
     /// replay of the next link to tell ([`resynced`]).
     Took,
+    /// It is told nothing of it, and holds it as told ([`super::tells_nothing`]).
+    Untold,
     /// It refused it, or made no room for it within its wait.
     Refused,
     /// Its stream's sends had ended, which its receive ends the link by ([`super::ended_stream`]).
@@ -144,26 +144,23 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         );
         return Sent::Refused;
     }
-    let asked = OwedSend {
-        said: Said::Change(change, push_id),
-        no_room: Cell::new(false),
-        ended: Cell::new(false),
-    };
-    let took = super::super::send_through(&wire, legs.tx, &asked);
-    if asked.no_room.get() {
-        wz_session_core::diag_warn!(
-            target: wz_session_core::diag::LINK_TARGET,
-            "a change of the declarations found no room on face {at}'s link: not sent"
-        );
-        return Sent::Refused;
-    }
-    // A link lent to no send here has ended, and the next one is told what stands.
-    if took != Some(false) {
-        Sent::Took
-    } else if asked.ended.get() {
-        Sent::SendsEnded
-    } else {
-        Sent::Refused
+    let mut ended = false;
+    let wrote = super::super::with_link(&wire, legs.tx, |actions| {
+        super::send_change(change, push_id, None, &mut ended, actions)
+    });
+    match wrote {
+        // A link lent to no send here has ended, and the next one is told what stands.
+        None | Some(Wrote::Took) => Sent::Took,
+        Some(Wrote::Untold) => Sent::Untold,
+        Some(Wrote::NoRoom) => {
+            wz_session_core::diag_warn!(
+                target: wz_session_core::diag::LINK_TARGET,
+                "a change of the declarations found no room on face {at}'s link: not sent"
+            );
+            Sent::Refused
+        }
+        Some(Wrote::Refused) if ended => Sent::SendsEnded,
+        Some(Wrote::Refused | Wrote::Apart) => Sent::Refused,
     }
 }
 
@@ -183,22 +180,17 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     let Some(wire) = legs.tx.alone_wire() else {
         return Sent::Took;
     };
-    let asked = OwedSend {
-        said: Said::Change(change, push_id),
-        no_room: Cell::new(false),
-        ended: Cell::new(false),
-    };
+    let mut ended = false;
     let mut due_us = None;
     loop {
-        if SendTo::<C, SinkOf<L>>::send_to(&asked, &wire.actions) {
-            return Sent::Took;
-        }
-        if !asked.no_room.get() {
-            return if asked.ended.get() {
-                Sent::SendsEnded
-            } else {
-                Sent::Refused
-            };
+        // It asks for room once and waits for it here.
+        let ask = Some(RoomAsk::Tries);
+        match super::send_change(change, push_id, ask, &mut ended, &wire.actions) {
+            Wrote::Took => return Sent::Took,
+            Wrote::Untold => return Sent::Untold,
+            Wrote::Refused if ended => return Sent::SendsEnded,
+            Wrote::Refused | Wrote::Apart => return Sent::Refused,
+            Wrote::NoRoom => {}
         }
         if resynced(core, at, wire, legs.seated) {
             return Sent::Took;
@@ -261,6 +253,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
             }
             match send(core, at, legs, Some(change), push_id) {
                 Sent::Took => left = left.saturating_sub(1),
+                Sent::Untold => {}
                 Sent::Refused => return (from, Walked::Refused, most.saturating_sub(left)),
                 Sent::SendsEnded => return (from, Walked::SendsEnded, most.saturating_sub(left)),
             }
@@ -318,7 +311,7 @@ pub(super) fn tell<
                     }
                 }
             }
-            refused |= !matches!(sent, Sent::Took);
+            refused |= !matches!(sent, Sent::Took | Sent::Untold);
         }
     }
     refused
@@ -358,7 +351,6 @@ pub(super) fn ahead<
                 .filter(|place| {
                     super::super::FaceRec::up(place).is_some()
                         && !place.replay.reaches(*told_at)
-                        && !place.replay.waits_for_gateways()
                         && place.replay.admits_changes()
                         && super::super::FaceRec::told_face(place).hears(*on)
                         && place.replay.asks().asked(*row, change)
@@ -368,7 +360,10 @@ pub(super) fn ahead<
                 continue;
             };
             // The entity is named by a key expression its peer was not told.
-            if !matches!(send(core, at, legs, Some(change), push_id), Sent::Took) {
+            if !matches!(
+                send(core, at, legs, Some(change), push_id),
+                Sent::Took | Sent::Untold
+            ) {
                 break;
             }
         }

@@ -77,8 +77,13 @@ pub(crate) struct TimeHold(NonNull<SessionTime>);
 impl TimeHold {
     /// The times `value` keeps. What is made lies in the handle of the value's session, or in an
     /// entity of it, each of which reads it only while it holds the engine that keeps the value.
-    pub(crate) fn of(value: &SessionValue) -> Self {
-        Self(NonNull::from(&value.time))
+    ///
+    /// # Safety
+    /// `value` is the place of a session's value, whose memory stands while what holds the answer
+    /// does; the value is made there, with its session's tables, before the times are read.
+    pub(crate) unsafe fn of(value: NonNull<SessionValue>) -> Self {
+        // SAFETY: the caller's: the field lies in the place, which is not null.
+        Self(unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*value.as_ptr()).time)) })
     }
 }
 

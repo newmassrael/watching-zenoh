@@ -47,7 +47,7 @@
 //! the region is one past the counts a program reserved through the doors. The build's counts
 //! are `HELD_SESSIONS` sessions, each holding as many entities as the session limits the library
 //! opens under admit within the build's values (for the gets it holds
-//! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
+//! pending `MAX_PENDING_QUERIES`),
 //! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
 //! configs, `HELD_HELLOS` kept hellos, and an arena of `HELD_PAYLOAD_BYTES` bytes. An open's
@@ -95,7 +95,7 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-use wz_capi_coop::arena::ArenaMemory;
+use wz_capi_coop::arena::AnyMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
@@ -195,10 +195,9 @@ pub(crate) struct Counts {
     pub(crate) payload_bytes: usize,
     /// Owned encodings, each with room for a schema of `MAX_ENCODING_SCHEMA_BYTES`.
     pub(crate) encodings: usize,
-    /// Gets each session holds pending, its queriers' and its advanced subscribers' among them.
+    /// Gets each session holds pending, its queriers', its advanced subscribers' and its liveliness
+    /// gets among them.
     pub(crate) gets: usize,
-    /// Liveliness gets each session holds pending.
-    pub(crate) liveliness_gets: usize,
     /// Advanced publishers of each session.
     pub(crate) advanced_publishers: usize,
     /// Advanced subscribers of each session, owned and background.
@@ -223,7 +222,6 @@ impl Counts {
         payload_bytes: 0,
         encodings: 0,
         gets: 0,
-        liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
         #[cfg(feature = "object-pool")]
@@ -436,7 +434,6 @@ pub(crate) enum Unplanned {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
     gets: Option<usize>,
-    liveliness_gets: Option<usize>,
     advanced_publishers: Option<usize>,
     advanced_subscribers: Option<usize>,
 }
@@ -451,9 +448,6 @@ impl Bounds {
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
             gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
-            liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-                limits.max_pending_liveliness_gets(),
-            ),
             advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
                 limits.max_advanced_publishers(),
             ),
@@ -523,12 +517,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         stated.gets,
         bounds.gets,
     ));
-    let liveliness_gets = planned!(bounded(
-        cfg!(feature = "liveliness-get"),
-        sessions,
-        stated.liveliness_gets,
-        bounds.liveliness_gets,
-    ));
     Ok(Counts {
         sessions,
         samples: stated.samples,
@@ -543,7 +531,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         payload_bytes: stated.payload_bytes,
         encodings: stated.encodings,
         gets,
-        liveliness_gets,
         advanced_publishers: planned!(bounded(
             cfg!(feature = "advanced"),
             sessions,
@@ -559,10 +546,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         #[cfg(feature = "object-pool")]
         cancellation_tokens: Some(match stated.cancellation_tokens {
             Some(tokens) => tokens,
-            None => match gets.checked_add(liveliness_gets) {
-                Some(tokens) => tokens,
-                None => return Err(Unplanned::TooLarge),
-            },
+            None => gets,
         }),
     })
 }
@@ -704,12 +688,7 @@ const _: () = assert!(
 /// (`wz_capi_port::cancellation::TOKEN_PLACES`); none in a build without the token doors.
 #[cfg(feature = "object-pool")]
 const BUILT_TOKENS: usize = if cfg!(feature = "query") {
-    let liveliness_gets = if cfg!(feature = "liveliness-get") {
-        caps::MAX_PENDING_LIVELINESS_GETS
-    } else {
-        0
-    };
-    caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES.saturating_add(liveliness_gets))
+    caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES)
 } else {
     0
 };
@@ -1086,11 +1065,11 @@ enum Origin {
     Heap(Layout),
     /// A session arena's memory, one block of this layout, given back to it when the pools are
     /// given up.
-    Memory(&'static dyn ArenaMemory, Layout),
+    Memory(AnyMemory, Layout),
     /// As [`Origin::Memory`], the block's addresses alone: its pages are committed by this door,
     /// the guaranteed slots' as it is laid and the rest as they are first taken (`commit-rows`).
     #[cfg(feature = "commit-rows")]
-    Late(&'static dyn ArenaMemory, Layout, CommitDoor),
+    Late(AnyMemory, Layout, CommitDoor),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
     Program,
@@ -1439,7 +1418,7 @@ impl Pools {
     }
 
     /// Whether `place` lies in the memory of the pools, their slots or their arena.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "config-document"))]
     fn lies_in(&self, place: NonNull<u8>) -> bool {
         (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize)
             < self.table.bytes()
@@ -1447,7 +1426,7 @@ impl Pools {
     }
 
     /// Whether `place` lies in the payload arena.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "config-document"))]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
         self.arena.as_ref().is_some_and(|arena| arena.holds(place))
     }
@@ -1668,6 +1647,10 @@ impl Context {
     /// `context` heads a block laid by [`Reserved::lay`] that no reservation holds any longer,
     /// and nothing uses the block after.
     unsafe fn let_go(context: NonNull<Self>) {
+        // A document kept in a config's slot goes with the slots. Another context reserved meanwhile
+        // lies elsewhere, and what it keeps is at most read again.
+        #[cfg(feature = "config-document")]
+        crate::config::forget_kept_document();
         // SAFETY: the caller's: a laid context, read before it is dropped.
         let origin = unsafe { context.as_ref().origin };
         // SAFETY: the caller's: the context is dropped once, where it lies.
@@ -2173,9 +2156,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
     let Held([samples, replies, queries, encodings, hellos, payload_bytes]) = *held;
     let bounds = Bounds {
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
-        liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            limits.max_pending_liveliness_gets(),
-        ),
         advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             limits.max_advanced_publishers(),
         ),
@@ -2195,7 +2175,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         // At the bound of their limits.
         gets: 0,
-        liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
         // The build's, whatever the limits: no limit a session opens under sizes a pool.
@@ -2365,7 +2344,7 @@ fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
 
 /// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
 /// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
-fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+fn arena_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let base = memory.reserve(layout)?;
     Some((base, Origin::Memory(memory, layout)))
@@ -2392,9 +2371,9 @@ fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 }
 
 /// [`arena_memory`], the block's pages left to its owner to commit where `memory` commits them in
-/// parts ([`ArenaMemory::reserve_late`]); whole where it does not.
+/// parts ([`AnyMemory::reserve_late`]); whole where it does not.
 #[cfg(feature = "commit-rows")]
-fn late_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+fn late_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let (base, door) = memory.reserve_late(layout)?;
     let origin = match door {
@@ -2407,11 +2386,11 @@ fn late_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNul
 /// The memory of the pools: the region's, unless a program provides another
 /// (`zext_memory_provide`).
 #[cfg(feature = "memory-provider")]
-const POOLS_MEMORY: &dyn ArenaMemory = &crate::memory_provider::OBJECT_POOLS;
+const POOLS_MEMORY: AnyMemory = AnyMemory::of(&crate::memory_provider::OBJECT_POOLS);
 
 /// The memory of the pools: the region's.
 #[cfg(not(feature = "memory-provider"))]
-const POOLS_MEMORY: &dyn ArenaMemory = REGION_MEMORY;
+const POOLS_MEMORY: AnyMemory = REGION_MEMORY;
 
 /// The memory of pools of a program's own counts, `bytes` bytes of it: what it provides for the
 /// pools (`zext_memory_provide`), or else the heap.
@@ -2427,7 +2406,7 @@ fn stated_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 
 /// The memory of the build's region on a host: its sessions'.
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
+pub(crate) const REGION_MEMORY: AnyMemory = crate::session::PRESET_MEMORY;
 
 /// The memory of an image's region: one block of static storage of the region's bytes.
 #[cfg(not(any(
@@ -2435,7 +2414,7 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY
     feature = "event-ring",
     feature = "clock-source"
 )))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
+pub(crate) const REGION_MEMORY: AnyMemory = AnyMemory::of(&REGION_BLOCK);
 
 /// The memory of an image's region whose tail opens the process's instruments (`event-ring`,
 /// `clock-source`): their slots are counted when the region is reserved, so its bytes are not
@@ -2444,7 +2423,7 @@ pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
     not(all(feature = "os-host", any(unix, windows))),
     any(feature = "event-ring", feature = "clock-source")
 ))]
-pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const REGION_MEMORY: AnyMemory = AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
 
 /// The block of static storage an image's region lies in ([`REGION_MEMORY`]).
 #[cfg(not(any(
@@ -2578,7 +2557,6 @@ impl Counts {
             payload_bytes,
             encodings,
             gets,
-            liveliness_gets,
             advanced_publishers,
             advanced_subscribers,
             #[cfg(feature = "object-pool")]
@@ -2595,7 +2573,6 @@ impl Counts {
             payload_bytes: each(payload_bytes),
             encodings: each(encodings),
             gets: each(gets),
-            liveliness_gets: each(liveliness_gets),
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
             #[cfg(feature = "object-pool")]
@@ -2640,7 +2617,7 @@ mod test_runner {
 }
 
 /// Whether `place` lies in the pools reserved now.
-#[cfg(test)]
+#[cfg(any(test, feature = "config-document"))]
 pub(crate) fn lies_in_pools(place: NonNull<u8>) -> bool {
     RESERVED.with(|reserved| reserved.pools().is_some_and(|pools| pools.lies_in(place)))
 }
@@ -2688,6 +2665,16 @@ pub(crate) fn payload_room() -> usize {
                 .and_then(|pools| pools.arena.as_ref().map(PayloadArena::area_bytes))
         })
         .map_or(0, |area| area.saturating_sub(crate::bytes::HEAD))
+}
+
+/// The slots of the pool of `kind` in the region reserved now, 0 with none.
+#[cfg(test)]
+pub(crate) fn slots_reserved(kind: Kind) -> usize {
+    RESERVED.with(|reserved| {
+        reserved
+            .region()
+            .map_or(0, |pools| pools.slots_of(kind as usize))
+    })
 }
 
 /// A payload block of at least `bytes` bytes, aligned to 16, and the bytes it has, from the payload
@@ -3043,6 +3030,7 @@ mod lock_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_capi_coop::arena::ArenaMemory;
 
     /// A block is its bytes rounded up to a slot's alignment, at least one alignment, and a size the
     /// address space cannot round is held at the largest multiple. Turned red by a block one
@@ -3087,7 +3075,6 @@ mod tests {
             payload_bytes: 14,
             encodings: 17,
             gets: 18,
-            liveliness_gets: 19,
             advanced_publishers: 23,
             advanced_subscribers: 24,
             #[cfg(feature = "object-pool")]
@@ -3105,7 +3092,6 @@ mod tests {
                 payload_bytes: 42,
                 encodings: 51,
                 gets: 54,
-                liveliness_gets: 57,
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
                 #[cfg(feature = "object-pool")]
@@ -3210,14 +3196,12 @@ mod tests {
 
     const BOUNDED: Bounds = Bounds {
         gets: Some(8),
-        liveliness_gets: Some(9),
         advanced_publishers: Some(10),
         advanced_subscribers: Some(11),
     };
 
     const UNBOUNDED: Bounds = Bounds {
         gets: None,
-        liveliness_gets: None,
         advanced_publishers: None,
         advanced_subscribers: None,
     };
@@ -3272,27 +3256,15 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            gets: 2,
-            liveliness_gets: 12,
             ..counts()
         };
-        let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(objects.sessions, 2);
-        if cfg!(feature = "liveliness-get") {
-            assert_eq!(
-                objects.liveliness_gets, 18,
-                "twelve held to the bound, nine, per session"
-            );
-        } else {
-            assert_eq!(
-                objects.liveliness_gets, 0,
-                "a build that asks nothing holds none"
-            );
-        }
-        if cfg!(feature = "query") {
-            assert_eq!(objects.gets, 4, "two under the bound, per session");
-        } else {
-            assert_eq!(objects.gets, 0, "a build that asks nothing holds none");
+        for (gets, held) in [(0, 16), (2, 4), (12, 16)] {
+            let objects =
+                resolve(&Counts { gets, ..stated }, &BOUNDED).expect("every count is bounded");
+            assert_eq!(objects.sessions, 2);
+            // A build that asks nothing holds none.
+            let held = if cfg!(feature = "query") { held } else { 0 };
+            assert_eq!(objects.gets, held, "{gets} stated, eight the bound");
         }
     }
 
@@ -3307,15 +3279,11 @@ mod tests {
         let unstated = Counts {
             sessions: 2,
             gets: 2,
-            liveliness_gets: 12,
             cancellation_tokens: None,
             ..counts()
         };
         let objects = resolve(&unstated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(
-            objects.cancellation_tokens,
-            Some(objects.gets + objects.liveliness_gets)
-        );
+        assert_eq!(objects.cancellation_tokens, Some(objects.gets));
         for stated in [0, 5] {
             let objects = resolve(
                 &Counts {
@@ -3360,7 +3328,6 @@ mod tests {
             payload_bytes: 11,
             encodings: 12,
             gets: 1,
-            liveliness_gets: 1,
             advanced_publishers: 1,
             advanced_subscribers: 1,
             #[cfg(feature = "object-pool")]
@@ -4075,13 +4042,6 @@ mod tests {
             bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
         );
         assert_eq!(
-            bounds.liveliness_gets,
-            bound_within(
-                limits.max_pending_liveliness_gets(),
-                caps::MAX_PENDING_LIVELINESS_GETS
-            )
-        );
-        assert_eq!(
             bounds.advanced_publishers,
             bound_within(
                 limits.max_advanced_publishers(),
@@ -4315,7 +4275,7 @@ mod tests {
         }
 
         fn kept(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Kept, bytes)
+            arena_memory(AnyMemory::of(&Kept), bytes)
         }
 
         assert!(HEAD >= size_of::<Context>() && HEAD.is_multiple_of(SLOT_ALIGN));
@@ -4386,7 +4346,8 @@ mod tests {
 
         let plan = first_plan().expect("the test binary's counts make pools");
         let (places, end) = region_end(plan, Tail::taken()).expect("a region");
-        let mut reserved = Reserved::apart_from(|bytes| arena_memory(&Zeroed, bytes));
+        let mut reserved =
+            Reserved::apart_from(|bytes| arena_memory(AnyMemory::of(&Zeroed), bytes));
         assert!(
             reserved.region().is_some(),
             "the test's heap has the memory"
@@ -4526,7 +4487,7 @@ mod tests {
         }
 
         fn watched(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            arena_memory(&Watched, bytes)
+            arena_memory(AnyMemory::of(&Watched), bytes)
         }
 
         /// A step of the release's wait: the writer lets go at the third.
@@ -4608,7 +4569,7 @@ mod tests {
                     let _ = take_in(holder, kind, size);
                 }
             });
-            arena_memory(&wz_capi_coop::arena::AllocatorMemory, bytes)
+            arena_memory(AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory), bytes)
         }
 
         let (kind, size) = config();
@@ -4872,7 +4833,7 @@ mod tests {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
         {
-            let memory = &wz_capi_coop::arena::AllocatorMemory;
+            let memory = AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
             assert!(arena_memory(memory, 0).is_none());
             assert!(arena_memory(memory, usize::MAX).is_none());
         }
@@ -4982,7 +4943,7 @@ mod tests {
         }
 
         fn doored(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-            late_memory(&Doored, bytes)
+            late_memory(AnyMemory::of(&Doored), bytes)
         }
 
         /// A region that guarantees one slot of each pool.
@@ -5120,7 +5081,7 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let pools = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .bytes();
@@ -5160,8 +5121,8 @@ mod tests {
         let bytes = region_bytes(&plan, tail).expect("a region");
         assert_eq!(bytes, BUILT_REGION_BYTES);
         for _ in 0..2 {
-            let (base, origin) =
-                arena_memory(&BLOCK, bytes).expect("the block holds the build's region");
+            let (base, origin) = arena_memory(AnyMemory::of(&BLOCK), bytes)
+                .expect("the block holds the build's region");
             assert!(origin.zeroed(), "laid over as given, zero");
             let mut reserved = Reserved::apart();
             // SAFETY: `base` and `origin` are the block of the region's bytes `arena_memory`
@@ -5169,7 +5130,7 @@ mod tests {
             unsafe { reserved.lay(base, &plan, tail, origin) };
             assert!(reserved.context.is_some(), "laid");
             assert!(
-                arena_memory(&BLOCK, bytes).is_none(),
+                arena_memory(AnyMemory::of(&BLOCK), bytes).is_none(),
                 "one region at a time"
             );
             drop(reserved);
@@ -5205,14 +5166,15 @@ mod tests {
         };
         let mut reserved = Reserved::apart();
         let held = reserved
-            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .region_from(|bytes| arena_memory(AnyMemory::of(&COUNTED), bytes))
             .expect("the test's heap has the memory")
             .table
             .base();
         let plan = first_plan().expect("pools");
         let tail = Tail::taken();
         let bytes = region_bytes(plan, tail).expect("a region");
-        let (base, origin) = arena_memory(&COUNTED, bytes).expect("the test's heap has the memory");
+        let (base, origin) =
+            arena_memory(AnyMemory::of(&COUNTED), bytes).expect("the test's heap has the memory");
         // SAFETY: `base` and `origin` are a block of the region's bytes from `arena_memory`; the
         // slot holds a region, the case under test, so the block is left alone.
         unsafe { reserved.lay(base, plan, tail, origin) };

@@ -479,18 +479,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
-            "stale-sn-chain": {
-              "description": "What a node does with the message it is rejoining from fragments on a channel when a Frame or a Fragment arrives on that channel whose sequence number does not follow the channel's last: a duplicate, or one older than the last.",
-              "enum": [
-                "end",
-                "keep"
-              ],
-              "default": "end",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
@@ -1199,18 +1187,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "consolidation-numbering": {
-              "description": "How the Request of a get numbers the consolidation mode its asker states.",
-              "enum": [
-                "none-at-zero",
-                "auto-at-zero"
-              ],
-              "default": "none-at-zero",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "liveliness-interest-qos": {
               "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
               "enum": [
@@ -1608,7 +1584,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_QUERIES": {
-              "description": "The queries (gets) a session has waiting for their replies at once.",
+              "description": "The gets a session has waiting for their answers at once, queries and liveliness gets (snapshots of the tokens alive) alike.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1831,25 +1807,6 @@
             },
             "MAX_DECLARED_KEYEXPRS": {
               "description": "The key expressions a session declares to its peers at once, each held by the entities that name it and by the program's declarations.",
-              "oneOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "const": "unbounded"
-                }
-              ],
-              "x-zext-kind": "bound",
-              "x-zext-driven": "local",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
-            "MAX_PENDING_LIVELINESS_GETS": {
-              "description": "The liveliness gets (snapshots of the tokens alive) a session has waiting for their answer at once.",
               "oneOf": [
                 {
                   "type": "integer",

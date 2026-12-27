@@ -215,8 +215,7 @@ impl<
 
     /// Number a declaration that leaves for `state`; any other message, and any face that keeps
     /// declarations by key, is returned as it came. `None` for a declaration the face holds as it
-    /// was told it before the router held the face ([`DeclarationIds::holds_already`]), and for one
-    /// that waits for the older gateways ([`Self::held_from`]). A
+    /// was told it before the router held the face ([`DeclarationIds::holds_already`]). A
     /// withdrawal of a key the face was told under several ids names the last of them, and each of
     /// the others is left in `others` for the caller to withdraw before it.
     pub(super) fn number_declaration(
@@ -225,9 +224,6 @@ impl<
         mut msg: NetworkMessage,
         others: &mut Vec<u64>,
     ) -> Option<NetworkMessage> {
-        if self.held_from(state.runtime, &msg) {
-            return None;
-        }
         let numbered = self.numbered_for(state.runtime);
         if numbered == Numbered::Nothing || !matches!(msg, NetworkMessage::Declare(_)) {
             return Some(msg);

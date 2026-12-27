@@ -29,7 +29,8 @@ use crate::abi::{
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 
@@ -161,11 +162,14 @@ pub(crate) unsafe fn wire_key_on(
 /// row's count, or to the session when it is the last, as pico's refcount retracts the
 /// declaration with its last holder
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`). A hold
-/// with no engine went with its session.
-fn give_back(hold: KeyHold, engine: Option<&Engine>) {
+/// with no engine went with its session. Whether a retraction it made was taken by no link.
+fn give_back(hold: KeyHold, engine: Option<&Engine>) -> bool {
     match engine {
         Some(engine) => hold.release(engine),
-        None => hold.outlived_its_session(),
+        None => {
+            hold.outlived_its_session();
+            false
+        }
     }
 }
 
@@ -564,13 +568,30 @@ impl Drop for DeclaredKeyexpr {
     // which the field's own drop does after this.
     fn drop(&mut self) {
         // SAFETY: the key is let go of once, here, and the engine it holds stands for the call.
-        unsafe { self.let_go(self.engine.as_deref()) }
+        let _ = unsafe { self.let_go(self.engine.as_deref()) };
     }
 }
 
 impl DeclaredKeyexpr {
+    /// Let go of the key as its drop does, answering what its undeclaration answers: a retraction no
+    /// link took is zenoh-pico's failed send
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    fn undeclare(self) -> ZResult {
+        let mut key = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the key is let go of once, here, its own drop never run, and the engine it holds
+        // stands until it is dropped below.
+        let unsent = unsafe { key.let_go(key.engine.as_deref()) };
+        drop(key.engine.take());
+        if unsent {
+            Z_ERR_TRANSPORT_TX_FAILED
+        } else {
+            Z_OK
+        }
+    }
+
     /// Give back the hold of the declaration and the text the key keeps, to `engine`, the engine
-    /// of the session it was made on, or to no session for a copy of its own.
+    /// of the session it was made on, or to no session for a copy of its own. Whether a retraction
+    /// it made was taken by no link.
     ///
     /// # Safety
     /// Called once, with the key read no more after; `engine` is the engine the key was made on,
@@ -578,20 +599,20 @@ impl DeclaredKeyexpr {
     // Out of line: every drop of a declared key reaches it, and each copy inlined would carry the
     // release of the hold and of the text.
     #[inline(never)]
-    unsafe fn let_go(&self, engine: Option<&Engine>) {
+    unsafe fn let_go(&self, engine: Option<&Engine>) -> bool {
         let at_row = self.reads_its_row();
         // SAFETY: the parts are the hold this key keeps apart, given back here once, and the engine
         // it was taken of stands for the call, held by the caller.
-        give_back(
+        let unsent = give_back(
             unsafe { KeyHold::from_parts(self.row, self.row_address()) },
             engine,
         );
-        if at_row {
-            return;
+        if !at_row {
+            // SAFETY: the text is taken here, once, and the field is not read again; with no engine
+            // it is a copy of its own (`Self::keeping`).
+            unsafe { release_text(core::ptr::read(&self.text), engine) }
         }
-        // SAFETY: the text is taken here, once, and the field is not read again; with no engine it
-        // is a copy of its own (`Self::keeping`).
-        unsafe { release_text(core::ptr::read(&self.text), engine) }
+        unsent
     }
 }
 
@@ -753,8 +774,8 @@ fn too_deep(form: &[u8]) -> bool {
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_EINVAL` for a text that is not UTF-8; `Z_EINVAL` for an object of a text
-/// not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
+/// key cannot read; `Z_EINVAL` for a length no object has, at which nothing is read; `Z_EINVAL`
+/// for a text that is not UTF-8; `Z_EINVAL` for an object of a text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
 /// (`MAX_KEYEXPR_BYTES`) and for a key deeper than the build relates ([`too_deep`]); the
 /// canonizer's status for a text no canonizing makes a key of.
 /// An owned key is null and a view empty before anything is read, so a refusal leaves them so, where
@@ -790,6 +811,9 @@ unsafe fn key_from(
     } else {
         len
     };
+    if len > isize::MAX as usize {
+        return Z_EINVAL;
+    }
     let bytes = core::slice::from_raw_parts(text.cast::<u8>(), len);
     // A checked view's form is judged as its text is read, and one of ASCII bytes is UTF-8 with no
     // second reading; an owned key's form is judged where the key is stored. A view is not held to
@@ -1171,11 +1195,10 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
             return Z_ERR_NULL;
         }
         match session_handle(zs) {
-            Some(state) if key.declared_on(engine_ref(state)) => Z_OK,
+            Some(state) if key.declared_on(engine_ref(state)) => key.undeclare(),
             _ => Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
         }
-        // `key` drops here, retracting the declaration if it was the last
-        // holder.
+        // A key refused above drops here, retracting the declaration if it was the last holder.
     })
 }
 
@@ -3006,6 +3029,46 @@ mod bound_tests {
             assert!(!z_internal_keyexpr_check(&none));
             z_keyexpr_drop(z_keyexpr_move(&mut by_str));
             z_keyexpr_drop(z_keyexpr_move(&mut by_substr));
+        }
+    }
+
+    /// A length no object has is refused by every door that is told one, with nothing read: the
+    /// length stays as it was and the key made is none. Turned red by a door that reads a text of
+    /// that length, past the memory it lies in.
+    #[test]
+    fn a_length_no_object_has_is_refused_by_every_door_told_one() {
+        for told in [isize::MAX as usize + 1, usize::MAX] {
+            let mut text = *b"demo/a";
+            let at = text.as_mut_ptr().cast::<c_char>();
+            let mut len = told;
+            let mut owned = z_owned_keyexpr_t::null_value();
+            let mut view = z_view_keyexpr_t {
+                _start: at.cast(),
+                _len: 6,
+                _pad: [0; 4],
+            };
+            // SAFETY: each place is this frame's; a door reads no text of a length it refuses.
+            unsafe {
+                assert_eq!(z_keyexpr_canonize(at, &mut len), Z_EINVAL);
+                assert_eq!(
+                    z_keyexpr_from_substr_autocanonize(&mut owned, at, &mut len),
+                    Z_EINVAL
+                );
+                assert!(!z_internal_keyexpr_check(&owned));
+                assert_eq!(
+                    z_view_keyexpr_from_substr_autocanonize(&mut view, at, &mut len),
+                    Z_EINVAL
+                );
+                assert!(
+                    (view._start.is_null(), view._len) == (true, 0),
+                    "an empty view"
+                );
+                assert_eq!(z_keyexpr_from_substr(&mut owned, at, told), Z_EINVAL);
+                assert!(!z_internal_keyexpr_check(&owned));
+                assert_eq!(z_view_keyexpr_from_substr(&mut view, at, told), Z_EINVAL);
+            }
+            assert_eq!(len, told, "the length is left as it was");
+            assert_eq!(&text, b"demo/a");
         }
     }
 

@@ -16,7 +16,7 @@
 //! data ([`EntityFacts`]), every such kind declared by one body ([`declare_by`]) from its facts.
 
 use core::ffi::c_void;
-
+use core::hint::cold_path;
 use core::ptr::NonNull;
 
 use wz_capi_port::{EntityRow, LetGo};
@@ -401,6 +401,7 @@ unsafe fn declare_with(
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
     if (row.needs_block && out.is_null()) || (row.takes_closure && callback.is_null()) {
+        cold_path();
         // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
         // block every closure shares.
         unsafe { crate::abi::closure_drop(callback.cast()) };
@@ -434,6 +435,7 @@ unsafe fn declare_with(
                 declare_entity(facts, moves, zs, keyexpr, callback, options, out, stated)
             };
             if let Err(code) = declared {
+                cold_path();
                 return code;
             }
         }
@@ -516,6 +518,7 @@ unsafe fn declare_entity(
     let (handle, key, links, node) = match prologue() {
         Ok(found) => found,
         Err(code) => {
+            cold_path();
             // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
             // block every closure shares.
             unsafe { crate::abi::closure_drop(callback.cast()) };
@@ -586,6 +589,7 @@ unsafe fn declare_entity(
                         filter.reserve_listeners(engine, stated.publisher.matching_listeners)
                     })
             {
+                cold_path();
                 filter.retract(engine);
                 return Err(code);
             }
@@ -608,7 +612,7 @@ unsafe fn declare_entity(
 /// (`Any` for a door that states none): the engine's one declaration, which declares the entity's
 /// own key and then records and announces the entity to the nodes behind those links. Answers its
 /// row and where the row lends its key, the loan's owner `owner`
-/// ([`crate::keyexpr::row_owner`]), null for a part of a composite, whose key no door lends. Where
+/// ([`crate::keyexpr::row_owner`]). Where
 /// `needs_link`, one a session whose links are lost cannot tell them is refused with the code of
 /// its first send ([`crate::session::Told`]); a part of a composite, whose door asked before the
 /// first, states it not. A refusal answers pico's code for its cause at the facts' door, a callback
@@ -632,6 +636,7 @@ fn declare_by(
     needs_link: bool,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let Some(retracts) = facts.retraction.names_key(role) else {
+        cold_path();
         return Err(Z_ERR_GENERIC);
     };
     let stated = KeyStated {
@@ -644,9 +649,13 @@ fn declare_by(
         needs_link,
         owner,
     };
-    engine
-        .declare_row(keyexpr, stated, links, ask)
-        .map_err(|refused| refused_code(refused, facts, existing, engine))
+    match engine.declare_row(keyexpr, stated, links, ask) {
+        Ok(declared) => Ok(declared),
+        Err(refused) => {
+            cold_path();
+            Err(refused_code(refused, facts, existing, engine))
+        }
+    }
 }
 
 /// The code a declaration of `facts`' kind the engine refused is answered with
@@ -667,31 +676,56 @@ fn refused_code(
     })
 }
 
-/// Declare a part of a composite, whose door read the session and the key before its first part and
-/// asked whether the session's links stand: [`declare_by`] with `ask` made by the composite and no
-/// block to write a handle into, which answers the part's row for its owner to keep.
-// Out of line: each composite declares several parts, every one by this body.
+/// What every part of a composite is declared on, which its door read of the session before the first.
+#[cfg(any(
+    feature = "advanced",
+    all(feature = "queryable", feature = "admin-space"),
+    all(test, feature = "peer", feature = "link-tcp")
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct PartsOf<'a> {
+    /// The session's engine.
+    pub(crate) engine: &'a EngineHold,
+    /// The session's `entity-key-declaration`.
+    pub(crate) keys: EntityKeys,
+    /// The session's role; `None` for a composite that keeps none, whose parts are of kinds whose
+    /// retraction reads none.
+    pub(crate) role: Option<WhatAmI>,
+}
+
+/// Declare a part of the composite `of` states, as the door of its kind declares a lone one: whose
+/// door asked before the first part whether the session's links stand, with `ask` made by the
+/// composite and no block to write a handle into. Answers the part's row for its owner to keep, and
+/// where the row lends its key.
+// Out of line: each composite declares several parts, every one by this body, which reads of their
+// session and their kind what every one of them would hand it.
 #[cfg(any(
     feature = "advanced",
     all(feature = "queryable", feature = "admin-space"),
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_part(
     facts: &EntityFacts,
-    engine: &crate::session::Engine,
-    keys: EntityKeys,
-    role: Option<WhatAmI>,
+    of: PartsOf<'_>,
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
-    announced: bool,
     ask: RowAsk<'_, '_>,
     links: EntityLinks,
-    owner: *const (),
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
+    let PartsOf { engine, keys, role } = of;
     declare_by(
-        facts, engine, keys, role, keyexpr, existing, announced, ask, links, owner, false,
+        facts,
+        engine,
+        keys,
+        role,
+        keyexpr,
+        existing,
+        facts.announced_on_callers(keys),
+        ask,
+        links,
+        crate::keyexpr::row_owner(engine),
+        false,
     )
 }
 
@@ -1234,6 +1268,50 @@ mod tests {
             z_subscriber_drop(z_subscriber_move(&mut liveliness));
         }
         drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A part of a composite is declared on what its door read of the session, its order taken by the
+    /// engine and its row and its key's loan answered; one that is refused answers its code and
+    /// leaves its order where the composite made it. Turned red by a part that reads its session's
+    /// role as another, or one refused whose order is let go of.
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn a_composites_part_is_declared_on_what_its_door_read() {
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let read = crate::write_filter::PicoSession::of(handle).parts();
+        let knows_no_role = PartsOf { role: None, ..read };
+        let part = |facts: &EntityFacts, of, order: &mut Option<Order>| {
+            let ask = RowAsk::Listener(order);
+            declare_part(facts, of, "demo/part", None, ask, EntityLinks::ANY)
+        };
+        let mut order = Some(Order::token(()));
+        assert_eq!(
+            part(&crate::pubsub::SUBSCRIBER_FACTS, knows_no_role, &mut order).map(|_| ()),
+            Err(Z_ERR_GENERIC),
+            "a kind whose retraction reads the role, on a composite that keeps none"
+        );
+        assert!(order.is_some(), "a refused part's order is its composite's");
+        let (row, loan) = part(&crate::liveliness::TOKEN_FACTS, knows_no_role, &mut order)
+            .expect("a token's retraction reads no role");
+        assert!(order.is_none(), "the engine took the order");
+        // SAFETY: the row keeps its key until it is undeclared below.
+        let key = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
+        assert_eq!(key, "demo/part");
+        wz_capi_port::SessionApi::undeclare_entity(EngineHold::as_ref(read.engine), row);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }

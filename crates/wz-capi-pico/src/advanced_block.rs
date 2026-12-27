@@ -847,7 +847,6 @@ impl Block {
             self.token = Some(crate::liveliness::declare_token(
                 session,
                 adv_keyexpr,
-                None,
                 options.links,
             )?);
         }

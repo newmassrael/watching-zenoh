@@ -110,7 +110,7 @@ fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         );
@@ -1086,6 +1086,57 @@ fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
 /// when a router declares on what its tree's children were not told
 /// (`zenoh/src/net/routing/hat/mod.rs` @ `pub static ref TREES_COMPUTATION_DELAY_MS: u64 = 100;`).
 const TREES_MS: u64 = 100;
+
+/// A router node declares on to a router that joins it `TREES_MS` after the link came up, wherever in
+/// the period of its tick that was: links that come up within that time of each other are told in one
+/// recompute, not in two where a tick falls between them. The CONTROL is that the router that joined
+/// holds the subscriber then. Turned red by a tick that computes the trees whatever time has passed
+/// since the change (`Session::carry_router`), or by one whose next is not the trees' due
+/// (`Session::router_turn`).
+#[test]
+fn a_router_that_joins_is_declared_to_a_window_later_wherever_the_tick_stands() {
+    each_seed(|seed| {
+        for into_the_period in [0, 1, 40, TREES_MS - 1] {
+            let sim = Sim::new(seed);
+            let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let c = client(&sim, 3, 0xc3, &r1_at);
+            sim.turns_until("R1 to hold C", || r1.faces_up() == 1);
+            let _heard = hearing(&c, KEY);
+            sim.turns_to_rest();
+            sim.advance_ms(into_the_period);
+            sim.turns_to_rest();
+            let far = host(6);
+            let (r2, _) = handed_hub(
+                &sim,
+                sim.open_ip_on(
+                    far,
+                    node_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xa6),
+                            ..config
+                        })
+                        .dial(vec![r1_at.clone()])
+                        .listen(vec![format!("tcp/{far}:0")]),
+                ),
+            );
+            sim.turns_until("the two routers to hold each other", || {
+                r1.faces_up() == 2 && r2.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            let told = [TREES_MS - 1, 1].map(|ms| {
+                sim.advance_ms(ms);
+                sim.turns_to_rest();
+                r2.router_holds_remote_subscriber(KEY)
+            });
+            assert_eq!(
+                told,
+                [Some(false), Some(true)],
+                "seed {seed:#x}, {into_the_period} ms into the period: whether R2 holds the \
+                 subscriber before the window ended and at its end"
+            );
+        }
+    });
+}
 
 /// The weight a router node states for another router (`NodeAsk::link_weights`) is the one its
 /// link to it carries: it rides the link-state the node floods, so the router at the far end reads
@@ -6240,6 +6291,7 @@ fn a_client_node_refuses_a_second_north_bound_remote() {
 mod two_gateways {
     use super::*;
     use wz_router_core::gossip::GossipPolicy;
+    use wz_session_core::sample::{SourceInfo, TimestampHint};
 
     /// The port each gateway listens on.
     const PORT: u16 = 7447;
@@ -6313,7 +6365,8 @@ mod two_gateways {
     }
 
     /// A peer up on both gateways, with a subscriber on [`KEY`] the first holds, and nothing of what
-    /// it told the first since it dialled the second read there yet.
+    /// it told the first since it dialled the second read there yet, which has read what the peer
+    /// declared.
     struct Late {
         sim: Sim,
         north: HandedSession,
@@ -6326,6 +6379,15 @@ mod two_gateways {
     impl Late {
         /// The CONTROL is that the peer heard a put before the second gateway was there once.
         fn new(seed: u64, kind: Peer) -> Self {
+            Self::with(seed, kind, false)
+        }
+
+        /// The same, the second gateway having read nothing the peer declared to it either.
+        fn unread(seed: u64, kind: Peer) -> Self {
+            Self::with(seed, kind, true)
+        }
+
+        fn with(seed: u64, kind: Peer, unread: bool) -> Self {
             let sim = Sim::new(seed);
             let [first, second, last] = HOSTS;
             let (north, north_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
@@ -6345,6 +6407,9 @@ mod two_gateways {
             sim.turns_with_time(10, "the second gateway to hold the peer", || {
                 two.faces_up() == 2
             });
+            if unread {
+                sim.hold_input_at(at(second));
+            }
             sim.turns_to_rest();
             Self {
                 sim,
@@ -6385,10 +6450,11 @@ mod two_gateways {
 
     /// A put from the north reaches a peer of two gateways once, though the first has not read yet
     /// that the peer holds the second: for that time the first reads itself the peer's one gateway,
-    /// and the second, which read the peer's list as their link came up, reads both. Which of them
+    /// and the second, which read the peer's list as their link came up, reads both, so each may carry
+    /// it and the peer knows the one that comes second. Which of them
     /// carries a message down is what each knows of the peer's links
     /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `// NOTE(regions): in this case, we cannot have a link with`).
-    /// Turned red by a peer that declares to a new gateway while an older one has not read of it.
+    /// Turned red by a peer that hears the copy of each gateway.
     #[test]
     fn a_put_reaches_a_peer_once_while_its_older_gateway_has_not_read_of_the_newer() {
         each_seed(|seed| {
@@ -6405,8 +6471,8 @@ mod two_gateways {
     }
 
     /// The same of a peer that becomes a node, at its first client, while the first gateway reads
-    /// late: the router goes on waiting where its session waited. Turned red by a router told
-    /// nothing of the wait (`HeldByPeer::waits`).
+    /// late: the router goes on where its session stood in handing over. Turned red by a router told
+    /// nothing of that (`HeldByPeer::handover`).
     #[test]
     fn a_put_reaches_a_peer_once_that_becomes_a_node_while_its_older_gateway_reads_late() {
         each_seed(|seed| {
@@ -6427,26 +6493,9 @@ mod two_gateways {
         });
     }
 
-    /// A gateway that never says it has handled the list is waited for a second and no longer, by a
-    /// session and by a node's router: from then on it carries what the first does, which reads itself
-    /// the peer's one gateway. Turned red by a wait with no end, or by one that ends at once.
-    #[test]
-    fn a_new_gateway_is_told_after_a_second_where_the_older_answers_nothing() {
-        for kind in [Peer::Plain, Peer::Node] {
-            each_seed(|seed| {
-                let late = Late::new(seed, kind);
-                late.sim.advance_ms(900);
-                late.sim.turns_to_rest();
-                assert_eq!(late.times(), 1, "a second is not over");
-                late.sim.advance_ms(100);
-                settle(&late.sim);
-                assert_eq!(late.times(), 2, "a second is over");
-            });
-        }
-    }
-
-    /// A gateway that goes while it is waited for is waited for no more, by a session and by a
-    /// node's router. Turned red by a wait that only an answer or the second ends.
+    /// The older gateway goes before it has read of the new one: a put reaches the peer by the new one
+    /// at once, for a session and for a node's router. Turned red by a new gateway that is told what
+    /// the peer declares only once the older has read of it.
     #[test]
     fn a_new_gateway_is_told_at_once_where_the_older_goes() {
         for kind in [Peer::Plain, Peer::Node] {
@@ -6454,6 +6503,177 @@ mod two_gateways {
                 let mut late = Late::new(seed, kind);
                 late.lose_the_first();
                 assert_eq!(late.times(), 1);
+            });
+        }
+    }
+
+    /// The older gateway reads the list that names the new one, and leaves the peer to it, before the
+    /// new one reads anything after the declarations: a put in that time reaches the peer once, by the
+    /// new gateway, which holds them. Turned red by a list that goes to the older gateway before the
+    /// new one said it holds what the peer declared.
+    #[test]
+    fn a_put_between_the_older_gateways_reading_and_the_newer_ones_is_not_lost() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::new(seed, kind);
+                late.sim.hold_input_at(at(HOSTS[1]));
+                late.sim.carry_input_at(at(HOSTS[0]));
+                late.sim.turns_to_rest();
+                let between = late.times();
+                late.sim.carry_input_at(at(HOSTS[1]));
+                settle(&late.sim);
+                assert_eq!([between, late.times()], [1, 1], "seed {seed}");
+            });
+        }
+    }
+
+    /// The new gateway is up and reads nothing yet of what the peer declared: the older one is not
+    /// told of it and carries on, however long that is, and each put reaches the peer once in that
+    /// time and after it. Turned red by an older gateway told of a new one as its link comes up, or
+    /// after a time.
+    #[test]
+    fn a_put_is_not_lost_while_the_newer_gateway_reads_late() {
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::unread(seed, kind);
+                late.sim.carry_input_at(at(HOSTS[0]));
+                settle(&late.sim);
+                let unread = late.times();
+                late.sim.advance_ms(5_000);
+                settle(&late.sim);
+                let still = late.times();
+                late.sim.carry_input_at(at(HOSTS[1]));
+                settle(&late.sim);
+                assert_eq!([unread, still, late.times()], [1; 3], "seed {seed}");
+            });
+        }
+    }
+
+    /// What the peer itself sends crosses to the north once at each step: while the new gateway has
+    /// read nothing, once it holds the declarations and the older one has not read of it, and once
+    /// both have read. Turned red by a put that goes to both gateways while the older reads itself the
+    /// peer's one, and by one left out of the new gateway once the older leaves the peer to it.
+    #[test]
+    fn what_a_peer_sends_crosses_once_while_it_hands_over() {
+        const UP: &str = "demo/up";
+        for kind in [Peer::Plain, Peer::Node] {
+            each_seed(|seed| {
+                let late = Late::unread(seed, kind);
+                let [first, second, _] = HOSTS;
+                let hears = hearing(&late.north, UP);
+                late.sim.carry_input_at(at(first));
+                settle(&late.sim);
+                let times = || {
+                    let before = heard(&hears).len();
+                    put(&late.peer, UP, b"up");
+                    settle(&late.sim);
+                    heard(&hears).len() - before
+                };
+                let unread = times();
+                late.sim.hold_input_at(at(first));
+                late.sim.carry_input_at(at(second));
+                settle(&late.sim);
+                let before = heard(&hears).len();
+                let _ = times();
+                late.sim.carry_input_at(at(first));
+                settle(&late.sim);
+                let between = heard(&hears).len() - before;
+                assert_eq!([unread, between, times()], [1; 3], "seed {seed}");
+            });
+        }
+    }
+
+    /// How a put says what tells it from every other of its key.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Named {
+        /// By a timestamp.
+        Stamp,
+        /// By its source and number.
+        Source,
+        /// By nothing, as a put of a peer whose clock does not stamp.
+        Nothing,
+    }
+
+    /// A peer of the region with two gateways puts, and its neighbour, linked to it and to the first
+    /// gateway, hears the put over their own link and the copy that crosses the north by the second
+    /// gateway, the greater, and comes back by the first. That lasts until both gateways hold the
+    /// neighbour. A put that says its time or its source is heard once all along. One that says
+    /// neither is heard twice for that time, as upstream's is: a router stamps the copy it carries,
+    /// the direct one has nothing to compare it by, and nothing on the wire says that the two are one.
+    /// Turned red by a copy known by its bytes, which would drop what a publisher sent twice, and by
+    /// one with a name that is not known.
+    #[test]
+    fn a_put_of_a_neighbour_is_known_by_what_it_says_of_itself() {
+        for (named, one_gateway) in [(Named::Stamp, 1), (Named::Source, 1), (Named::Nothing, 2)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let [first, second, last] = HOSTS;
+                let (_north, north_at) =
+                    handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+                let one = gateway(&sim, first, 0xb3, &north_at);
+                let two = gateway(&sim, second, 0xb4, &north_at);
+                sim.end_dials_unanswered(host(last), at(second));
+                let hearer = peer(&sim, Peer::Plain);
+                let hears = hearing(&hearer, KEY);
+                sim.turns_until("the first gateway to hold the hearer", || {
+                    one.faces_up() == 2
+                });
+                let neighbour = sim.open_handed(
+                    host(7),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xc7),
+                            gossip: Some(crate::GossipAsk::of(GossipPolicy::shipped(
+                                WhatAmI::Peer,
+                            ))),
+                            dial_set: crate::DialSet::Every,
+                            ..config
+                        })
+                        .dial(vec![
+                            format!("tcp/{}", at(first)),
+                            format!("tcp/{}", at(second)),
+                            format!("tcp/{}:{PEER_PORT}", host(last)),
+                        ])
+                        .listen(vec![format!("tcp/{}:{PEER_PORT}", host(7))]),
+                );
+                sim.turns_with_time(10, "the neighbour to hold all three", || {
+                    neighbour.faces_up() == 3
+                });
+                settle(&sim);
+                let mut number = 0;
+                let mut times = || {
+                    number += 1;
+                    let said = PublishOptions::put().with_locality(Locality::Remote);
+                    let said = match named {
+                        Named::Stamp => said.with_timestamp(
+                            TimestampHint::new(u64::from(number), &[0xc7]).expect("a short id"),
+                        ),
+                        Named::Source => said.with_source_info(SourceInfo::new(&[0xc7], 1, number)),
+                        Named::Nothing => said,
+                    };
+                    let before = heard(&hears).len();
+                    neighbour
+                        .publish_on_wire_all(KEY, &WireKey::literal(), b"near", &said)
+                        .expect("a put the links carry");
+                    sim.turns_to_rest();
+                    heard(&hears).len() - before
+                };
+                let alone = times();
+                sim.hold_input_at(at(first));
+                sim.answer_dials(host(last), at(second));
+                sim.turns_with_time(10, "the second gateway to hold the hearer", || {
+                    two.faces_up() == 3
+                });
+                sim.turns_to_rest();
+                let between = times();
+                sim.carry_input_at(at(first));
+                settle(&sim);
+                assert_eq!(
+                    [alone, between, times()],
+                    [one_gateway, one_gateway, 1],
+                    "{named:?}, seed {seed}"
+                );
             });
         }
     }

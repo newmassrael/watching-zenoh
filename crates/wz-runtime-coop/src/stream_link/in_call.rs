@@ -7,12 +7,18 @@
 //! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`). Nothing of a frame is
 //! left for another step, so no read and no service of the link writes.
 //!
-//! A frame whose stream takes no byte of it for the session's `wait_before_close` is let go and its
-//! link stands, as zenoh-pico keeps the transport a send of it failed on
+//! A frame whose stream takes no byte of it for the session's `wait_before_close`, or for as long
+//! as its lease leaves where that is shorter, is let go and its link stands, as zenoh-pico keeps
+//! the transport a send of it failed on
 //! (`vendor/zenoh-pico/src/transport/common/tx.c` @
 //! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): what it costs is the
 //! session's expiry policy to settle. One the stream took in part ends the link
-//! ([`LostCause::Timeout`]), its peer reading the rest as no frame. Each byte it takes gives it the
+//! ([`LostCause::Timeout`]) after the whole `wait_before_close`, its peer reading the rest as no
+//! frame. The lease does not end it sooner: a peer that reads again finds the bytes it was sent,
+//! which count its lease anew, and neither upstream ends a write by the lease (zenoh's
+//! link writer awaits it, `io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `link.send_batch(&mut batch, write_priority).await?;`, and its senders close the transport
+//! after `wait_before_close`; zenoh-pico's blocks in `send`). Each byte it takes gives it the
 //! whole wait again, so a peer that reads slowly is not cut off; one that takes none again is
 //! asked once for each frame behind and waited for by none, as each such wait would keep the
 //! session's other peers from its KeepAlives. The wait is made under what the
@@ -35,20 +41,21 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Wait for the stream's room, `left_us` at most and no longer than a write of the link's waits
-    /// whole, and not at all once such a wait was spent (`TxHalf::note_spent`): whether it has some
-    /// and how long the wait took, which `left_us` is less by.
+    /// whole for a frame its stream began (`begun`) or did not, and not at all once such a wait was
+    /// spent (`TxHalf::note_spent`): whether it has some and how long the wait took, which
+    /// `left_us` is less by.
     // The one wait for room, a write's and a question's: out of line, so each asks by a call.
     #[inline(never)]
-    fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
+    fn wait_room(&self, left_us: &mut u64, begun: bool) -> (bool, u64) {
         let spent = self.tx.wait_spent();
-        let told = Self::TOLD_BESIDE && !spent;
+        let told = StreamState::<C>::TOLD_BESIDE && !spent;
         if told {
             self.tx.note_waits();
             // A store and a load of two words, as `Self::end_wait`'s are: with a fence on each
             // side, either the wait read here is none or that call finds this sender waiting.
             fence(Ordering::SeqCst);
         }
-        let whole_us = self.stream().map_or(0, StreamState::write_wait_us);
+        let whole_us = self.stream().map_or(0, |state| state.write_wait_us(begun));
         let wait_us = match spent {
             true => 0,
             false => whole_us.min(*left_us),
@@ -66,11 +73,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (room, took_us)
     }
 
-    /// Whether a thread beside a sender's may tell the link its peer is gone while that sender waits:
-    /// only where the link's cells are shared. A test's link is stepped inside the wait instead.
-    const TOLD_BESIDE: bool =
-        <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
-
     /// End the wait for room a sender is in, the link's peer gone and its waits told to be none
     /// ([`StreamState::wait_no_more`]). The read that says so waits behind that sender for the
     /// session's sends, so the wait would else run to its bound for a peer that reads nothing more.
@@ -78,7 +80,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// be written behind the frame it waits with; a link no sender waits on keeps that half, for
     /// its Close.
     pub(super) fn end_wait(&self) {
-        if !Self::TOLD_BESIDE {
+        if !StreamState::<C>::TOLD_BESIDE {
             return;
         }
         // The other side of `Self::wait_room`'s.
@@ -121,7 +123,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     left_us = u64::MAX;
                 }
             }
-            if left_us == 0 || !self.wait_room(&mut left_us).0 {
+            if left_us == 0 || !self.wait_room(&mut left_us, begun).0 {
                 self.tx.note_spent();
                 return match begun {
                     true => Err(SocketFault::TAKES_NOTHING),
@@ -297,7 +299,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             && (self.tx.met_full() || !self.stream_socket().writes_now())
             && !self.unwritable()
         {
-            let (room, waited_us) = self.wait_room(&mut wait.wait_us());
+            let (room, waited_us) = self.wait_room(&mut wait.wait_us(), false);
             answer.waited_us = waited_us;
             if !room {
                 answer.room = LinkRoom::Congested;

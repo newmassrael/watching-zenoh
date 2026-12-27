@@ -190,6 +190,15 @@ line makes. The lent form has none of it.
 
 - **What is held is unread.** The bytes under the session's hand count against the bound until they are let go
   of, so a program told full is told by the let go that makes the room, and no push writes over them.
+- **The window while a callback reads**, in the bytes the session keeps past the program's stack: 2,050 at the
+  zenoh-pico preset (`APP_LINK_QUEUE_BYTES`), what the callback reads counted, so 2,050 less that is free to the
+  program meanwhile. zenoh-pico keeps one buffer of a batch, 2,048
+  (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`), and reads nothing more
+  from its socket until the callback returns. Before R2-1 the batch lay in the link's own buffer and the whole
+  bound was free. A program whose stack keeps nothing it is refused, and tells its peer at once, therefore holds a
+  blocking put of two fragments until the callback returns; one that keeps a batch, as a socket does, does not
+  (`puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends`). The link's buffer is idle while a
+  batch is read where it lies: giving the queue its storage would free the whole bound again at no RAM.
 - **A batch the storage's end cuts** is copied into the link's buffer whole, as each batch was. Of batches of b
   bytes one in C / b is.
 - **A stream with no bound** keeps the copy: its queue moves as it grows, under a reader's hand. Whether it is made
@@ -274,3 +283,17 @@ is with it lies before the let go, and the same walk reads it.
 | `AppStreamSocket::let_go_input` | 84 | 8 | stays, with one word more in its answer |
 
 The sum is 50 instructions and 5 lines a batch (E). The link's framing, the plain sockets and the datagram links ask as they did.
+
+## 9. Two bodies a receive and a step read for their rare arms
+
+A body whose rare arms lie between the ones that run is read in more lines than what ran fills. Two
+sessions' links opened at once, one thread, main `a1ee7790487`, in lines read for the first time:
+
+| step | body | lines | filled |
+|---|---|---:|---:|
+| `rxs-lend-1` | `network_message::pull::lend_view` | 23 | 15 |
+| `rxs-due-1` | `TransportTimers::read_due` | 17 | 11 |
+
+`rxs-lend-1` takes the rare heads' reads out of line, writes the lent view once (a Declare is read into a
+default one, an Interest read and then moved) and reads no head the walk has read. `rxs-due-1` takes out
+of line what a due that came is judged by.

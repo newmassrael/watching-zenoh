@@ -1,0 +1,13 @@
+title = "the C of the TLS channel hidden in the library"
+design = "docs/size/steps/reloc-free.md"
+section = "3.11"
+status = "branch"
+branch = "library-statics-1227"
+change = "If6387cddc18a909e053d079fe21df38898b59403"
+families = ["links"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at da8726c649a: fifteen entries of its offset table, 120 B. The images
+# hold no offset table of the C's functions.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["the entries of the offset table for the library's own C"]

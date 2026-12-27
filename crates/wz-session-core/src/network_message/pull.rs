@@ -363,15 +363,13 @@ fn lend_where_read<'f>(
     cursor: &mut SceCursor<'f>,
     lend: impl FnOnce(
         &mut SceReader<'f>,
-        &mut crate::ext_admit::ChainAdmission<'f>,
+        &mut crate::ext_admit::ReadHook<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
-    hook.judged(cursor, |cursor, hook| {
-        cursor.read_frame(|reader| lend(reader, hook))
-    })
-    .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
+    hook.read(cursor, lend)
+        .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
 }
 
 /// Hand the `view` a record of [`lend_where_read`] was read as, where its frame was read clean.

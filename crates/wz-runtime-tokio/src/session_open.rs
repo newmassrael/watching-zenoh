@@ -6604,12 +6604,8 @@ impl<'a> StaticDeploy<'a> {
 ///   SET gets the first Established locator and no more, because that is all
 ///   an [`OpenedSession`] can be.
 ///
-/// Both are what `scouting_static::static_peer_sources` exists for: it takes
-/// the identical [`StaticDeploy`] and hands the whole deploy — the bound
-/// listen endpoint AND every connect locator — to the peer-mesh face loop,
-/// which is wz's multi-peer transport. (A code span rather than an intra-doc
-/// link: that module is gated on `routing-peer` too, so a build with static
-/// mode and no mesh would carry a link to an item it does not compile.)
+/// A node that listens and holds every connect locator is the cooperative
+/// engine's (`wz-capi-coop`).
 ///
 /// An empty resolved config is the "configured locators are wrong /
 /// unreachable" diagnostic [`OpenError::NoReachableLocator`], which is where
