@@ -125,6 +125,8 @@ use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
+#[cfg(feature = "queryable")]
+use wz_runtime_coop::session_drive::HeldUnit;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::MadeHold;
 use wz_runtime_coop::session_drive::{InPlace, TakeRest};
@@ -4345,7 +4347,9 @@ enum StepLeft {
 #[cfg(feature = "queryable")]
 struct WalkStop {
     at: StoppedAt,
-    rest: TakeRest,
+    /// The unit the record lies in, which is all the take that read it left (`TakeRest::at_record`);
+    /// `None` once the link was told it is over.
+    unit: Option<HeldUnit>,
     /// The record was the last of what the link held, and the walk is over with it.
     over: bool,
 }
@@ -16618,7 +16622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ..
             }) = stop
             {
-                walk.go_on(left.at, |rx| rx.rest = core::mem::take(&mut left.rest));
+                walk.go_on(left.at, |rx| rx.rest = TakeRest::at_record(left.unit));
             }
             *stop = None;
         }
@@ -16639,15 +16643,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "queryable")]
         if let Some((at, rx)) = walk.stopped() {
             cold_path();
-            let rest = core::mem::take(&mut rx.rest);
-            drop(walk);
+            let unit = rx.rest.unit();
             debug_assert!(asked.holds(), "a walk ends at a record it left");
             asked.leave_lying();
             *stop = Some(StepStop {
                 front,
                 left: StepLeft::Record(WalkStop {
                     at,
-                    rest,
+                    unit,
                     over: false,
                 }),
             });
@@ -16690,8 +16693,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row holds its link's records, which the hand was made of, exactly while the
         // pump is written in its place.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
-        left.over =
-            left.at.ends_with_its_input() && pump.is_established() && pump.ends(&mut left.rest);
+        if left.at.ends_with_its_input() && pump.is_established() {
+            let mut rest = TakeRest::at_record(left.unit);
+            left.over = pump.ends(&mut rest);
+            left.unit = rest.unit();
+        }
     }
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of

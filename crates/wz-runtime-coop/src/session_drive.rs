@@ -220,6 +220,24 @@ pub struct TakeRest {
     more: Option<bool>,
 }
 
+impl TakeRest {
+    /// What a take leaves that left a record in `unit` for its sink to hand ([`TakeEnd::Record`]):
+    /// that unit and nothing else. `None` where the unit was let go of since ([`Self::unit`]).
+    pub const fn at_record(unit: Option<HeldUnit>) -> Self {
+        Self {
+            record: unit.is_some(),
+            unit,
+            unread: false,
+            more: None,
+        }
+    }
+
+    /// The unit held of the last take, the link's until it is let go of.
+    pub const fn unit(&self) -> Option<HeldUnit> {
+        self.unit
+    }
+}
+
 /// A unit of a link's input its session holds ([`SessionDatagramLink::next_unit`]): where the link
 /// keeps its bytes until the session is done with it ([`SessionDatagramLink::unit_over`]).
 #[derive(Debug, Clone, Copy)]

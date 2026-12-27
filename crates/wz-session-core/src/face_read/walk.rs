@@ -300,7 +300,7 @@ impl<R, B> FaceRead<R, B> {
     /// counted, as the walk that went on would have found it.
     #[inline(always)]
     pub fn ended_at(&mut self, at: StoppedAt) -> Walked {
-        self.taken = self.taken.wrapping_add(at.run);
+        self.taken = self.taken.wrapping_add(at.run as usize);
         Walked::Done
     }
 
@@ -346,11 +346,11 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
 
     /// Where the step ended at a record its hand left, and the receive that holds the unit it lies in:
     /// what the next walk goes on by once the record is handed. `None` for a step that came to the
-    /// walk's end.
+    /// walk's end. The walk and its hand are over, whose places are the caller's again.
     #[inline(always)]
-    pub fn stopped(&mut self) -> Option<(StoppedAt, &mut X)> {
+    pub fn stopped(self) -> Option<(StoppedAt, X)> {
         let at = self.left?;
-        Some((at, &mut self.rx))
+        Some((at, self.rx))
     }
 
     /// `input` walked at `now_ms`, or on from the record the last step ended at: an input of the
@@ -395,8 +395,8 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
 /// ([`WalkBeside::go_on`]).
 #[derive(Clone, Copy)]
 pub struct StoppedAt {
-    /// The units the walk took.
-    run: usize,
+    /// The units the walk took. Four bytes: whoever has the record handed keeps this in its frame.
+    run: u32,
     /// The session stood before the walk.
     stood: bool,
     /// The face's time came, and is not served yet.
@@ -598,7 +598,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     if let Some(at) = *left {
         *left = None;
         // A record comes past a handshake that is over.
-        (stood, settled, due, run) = (at.stood, true, at.due, at.run);
+        (stood, settled, due, run) = (at.stood, true, at.due, at.run as usize);
     } else {
         // Read before the walk: a link the walk establishes is brought up by the next look at its
         // life, before which nothing behind its handshake is read.
@@ -646,6 +646,8 @@ fn run_rx<R: FaceRx, H: EventSink>(
                 rx.runs(false, hand);
             }
             if matches!(took, TakeEnd::Record) {
+                // A run that nothing bounds is counted to what the note holds of it.
+                let run = u32::try_from(run).unwrap_or(u32::MAX);
                 *left = Some(StoppedAt { run, stood, due });
                 return None;
             }
