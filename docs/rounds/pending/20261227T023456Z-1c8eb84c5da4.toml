@@ -1,0 +1,35 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Once the C sessions left the tokio engine, the application half that several faces of a node could share had no caller left but its own tests, yet it was on by default: a matching watch kept a vote for each peer, a token's news a count of the faces that held its key, a deferred queue a serializer of any lock and jobs kept apart by the call that staged them, and a sample's row a watch of its offers. The consumers of the C libraries take none of these names. The half and all it asked of the session core are deleted, with the feature that turned it on.
+An observer owns its application half again. The rows' links to a set of faces stay, since the cooperative engine shares its tables across its faces and honours a restricted entity; they are turned on by link-sets alone, so the tokio engine's rows hold no byte for them.
+Two promises the deleted tests also held are still made, and are now tested over a plain observer. The rest had no subject left but the half.
+'''
+changes = '''
+- wz-session-core: the feature shared-application-half, off the default list and out of the feature model
+- wz-session-core observer.rs: the half behind a lock (HalfLock), sharing, register_subscriber_linked and the window of a shared queue are gone
+- wz-session-core matching.rs: a watch keeps one verdict; MatchingVoter and the votes are gone
+- wz-session-core slot_observer.rs: TokenPresence and the holders of a key are gone; number_from of the three tables too
+- wz-session-core liveliness_subscriber.rs: a token's news is a put or a delete, with no count of who holds the key
+- wz-session-core deferred_fire.rs: Serializer, Origin and the drains under them are gone; a drain takes the session's mutex
+- wz-session-core: split and split_mut of the peer registries, which only the shared half called
+- wz-runtime-tokio: session/arrival.rs, the row and announcement handles, OfferWatch, TokioHeldQuery and the constructors over a shared half are gone
+- docs/c-abi-l3-tables.md: section 7 says the engine it planned for is gone
+- deploy/test-sets/removed.toml: a row for each recorded test that went
+- wz-session-core tests: two promises the deleted tests also held are tested over a plain observer, a_dispatch_with_the_sessions_finals_tells_its_keeper_and_writes_nothing and a_subscription_is_announced_to_a_future_interest_by_the_next_dispatch
+- wz-session-core tests: the link tests ask for link-sets, and the wide leg of the crate turns it on
+- docs/design/own-kernel.md, one-lock.md, docs/size/steps/link-slots-area.md, the logic census and deploy/fact_owners.json: the rows of what went are gone
+- The C ABI's headers and exported names, connect_endpoints.rs and zenoh_config.rs are not touched
+'''
+verification = '''
+- 44 files, 470 lines in and 4877 out, against the merge base
+- cargo test of wz-session-core in the widest form, the changed tests by name: 22 ran, 22 passed, with unexpected_cfgs allowed since out/ still names the feature until the landing derives it anew
+- cargo clippy of wz-session-core in its default form with -D warnings: clean before the last merge; in its widest form with the same lint allowed: clean
+- cargo clippy of wz-runtime-tokio in its default form with the same lint allowed: clean; with all features it named one function nothing calls, now deleted, and was not read again
+- The door's judgement of the tip against main: rc 0; the static gates and the four of wz-verify: rc 0
+- Not read: the sizes of the four images, and the changed tests of wz-runtime-tokio
+'''
+carry = '''
+- The registrations that take a link set (register_sink_linked, register_linked, register_unreplayed_linked and the rows' set_face_link) are called by tests alone in wz-session-core; the cooperative engine keeps its own tables
+- Session::hold_query and HeldQuery of wz-runtime-tokio have no caller and go with that engine
+- The sizes of the four images are read after the landing; the deleted half was linked by none of the C libraries, so no growth is expected
+'''
