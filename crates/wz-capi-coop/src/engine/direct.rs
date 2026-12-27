@@ -8966,6 +8966,16 @@ pub(super) unsafe fn inline_face_places<
     }
 }
 
+/// The bound of a read the open makes of input its links hold (`Session::read_until_open`), a read
+/// that waits for nothing. Made from the seat the open holds it needs no bound of its own: no other
+/// read takes that input before it, and input a face holds makes a read's wait none
+/// (`Session::look_rows`). Where reads lead and follow each other another may have taken it.
+const HELD_READ_US: u64 = if cfg!(wz_leaders) {
+    0
+} else {
+    NO_STEP_BOUND_US
+};
+
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
@@ -10493,7 +10503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session dials nothing.
     ///
     /// What a link took off its stack with the last answer the open waited for is read here too, with
-    /// no wait (`Self::holds_input`): a peer writes what it declares right behind its answer, and a
+    /// no wait (`Self::faces_hold_input`): a peer writes what it declares right behind its answer, and a
     /// program's first call finds it told, whenever the session's reader comes to run. That takes as
     /// many reads as read through a link's whole buffer at most, so a peer that keeps sending holds no
     /// open. A session such input ends, by the peer's Close, is no session to open.
@@ -10524,9 +10534,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut short,
                 );
             }
-            if waits_us.is_none() && walks != 0 && self.holds_input() {
+            if waits_us.is_none() && walks != 0 && self.faces_hold_input() {
                 walks = walks.wrapping_sub(1);
-                waits_us = Some(0);
+                waits_us = Some(HELD_READ_US);
             }
             let Some(most_us) = waits_us else {
                 break;
