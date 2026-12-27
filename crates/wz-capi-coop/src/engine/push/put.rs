@@ -520,6 +520,11 @@ pub(in crate::engine) struct Decided<'r> {
     pub(in crate::engine) reach: Reach<'r>,
 }
 
+/// What a put to the session's faces is answered: what its take decided, `None` where it made none,
+/// and how many its legs reached or why they did not.
+#[cfg(any(wz_face_places, wz_send_lock))]
+type PutAnswer<'p> = (Option<Answer<'p>>, Result<usize, FanoutError>);
+
 /// What the take of a put leaves its legs, which are sent once it let the session go
 /// (`Session::take_for_faces`).
 #[cfg(wz_face_places)]
@@ -3136,7 +3141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
         #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
-    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+    ) -> PutAnswer<'p> {
         let (taken, reached) = match self.take_for_faces(
             put,
             droppable,
@@ -3289,7 +3294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
         report: wz_session_core::link_report::ReportRef<'p>,
-    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+    ) -> PutAnswer<'p> {
         let reported = link_report::ReportedLegs::new(report);
         self.put_on_faces(
             put,
@@ -3316,7 +3321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
         #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
-    ) -> Result<(TakenPut<'p>, DroppedOn), (Option<Answer<'p>>, Result<usize, FanoutError>)> {
+    ) -> Result<(TakenPut<'p>, DroppedOn), PutAnswer<'p>> {
         // A session whose transport is its group builds no face's leg: its put is the group's one
         // write, and no face's row is looked at.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
@@ -3522,7 +3527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
         remote: bool,
-    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+    ) -> PutAnswer<'p> {
         // The put's one wait, which every pass of its legs spends.
         let wait = &SendWait::of(droppable);
         // A put that goes to no peer is decided by the take alone.
