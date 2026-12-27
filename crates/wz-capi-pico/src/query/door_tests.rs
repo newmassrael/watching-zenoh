@@ -729,6 +729,10 @@ fn a_puts_attachment_and_a_dels_each_ride_their_reply() {
 /// and heard by the get once the program takes bytes again, no refused one among them. Turned red
 /// by a reply that went to nobody answered `Z_OK` (`reply_code`, or an engine that tells it of
 /// none), or by a refused door that leaves the caller holding what it moved.
+///
+/// Not where each face sends under a place of its own: the reply then waits in its call for room, on
+/// the world's time, which only the calling thread would move (`StillClock::read_ns`).
+#[cfg(not(feature = "face-send-places"))]
 #[test]
 fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
     /// More bytes of replies than a link of the build holds unsent.
