@@ -53,9 +53,6 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
-#[cfg(feature = "shared-application-half")]
-use crate::entity_ids::NodeIds;
-
 #[cfg(test)]
 mod take_u32_id_tests {
     use super::*;
@@ -936,13 +933,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// where a replay's turn notes what it sends, and never the other way round.
     #[cfg(feature = "session-reconnect")]
     declaration_sync: R::OwnLock<DeclarationSync>,
-    /// The node's ids, for a link of a node whose faces share an application half: the token,
-    /// interest and entity ids are taken from them in place of the three counters here, so every
-    /// link of the node numbers from one space ([`NodeIds`]). `None` for a session alone, which
-    /// numbers its own. Installed before the session declares or asks anything
-    /// ([`SessionLinkActions::share_node_ids`]).
-    #[cfg(feature = "shared-application-half")]
-    node_ids: R::Mutex<Option<alloc::sync::Arc<NodeIds>>>,
     /// R311y205 (transport-multilink IMPL-2b-iii) — the aggregation link set: the
     /// `R::Shared<LinkState>` of every physical link that carries this ONE logical
     /// session (the wz mirror of zenoh's `TransportUnicastUniversal.links`). Each
@@ -5021,8 +5011,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // From 1: the id 0 is a router's (`alloc_next_token_id`), and a counter at zero is
                 // of a place no kernel was made in (`Self::kept_params_place`).
                 next_outbound_token_id: AtomicU64::new(1),
-                #[cfg(feature = "shared-application-half")]
-                node_ids: R::new_mutex(None::<alloc::sync::Arc<NodeIds>>),
                 // R311y205 (IMPL-2b-iii) — the aggregation link set starts
                 // EMPTY. A single-link session (every non-aggregating open,
                 // incl feature-on max_links=1) never registers a link here, so
@@ -15403,10 +15391,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub type TokenId = u32;`): `None` once every one has been handed
     /// out, where upstream's counter wraps onto ids a live token may hold.
     pub fn alloc_next_token_id(&self) -> Option<u32> {
-        #[cfg(feature = "shared-application-half")]
-        if let Some(ids) = self.shared_node_ids() {
-            return ids.take();
-        }
         take_u32_id(&self.next_outbound_token_id)
     }
 
@@ -15418,10 +15402,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (cross-session collisions are keyed out by the accompanying zid).
     /// `None` once every `u32` has been handed out, as for a token id.
     pub fn alloc_next_entity_id(&self) -> Option<u32> {
-        #[cfg(feature = "shared-application-half")]
-        if let Some(ids) = self.shared_node_ids() {
-            return ids.take();
-        }
         take_u32_id(&self.next_outbound_entity_id)
     }
 
@@ -15447,25 +15427,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
-        #[cfg(feature = "shared-application-half")]
-        if let Some(ids) = self.shared_node_ids() {
-            return ids.take();
-        }
         take_u32_id(&self.next_outbound_interest_id)
-    }
-
-    /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a
-    /// link of a node whose faces share an application half, installed before its session
-    /// declares or asks anything, so that no id of the link's own counters is out.
-    #[cfg(feature = "shared-application-half")]
-    pub fn share_node_ids(&self, ids: alloc::sync::Arc<NodeIds>) {
-        R::with_mutex_mut(&self.node_ids, |slot| *slot = Some(ids));
-    }
-
-    /// The node's ids where this link takes its ids from them ([`Self::share_node_ids`]).
-    #[cfg(feature = "shared-application-half")]
-    fn shared_node_ids(&self) -> Option<alloc::sync::Arc<NodeIds>> {
-        R::with_mutex_mut(&self.node_ids, |slot| slot.clone())
     }
 
     /// R121e — encode + dispatch a `Push` (literal keyexpr, `Put`

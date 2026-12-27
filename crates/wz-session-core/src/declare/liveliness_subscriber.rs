@@ -187,32 +187,6 @@ pub trait LocalLivelinessSubscribers {
         let _ = interest_id;
         RowLinks::ANY
     }
-
-    /// Hand `deliver` each row a peer token's news on `keyexpr` from `from` is told to, the
-    /// news changing its key's holders as `holding` says: how many. Subscribers that hear one
-    /// peer's table are told every one, as [`Self::fire_matching`] hands the rows the news's face
-    /// reaches; a half several faces share counts each key's holders by the link of their face and
-    /// tells a row a key's `Put` at its first holder among the faces the row admits and its
-    /// `Delete` at the last, since a token on a key is present while any face holds one.
-    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
-    where
-        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
-        Self: Sized,
-    {
-        let _ = holding;
-        let face = from.face;
-        let admits = move |links: RowLinks| links.admits(face);
-        self.fire_matching(keyexpr, from.historical, admits, deliver)
-    }
-
-    /// The id a row is told a peer token's news under ([`Self::fire_news`]), the token being
-    /// `token_id` on the link of its face: that id where the rows hear one peer's table. A half
-    /// several faces share tells a key and not a token, so its every `Put` and `Delete` carries
-    /// `0`, the id its history replay names a key by, and a subscriber that pairs a `Delete`
-    /// with the `Put` it was told finds the one whichever face's token made it.
-    fn token_id_told(&self, token_id: u64) -> u64 {
-        token_id
-    }
 }
 
 /// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
@@ -251,31 +225,6 @@ impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
     fn links_of(&self, interest_id: u64) -> RowLinks {
         (**self).links_of(interest_id)
     }
-
-    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
-    where
-        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
-    {
-        (**self).fire_news(keyexpr, holding, from, deliver)
-    }
-
-    fn token_id_told(&self, token_id: u64) -> u64 {
-        (**self).token_id_told(token_id)
-    }
-}
-
-/// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
-/// it, which a half several faces share counts ([`LocalLivelinessSubscribers::fire_news`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holding {
-    /// A peer's table bound a token on the key: its `Put`.
-    Gained,
-    /// A peer's table let go of a token it held on the key, retracted or lost with its link: its
-    /// `Delete`.
-    Lost,
-    /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
-    /// changes no holder.
-    Unheld,
 }
 
 /// Where a peer token's news comes from, as a row judges whether it is told: whether it answers a
@@ -296,16 +245,6 @@ impl NewsFrom {
         historical: false,
         face: FaceLink::UNNAMED,
     };
-}
-
-impl Holding {
-    /// The sample a row is told of the news.
-    pub fn kind(self) -> LivelinessSampleKind {
-        match self {
-            Self::Gained => LivelinessSampleKind::Put,
-            Self::Lost | Self::Unheld => LivelinessSampleKind::Delete,
-        }
-    }
 }
 
 /// How a liveliness subscriber's row is told a sample through the context `X` the fan is handed:
@@ -361,14 +300,13 @@ impl<X, Id> LivelinessDelivered<X, Id> for core::convert::Infallible {
 /// table is borrowed past the lock.
 #[cfg(feature = "storage-profile")]
 pub struct TokenNews {
-    /// What the news does to the holders of its key, which names the sample's kind too.
-    holding: Holding,
+    kind: LivelinessSampleKind,
     token_id: u64,
     historical: bool,
     /// Of the static policy whatever the build's profile: the news is written for each token a
     /// peer declares or retracts after the open, which takes no heap.
     key: KeyexprRow,
-    /// The link of the face the token came over, which a row of a half several faces share hears
+    /// The link of the face the token came over, which a row of a table several faces share hears
     /// it through only when its links admit it ([`RowLinks::admits`]).
     link: FaceLink,
     /// The last entity id the session handed out as the token was read ([`Self::read_after`]).
@@ -379,7 +317,7 @@ pub struct TokenNews {
 impl Default for TokenNews {
     fn default() -> Self {
         Self {
-            holding: Holding::Gained,
+            kind: LivelinessSampleKind::Put,
             token_id: 0,
             historical: false,
             key: KeyexprRow::new_static(),
@@ -394,7 +332,7 @@ impl TokenNews {
     /// The sample each row the token reaches is handed.
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
-            kind: self.holding.kind(),
+            kind: self.kind,
             keyexpr: self.key.as_str(),
             token_id: self.token_id,
         }
@@ -406,12 +344,6 @@ impl TokenNews {
     /// Unsaid, every history reads the token.
     pub fn read_after(&mut self, given: crate::wire_id::EntityId) {
         self.given = given;
-    }
-
-    /// What the news does to the holders of its key: a token bound, let go of, or retracted
-    /// though no table held it, which a half several faces share counts apart.
-    pub fn holding(&self) -> Holding {
-        self.holding
     }
 
     /// Whether the token answers a CURRENT interest, which only the rows that asked for history
@@ -450,7 +382,7 @@ impl TokenNews {
             return false;
         };
         match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed) {
-            Ok(Some(key)) => self.write(Holding::Gained, key, decl.id, historical, link),
+            Ok(Some(key)) => self.write(LivelinessSampleKind::Put, key, decl.id, historical, link),
             _ => false,
         }
     }
@@ -460,7 +392,7 @@ impl TokenNews {
     /// of the same bound always does.
     fn write(
         &mut self,
-        holding: Holding,
+        kind: LivelinessSampleKind,
         keyexpr: &str,
         token_id: u64,
         historical: bool,
@@ -470,7 +402,7 @@ impl TokenNews {
         if self.key.push_str(keyexpr).is_err() {
             return false;
         }
-        self.holding = holding;
+        self.kind = kind;
         self.token_id = token_id;
         self.historical = historical;
         self.link = link;
@@ -509,43 +441,12 @@ where
     })
 }
 
-/// `tell_reached` of a peer token's news that changes its key's holders as `holding` says, told
-/// to the rows the subscribers say it is (`LocalLivelinessSubscribers::fire_news`): how many.
-#[cfg(feature = "storage-profile")]
-fn tell_holding<L: LocalLivelinessSubscribers, X>(
-    subs: &mut L,
-    cx: &mut X,
-    holding: Holding,
-    keyexpr: &str,
-    held: Option<&crate::key_arena::KeyRef>,
-    token_id: u64,
-    from: NewsFrom,
-) -> usize
-where
-    L::Sink: LivelinessDelivered<X, L::RowId>,
-{
-    let kind = holding.kind();
-    let token_id = subs.token_id_told(token_id);
-    subs.fire_news(keyexpr, holding, from, |id, row| {
-        L::Sink::tell_held(
-            cx,
-            id,
-            row,
-            LivelinessSample {
-                kind,
-                keyexpr,
-                token_id,
-            },
-            held,
-        )
-    })
-}
-
-/// What a token's reading hands what it found to (`RemoteTokens::read_token_view`): what the token
-/// does to its key's holders, the key it is told under, the key of the session's key arena its row
+/// What a token's reading hands what it found to (`RemoteTokens::read_token_view`): whether
+/// the token came or went, the key it is told under, the key of the session's key arena its row
 /// keeps where the policy keeps one there, and its id; whether the token was told.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-type TokenTold<'t> = dyn FnMut(Holding, &str, Option<&crate::key_arena::KeyRef>, u64) -> bool + 't;
+type TokenTold<'t> =
+    dyn FnMut(LivelinessSampleKind, &str, Option<&crate::key_arena::KeyRef>, u64) -> bool + 't;
 
 /// Per-subscriber slot. Private to this module; consumers interact
 /// through [`LivelinessSubscriberRegistry::register`] /
@@ -580,7 +481,7 @@ struct LivelinessSubscriberSlot<C: LivelinessSampleSink, P: Storage = Profile> {
     /// responder never sends — that was the pre-R311xx bug).
     history_complete: bool,
     /// The links the subscriber is told a peer's token through: zero-sized, and every link,
-    /// without `shared-application-half`.
+    /// without `link-sets`.
     links: RowLinks,
 }
 
@@ -1035,34 +936,6 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         crate::table_view::TableView::new(self.peer.kind(), &self.keys)
     }
 
-    /// The two halves apart: the application's `LivelinessSubscriberTable<C, P>` and the peer's `RemoteTokens<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
-    pub fn split_mut(
-        &mut self,
-    ) -> (
-        &mut LivelinessSubscriberTable<C, P>,
-        crate::table_view::TableViewMut<'_, RemoteTokens<P>>,
-    ) {
-        (
-            &mut self.table,
-            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &LivelinessSubscriberTable<C, P>,
-        crate::table_view::TableView<'_, RemoteTokens<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
-        )
-    }
-
     /// [`RemoteTokens::limit_to`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn limit_peer_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
@@ -1345,7 +1218,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     }
 
     /// [`Self::register_unreplayed`] of a subscriber told a peer's token only through the links
-    /// `links` admits: what a half several faces share keeps for a subscriber restricted to some
+    /// `links` admits: what a table several faces share keeps for a subscriber restricted to some
     /// links.
     pub fn register_unreplayed_linked(
         &mut self,
@@ -2021,7 +1894,7 @@ impl<P: Storage> RemoteTokens<P> {
             body,
             peer_keyexpr_table,
             BEFORE_EVERY_ROW,
-            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+            &mut |kind, key, held, id| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
     }
 
@@ -2061,7 +1934,7 @@ impl<P: Storage> RemoteTokens<P> {
             peer_keyexpr_table.into(),
             BEFORE_EVERY_ROW,
             (&mut composed).into(),
-            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+            &mut |kind, key, held, id| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
     }
 
@@ -2366,14 +2239,13 @@ impl<P: Storage> RemoteTokens<P> {
         let held = bound
             .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
-        DeclareCame::moving(told(Holding::Gained, resolved, held, id))
+        DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
     }
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
     /// keyexpr the table held for the id or, for an id it never held, the one the retraction
     /// carries (`named` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
-    /// names no key. A retraction of a token no table held changes no holder of its key
-    /// ([`Holding::Unheld`]).
+    /// names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
@@ -2386,15 +2258,10 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> bool {
         let (id, removed) =
             self.unbind_undeclared(keys, id, named, peer_keyexpr_table, composed.lent());
-        let holding = if removed.is_some() {
-            Holding::Lost
-        } else {
-            Holding::Unheld
-        };
         Self::retracted_key(removed.as_ref(), named, peer_keyexpr_table, composed).is_some_and(
             |key| {
                 told(
-                    holding,
+                    LivelinessSampleKind::Delete,
                     key,
                     removed.as_ref().and_then(crate::bounded::KeyBacking::held),
                     id,
@@ -2415,7 +2282,13 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> bool {
         let (keys, link) = lent.parts();
         while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
-            if news.write(Holding::Lost, keyexpr.as_ref(), id, false, link) {
+            if news.write(
+                LivelinessSampleKind::Delete,
+                keyexpr.as_ref(),
+                id,
+                false,
+                link,
+            ) {
                 return true;
             }
         }
@@ -2463,10 +2336,10 @@ impl<P: Storage> RemoteTokens<P> {
                 // A link loss is a LIVE event — the peer's tokens are going
                 // away NOW — so it reaches every matching slot regardless of
                 // its history flag, exactly as the live `UndeclToken` fan does.
-                tell_holding(
+                tell_reached(
                     subs,
                     cx,
-                    Holding::Lost,
+                    LivelinessSampleKind::Delete,
                     keyexpr.as_ref(),
                     crate::bounded::KeyBacking::held(&keyexpr),
                     id,
@@ -4087,28 +3960,18 @@ mod tests {
         assert_eq!(keys_read(), start + 1, "CONTROL");
     }
 
-    /// A token's news says what it does to the holders of its key, as the subscribers told at once
-    /// are told it: a declaration gains it, a retraction of a token the table held and a lost
-    /// link's token let go of it, and a retraction of an id the table never held, told under the
-    /// key it carries, changes no holder. The CONTROL is the sample's kind, `Put` for the gain and
-    /// `Delete` for the other three. Turned red by the reading's choice of holding swapped for a
-    /// retraction (`told_undeclared`), or a lost link's token written as anything but let go of
-    /// (`take_lost`).
+    /// A token's news is a `Put` for a declaration, and a `Delete` for a retraction of a token the
+    /// table held, for one of an id it never held, told under the key it carries, and for a lost
+    /// link's token. Turned red by the kind `told_undeclared` or `take_lost` writes.
     #[cfg(all(feature = "storage-profile", feature = "unheld-token-retraction"))]
     #[test]
-    fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
+    fn a_tokens_news_is_a_put_as_it_comes_and_a_delete_however_it_goes() {
         let keys = crate::bounded::InlineKeys;
 
         let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
         let peer: &mut RemoteTokens = decls.kind_mut();
         let mut news = TokenNews::default();
-        let told = |news: &TokenNews| {
-            (
-                news.holding(),
-                news.sample().kind,
-                news.sample().keyexpr.to_string(),
-            )
-        };
+        let told = |news: &TokenNews| (news.sample().kind, news.sample().keyexpr.to_string());
         let declare = |id: u64, key: &str| {
             DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
         };
@@ -4121,12 +3984,8 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Gained,
-                LivelinessSampleKind::Put,
-                "t/a".to_string()
-            ),
-            "CONTROL: a declaration gains its key"
+            (LivelinessSampleKind::Put, "t/a".to_string()),
+            "a declaration"
         );
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
@@ -4137,11 +3996,7 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Lost,
-                LivelinessSampleKind::Delete,
-                "t/a".to_string()
-            )
+            (LivelinessSampleKind::Delete, "t/a".to_string())
         );
         let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/b"))).body;
         assert!(peer.take_token(
@@ -4153,12 +4008,8 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Unheld,
-                LivelinessSampleKind::Delete,
-                "t/b".to_string()
-            ),
-            "a retraction of a token no table held changes no holder"
+            (LivelinessSampleKind::Delete, "t/b".to_string()),
+            "a retraction of a token no table held"
         );
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
@@ -4173,11 +4024,7 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Lost,
-                LivelinessSampleKind::Delete,
-                "t/c".to_string()
-            )
+            (LivelinessSampleKind::Delete, "t/c".to_string())
         );
         assert!(
             !peer.take_lost(
@@ -4196,7 +4043,13 @@ mod tests {
     fn a_token_news_holds_its_key_to_the_bound_on_every_profile() {
         let mut news = TokenNews::default();
         let at_bound = "k".repeat(caps::MAX_KEYEXPR_BYTES);
-        assert!(news.write(Holding::Gained, &at_bound, 3, false, FaceLink::UNNAMED));
+        assert!(news.write(
+            LivelinessSampleKind::Put,
+            &at_bound,
+            3,
+            false,
+            FaceLink::UNNAMED
+        ));
         let sample = news.sample();
         assert_eq!(
             (sample.kind, sample.keyexpr, sample.token_id),
@@ -4204,7 +4057,13 @@ mod tests {
         );
         let past = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         assert!(
-            !news.write(Holding::Lost, &past, 4, false, FaceLink::UNNAMED),
+            !news.write(
+                LivelinessSampleKind::Delete,
+                &past,
+                4,
+                false,
+                FaceLink::UNNAMED
+            ),
             "a key past the bound was held"
         );
     }
@@ -4920,7 +4779,7 @@ mod tests {
     /// `fire_matching` (the far and unnamed faces tell the restricted row), or on the face the set
     /// lends the token view (`SetLent`) read as `FaceLink::UNNAMED` by
     /// `dispatch_declare_historical` (the near face tells it no `Put`).
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_restricted_subscriber_hears_a_peers_token_only_through_a_face_its_links_name() {
         let keys = crate::bounded::InlineKeys;

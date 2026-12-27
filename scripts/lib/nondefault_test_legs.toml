@@ -11145,7 +11145,6 @@
 "wz-session-core:tests:::6836c700 session-reconnect" = ""
 "wz-session-core:tests:::6836c700 session-unicast" = ""
 "wz-session-core:tests:::6836c700 session-unicast-accept" = ""
-"wz-session-core:tests:::6836c700 shared-application-half" = ""
 "wz-session-core:tests:::6836c700 storage-profile" = ""
 "wz-session-core:tests:::6836c700 transport-batching" = ""
 "wz-session-core:tests:::6836c700 transport-fragmentation" = ""

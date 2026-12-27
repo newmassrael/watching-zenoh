@@ -2177,7 +2177,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # The reading of a socket's `std::io::Error` into why its link went, the table the cooperative
 # engine reads its host's numbers through too.
 wz-link-cause = { path = "../wz-link-cause", features = ["std"] }
-wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "tcp-mss-batch", "declaration-sync-watch", "link-admission", "shared-application-half"] }
+wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "tcp-mss-batch", "declaration-sync-watch", "link-admission"] }
 # The admin space a node answers from (§5.23): the `local_data` view, every admin leg and the
 # config-write decoder, the server layer's (server-layer split, step 7). Pulled by
 # `adminspace-core`, which every admin feature here composes.

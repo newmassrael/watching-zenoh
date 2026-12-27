@@ -1655,7 +1655,6 @@
 "feature wz-session-core session-unicast-accept" = "unclassified"
 "feature wz-session-core session-unicast-open" = "unclassified"
 "feature wz-session-core sha256-compact" = "unclassified"
-"feature wz-session-core shared-application-half" = "unclassified"
 "feature wz-session-core shared-key-ids" = "unclassified"
 "feature wz-session-core sourced-tokens" = "unclassified"
 "feature wz-session-core south-subregions" = "unclassified"
