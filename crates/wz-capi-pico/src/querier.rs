@@ -1087,7 +1087,7 @@ mod handle_tests {
     /// through a querier answers with no session, its closure let go of, a matching status is
     /// refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration answers `Z_OK`, as zenoh-pico's
     /// does, and leaves the block null. Turned red by a handle that counts the engine
-    /// (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past the session's
+    /// (`EngineHold::weak` in `door::write_handle`): the engine then stands past the session's
     /// drop; and by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`).
     #[test]
     #[cfg_attr(
