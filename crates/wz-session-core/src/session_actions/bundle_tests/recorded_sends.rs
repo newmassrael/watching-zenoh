@@ -23,12 +23,21 @@ pub(super) struct RecordingLink {
     /// The number of frames handed over at each raising of the fence.
     fences: Mutex<Vec<usize>>,
     /// Whether it writes each batch behind its length, as a stream does.
-    pub(super) streamed: bool,
+    streamed: bool,
     /// The bound of the datagrams it carries best-effort frames on beside its stream, if it does.
-    pub(super) companion: Option<usize>,
+    companion: Option<usize>,
 }
 
 impl RecordingLink {
+    /// One that writes lengths, beside datagrams of `companion` bytes if it carries any.
+    pub(super) fn streamed(companion: Option<usize>) -> Self {
+        Self {
+            streamed: true,
+            companion,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn frames(&self) -> Vec<(Vec<u8>, Reliability, Priority)> {
         self.frames.lock().expect("no send panicked").clone()
     }

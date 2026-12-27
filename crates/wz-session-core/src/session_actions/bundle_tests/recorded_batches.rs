@@ -107,11 +107,7 @@ const BATCH: usize = 128;
 /// a frame that fills the batch, which the peer drops, or by a budget short of it.
 #[test]
 fn a_streams_frame_leaves_its_batch_the_room_of_the_length() {
-    let streamed = RecordingLink {
-        streamed: true,
-        ..Default::default()
-    };
-    let session = with_peer_batch(streamed, Some(BATCH as u16));
+    let session = with_peer_batch(RecordingLink::streamed(None), Some(BATCH as u16));
     let length = crate::link::STREAM_BATCH_LENGTH_BYTES;
     assert_eq!(session.0.negotiated_batch_mtu(), BATCH);
     assert_eq!(session.0.batch_envelope_bytes(), length);
@@ -126,11 +122,7 @@ fn a_streams_frame_leaves_its_batch_the_room_of_the_length() {
 #[test]
 fn a_datagram_beside_a_stream_bounds_the_best_effort_frames_alone() {
     const COMPANION: usize = 60;
-    let link = RecordingLink {
-        streamed: true,
-        companion: Some(COMPANION),
-        ..Default::default()
-    };
+    let link = RecordingLink::streamed(Some(COMPANION));
     let session = with_peer_batch(link, Some(BATCH as u16));
     let length = crate::link::STREAM_BATCH_LENGTH_BYTES;
     for (class, budget, envelope) in [
