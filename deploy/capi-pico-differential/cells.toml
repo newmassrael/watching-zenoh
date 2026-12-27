@@ -1640,10 +1640,10 @@
 # zenoh-pico's dialler takes the smaller of the two, so it lets a quiet peer of a longer lease go before
 # that peer owes it a word, and its listener keeps its own, so it holds a dead peer past the lease that
 # peer said. wz holds each peer for the lease it said on either side.
-"z_open 0 scene-accepted-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
 # zenoh-pico's lease task turns once a lease and keeps a peer heard since its last turn, so a peer that
 # dies is found up to two of its leases after its last word. wz stamps each receipt whether or not it
 # reads the stamp, so it knows the instant the lease has passed at no cost, and lets the peer go then.
+"z_open 0 scene-accepted-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_open 0 scene-dead-peer" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;` against `io/zenoh-transport/src/unicast/universal/link.rs` @ `lease_tracker.reset();` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_dead_peer_is_found_late_on_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_open 0 scene-dialled-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
 
