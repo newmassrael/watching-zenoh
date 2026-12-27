@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open asks a configuration only what the configuration states. One reading says whether any of the open's questions has something to judge: an endpoint that is not over tcp, a listener, a role that is not a client's, a group, a link set, a catalogue, a TLS key, a document that asks for the program's transport where none is handed, or a policy whose value a question reads. A configuration that states none of them takes the constant answers, with the key ids it states admitted and its key-wire form judged; every other goes through the one body that holds the questions, in the order and with the codes they had.
+'''
+changes = '''
+- crates/wz-capi-pico/src/session.rs: the questions of the open's reading are one cold body, a configuration that states nothing they judge takes a plain way past it, and one function admits the tables on both ways
+- crates/wz-capi-pico/src/config.rs, config_policy.rs, session_groups.rs: whether a configuration, its document and its groups state something the open judges, each field and each table named
+- crates/wz-capi-pico/src/tls_config.rs: the material a configuration states, and the answer for one that states none, are read by the open
+- docs/size/steps/reloc-free.md, deploy/size-steps: the step SF1 and its register row; the measured sizes of OD-21
+'''
+verification = '''
+- wz-capi-pico with the profile features: the tests of the open's reading, the configuration, its policies, its TLS keys and the policy document, 334 passed, 0 failed, 3 ignored, on the sources before the default form's unused parameters were named so
+- cargo check of wz-capi-pico in its default form: passes on the tip, after two unused parameters of that form were named so
+- clippy was not run on this item; the lanes that judge a landing run it
+- the static gates and the landing preflight: pass on the tip
+'''
+carry = '''
+- the image sizes were not read when this was handed over; they are filed in the step's row by the next step
+- the lines and instructions of a prepare are not measured yet; the estimate is about 24 code lines of every session's prepare
+- a build without the program's transport asks its questions of every configuration as before
+'''
