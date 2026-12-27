@@ -1255,11 +1255,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/link_collision.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_interfaces.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/link_ring_fd.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_rx_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_datagram.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_pool.rs` | S10 | |
-| `crates/wz-runtime-tokio/src/link_rx_window.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_socket.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_tx_pool.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/linkstate_routes.rs` | S4 | |
@@ -1345,8 +1343,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/udp_reliable_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/unixpipe_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/unixsock_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/uring.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/uring_reactor.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/vsock_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/writer_queue.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/ws_pipeline.rs` | S5 | |

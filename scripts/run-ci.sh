@@ -523,6 +523,9 @@ source scripts/lib/lane-forms.sh
 # tree beside it).
 # shellcheck source=scripts/lib/zenoh-c-fixture.sh
 source scripts/lib/zenoh-c-fixture.sh
+# What raises the lockable memory a lane's shared-memory tests need.
+# shellcheck source=scripts/lib/memlock.sh
+source scripts/lib/memlock.sh
 
 # ─── Artefact collection (R311y736, N28) ────────────────────────────
 #
@@ -4530,6 +4533,8 @@ layer_c0_test_discipline() {
     _runci_leg zephyr_fault.selftest -- python3 scripts/lib/zephyr_fault.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
+    # What a lane asks for when it raises its lockable memory, with a `sudo` stub that records it.
+    _runci_leg memlock.selftest -- bash scripts/lib/memlock.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
@@ -6607,8 +6612,7 @@ layer_c0_test_discipline() {
     # host-restricted feature runs on. `platform-macos` / `platform-windows` claim
     # wz runs there, and the only execution evidence was one link (TCP) on the
     # `portability` job; nothing said what those hosts owed, so a Windows build
-    # naming `transport-link-unixsock` failed with twelve errors and one naming
-    # `runtime-tokio-uring` with fifty-four, neither on any lane.
+    # naming `transport-link-unixsock` failed with twelve errors, on no lane.
     #
     # The SELFTEST and the wz arms run here; the UPSTREAM arm needs the pinned
     # source and is REQUIRED in Layer Z, the same split as the link-axis gate
@@ -8916,9 +8920,7 @@ layer_c0e_inventory_tag_reader() {
 
     _c0e_unbuilt() {
         local rc=0
-        # POSITIVE — the tag as the store actually spelled it when it had live
-        # users. Read directly off the store at 5a67b235^, not recalled:
-        # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
+        # POSITIVE — the tag as the store spells it.
         _c0e_reads yes unbuilt runtime-tokio-uring \
             "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" || {
             echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
@@ -9525,18 +9527,10 @@ layer_c1ab_cargo_test_vsock() {
     _runci_leg build -- _c1ab_build_vsock_tests
     _runci_leg clippy -- _c1ab_clippy_vsock
     if [[ -c /dev/vsock ]]; then
-        # R2751 — `runtime-tokio-uring` JOINS THIS LEG's features, and the reason is
-        # the one R2748 paid for: a test the lane does not COMPILE is run by
-        # nothing while the lane keeps passing. `a_wired_vsock_half_names_its_
-        # descriptor` asserts that vsock hands the ring the socket's own fd — the
-        # parity `runtime-tokio-uring` closed against upstream's vsock link — and it
-        # is gated on that feature, which this leg did not carry. It needs no ring
-        # and no memlock (it asks the HALF, not a reactor), so the only cost is
-        # compiling the uring modules on a host that already has /dev/vsock.
         _runci_leg round-trip --after build -- _runci_guarded_test \
             "Layer C1ab vsock dial/accept round-trip" \
             cargo test -p wz-runtime-tokio \
-            --features transport-link-vsock,runtime-tokio-uring \
+            --features transport-link-vsock \
             --lib vsock_pipeline -- --ignored
     else
         # The hosted job that runs C1ab has no /dev/vsock. What the leg would have
@@ -16046,169 +16040,6 @@ layer_c1bf_cargo_clippy_all_features() {
 # constants -- so a lane that only ran the 4x64 unit dims would never construct
 # the 32 MiB arena, which is exactly the configuration that stack-overflowed
 # before `heap_pool` existed.
-# ─── Layer C1br — runtime-tokio-uring, ARCHITECTURE §9.5 row 3 ───────
-#
-# R311y589. The inventory entry for this atom said it "needs an ARMING FLAG with
-# a hosted hard-fail before it can be a lane", and that condition is what this
-# lane implements rather than works around.
-#
-# io_uring is a KERNEL capability, so a box without it is a provisioning fact
-# and a SKIP is the honest local answer. A SKIP is also green, which is the
-# R311y265 masked-skip burn — so hosted (or `WZ_URING_REQUIRE=1`) turns the same
-# absence into a FAIL. Same idiom as WZ_LINT_REQUIRE / WZ_QZ_REQUIRE / WZ_A3_-
-# REQUIRE, and it is a bare string contract across two files: the token here
-# must match ci.yml's `env:`.
-#
-# The probe is a real `io_uring_setup`, not a kernel-version comparison: the
-# syscall is what the feature needs, and a container can refuse it on a kernel
-# whose version string says it should work.
-#
-# ─── R311y593 — the probe measured the WRONG capability ──────────────────────
-#
-# `io_uring_setup` succeeding does not mean the lane can run. Registering fixed
-# buffers PINS them, and pinned pages are charged to RLIMIT_MEMLOCK; the pool was
-# 32 x 1 MiB, so the lane needed 32 MiB of lockable memory that `io_uring_setup`
-# never asks for. (R2746: the adapter now registers the LINK-RX table instead —
-# 64 x 65600, about 4.2 MB — so the requirement FELL by roughly eight times. The
-# shape of the problem is unchanged and the number is still never written down
-# here; `uring-memlock.sh` reads it from the generated pool.)
-# Hosted run 31193705276 failed exactly there — ENOMEM out of
-# `register_buffers` — while every local run passed on a workstation whose limit
-# is 3.9 GiB. A machine-dependent baseline that only hosted could see.
-#
-# So the probe now exercises the LEG THE LANE NEEDS: a real
-# `io_uring_register(IORING_REGISTER_BUFFERS)` of the required size. And because
-# the limit is raisable, the lane PROVISIONS before it judges — soft up to hard,
-# then `prlimit` if passwordless sudo is available, which on a CI runner it is.
-# Only after both does an absence become a verdict, and the three exit codes keep
-# "no io_uring" (provisioning) apart from "ENOMEM" (provisioning) and apart from
-# any other errno (a defect, which is a FAIL everywhere and never a SKIP).
-# The raising, the dims and the probe are `scripts/lib/uring-memlock.sh`; what
-# stays here is this lane's own VERDICT POLICY. Every test that starts a ring is
-# this lane's: `nondefault-tests-gate.sh`'s wide `wz-runtime-tokio` leg builds
-# them too and names them in SKIPS, because it asks its machine for nothing.
-# shellcheck source=scripts/lib/uring-memlock.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
-
-layer_c1br_uring_fixed_buffers() {
-    _c1br_cargo() {
-        (cd crates && cargo "$@")
-    }
-    # ⚠ Provision in THIS shell: `ulimit` is a property of the process and its
-    # children, so the cargo runs below inherit it only because they are started
-    # from here: a leg runs in this shell, not in a child of its own.
-    _c1br_provision() {
-        local rc why
-        uring_memlock_provision "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-        rc=$?
-        if (( rc != 0 )); then
-            why="$URING_MEMLOCK_WHY"
-            if (( rc == 4 )); then
-                echo "  C1br FAIL: ${why}" >&2
-                return 1
-            fi
-            if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-                echo "  C1br FAIL: ${why}, and WZ_URING_REQUIRE/GITHUB_ACTIONS is set" >&2
-                return 1
-            fi
-            _runci_skip environment "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
-            _runci_leg_absent
-        fi
-    }
-    _runci_legs_open C1br || return 1
-    # R2755 — THE SELFTEST RUNS FIRST, and before the SKIP below, because it is
-    # the part of this lane that needs no io_uring. `uring_raise_memlock`'s
-    # privileged branch is reachable only where passwordless sudo exists, so on
-    # every box here it is dead code that no run grades; its guard was wrong for
-    # two rounds under that cover and hosted run 35488108252 is what it cost.
-    # The selftest drives the branch against a stub `sudo`, so the DECISION is
-    # graded wherever this lane is invoked — including on a host that cannot
-    # provision the ceiling, where only the legs that register a ring decline
-    # (`--after memlock-provision`) and the clippy and build legs still run.
-    _runci_leg uring-memlock.selftest -- bash scripts/lib/uring-memlock.sh --selftest
-    _runci_leg memlock-provision -- _c1br_provision
-    _runci_leg clippy-runtime-tokio-alltargets.runtime-tokio-uring -- \
-        _c1br_cargo clippy -p wz-runtime-tokio --features runtime-tokio-uring --all-targets --quiet -- -D warnings
-    # SERIALIZED, and that is a resource fact rather than a style choice: each
-    # registering test pins the WHOLE pool, so two of them in parallel ask for
-    # twice the pool and the second gets ENOMEM. Invisible on a box whose limit
-    # is gigabytes; it is what the lane hit the moment the limit was provisioned
-    # to exactly what one registration needs.
-    #
-    # ⚠ R2749 — AND SERIALIZING IS NOT SUFFICIENT, which this lane's own red
-    # proved. Hosted run 35488108252 failed HERE, under this `--test-threads=1`,
-    # with `soft=hard=8388608` against a `needed` of 4198400 — a limit at twice
-    # the requirement. MEASURED locally at that same ceiling: one registration
-    # alone passes, two SEQUENTIALLY in one process give `ok` then `ENOMEM`,
-    # and the whole lane gives 5 passed / 15 failed. The kernel releases a
-    # ring's pinned pages asynchronously after its fd closes, so the process
-    # outruns its own predecessor's reclaim; no thread count serializes that.
-    # `FixedSlotRing::register` now waits out a refusal it can PROVE transient
-    # (the limit admits the registration), and the ceiling this lane needs is
-    # therefore one registration's worth rather than "one per test at a time".
-    # The serialization stays because it bounds how much can overlap.
-    #
-    # ⚠ R2755 — AND THE WAIT IS NOT WHAT FIXED IT EITHER; the release was
-    # missing. "The kernel releases a ring's pinned pages asynchronously after
-    # its fd closes" describes the only release `FixedSlotRing` had, because the
-    # type that took the charge never gave it back. `impl Drop for
-    # FixedSlotRing` unregisters inside the drop, so the second registration in
-    # a sequence is not waiting for anything. MEASURED both ways under a ceiling
-    # of exactly one registration: with the impl the witness passes, with its
-    # body removed it fails with the same ENOMEM this lane redded on. The
-    # serialization and the wait are both kept, and both are now about a ceiling
-    # contended by ANOTHER process — which is what they always said and could
-    # not reach.
-    #
-    # ⚠ R2750 — A THIRD FILTER, and it is a THIRD MODULE rather than a third
-    # uring one: `stream_link::ring_selection::` holds the SELECTION POINT's
-    # witnesses — which body a link is given. They live under `stream_link`
-    # because that is the type that chooses, and they are a module of their own
-    # so this filter names them without dragging in `stream_link`'s framing
-    # suite, which has no ring in it. The paragraph below predicted exactly this
-    # ("adding a third uring module means adding a third filter"); the only
-    # thing it did not predict is that the third one would not be named `uring`.
-    #
-    # ⚠ R2748 — TWO FILTERS, because `uring::` DOES NOT MATCH `uring_reactor::`.
-    # A module-path filter covers everything under its module by construction,
-    # which is why `nondefault-tests-gate.sh` admits that spelling and refuses a
-    # bare name prefix — but `uring_reactor` is a SIBLING module, not a child,
-    # and the prefix `uring::` excludes it exactly as it should. R2748 added
-    # that module and its ten tests would have been run by nothing while this
-    # lane kept passing and kept printing a count, which is the shape that gate
-    # was written against. Both paths are named, so adding a third uring module
-    # means adding a third filter rather than hoping a prefix reaches it.
-    #
-    # R2855 — `--include-ignored`, because this lane OWNS one ignored test:
-    # `uring::tests::a_dropped_ring_returns_its_locked_pages_before_the_next_registration`
-    # measures a ceiling with under a page of slack, which only holds while
-    # nothing else of this UID registers. Serialized and filtered, this lane is
-    # that condition; a whole-`--lib` parallel lane (C1bn) is not, and redded it
-    # on the FIRST registration in hosted run 36064882812.
-    # The datagram link chooses its read body in `udp_pipeline`, so its
-    # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
-    # named here for the reason the third one is.
-    _runci_leg uring --after memlock-provision -- _runci_guarded_test "C1br uring" \
-        cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
-        --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
-        stream_link::ring_selection:: udp_pipeline::ring_selection::
-    # The datagram receive counted by the allocator with the dial half on the ring, and the control
-    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
-    # none, where the dialed links are read through tokio and the control has no worker to count.
-    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    _runci_leg datagram-receive-allocation --after memlock-provision -- \
-        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-tokio-uring,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The subset that has NO transport. R311y589 found a pre-existing dead-code
-    # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
-    # gates, and nothing selected a `reassembly`-without-transport build until
-    # this feature implied one.
-    _runci_leg build-runtime-tokio-nodefault.runtime-tokio-uring -- \
-        _c1br_cargo build -p wz-runtime-tokio --no-default-features --features runtime-tokio-uring --quiet
-    _runci_legs_close
-}
-
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
 #
 # Two capabilities, kept apart because they fail for different reasons and a
@@ -17436,8 +17267,8 @@ _c1bz_check_subset() {
 
 
 # container can grant CAP_NET_RAW to a non-root process and a root process can
-# be denied it by seccomp. Same arming-flag contract as C1br — a green SKIP on
-# hosted is the R311y265 masked-skip burn.
+# be denied it by seccomp. A green SKIP on hosted is the R311y265 masked-skip
+# burn.
 layer_c1bs_live_capture() {
     local bin="" runner=()
     _c1bs_cargo() {
@@ -26765,10 +26596,8 @@ layer_e6u_peer_unixpipe_forward() {
 # claims about the data plane are held by counters in the router's own tests.
 #
 # THE BUILD IS PART OF THE MEASUREMENT: release profile, and the server feature
-# set `preset-ap-client,router-hat-router` WITHOUT `runtime-tokio-uring`, whose
-# 32 MiB registered buffer region per face would be what a many-connection run
-# measured instead. The test reads the demo's own BUILD FEATURES banner and
-# refuses both a missing `router-hat-router` and a present `runtime-tokio-uring`.
+# set `preset-ap-client,router-hat-router`. The test reads the demo's own BUILD
+# FEATURES banner and refuses a missing `router-hat-router`.
 # The build is one line, because the feature-closure scan unions the sets of the
 # `cargo build -p wz-ap-demo` lines of this file.
 #
@@ -27338,8 +27167,8 @@ layer_c1cc_api_compat_c() {
     local -x WZ_PICO_LIBRARY_FORM=default
     # The legs below compare the drop-in on the zenoh-c ABI's one engine, the cooperative one.
     local -x WZ_CAPI_C_ENGINE=coop
-    uring_raise_memlock $((64 * 1024 * 1024))
-    echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
+    memlock_raise $((64 * 1024 * 1024))
+    echo "  C1cc: RLIMIT_MEMLOCK soft=$(memlock_soft_bytes) hard=$(memlock_hard_bytes) bytes (-1 = unlimited)"
     _c1cc_in_crates() {
         (cd crates && "$@")
     }
@@ -29056,15 +28885,14 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
-# runner grants 8 MiB (`uring-memlock.sh` measured `soft=8388608 hard=8388608`), and two tests of
+# runner grants 8 MiB (`soft=8388608 hard=8388608`), and two tests of
 # `zenoh_codec_shm_core` failed there with `OS error 12` in BOTH crates (run 40214179507), while
 # every dev box grants GiB and never sees it. MEASURED the same on a build host with
-# `prlimit --memlock=8388608`: the same failures. The raise is the one the io_uring lanes make, for
-# the same reason, so it is that file's function rather than a second spelling of it; the limit
+# `prlimit --memlock=8388608`: the same failures. The raise is Layer C1cc's, `scripts/lib/memlock.sh`; the limit
 # belongs to this shell and its children, so it is made here and not in a lane's own shell.
 layer_e18_zenoh_family_conformance() {
-    uring_raise_memlock $((64 * 1024 * 1024))
-    echo "  E18: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
+    memlock_raise $((64 * 1024 * 1024))
+    echo "  E18: RLIMIT_MEMLOCK soft=$(memlock_soft_bytes) hard=$(memlock_hard_bytes) bytes (-1 = unlimited)"
     _runci_legs_open E18 || return 1
     _runci_leg zenoh-result -- _runci_guarded_test "Layer E18 (differential, zenoh-result)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
@@ -30605,7 +30433,6 @@ run_layer C1st layer_c1st_abi_stamp || overall=1
 run_layer C1sp layer_c1sp_cross_platforms || overall=1
 run_layer C1bt layer_c1bt_capture_no_default_features || overall=1
 run_layer C1bq layer_c1bq_zero_copy_arena || overall=1
-run_layer C1br layer_c1br_uring_fixed_buffers || overall=1
 run_layer C1bs layer_c1bs_live_capture || overall=1
 run_layer C1bw layer_c1bw_analyze_cli || overall=1
 run_layer C1bx layer_c1bx_tls_record_oracle || overall=1

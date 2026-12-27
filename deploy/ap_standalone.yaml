@@ -1,7 +1,7 @@
 # deploy/ap_standalone.yaml — AP-only canonical skeleton
 #
-# Reference target: x86_64 Linux host with kernel ≥ 5.10 (io_uring
-# opt-in). Tokio reactor (mio epoll). No MCU peer.
+# Reference target: x86_64 Linux host. Tokio reactor (mio epoll).
+# No MCU peer.
 # Phase: D.1 (AP linux baseline; first AP target after MCU
 # zenoh-pico parity in Phase C14).
 #
@@ -150,12 +150,6 @@ machines:
         accept_rate_table_capacity: 128
         accepting_inactivity_timeout_ms: 1000
 
-      # Optional: io_uring opt-in driver. Phase D.1 stretch.
-      # udp_session_uring:
-      #   bind: "0.0.0.0:7448"
-      #   driver: tokio_uring          # requires kernel ≥ 5.10
-      #   ...
-
     # ---------------------------------------------------------------
     # session
     # ---------------------------------------------------------------
@@ -280,7 +274,6 @@ machines:
       target_plugin: ~                 # AP linux baseline does not
                                        # require a plugin; declare a
                                        # plugin file here for
-                                       # io_uring fixed-buffer or
                                        # netlink integration variants.
 
     # ---------------------------------------------------------------

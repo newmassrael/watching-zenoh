@@ -1356,7 +1356,6 @@
 "feature wz-runtime-tokio routing-router-hat" = "unclassified"
 "feature wz-runtime-tokio routing-routes" = "unclassified"
 "feature wz-runtime-tokio routing-token-tables" = "unclassified"
-"feature wz-runtime-tokio runtime-tokio-uring" = "unclassified"
 "feature wz-runtime-tokio runtime-zero-copy" = "unclassified"
 "feature wz-runtime-tokio scouting-active" = "unclassified"
 "feature wz-runtime-tokio scouting-responder" = "unclassified"
