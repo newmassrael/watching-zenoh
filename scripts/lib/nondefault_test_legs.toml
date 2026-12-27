@@ -1201,6 +1201,13 @@
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 group" = ""
 
+# The registry of the session's transports, by the places of its faces and of its groups
+# (`engine::face_stats::`).
+"wz-capi-coop:engine::face_stats:::8bcf74fb" = "wz-capi-coop|hook|engine::face_stats::|"
+"wz-capi-coop:engine::face_stats:::8bcf74fb admin-space" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb group" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb transport-stats" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the reach takes the face of each node.
 "wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241" = "wz-capi-coop|hook|engine::filter_scope::nodes_tests::|"
 "wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241 publish-targets" = ""
@@ -4198,6 +4205,15 @@
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 liveliness" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 model" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 router" = ""
+
+# What the links of a routing session counted (`transport-stats`, with the registry `admin-space`
+# reads), read under the model checker beside a thread that takes the session's lock under a face's
+# send place, with the wait each way the search has to find (`tests::router_role::counts::`).
+"wz-capi-coop:tests::router_role::counts:::30f5faea" = "wz-capi-coop|lane|tests::router_role::counts::|"
+"wz-capi-coop:tests::router_role::counts:::30f5faea admin-space" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea model" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea router" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea transport-stats" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.

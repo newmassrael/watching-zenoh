@@ -5798,7 +5798,7 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
 /// The session of the link `actions` reach while it stands, as [`stands_of`] reads it: a face's
 /// place keeps an ended link's actions until the next link takes it, and that link is none the
 /// session has.
-#[cfg(feature = "session-close-ingress")]
+#[cfg(any(feature = "session-close-ingress", feature = "transport-stats"))]
 fn standing<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkHandle<C, D>,
 ) -> Option<&LinkActions<C, D>> {
@@ -5943,6 +5943,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
 
     #[cfg(any(
         feature = "session-close-ingress",
+        feature = "transport-stats",
         all(
             any(wz_send_waits, wz_in_place),
             any(
@@ -6087,6 +6088,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // with its place waited for, as is what a plan's decision left a face owed.
     #[cfg(any(
         feature = "session-close-ingress",
+        feature = "transport-stats",
         all(
             any(wz_send_waits, wz_in_place),
             any(
@@ -9997,6 +9999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         feature = "router",
         feature = "session-close-ingress",
+        feature = "transport-stats",
         all(test, feature = "std")
     ))]
     #[inline(always)]
@@ -10008,6 +10011,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
             self.direct.walked()
+        }
+    }
+
+    /// Lend `read` each link of the session that stands, with the place of its face in the table of
+    /// faces. Each face's send place is waited for, as another thread may hold it for a write on
+    /// the link: called with nothing of the session held.
+    #[cfg(feature = "transport-stats")]
+    pub(super) fn each_standing(&self, mut read: impl FnMut(usize, &LinkActions<C, SinkOf<L>>)) {
+        // Where every face shares the session's lock, a face's link is lent under it.
+        #[cfg(wz_one_lock)]
+        let _session = self.live();
+        for face in self.turned() {
+            let _ = face.lend_actions(|actions| {
+                if let Some(actions) = standing(actions) {
+                    read(face.at(), actions);
+                }
+            });
         }
     }
 
