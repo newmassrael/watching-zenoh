@@ -11966,11 +11966,12 @@ const OPEN_ROWS_MOST: usize = 2656;
 #[cfg(all(feature = "host-pages", wz_queues_parted, wz_face_spans))]
 const PROGRAM_ROW_MOST: usize = 624;
 
-/// The most pages of its block the open of a session of one face and its first link write, by its
-/// links of zenoh-pico's batch: those from the block's start to the front of the face's row, and the
-/// two later rows meet in ([`ArenaPlan::place_on_pages`]).
+/// The most pages of its block the open of a session of one face and its first link write past
+/// those its state and its engine fill, by its links of zenoh-pico's batch: from the page the arena
+/// starts in to the one that holds the front of the face's row, and the two later rows meet in
+/// ([`ArenaPlan::place_on_pages`]). What the state and the engine fill is their build's features'.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
-const OPEN_PAGES_MOST: usize = 9;
+const OPEN_PAGES_MOST: usize = 5;
 
 /// The batch those links advertise.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
@@ -16006,14 +16007,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     };
 
-    /// Holds the pages the open of a session and of its first link write to [`OPEN_PAGES_MOST`],
-    /// where the block's pages are the system's, for a session that dials one endpoint and one
-    /// that listens on one for one face, and what of them lies past the faces' rows to one page for
-    /// each run of it: read off the layout as the open lays it out, so a row that pushes one over a
-    /// page's end, or the open's own past its last page, fails the build. A build whose limits
-    /// admit no such session, or no such batch, opens none.
+    /// The most pages of its block the open of a session and of its first link write past those its
+    /// state and its engine fill, where the block's pages are the system's, of a session that dials
+    /// one endpoint and one that listens on one for one face: read off the layout as the open lays it
+    /// out. What of them lies past the faces' rows takes one page for each run of it, so a row that
+    /// pushes one over a page's end fails the build. None for limits that admit no such session, or
+    /// no such batch: a build of them opens none.
     #[cfg(all(feature = "host-pages", wz_face_spans))]
-    pub(crate) const OPEN_PAGES_HELD: () = {
+    pub(crate) const OPEN_PAGES: usize = {
         let policy = wz_session_core::policy::SessionPolicy::defaults();
         let shapes = [
             crate::arena::PlanShape::dial_only(1, OPEN_PAGES_BATCH, &policy),
@@ -16025,6 +16026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::RUNTIME_BYTES,
         );
         let limits = LaidLimits::of(&SessionLimits::BUILD);
+        let mut most = 0;
         let mut left: &[crate::arena::PlanShape] = &shapes;
         while let Some((shape, rest)) = left.split_first() {
             let mut plan = ArenaPlan::vacant();
@@ -16034,15 +16036,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     front <= crate::arena::BLOCK_PAGE,
                     "a face's row is made in a page"
                 );
-                match plan.laid().opened_pages(holds.arena_at, front) {
-                    // A difference, not an assertion: the compiler states both numbers.
-                    Some(pages) => _ = OPEN_PAGES_MOST - pages,
-                    None => panic!("what a first link writes past its face's row passes a page"),
+                let Some(pages) = plan.laid().opened_pages(holds.arena_at, front) else {
+                    panic!("what a first link writes past its face's row passes a page")
+                };
+                let past = pages - holds.arena_at / crate::arena::BLOCK_PAGE;
+                if past > most {
+                    most = past;
                 }
             }
             left = rest;
         }
+        most
     };
+
+    /// Holds [`Self::OPEN_PAGES`] to [`OPEN_PAGES_MOST`].
+    // A difference, not an assertion: the compiler states both numbers.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const OPEN_PAGES_HELD: () = _ = OPEN_PAGES_MOST - Self::OPEN_PAGES;
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
     /// its links of the shape `links` ask of it, their cells, their queues and their wake, its
