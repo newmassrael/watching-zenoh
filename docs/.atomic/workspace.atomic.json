@@ -10952,6 +10952,76 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8303": {
+      "decision_summary": "A message that reached the dialling session in one read with the answer to its open is handed out, where it was lost.\n\nThe open read on behind the answer it waited for, for as long as its link held input. What came with the answer was so handed out inside the open, to a session no program could have subscribed on yet, and was gone. zenoh-pico's open reads up to the answer and its read task takes the rest, so a program that opens, declares its subscriber and then starts the task hears all of it. The accepting side never lost them, and neither did a session whose link comes up at its first run.\n\nThe reading on is deleted, with the bound of the walks it took. The open now ends at the answer it waited for in every form and every front end, and what lies behind stays in the link for the reads after it.\n\nIt had been put there for the race of the latency pair's own program: a publisher's first put or a querier's first get, made before the session's reader ran, found no declaration of the peer's and passed over. That promise is given up here. A put of no declared entity asks no filter and is sent. A publisher's and a querier's of the zenoh-pico interface pass over until the peer's declaration is read, as zenoh-pico's do, and that is a defect of its own, to be repaid right after this: until a peer said it told all it holds, the write is to be sent.\n\nA peer's Close right behind its answer no longer fails the open. The open returns, as zenoh-pico's does, and the first read after it meets the Close.",
+      "changes_bullets": [
+        "wz-capi-coop: Session::read_until_open ends at the answer the open waited for; the read of what the links hold behind it and HELD_READ_US are deleted",
+        "wz-session-core: face_read::WALKS_OF_A_BUFFER is deleted, which only that read used",
+        "tests::open_answer: five tests that held the reading on are replaced by four: what came behind the answer, plain and sealed, a Close behind it, and a put right after the open",
+        "scripts/lib/pico_upstream_programs.py: the latency pair's race names the test that holds the library's part now"
+      ],
+      "verification_bullets": [
+        "Red first: on 8a306958a08, the main it began at, with the tests alone laid on it, four of the six tests of tests::open_answer failed (exit 101): what came behind the answer over a plain and over a sealed stream, the Close behind it, and the put right after the open.",
+        "wz-capi-coop on 17f6b60c032, merged with main at d5281a043b2: tests::open_answer in the threaded form, 6 passed and 0 failed; tests::owned_faces in the form of its leg, 11 passed and 0 failed, among them the redial whose first put was lost and which had failed on main. The one-thread form of tests::open_answer ran on ba9a676d767, before the merge: 5 passed and 0 failed.",
+        "The eighteen static gates and the preflight of the tip on 17f6b60c032: exit 0. The selftest of pico_upstream_programs.py on ba9a676d767: exit 0.",
+        "Sizes of ba9a676d767 against its merge base 8a306958a08, flash: nostd -48, api -128; RAM 0. The third image was not measured before the submission.",
+        "Not run at the submission: the same scenario against zenoh-pico in wz-integration-tests, clippy of the crates touched, and the forms the change's conditions name."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "until a peer said it told all it holds, a publisher's put and a querier's get of the zenoh-pico interface pass over and answer Z_OK: the write is to be sent, in its own item right after this one"
+      ]
+    },
+    "Round 8304": {
+      "decision_summary": "A query whose key names an id its asker never declared can be asked of no queryable. The protocol ends every query with a Final, and zenoh sends one for this query at once; zenoh-pico drops the query and says nothing, so the asker waits out its own timeout. The policy query-unanswerable-final stood at none, zenoh-pico's own value, and its text said that zenoh does the same, which its source does not. A defect of zenoh-pico is not followed, so the value where a program states none is empty-final now, in every preset, and none is still a value a program can state. The cell of the differential names what zenoh-pico does and that wz leaves it.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: query-unanswerable-final defaults to empty-final, names the cell that judges none a defect, and has its basis; the profiles standard and extended state it",
+        "deploy/capi-pico-differential/cells.toml: the cell z_open 0 scene-query-on-an-undeclared-id",
+        "docs/abi/pending/unanswerable-final.toml: the change of meaning a program that states nothing sees",
+        "crates/wz-integration-tests/tests/it/files/handshake_cookie_twice_and_diff.rs: a bare initiator asks each original, and wz in its place, a query on an id it never declared; the listeners are started by the shared helper",
+        "scripts/run-ci.sh: the leg of that test in layer C1cc"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib --all-features, filters query::, policy::, observer::: exit 0, 289 passed",
+        "cargo test -p wz-capi-coop --lib, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, shared-key-ids, filter shared_key_ids: exit 0, 38 passed",
+        "cargo test -p wz-session-mcu --lib, filter the_dispatch_states_its_sessions_unanswerable_final: exit 0",
+        "cargo clippy -p wz-session-core --all-targets --all-features and -p wz-integration-tests --all-targets, warnings denied: exit 0",
+        "land_preflight.py --tip: exit 0",
+        "the oracle's test compiles; layer C1cc runs it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh-pico itself still leaves the query unanswered; a peer that runs it is waited on until the asker's timeout"
+      ]
+    },
+    "Round 8305": {
+      "decision_summary": "One block-first message a priority waits at its link and the next is dropped\n\nA block-first publish on the cooperative engine waited as a blocking one: the caller stood up to wait_before_close, and every later one waited behind it. Upstream's rule (unicast/universal/tx.rs) is that one message a priority waits with its caller gone on, the next waits wait_before_drop for that place and is dropped, and the one that waits closes the link once wait_before_close is spent. The link's state now keeps that place in the session core, offered again by the link's read and by every other send; a build without the link pipeline keeps none.",
+      "changes_bullets": [
+        "wz-session-core session_actions/first_waits.rs: the places, one a priority, their turns with other sends, their end; transport_timers.rs asks for the read at that end; a reopened session drops them.",
+        "wz-capi-coop: a block-first publish gives its wait to the place (room_wait.rs, put.rs), and the read's walk comes back while one waits (direct.rs); wz-router-core egress.rs keeps a block-first send at a link that has the place.",
+        "Four hook legs, the logic census rows and node-on-first-client.md 6.1 are written with it."
+      ],
+      "verification_bullets": [
+        "Red before the fix: both block-first tests of wz-capi-coop's congestion::stalled_link failed, the caller having waited 2000000 us where 0 is held.",
+        "cargo test: wz-capi-coop congestion::stalled_link with link-pipeline 28 passed and with listen beside it 40 passed; block_first_publish in the wide form 2 passed; wz-session-core bundle_tests::room_ask 24 passed; wz-router-core's egress test 1 passed.",
+        "cargo clippy -D warnings: wz-session-core, wz-capi-coop, wz-runtime-coop and wz-router-core, in the forms with the pipeline and in the default ones.",
+        "size-verdict nostd against the merge base: flash +0, ram +0, no symbol moved; the api and pdef images were not measured.",
+        "Not run: the whole suites, the other feature legs and the lanes, which run on the merged landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A caller behind another sender's standing wait returns within wait_before_drop, not at once.",
+        "An all-or-none publish keeps the blocking behaviour; links aggregated in one session take turns on the session's own link alone.",
+        "On a session set to low latency whose peer agreed to the universal transport, the engine waits a second block-first message as a blocking one.",
+        "The tokio engine keeps its own hand-off, which the demo router still reaches; it goes with its uses in a later step."
+      ]
     }
   },
   "inventory_entries": {
