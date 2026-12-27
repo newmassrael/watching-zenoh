@@ -20,6 +20,8 @@ pub(super) const LINK_CLOSED: &str = "ac_link_closed";
 pub(super) const SPLIT_NEXT_WRITE: &str = "ac_split_next_write";
 /// The record of what it takes: the reading of the link is held, or the hold ends.
 pub(super) const HOLD_READS: &str = "ac_hold_reads";
+/// The record of what it takes: the lower tester ends the link.
+pub(super) const CLOSE_LINK: &str = "ac_close_link";
 
 /// The control port on the system port `port`.
 pub(super) fn control(port: String) -> AdapterControl {
@@ -48,6 +50,10 @@ fn asked_of(message: &Message) -> Option<Asked> {
         SPLIT_NEXT_WRITE => split_of(value).map(Asked::Split),
         HOLD_READS => match value.field("step") {
             Some(Datum::Variant(step)) => Some(Asked::Hold(step == "begin")),
+            _ => None,
+        },
+        CLOSE_LINK => match value.field("how") {
+            Some(Datum::Variant(how)) if how == "eof" => Some(Asked::Close),
             _ => None,
         },
         _ => None,
@@ -106,6 +112,20 @@ mod tests {
         assert_eq!(split(LINK_CLOSED, 7), None);
         assert_eq!(split(HOLD_READS, 7), None);
         assert_eq!(asked_of(&link_closed(Closed::Eof)), None);
+    }
+
+    #[test]
+    fn an_end_of_the_link_is_read_of_its_record() {
+        let of = Type::Record(record_named(CLOSE_LINK).unwrap());
+        let close = |how: &str| {
+            let how = Datum::Variant(how.to_string());
+            Datum::Record(vec![("how".to_string(), Some(how))])
+        };
+        assert_eq!(of.held(&close("eof").canonical()), Ok(close("eof")));
+        let asked = |value| asked_of(&message(CLOSE_LINK, value));
+        assert_eq!(asked(close("eof")), Some(Asked::Close));
+        assert_eq!(asked(close("reset")), None);
+        assert_eq!(asked(Datum::Record(Vec::new())), None);
     }
 
     #[test]

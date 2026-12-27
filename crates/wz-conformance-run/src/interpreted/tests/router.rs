@@ -417,8 +417,13 @@ impl Router {
             self.faces[from].expires = None;
             return;
         }
-        let gone = std::mem::take(&mut self.faces[from]);
         self.writer.says(CONTROLS[from], now, Vec::new());
+        self.loses(from, now);
+    }
+
+    /// The link of the face `from` ended with no Close, and the session it was alone in with it.
+    fn loses(&mut self, from: usize, now: Instant) {
+        let gone = std::mem::take(&mut self.faces[from]);
         if self.writer.fault != Fault::EndsByCloseAlone {
             self.tells_later(from, &gone, now);
         }
@@ -472,7 +477,20 @@ impl Router {
 
 impl SystemAdapter for Router {
     fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
-        let Some(from) = LINKS.iter().position(|link| *link == system_port) else {
+        let of = |ports: [&str; 4]| ports.iter().position(|port| *port == system_port);
+        if let Some(from) = of(CONTROLS) {
+            let Crossing::Value(message) = crossing else {
+                panic!("a message of a control port crosses as its value");
+            };
+            let asked = (control::control(system_port.to_string()).asked_of)(message);
+            assert_eq!(
+                asked,
+                Some(Asked::Close),
+                "what a case asks of a router's link"
+            );
+            return self.loses(from, now);
+        }
+        let Some(from) = of(LINKS) else {
             return self.writer.send(system_port, crossing, now);
         };
         let Crossing::Octets { octets, .. } = crossing else {

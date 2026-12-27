@@ -18,6 +18,7 @@
 #   * `from` is `lower` for a message a component sends, and `adapter` for one the adapter
 #     delivers;
 #   * a name is lower-case words joined by hyphens, none spelled as a word TTCN-3 reserves;
+#   * a message has a field at least: SCE makes no record of one that has none;
 #   * a field's type is an unsigned integer of 8, 16, 32 or 64 bits, or an enum of the values it
 #     lists, numbered from 0 in their order.
 
@@ -38,6 +39,12 @@ name = "hold-reads"
 from = "lower"
 summary = "Hold the reading of the link, or end the hold. `begin`: the adapter reads at most the message it waits for already, so what the implementation sends stays in the line and fills it. `end`: it reads on, and hands what the line held in its order. The implementation's end of the link is heard once the hold ends. A hold of a multicast group is an error of the test case."
 fields = [{ name = "step", type = "enum", values = ["begin", "end"] }]
+
+[[message]]
+name = "close-link"
+from = "lower"
+summary = "End the link from the lower tester's side, with no message on it. `eof`: the implementation reads the end of the stream after what it was sent before. What it sent before may still reach the component; no link-closed follows, and a later send on the link is an error of the test case. The end of a multicast group is one too."
+fields = [{ name = "how", type = "enum", values = ["eof"] }]
 
 [[message]]
 name = "link-closed"
