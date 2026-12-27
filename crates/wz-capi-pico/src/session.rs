@@ -1991,8 +1991,9 @@ impl<'cfg> AskedAtOpen<'cfg> {
 /// Whether `cfg` states anything the open has a question about past its mode, its zid and its
 /// endpoints' own texts: everything [`read_asked`] could refuse, or answer other than
 /// [`AskedAtOpen::unasked`] does. A client that dials `tcp/` endpoints and states no set, no group,
-/// no material and no policy those questions read has none, the key ids it states judged either way. Each is a word the config or the policy
-/// already holds, joined without a branch, so the open of such a config runs none of the questions.
+/// no material and no policy those questions read has none, the key ids it states judged either way.
+/// Each is a word the config or the policy already holds, joined without a branch, so the open of
+/// such a config runs none of the questions.
 ///
 /// A question added to [`read_asked`] is named here too:
 /// `tests::a_config_the_open_asks_nothing_of_is_answered_as_the_asking_body_answers_it` holds the
@@ -2048,6 +2049,19 @@ fn read_asked<'cfg>(
     resolved: Result<&'cfg SessionPolicy, ZResult>,
     limits: &SessionLimits,
 ) -> Result<AskedAtOpen<'cfg>, OpenRefused> {
+    #[cfg(not(any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    )))]
+    let _ = endpoints;
+    #[cfg(not(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    )))]
+    let _ = limits;
     let scouts = names_no_link(cfg, open);
     // A config that carries the program's transport opens on it every link no statement moves to
     // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
