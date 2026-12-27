@@ -364,6 +364,13 @@ def enum_members(headers: list[str]) -> dict[str, list[tuple[str, str]]]:
     return {name: of(name) for name in members if name.endswith("_options_t")}
 
 
+def enumerators(headers: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """The enumerators a program states of each enum the texts of the headers declare, by the enum's
+    type, each with no condition: beside `enum_members`, what a parameter of an enum's type is made of."""
+    return {name: [(part.split("=")[0].strip(), "") for part in body.split(",") if part.strip()[:1] in _WRITABLE]
+            for text in headers for name, body in _declared("enum", text)}
+
+
 def header_texts(root: pathlib.Path) -> list[str]:
     """The headers of the zenoh-pico checked out in the tree at `root`."""
     return [path.read_text(encoding="utf-8")
@@ -1152,6 +1159,7 @@ TYPICAL = {
     "bytes-target": ("valid",),
     "cursor": ("fresh",),
     "view-read": ("typical",),
+    "enum": ("each-enumerator",),
     "boolean": ("true",),
     "floating": ("one",),
 }
@@ -1183,6 +1191,15 @@ LENGTH_OF = {
     ("ze_serializer_serialize_buf", 3): 2,
     ("ze_serializer_serialize_substr", 3): 2,
 }
+#: A role: a parameter that points at the length of the text another one points to, which the call
+#: writes the text's new length back to, by (function, parameter).
+LENGTH_AT = {
+    ("z_keyexpr_canonize", 2): 1,
+    ("z_keyexpr_from_substr_autocanonize", 3): 2,
+    ("z_view_keyexpr_from_substr_autocanonize", 3): 2,
+}
+#: A role: a timestamp the call reads a clock for, so no two runs are told one time.
+CLOCKED = frozenset({("z_timestamp_new", 1)})
 #: A role: a parameter that is a key of a config, whose typical value is one a config has.
 CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
 #: A role: a config the call opens a session by, whose live one names the peer of the cell.
@@ -1277,6 +1294,9 @@ _LIVE = {
     "cancellation_token": ("z_cancellation_token_new(&{v})",
                            "(z_cancellation_token_new(&{v}), z_cancellation_token_cancel(z_cancellation_token_loan_mut(&{v})))",
                            None),
+    # An encoding is empty of its schema, its name being an id; a text of no name is a schema whole.
+    "encoding": ('z_encoding_from_str(&{v}, "text/plain;live")', 'z_encoding_from_str(&{v}, "text/plain")',
+                 'z_encoding_from_str(&{v}, "a")'),
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
@@ -1394,6 +1414,11 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     stem = stem_m.group(2) if stem_m else ""
     if family == "text":
         text, length = _TEXT[cls]
+        if spelling == "char *" and cls != "null":
+            # A text the call may write lies in memory the cell may write, and is read after it.
+            decls, held = ([], text) if cls == "over-limit" else ([f"char {v}[] = {text};"], v)
+            size = next((f"a{n}" for (name, n), of in LENGTH_AT.items() if (name, of) == (fn, at)), f"strlen({held})")
+            return Made(decls, held, after=[f"if ({_P}_ok) {_P}_hex({key}, \"{f}.text\", {held}, {size});"], length=length)
         return Made([], text, length=length)
     if family == "bytes-read":
         data, length = _BYTES[cls]
@@ -1415,6 +1440,18 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made([], f"{_P}_on_{named.group(1)}")
         counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted"}.get(spelling)
         return Made([], counting) if counting else f"a callback of the type {spelling} is not made yet"
+    if family == "enum":
+        names = [name for name, _ in enums.get(spelling, ())]
+        if not names:
+            return f"no header read declares the enumerators of {spelling}"
+        if cls == "each-enumerator":
+            return Made([], names[0])
+        past = {"below-least": f"{v}_least - 1", "above-greatest": f"{v}_greatest + 1"}[cls]
+        return Made([f"const long long {v}_of[] = {{{', '.join(names)}}};", f"long long {v}_least = {v}_of[0], {v}_greatest = {v}_of[0];",
+                     f"for (size_t {v}_i = 0; {v}_i < sizeof {v}_of / sizeof *{v}_of; {v}_i++) {{",
+                     f"    if ({v}_of[{v}_i] < {v}_least) {v}_least = {v}_of[{v}_i];",
+                     f"    if ({v}_of[{v}_i] > {v}_greatest) {v}_greatest = {v}_of[{v}_i];", "}",
+                     f"(void){v}_least, (void){v}_greatest;"], f"({spelling})({past})")
     if family in ("unsigned", "signed"):
         ctype = spelling
         if (fn, at) in LENGTH_OF:
@@ -1544,8 +1581,11 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         ctype = plain.group(1)
         decls = [f"{ctype} {v};"]
         if family == "out-value":
-            decls += [f"memset(&{v}, {JUNK}, sizeof {v});", f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+            told = f"{v} = {buffers.get(LENGTH_AT[(fn, at)], 0)};" if (fn, at) in LENGTH_AT else f"memset(&{v}, {JUNK}, sizeof {v});"
+            decls += [told, f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
             readers = [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS.get(ctype, ())]
+            if (fn, at) in CLOCKED:
+                readers[0] = f'{_P}_int({key}, "{f}.timed", z_timestamp_ntp64_time(&{v}) != 0);'
             after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
                      f"if ({_P}_ok) {{", *("    " + r for r in readers or (f'{_P}_hex({key}, "{f}.value", &{v}, sizeof {v});',)), "}"]
             return Made(decls, f"&{v}", f"&{v}", after)
@@ -1579,16 +1619,21 @@ def _return_type(fn: str, proto: str) -> str:
 
 
 def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]],
-              enums: dict[str, list[tuple[str, str]]]) -> list[str]:
-    """The C statements of one cell, which print its record under the key '<fn> <cell>'."""
+              enums: dict[str, list[tuple[str, str]]], stated: str | None = None) -> list[str]:
+    """The C statements of one cell, which print its record under the key '<fn> <cell>'. A cell of each
+    enumerator is a call for each, 'stated' the one of this call."""
     key = f'"{fn} {cell}"'
     params = parameters(fn, proto) or []
     at, _, cls = cell.partition(" ")
     varied = int(at)
+    if cls == "each-enumerator" and stated is None and (names := enums.get(params[varied - 1])):
+        return [line for name, _ in names for line in
+                ("{", f'    {_P}_say({key}, "of", "{name}");',
+                 *("    " + inner for inner in cell_body(fn, proto, cell, families, enums, name)), "}")]
     # A length is made after the buffer it is the length of, and an aliased argument after the
     # one it aliases.
     aliased = varied if cls == "aliased" else None
-    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or i == aliased, i))
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or (fn, i) in LENGTH_AT or i == aliased, i))
     made: dict[int, Made] = {}
     buffers: dict[int, int] = {}
     used = []
@@ -1600,7 +1645,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         elif i == varied:
-            got = make(fn, i, spelling, family, cls, key, buffers, enums)
+            got = Made([], stated) if stated else make(fn, i, spelling, family, cls, key, buffers, enums)
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         else:
@@ -1618,6 +1663,10 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     if (fn, varied) in KEPT_LENGTH and cls.startswith("max"):
         for one in made.values():
             one.after = [line for line in one.after or () if ".data" not in line]
+    # A text is read by the length its other parameter points at, so of a call told none it is not.
+    for (name, i), of in LENGTH_AT.items():
+        if name == fn and made[i].base is None:
+            made[of].after = None
     ret = _return_type(fn, proto)
     args = ", ".join(made[i].arg for i in range(1, len(params) + 1))
     out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
@@ -2507,7 +2556,8 @@ def run_program(root: pathlib.Path, out: str, functions: list[str]) -> int:
         for line in findings + unknown:
             print(f"capi-pico-differential: {line}", file=sys.stderr)
         return 2
-    pathlib.Path(out).write_text(program(inputs, functions, enum_members(header_texts(root))), encoding="utf-8")
+    headers = header_texts(root)
+    pathlib.Path(out).write_text(program(inputs, functions, enum_members(headers) | enumerators(headers)), encoding="utf-8")
     return 0
 
 
@@ -2921,7 +2971,9 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
                      "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
-                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators")
+                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
+                     "z_keyexpr_canonize", "z_keyexpr_canonize_null_terminated", "z_encoding_clone",
+                     "z_timestamp_new", "z_whatami_to_view_string")
 
 
 def _range_selftest(same: str, stronger: str) -> list[str]:
@@ -3064,6 +3116,7 @@ def _runner_selftest() -> list[str]:
     reached = [member for member, _ in enums.get("z_subscriber_options_t", [])]
     if reached != ["held.mode", "late"]:
         failures.append(f"the members of an enum's type, held, under a condition: got {reached}")
+    enums |= enumerators(["typedef enum z_whatami_t { Z_ONE = 0x01, Z_FOUR = 0x04, } z_whatami_t;\n"])
     text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS), enums)
     keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
     missing = [key for key in keys if f'{{"{key}", ' not in text]
@@ -3089,6 +3142,15 @@ def _runner_selftest() -> list[str]:
         ('"z_sample_timestamp 1 typical", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
          "a value the callee may lack is placed as lent or not"),
         ('"z_sample_kind 1 typical", "ret", (long long)', "a returned enumerator is its number"),
+        ('char a1[] = "demo/example/a";', "a text the call may write lies in memory it may write"),
+        ("size_t a2;\n    a2 = 14;", "a length the call writes back is the text's"),
+        ('"a1.text", a1, a2);', "a canonized text is read by the length written back"),
+        ('"a1.text", a1, strlen(a1));', "a canonized text of no length is read to its end"),
+        ('z_encoding_from_str(&o2, "text/plain;live");', "an encoding is made of a name and a schema"),
+        ('"a1.timed", z_timestamp_ntp64_time(&a1) != 0);', "a time a clock gave is read as given or not"),
+        ("z_whatami_to_view_string(Z_FOUR, &a2)", "a call is made of each enumerator"),
+        ("z_whatami_to_view_string((z_whatami_t)(a1_least - 1), &a2)", "a value below every enumerator is asked"),
+        ("z_whatami_to_view_string((z_whatami_t)(a1_greatest + 1), &a2)", "a value past every enumerator is asked"),
         ('"z_publisher_id 1 typical", "ret.eid"', "a returned id is read by its two parts"),
         ('_strings("z_hello_locators 2 junk", "a2"', "an array of strings is read whole"),
         ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
@@ -3131,6 +3193,7 @@ def _runner_selftest() -> list[str]:
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
         ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
         ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
+        ('"z_keyexpr_canonize 2 null", "a1.text"', "a text is read by a length the call was not told"),
         ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
     ):
         if needle in text:
