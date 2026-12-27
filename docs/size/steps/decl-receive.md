@@ -1937,10 +1937,40 @@ place, not from the machine code.
 
 A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
 (`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
-tables' reader (`owed_as`) as they did before section 33.
+tables' reader (`say_owed`) as they did before section 33.
 
 What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
 answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
 memory changes.
 
-The step itself is not measured.
+Measured since, the profile build with threads (95905b76d56, then this step), instructions:
+
+| scene | change |
+|---|---:|
+| a token on a declared key undeclared, one session | -123 |
+| a liveliness subscriber on a declared key undeclared, one session | -99 |
+| two sessions closed | -85 |
+| a subscriber declared, two sessions | -22 |
+| a token declared, two sessions | -20 |
+| a liveliness subscriber on a declared key declared, one session | -16 |
+| a subscriber declared, one session | 0 |
+| a token on a declared key declared, one session | +10 |
+
+`tell_made` fell from 1,468 to 1,369 for the liveliness subscriber that goes, where it had been 1,143 before section 33. So the
+facts read ahead of the walk were a part of the growth and not all of it.
+
+## 43. A retraction is written where the walk holds it: DRX-47
+
+What was left is in two places of the walk, by the same measurement: 140 instructions on the line that takes the answer of the
+tables' reader, which were not among its sixteen heaviest lines before, and 136 where the key held beside an entity is
+declared, which had been 96.
+
+The change the walk says of a row is a place of its own now, which `MadeSays::say_to` writes. The tables' reader still answered
+with a value, so what a retraction says was made in the reader and moved into that place. The reader now writes the place itself
+(`say_owed`), from the row to the words of the retraction (`say_gone`), as the walk of what a face is owed had its declarations
+written already. `owed_as`, `told_as` and `gone_as` are gone.
+
+The key held beside the entity is three words, written where they lie before and after this step. No cause is known for the 40
+instructions that line gained, and nothing is done for it here.
+
+The estimate is up to 140 instructions for each retraction told. The step itself is not measured.

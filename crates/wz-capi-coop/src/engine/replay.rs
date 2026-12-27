@@ -1707,7 +1707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => false,
             };
             if !spoken {
-                said = read.owed_as(at, told, told_face, Telling::AsMade);
+                read.say_owed(at, told, told_face, Telling::AsMade, &mut said);
             }
             let Some(change) = &said else {
                 // A row that tells this face nothing is no row it is held as told.

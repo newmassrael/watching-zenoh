@@ -382,7 +382,7 @@ pub struct MadeRows<const ROWS: usize> {
     /// or the retraction of the row it undeclares.
     pub whole: Option<Owed>,
     /// What the rows it declares are told as, where its declaration answered it, while they stand:
-    /// a row it says nothing of is read ([`SessionTables::owed_as`]).
+    /// a row it says nothing of is read ([`SessionTables::say_owed`]).
     pub says: Option<MadeSays>,
 }
 
@@ -1632,39 +1632,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// What the declaration `row` names tells `face`, in the caller's form of
-    /// it and as `telling` says ([`Self::declared_as`]): what the walk of the rows a face is told
-    /// ([`Self::next_declared`]) says of the row, `None` where it passes the row over. A face is
-    /// held as told no row this answers `None` for, since such a row owes no retraction as it goes.
-    #[inline(always)]
-    pub fn told_as<'t, X: OwedAs<'t>>(
-        &'t self,
-        row: DeclaredRow,
-        face: ToldFace,
-        telling: Telling,
-    ) -> Option<X> {
-        self.told_on(row)
-            .filter(|on| face.hears(*on))
-            .and_then(|_| self.declared_as(row, telling))
-    }
-
-    /// What `owed` tells `face`, the face at `at`, in the caller's form of it and as `telling`
-    /// says: a declaration as [`Self::told_as`] says it, and the retraction of a row that went where
-    /// the face was told that row, as the walk of what a face is owed says it
-    /// ([`Self::next_owed`]). `None` where it tells the face nothing.
-    pub fn owed_as<'t, X: OwedAs<'t>>(
+    /// Write what `owed` tells `face`, the face at `at`, into `said`, in the caller's form of it
+    /// and as `telling` says, where it is made: a declaration as [`Self::declared_as`] says it, where
+    /// its row is told to the face, and the retraction of a row that went where the face was told
+    /// that row, as the walk of what a face is owed says each ([`Self::next_owed`]). `said` is left as the
+    /// caller hands it, empty, where it tells the face nothing. A face is held as told no row this
+    /// says nothing of, since such a row owes no retraction as it goes.
+    pub fn say_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
         owed: Owed,
         face: ToldFace,
         telling: Telling,
-    ) -> Option<X> {
+        said: &mut Option<X>,
+    ) {
         match owed {
-            Owed::Declared(row) => self.told_as(row, face, telling),
-            Owed::Retraction(row) => self
-                .owed_retraction(row)
-                .filter(|_| self.is_told(row, at))
-                .and_then(Self::gone_as),
+            Owed::Declared(row) => {
+                if self.told_on(row).is_some_and(|on| face.hears(on)) {
+                    self.say_declared(row, telling, said);
+                }
+            }
+            Owed::Retraction(row) => {
+                let gone = self.owed_retraction(row);
+                if let Some(gone) = gone.filter(|_| self.is_told(row, at)) {
+                    Self::say_gone(gone, said);
+                }
+            }
         }
     }
 
@@ -1753,7 +1746,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .max_by_key(|(behind, ..)| *behind);
         if let Some((_, table, place)) = first {
             let (row, gone) = self.gone_at(table, place)?;
-            *said = Self::gone_as(gone);
+            Self::say_gone(gone, said);
             return Some(row);
         }
         #[cfg(feature = "entity-change")]
@@ -2080,30 +2073,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// What the retraction `gone` tells a face.
-    fn gone_as<'t, X: OwedAs<'t>>(gone: Gone<'t>) -> Option<X> {
+    /// Write what the retraction `gone` tells a face into `said`, where it is made; `said` is left as
+    /// the caller hands it, empty, for one no peer is told.
+    fn say_gone<'t, X: OwedAs<'t>>(gone: Gone<'t>, said: &mut Option<X>) {
         match gone.table {
-            DeclaredTable::Keyexprs => ExprId::try_from(gone.id).ok().map(X::keyexpr_gone),
+            DeclaredTable::Keyexprs => {
+                if let Ok(id) = ExprId::try_from(gone.id) {
+                    *said = Some(X::keyexpr_gone(id));
+                }
+            }
             DeclaredTable::Interests | DeclaredTable::LivelinessSubscribers => {
-                Some(X::interest_ends(gone.id))
+                *said = Some(X::interest_ends(gone.id));
             }
             #[cfg(any(
                 feature = "declare-subscriber",
                 feature = "declare-queryable",
                 feature = "declare-token"
             ))]
-            table => Some(X::entity_gone(
-                declared_kind(table)?,
-                gone.id,
-                gone.names,
-                gone.key,
-            )),
+            table => {
+                if let Some(kind) = declared_kind(table) {
+                    *said = Some(X::entity_gone(kind, gone.id, gone.names, gone.key));
+                }
+            }
             #[cfg(not(any(
                 feature = "declare-subscriber",
                 feature = "declare-queryable",
                 feature = "declare-token"
             )))]
-            _ => None,
+            _ => {}
         }
     }
 
@@ -2124,7 +2121,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let Some((row, gone)) = self.gone_at(table, place).filter(|_| owed) else {
                 continue;
             };
-            if let Some(gone) = Self::gone_as(gone) {
+            let mut said = None;
+            Self::say_gone(gone, &mut said);
+            if let Some(gone) = said {
                 each(row, gone);
             }
         }
