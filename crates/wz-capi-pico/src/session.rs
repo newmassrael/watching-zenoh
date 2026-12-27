@@ -1300,6 +1300,10 @@ crate::abi::impl_type_facts!(
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callbacks>;
 
+// What the engine asserts of its own types, read here so that a check of this crate reads it too
+// (`wz_capi_coop::Session::BUILD_HOLDS`).
+const _: () = Engine::BUILD_HOLDS;
+
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
