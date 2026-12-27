@@ -137,16 +137,32 @@ fn features() -> u64 {
     wz_session_core::built_feature_bits!()
 }
 
+/// The sampler of a node of this image, on the period of `limits`: the doors' own, and that of a
+/// session whose admin space samples as it is asked.
+pub fn sampler(limits: &wz_session_core::limits::RuntimeLimits) -> BuildSampler {
+    BuildSampler::of_limits(limits, features())
+}
+
+/// `reading` with the loss of the process's event log, which is the library's to say and not the
+/// platform's: a build with the ring states how many events it refused, so a reader of the
+/// snapshot is told of a log that is losing events beside the load that may be the reason. No log
+/// open is no count, not a count of none.
+pub fn with_events_dropped(reading: ResourceReading) -> ResourceReading {
+    #[cfg(feature = "event-ring")]
+    let reading = ResourceReading {
+        events_dropped: super::events::dropped().ok(),
+        ..reading
+    };
+    reading
+}
+
 fn doors() -> &'static Mutex<Doors> {
     static DOORS: OnceLock<Mutex<Doors>> = OnceLock::new();
     DOORS.get_or_init(|| {
         Mutex::new(Doors {
             // The doors are the process's and no node's, so they hold no runtime limits of their
             // own: the sampler takes the build's period.
-            sampler: BuildSampler::of_limits(
-                &wz_session_core::limits::RuntimeLimits::BUILD,
-                features(),
-            ),
+            sampler: sampler(&wz_session_core::limits::RuntimeLimits::BUILD),
             source: None,
             origin: Instant::now(),
         })
@@ -187,15 +203,7 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
         Some(source) => unsafe { source.read() },
         None => ResourceReading::default(),
     };
-    // The event ring's loss is the library's to say, not the program's source's: a build with the
-    // ring states how many events it refused, so a reader of the snapshot is told of a log that is
-    // losing events beside the load that may be the reason. No log open is no count, not a count
-    // of none.
-    #[cfg(feature = "event-ring")]
-    let reading = ResourceReading {
-        events_dropped: super::events::dropped().ok(),
-        ..reading
-    };
+    let reading = with_events_dropped(reading);
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);
     locked().sampler.take(now, reading, messages);
     true

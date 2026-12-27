@@ -134,6 +134,8 @@ faults! {
     EndsAtOne,
     /// It ends the Requests whose queries a queryable holds when that one is undeclared.
     EndsAtUndeclare,
+    /// It holds what a face declared whose session ended with no Close.
+    EndsByCloseAlone,
     /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
     EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.

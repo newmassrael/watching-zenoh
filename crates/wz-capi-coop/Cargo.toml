@@ -1461,6 +1461,8 @@ admin-space = [
     "connectivity",
     "queryable",
     "dep:wz-admin",
+    # The sampler of the space's resource snapshot (`resource-snapshot`).
+    "dep:wz-node-time",
     "wz-admin/adminspace-core",
     "wz-admin/adminspace-router-linkstate",
     "wz-admin/adminspace-introspection-handlers",
@@ -1712,8 +1714,10 @@ transport-stats = [
 # session's links and the sessions of its groups counted, those up and those let go of, as one
 # reading that only grows. Off, which
 # is pico's build (pico has no snapshot), no link counts and the engine answers `None`, as the
-# port's provided answer does. With `router`, the router's reading of its faces too.
+# port's provided answer does. With `router`, the router's reading of its faces too; with
+# `admin-space`, the space answers the snapshot (`admin_space`).
 resource-snapshot = [
+    "wz-node-time?/resource-snapshot",
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
     "wz-router-core?/resource-snapshot",

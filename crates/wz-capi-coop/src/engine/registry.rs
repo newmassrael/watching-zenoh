@@ -1868,6 +1868,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// (`SlotObserverOf::dispatch_key_declare`). It is no token, ends no snapshot's leg and no
     /// peer's initial declarations, and no watch is told of one, so nothing of those is read. A
     /// face the face table no longer holds hears nothing.
+    #[cfg(feature = "declare")]
     pub(super) fn dispatch_key_declare(
         &mut self,
         face: HeldFace,

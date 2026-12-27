@@ -503,6 +503,11 @@ tracing-instrument = [
 # transports. Without it the leg answers the build's information alone, upstream's
 # `not(feature = "stats")` body (`zenoh/src/net/runtime/adminspace.rs` @ `fn metrics`).
 stats = ["wz-capi-coop?/transport-stats"]
+# The resource snapshot a session with an admin space answers at `zext/@/<zid>/snapshot` (the
+# machine's CPU use, the process's threads and the messages its links received), under the space's
+# read permission. wz's own, so off by default; the engine samples it
+# (`wz_capi_coop::admin_space`), so a build with none has no session to answer it.
+resource-snapshot = ["wz-capi-coop?/resource-snapshot"]
 
 [dependencies]
 async-trait = "0.1.89"
@@ -622,6 +627,7 @@ workspace = true
 [package.metadata.wz.basis]
 transport_quic_datagram = "upstream: zenoh's feature of the name turns on its link of QUIC datagrams, refused without it (`io/zenoh-link/src/lib.rs` @ `Cannot use unreliable QUIC without enabling the transport_quic_datagram feature`)"
 govern-multicast = "use: A node of a deployment holds what crosses its UDP groups to the access rules it states, so a key it keeps from its unicast peers does not leave it on a group."
+resource-snapshot = "use: A supervisor reads how loaded the machine of a node is and how many messages the node received, with a get and no program on the node written for it."
 session-lifecycle = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 test-support = "use: The tests of a crate that stands on this API open its sessions in a simulated network and time, so that no test waits on a socket or a clock of the host."
 

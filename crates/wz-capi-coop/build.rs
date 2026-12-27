@@ -240,7 +240,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
-    println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_window_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_lends)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_reads)");
@@ -377,6 +376,12 @@ fn main() {
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
+    }
+    // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has
+    // one row, which holds a face, and keeps no word of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_marks)");
+    if takes_faces {
+        println!("cargo:rustc-cfg=wz_row_marks");
     }
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
     // Read whatever the target, so a word the script refuses is refused on every build.
@@ -643,6 +648,19 @@ fn main() {
     if send_waits {
         println!("cargo:rustc-cfg=wz_send_waits");
     }
+    // A face's link lent with its place waited for (`DirectRow::lend_actions`): by a send written
+    // after its take, a plan or the router, and by an order to close and a reading of the counts.
+    println!("cargo:rustc-check-cfg=cfg(wz_lends_actions)");
+    let sends_lend = (send_waits || in_place)
+        && (set("CARGO_FEATURE_ROUTER")
+            || plans
+            || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
+    if sends_lend
+        || set("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
+        || set("CARGO_FEATURE_TRANSPORT_STATS")
+    {
+        println!("cargo:rustc-cfg=wz_lends_actions");
+    }
     // A pass of such a send asks of a face it finds by its place whether another send's wait stands
     // ahead there (`Session::passes_over`). A put's walk over the faces' own places reads what the
     // face owes off the face it holds, so there the plan's writes, the promises and the request
@@ -671,12 +689,6 @@ fn main() {
     // by a queryable's reply and by a put.
     if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
         println!("cargo:rustc-cfg=wz_room_asks");
-    }
-    // A blocking message's wait read of the session's configuration (`blocking_wait_us`): a send
-    // that waits for room with nothing held, the wait for what a link left owing, and the reply a
-    // queryable owes. A link's own wait in place is the session core's, read of the link.
-    if send_waits || owes_answers || ((one_link || in_place) && stated(LINK_OWES) == Some(true)) {
-        println!("cargo:rustc-cfg=wz_blocking_waits");
     }
     // A flush or a stop of a client waits after its step for what its link still owes its stack
     // (`Session::written_or_wait`), where a link of the runtime may be left owing

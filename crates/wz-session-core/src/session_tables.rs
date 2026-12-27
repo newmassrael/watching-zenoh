@@ -3102,12 +3102,13 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity is sent the plain way with `levels`: the one making of a way,
-    /// whether the entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or
-    /// its entity states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build
-    /// that sends no plain Put ([`QosLevels::plain_params`]).
-    fn of(levels: QosLevels, bodied: bool) -> Option<Self> {
-        levels.plain_params().map(|_| Self { bodied })
+    /// The way a write of an entity is sent the plain way: the one making of a way, whether the
+    /// entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or its entity
+    /// states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no
+    /// plain Put; one that sends them sends one of any levels ([`QosLevels::plain_params`]), so no
+    /// level is read here.
+    fn of(bodied: bool) -> Option<Self> {
+        cfg!(feature = "codec-push").then_some(Self { bodied })
     }
 }
 
@@ -5251,8 +5252,8 @@ fn includes(superset: &str, subset: &str) -> bool {
 /// on, whether the session's own entities and the peers' count, the schema of its entity's
 /// encoding, and what its row keeps of the entity from its put: its id (`0` for none), its word,
 /// the timeout of a querier's gets and the one node its writes are addressed to, and whether a
-/// write of it that brings nothing of its own is sent plain, the way made of the word's levels as
-/// the row is written ([`PlainWay::of`]).
+/// write of it that brings nothing of its own is sent plain, the way made as the row is written
+/// ([`PlainWay::of`]).
 struct FilterAsk<'a> {
     plane: Plane,
     key: &'a str,
@@ -7035,10 +7036,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     unsafe { vacant.retyped::<kind::WriteFilter, WriteFilterRow<P::Key>>() };
                 #[cfg(feature = "alloc")]
                 let plain = plain
-                    .then(|| {
-                        let bodied = FilterFacts::encoding_in(word).is_some();
-                        PlainWay::of(QosLevels::of_bits(word), bodied)
-                    })
+                    .then(|| PlainWay::of(FilterFacts::encoding_in(word).is_some()))
                     .flatten();
                 let (handle, row) = vacant.insert(WriteFilterRow {
                     plane,
@@ -8518,8 +8516,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }
-        row.plain
-            .set(plain.and_then(|levels| PlainWay::of(levels, bodied)));
+        row.plain.set(plain.and_then(|_| PlainWay::of(bodied)));
     }
 
     /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from
