@@ -2398,7 +2398,7 @@ def selftest() -> int:
         start = land_compiles.fixture_tree()
         base = fx.commit(start)
         tip = fx.commit({"engine/src/lib.rs": "//! one\n", "app/src/lib.rs": "//! two\n"})
-        wide, library, bare = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}", "compile:wz-session-core.bare"
+        wide, library, bare = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}.{land_compiles.SHIPS}", "compile:wz-session-core.bare"
         engine = ["compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"]
         lines = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, tip, {})}
         # Red if what was compiled before the landing is compiled again after it.
