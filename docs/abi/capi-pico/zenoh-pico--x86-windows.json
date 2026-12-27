@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 160,
+ "revision": 161,
  "open_enums": [
   "_z_link_cap_flow_t",
   "_z_link_cap_transport_t",
@@ -581,6 +581,15 @@
   {
    "revision": 150,
    "reason": "names: every one the headers declare"
+  },
+  {
+   "major": 1,
+   "revision": 161,
+   "reason": "get-legs-by-face: A break, approved by the owner, 2026-12-26: zenoh-pico's pending query counts the Finals it is owed and names no peer, so a peer that leaves\nbefore its Final keeps the get to its timeout and loses the replies the other peers already gave.\nThat is a defect of zenoh-pico's and no contract a program relies on: no build keeps it, so none has\na choice to carry.",
+   "breaks": [
+    "macro ZEXT_CAP_GET_LEGS_BY_FACE removed",
+    "macro ZEXT_FEATURE_GET_LEGS_BY_FACE removed"
+   ]
   }
  ],
  "stamp": {
@@ -2924,7 +2933,7 @@
   "ZENOH_PICO_PATCH": "= 2",
   "ZENOH_PICO_TWEAK": "= 0",
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 160",
+  "ZEXT_ABI_REVISION": "= 161",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2974,7 +2983,6 @@
   "ZEXT_CAP_EVENT_RING": "= 19",
   "ZEXT_CAP_EXT_BODY_RULES": "= 97",
   "ZEXT_CAP_FACE_SEND_PLACES": "= 95",
-  "ZEXT_CAP_GET_LEGS_BY_FACE": "= 175",
   "ZEXT_CAP_GET_OPTIONS": "= 41",
   "ZEXT_CAP_GET_TO_PEER": "= 40",
   "ZEXT_CAP_GOSSIP": "= 25",
@@ -3297,7 +3305,6 @@
   "ZEXT_FEATURE_EVENT_RING": "= 0",
   "ZEXT_FEATURE_EXT_BODY_RULES": "= 0",
   "ZEXT_FEATURE_FACE_SEND_PLACES": "= 0",
-  "ZEXT_FEATURE_GET_LEGS_BY_FACE": "= 0",
   "ZEXT_FEATURE_GET_OPTIONS": "= 0",
   "ZEXT_FEATURE_GET_TO_PEER": "= 0",
   "ZEXT_FEATURE_GOSSIP": "= 0",
