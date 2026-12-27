@@ -610,3 +610,129 @@ impl NodeTableSettler {
 pub(crate) fn link_arena(_rx_buffer_size: usize) -> LinkArena {
     crate::link_rx_arena::LinkRxArena::node()
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A buffer taken from the population is GONE from it, and the SAME
+    /// storage comes back once the frame that held it is done.
+    ///
+    /// ⚠ IDENTITY IS ASSERTED BY A MARK, NOT BY AN ADDRESS, and the first
+    /// draft of this test had it the other way round. Comparing
+    /// `as_ref().as_ptr()` before and after looks like proof and is not: the
+    /// system allocator recycles addresses too, so a buffer that was freed and
+    /// a fresh allocation of the same size routinely land on the same byte.
+    /// MEASURED — with the pool wired to never draw from its population, that
+    /// version of this test still passed while the end-to-end control reded.
+    /// A written byte cannot be faked that way: a fresh allocation here is
+    /// zeroed, so reading the mark back means the storage was kept.
+    #[test]
+    fn a_pooled_buffer_goes_home_when_the_frame_is_done() {
+        let mut arena = RecyclingArena::new(1, MAX_FRAME);
+        assert_eq!(arena.free_buffers(), 1);
+
+        let mut first = arena.take(16);
+        first.as_mut()[0] = 0x5A;
+        assert_eq!(
+            arena.free_buffers(),
+            0,
+            "a buffer being filled is gone from the population"
+        );
+
+        // While it is held the population is empty, so this one is an overflow
+        // allocation — fresh, hence zeroed, hence not the marked storage.
+        let second = arena.take(16);
+        assert_eq!(
+            second.as_ref()[0],
+            0,
+            "a second frame must not be handed the buffer the first is filling"
+        );
+        drop(second);
+        drop(first);
+
+        let third = arena.take(16);
+        assert_eq!(
+            third.as_ref()[0],
+            0x5A,
+            "the pooled buffer returns to the arena and is handed out again"
+        );
+    }
+
+    /// How many handles slot `idx` of `arena`'s ring has: the pool's, and one for each frame
+    /// being read into it or range of a frame read into it.
+    fn holders(arena: &RecyclingArena, idx: usize) -> usize {
+        arena
+            .pool
+            .slots
+            .get()
+            .map_or(0, |slots| Arc::strong_count(&slots.ring[idx]))
+    }
+
+    /// A frame read into a slot of the pool is handed up as the slot itself: the frame and each
+    /// range taken of it are counts on the slot the ring holds, so a frame costs no allocation
+    /// and no lock, and the slot is free again when the last range lets it go. Turned red by a
+    /// hand-up that shares the frame behind a storage of its own: the ring's count stays one.
+    #[test]
+    fn a_frame_handed_up_is_a_count_on_its_slot() {
+        let mut arena = RecyclingArena::new(1, MAX_FRAME);
+        assert_eq!(
+            holders(&arena, 0),
+            1,
+            "CONTROL: a free slot is the pool's alone"
+        );
+        let wire = b"\x08\x00pooled!!";
+        let mut buf = arena.take(wire.len());
+        buf.as_mut().copy_from_slice(wire);
+        assert_eq!(holders(&arena, 0), 2, "the frame being read holds the slot");
+        let frame = arena
+            .hand_up(buf, 2..wire.len())
+            .expect("the payload is a range of the frame");
+        assert_eq!(frame.as_slice(), b"pooled!!");
+        assert_eq!(
+            holders(&arena, 0),
+            2,
+            "the frame handed up is the slot, not a storage of its own"
+        );
+        let range = frame.subslice(0..6).expect("a range of the frame");
+        assert_eq!(range.as_slice(), b"pooled");
+        assert_eq!(
+            holders(&arena, 0),
+            3,
+            "a range of the frame is one count more on the slot"
+        );
+        drop(frame);
+        assert_eq!(arena.free_buffers(), 0, "a range still reads the slot");
+        drop(range);
+        assert_eq!(arena.free_buffers(), 1, "the last range lets the slot go");
+    }
+
+    /// The clones of an arena take from one ring, and none takes a slot a frame of another
+    /// holds: with both slots held the next frame is a buffer of its own. Turned red by a clone
+    /// that keeps a ring of its own, or by a take that does not judge a slot held.
+    #[test]
+    fn a_clone_takes_from_the_same_ring_and_never_a_held_slot() {
+        let mut arena = RecyclingArena::new(2, 64);
+        let mut clone = arena.clone();
+        let first = arena.take(8);
+        let second = clone.take(8);
+        assert_eq!(
+            (holders(&arena, 0), holders(&arena, 1)),
+            (2, 2),
+            "the two frames hold the two slots of the one ring"
+        );
+        let third = clone.take(8);
+        assert_eq!(
+            (holders(&arena, 0), holders(&arena, 1)),
+            (2, 2),
+            "a frame that finds every slot held takes none of them"
+        );
+        drop(first);
+        assert_eq!(arena.free_buffers(), 1);
+        drop((second, third));
+        assert_eq!(arena.free_buffers(), 2);
+    }
+}

@@ -1159,3 +1159,144 @@ where
         }
     }
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A driver over a fresh queue, framing u16 (`lowlatency = false`) or with the
+    /// 4-byte lowlatency prefix, and the receiving half to read what it enqueued.
+    fn write_driver(
+        lowlatency: bool,
+    ) -> (
+        StreamWriteDriver,
+        crate::writer_queue::OutboundRx,
+        Arc<AtomicBool>,
+    ) {
+        let (tx, rx) = crate::writer_queue::outbound_channel();
+        let flag = Arc::new(AtomicBool::new(lowlatency));
+        let driver = StreamWriteDriver::new(tx, flag.clone(), LinkSubject::UNKNOWN, None);
+        (driver, rx, flag)
+    }
+
+    /// Encode `payload` into a slot the driver lends, the way the session does,
+    /// and send it. `None` when the driver lent nothing.
+    fn send_lent(driver: &StreamWriteDriver, payload: &[u8]) -> Option<LinkSendOutcome> {
+        use wz_session_core::tx_lease::TxLease;
+        let mut lease = TxLease::acquire(driver, payload.len(), Priority::DEFAULT)?;
+        lease
+            .frame_mut()
+            .append(payload)
+            .expect("the lent buffer holds the frame");
+        Some(lease.send(Reliability::Reliable, Priority::DEFAULT))
+    }
+
+    /// ARCHITECTURE section 9.1 — a frame encoded into the buffer this link lent is
+    /// the wire the byte door would have built from the same bytes: the same
+    /// prefix, in both framings, and the codec's own envelope for the u16 one.
+    #[tokio::test]
+    async fn a_lent_frame_is_the_wire_the_byte_door_builds() {
+        for lowlatency in [false, true] {
+            for payload in [&b"x"[..], &b"ok"[..], &[0xA5u8; 300][..]] {
+                let (driver, mut rx, _flag) = write_driver(lowlatency);
+                assert_eq!(
+                    driver.send_blocking(payload, Reliability::Reliable),
+                    LinkSendOutcome::Sent
+                );
+                let by_bytes = rx.recv().await.expect("the byte door enqueued a frame");
+                assert_eq!(send_lent(&driver, payload), Some(LinkSendOutcome::Sent));
+                let by_lend = rx.recv().await.expect("the lend enqueued a frame");
+                assert_eq!(
+                    by_lend,
+                    by_bytes,
+                    "lowlatency {lowlatency}, {} bytes",
+                    payload.len()
+                );
+                if !lowlatency {
+                    // The u16 framing is the codec's envelope, not a constant of
+                    // this file's: the lend writes the prefix by hand, so pin it
+                    // to the SSOT the byte door goes through.
+                    let envelope = StreamEnvelope {
+                        payload_len: payload.len() as u16,
+                        payload: wz_codecs::Bytes::try_from(payload)
+                            .expect("a test payload fits the u16 stream envelope"),
+                    }
+                    .encode_to_vec();
+                    assert_eq!(by_lend, envelope);
+                }
+            }
+        }
+    }
+
+    /// The framing is decided when the frame is enqueued, not when the buffer was
+    /// lent. If the lowlatency flag flips in between, the room reserved in front
+    /// is the wrong size, and the frame must still leave framed as the link is
+    /// NOW, which is the byte door's answer for the same payload.
+    #[tokio::test]
+    async fn a_framing_flip_between_grant_and_send_is_framed_by_the_flag_as_it_stands() {
+        use wz_session_core::tx_lease::TxLease;
+        let (driver, mut rx, flag) = write_driver(false);
+        let mut lease = TxLease::acquire(&driver, 64, Priority::DEFAULT).expect("lent");
+        lease.frame_mut().append(b"flip").expect("fits");
+        flag.store(true, Ordering::Release);
+        assert_eq!(
+            lease.send(Reliability::Reliable, Priority::DEFAULT),
+            LinkSendOutcome::Sent
+        );
+        let lent = rx.recv().await.expect("lent frame");
+        assert_eq!(
+            driver.send_blocking(b"flip", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(lent, rx.recv().await.expect("byte frame"));
+        assert_eq!(
+            lent[..4],
+            [4, 0, 0, 0],
+            "lowlatency's u32 prefix, not u16's"
+        );
+    }
+
+    /// A driver over a POOLED queue (the one `stream_outbound_channel`
+    /// builds under `runtime-zero-copy`), and the receiving half.
+    #[cfg(feature = "runtime-zero-copy")]
+    fn pooled_driver(
+        lowlatency: bool,
+    ) -> (
+        StreamWriteDriver,
+        crate::writer_queue::OutboundRx,
+        Arc<AtomicBool>,
+    ) {
+        let (tx, rx) = stream_outbound_channel();
+        let flag = Arc::new(AtomicBool::new(lowlatency));
+        let driver = StreamWriteDriver::new(tx, flag.clone(), LinkSubject::UNKNOWN, None);
+        (driver, rx, flag)
+    }
+
+    /// The framing flag flipping between the grant and the send is
+    /// handled IN the slot (the payload moves behind the wider prefix), and the
+    /// frame is the byte door's for the same payload.
+    #[cfg(feature = "runtime-zero-copy")]
+    #[tokio::test]
+    async fn a_pooled_framing_flip_is_framed_in_place_by_the_flag_as_it_stands() {
+        use wz_session_core::tx_lease::TxLease;
+        let (driver, mut rx, flag) = pooled_driver(false);
+        let mut lease = TxLease::acquire(&driver, 64, Priority::DEFAULT).expect("lent");
+        lease.frame_mut().append(b"flip").expect("fits");
+        flag.store(true, Ordering::Release);
+        assert_eq!(
+            lease.send(Reliability::Reliable, Priority::DEFAULT),
+            LinkSendOutcome::Sent
+        );
+        let lent = rx.recv_wire().await.expect("lent frame");
+        assert!(lent.is_pooled(), "still the slot, not a heap copy");
+        assert_eq!(
+            driver.send_blocking(b"flip", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(lent, rx.recv_wire().await.expect("byte frame"));
+        assert_eq!(lent[..4], [4, 0, 0, 0], "lowlatency's u32 prefix");
+    }
+}

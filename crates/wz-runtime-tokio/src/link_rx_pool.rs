@@ -139,3 +139,36 @@ pub(crate) fn node_table() -> std::sync::Arc<NodeTable> {
         })
         .clone()
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::heap_pool;
+    use crate::session_rx_pool_ap::SLOT_SIZE;
+    use wz_runtime_core::rx_slots::RxSlots;
+
+    /// A WHOLE-SLOT fill is legal, which is what makes the const assertion
+    /// above a live property rather than arithmetic about a number.
+    ///
+    /// Writing `SLOT_SIZE` bytes and reading them back proves the slot really
+    /// carries the width it declares; a slot that merely NAMED 65600 while its
+    /// storage were shorter would pass every accounting test in this file.
+    #[test]
+    fn the_whole_declared_width_is_writable() {
+        let mut pool = heap_pool();
+        let mut slot = pool.reserve().expect("a fresh pool has slots");
+
+        let buf = pool.buf(&mut slot);
+        assert_eq!(buf.len(), SLOT_SIZE, "buf lends the declared width");
+        buf[SLOT_SIZE - 1] = 0xAB;
+        assert_eq!(
+            pool.bytes(&slot)[SLOT_SIZE - 1],
+            0xAB,
+            "the last byte is real"
+        );
+
+        pool.release(slot);
+    }
+}

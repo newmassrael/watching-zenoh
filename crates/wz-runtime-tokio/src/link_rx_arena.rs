@@ -401,3 +401,114 @@ impl Drop for LinkRxFrame {
         filled.pool_return(slots);
     }
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::{LinkRxArena, LinkRxFrame};
+    use crate::frame_arena::FrameArena;
+    use crate::session_rx_pool_ap::{SlotState, SLOT_COUNT};
+    use crate::{poll_framed, LinkEvent, ReadState};
+
+    /// One universal-prefix frame on the wire.
+    fn framed(payload: &[u8]) -> Vec<u8> {
+        let mut wire = (payload.len() as u16).to_le_bytes().to_vec();
+        wire.extend_from_slice(payload);
+        wire
+    }
+
+    /// A completed frame is its slot, and the slot goes home when the last range of it drops. The
+    /// address is the pool's answer (`slot_of`), so a copy of the frame cannot pass.
+    #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
+                  pointer a frame still held keeps under the interpreter's aliasing model"
+    )]
+    async fn a_completed_frame_is_its_slot_until_its_last_range_drops() {
+        let mut arena = LinkRxArena::new();
+        let mut st: ReadState<LinkRxFrame> = ReadState::Idle;
+        let wire = framed(b"pool-routed");
+        let mut src = &wire[..];
+
+        let event = poll_framed(&mut st, &mut src, false, &mut arena).await;
+        let LinkEvent::Rx(rx) = event else {
+            panic!("a complete frame is an Rx");
+        };
+        assert_eq!(&rx.bytes[..], b"pool-routed");
+        // The frame's bytes are the payload, which starts past the prefix the
+        // read kept in the slot; the pool answers only for a slot's FIRST byte.
+        let frame_start = rx
+            .bytes
+            .as_ptr()
+            .wrapping_sub(wz_session_core::stream_window::prefix_width(false));
+        let idx = arena
+            .slot_of(frame_start)
+            .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
+        assert_eq!(
+            arena.slot_state(idx),
+            Some(SlotState::CpuRef),
+            "a completed frame's slot is shared read-only while the frame lives"
+        );
+        assert_eq!(arena.free_slots(), SLOT_COUNT - 1);
+
+        let second_range = rx.bytes.clone();
+        drop(rx);
+        assert_eq!(
+            arena.free_slots(),
+            SLOT_COUNT - 1,
+            "a clone is a second range of the same slot, so the slot stays out"
+        );
+        assert_eq!(
+            arena.slot_state(idx),
+            Some(SlotState::CpuRef),
+            "and it stays shared read-only for as long as any range of it lives"
+        );
+        assert_eq!(&second_range[..], b"pool-routed");
+        drop(second_range);
+        assert_eq!(
+            arena.free_slots(),
+            SLOT_COUNT,
+            "the last range is gone, so the slot is back on the freelist"
+        );
+        assert_eq!(
+            arena.slot_state(idx),
+            Some(SlotState::Free),
+            "and the emit records it as free"
+        );
+    }
+
+    /// An exhausted table SERVES the frame rather than refusing it.
+    ///
+    /// `RxSlots::reserve` documents `None` as back-pressure, and this is the
+    /// one caller that cannot apply any: the peer's bytes are already in the
+    /// socket. Upstream reaches the same arm from the other side —
+    /// `pool.try_take().unwrap_or_else(|| pool.alloc())`.
+    #[test]
+    fn an_exhausted_table_spills_instead_of_refusing() {
+        let mut arena = LinkRxArena::new();
+        let held: Vec<LinkRxFrame> = (0..SLOT_COUNT).map(|_| arena.take(16)).collect();
+        assert_eq!(arena.free_slots(), 0);
+        assert!(held.iter().all(|f| f.is_pooled()));
+
+        let mut spilled = arena.take(16);
+        assert!(!spilled.is_pooled(), "the table had nothing left to give");
+        assert!(
+            arena.slot_of(spilled.as_ref().as_ptr()).is_none(),
+            "and the spilled frame is not at any slot's address"
+        );
+        spilled.as_mut()[0] = 0x7E;
+        assert_eq!(spilled.as_ref()[0], 0x7E, "it is still a usable frame");
+
+        drop(spilled);
+        assert_eq!(
+            arena.free_slots(),
+            0,
+            "a spilled frame owns no slot, so dropping it returns none"
+        );
+        drop(held);
+        assert_eq!(arena.free_slots(), SLOT_COUNT);
+    }
+}

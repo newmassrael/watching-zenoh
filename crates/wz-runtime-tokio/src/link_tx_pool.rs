@@ -544,3 +544,96 @@ fn zeroed_table<T: TxTable>() -> Box<T> {
     );
     table
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_tx_pool_ap::{SessionTxPoolAp, SLOT_COUNT};
+
+    fn large() -> TxPool<SessionTxPoolAp> {
+        TxPool::new()
+    }
+
+    /// The largest stream frame is writable end to end in one large slot, which
+    /// is what makes the const assertion a live property rather than arithmetic.
+    #[test]
+    fn the_largest_stream_frame_fits_one_slot() {
+        let mut pool = large();
+        let (idx, base) = pool.acquire().expect("a fresh pool has slots");
+        // SAFETY: `base` is the first byte of a slot of SLOT_SIZE bytes this test
+        // holds for writing, and MAX_STREAM_FRAME <= SLOT_SIZE.
+        unsafe { base.add(MAX_STREAM_FRAME - 1).write(0xAB) };
+        assert!(pool.give_back(idx));
+        assert_eq!(pool.free_count(), SLOT_COUNT);
+    }
+
+    /// The writer's walk, read off the table's own states: acquired, armed,
+    /// started, complete, and free again.
+    #[test]
+    fn a_written_slot_walks_the_transmit_arms_and_goes_home() {
+        let mut pool = large();
+        let (idx, _) = pool.acquire().expect("free");
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::CpuMut));
+        assert!(pool.arm(idx).is_some());
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::DmaArmedTx));
+        assert!(pool.start(idx));
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::DmaBusyTx));
+        assert!(pool.complete(idx, true));
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::Free));
+        assert_eq!(pool.free_count(), SLOT_COUNT);
+        let stats = pool.stats();
+        assert_eq!(
+            (stats.acquired, stats.armed, stats.started, stats.completed),
+            (1, 1, 1, 1)
+        );
+    }
+
+    /// A second completion is refused by the generated edge, so a writer that
+    /// completed twice cannot free a slot a later frame is being written into.
+    #[test]
+    fn a_second_completion_is_refused() {
+        let mut pool = large();
+        let (idx, _) = pool.acquire().expect("free");
+        pool.arm(idx).expect("armed");
+        assert!(pool.start(idx));
+        assert!(pool.complete(idx, true));
+        let (next, _) = pool.acquire().expect("free");
+        assert_eq!(next, idx, "the freed slot is the next one taken");
+        assert!(
+            !pool.complete(idx, true),
+            "completing again must not free the slot the next frame holds"
+        );
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::CpuMut));
+        assert!(pool.give_back(next));
+    }
+
+    /// A write cannot start from a slot that was never armed: skipping the arm
+    /// is refused, and the slot stays the sender's.
+    #[test]
+    fn a_start_without_an_arm_is_refused() {
+        let mut pool = large();
+        let (idx, _) = pool.acquire().expect("free");
+        assert!(!pool.start(idx), "cpu-mut has no edge to dma-busy-tx");
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::CpuMut));
+        assert!(pool.give_back(idx));
+        assert_eq!(pool.free_count(), SLOT_COUNT);
+    }
+
+    /// An armed slot whose write never began goes home through un-arm, and only
+    /// an armed one does; a slot not held cannot be given back or armed.
+    #[test]
+    fn an_armed_slot_never_started_is_unarmed_and_returned() {
+        let mut pool = large();
+        let (idx, _) = pool.acquire().expect("free");
+        pool.arm(idx).expect("armed");
+        assert!(!pool.give_back(idx), "an armed slot is not the CPU's");
+        assert!(pool.unarm(idx));
+        assert_eq!(pool.slot_state(idx), Some(TxSlotState::Free));
+        assert!(!pool.unarm(idx), "a free slot is not armed");
+        assert!(pool.arm(idx).is_none(), "nor can a free slot be armed");
+        assert_eq!(pool.stats().unarmed, 1);
+    }
+}

@@ -15931,9 +15931,10 @@ layer_c1bf_cargo_clippy_all_features() {
 # ─── Layer C1bq — the runtime-zero-copy arena ────────────────────────
 #
 # The tokio runtime's feature is linted here, alone and beside the transports that drive a Router,
-# and the preset that ships it is built. What its tables promise of a message's bytes is held where
-# the engine that stays holds it: the staging in `wz-session-core`'s `reassembly_dispatch`, which
-# runs here, and the links' own buffers in `wz-runtime-coop`.
+# its tables' unsafe code is walked by the tests that stay with it, and the preset that ships it is
+# built. What the tables promise of a message's bytes is held where the engine that stays holds it:
+# the staging in `wz-session-core`'s `reassembly_dispatch`, which runs here, and the links' own
+# buffers in `wz-runtime-coop`.
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
 #
 # Two capabilities, kept apart because they fail for different reasons and a
@@ -17308,6 +17309,9 @@ layer_c1bq_zero_copy_arena() {
     # hosted run 33568402673, jobs 6 and 38).
     _runci_leg clippy-runtime-tokio-alltargets.runtime-zero-copy -- \
         _c1bq_cargo clippy -p wz-runtime-tokio --features runtime-zero-copy --all-targets --quiet -- -D warnings
+
+    _runci_leg pool-tables -- _runci_guarded_test "C1bq pool tables" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib --quiet -- link_rx_ link_tx_pool:: stream_link:: zero_copy::
 
     # The DEFAULT arena, which every other Router in the tree runs. The seam
     # moved `reassembly_dispatch`'s staging out from under all of them.

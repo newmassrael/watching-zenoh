@@ -613,3 +613,188 @@ fn heap_pool() -> Box<ReassemblyPoolAp> {
     );
     pool
 }
+
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reassembly_pool_ap::SlotState;
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::link::RxBytes;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::{
+        ChainBytes, Fragment, IngestOutcome, ReassemblyConfig, ReassemblyDispatcher,
+    };
+
+    /// A subset of what the AP Router asks for, so `PooledStaging::new`'s dimension assertions
+    /// are exercised on their passing side.
+    const SLOTS: usize = 4;
+    const CAP: usize = 64;
+    const MASK: u64 = 0xFF;
+
+    type Pooled = ReassemblyDispatcher<SLOTS, CAP, PooledStaging<SLOTS, CAP>>;
+
+    fn frag<'a>(peer: &'a [u8], sn: u64, more: u8, payload: &'a [u8]) -> Fragment<'a> {
+        Fragment {
+            peer_key: peer,
+            reliable: true,
+            sn,
+            more,
+            payload,
+            priority: Priority::DEFAULT,
+            markers: FragmentMarkers::NONE,
+        }
+    }
+
+    /// Drive a three-fragment chain through the lending ingest and keep what
+    /// was delivered.
+    fn lend_one_chain<S>(router: &mut ReassemblyDispatcher<SLOTS, CAP, S>, peer: &[u8]) -> RxBytes
+    where
+        S: ChainStaging<SLOTS, CAP>,
+    {
+        let mut got: Option<RxBytes> = None;
+        for (sn, more, part) in [
+            (0u64, 1u8, b"hello ".as_slice()),
+            (1, 1, b"pooled ".as_slice()),
+            (2, 0, b"world".as_slice()),
+        ] {
+            let outcome = router.ingest_lending(frag(peer, sn, more, part), MASK, 0, |chain| {
+                got = Some(match chain {
+                    ChainBytes::Lent(bytes) => bytes,
+                    ChainBytes::Borrowed(_) | ChainBytes::Kept(_) => {
+                        panic!("both arenas lend a completed chain")
+                    }
+                })
+            });
+            assert!(!matches!(
+                outcome,
+                IngestOutcome::Aborted(_) | IngestOutcome::Refused(_)
+            ));
+        }
+        got.expect("the chain completed")
+    }
+
+    /// THE CLAIM: the delivered bytes ARE the slot, by address, and the slot
+    /// stays out of the pool while any range of it lives -- a clone or a
+    /// sub-range included -- and goes home once the last one drops.
+    #[test]
+    fn a_lent_chain_is_its_slot_until_its_last_range_drops() {
+        let mut router: Pooled = ReassemblyDispatcher::new(ReassemblyConfig::new(4, 5_000));
+        let bytes = lend_one_chain(&mut router, b"peer-a");
+        assert_eq!(bytes.as_slice(), b"hello pooled world");
+        let idx = router
+            .staging()
+            .slot_of(bytes.as_ptr())
+            .expect("the delivered bytes lie in a pool slot, not in a copy");
+        assert!(bytes.is_shared(), "shared storage, not an owned vector");
+        assert_eq!(router.active_chains(), 0, "the Router's own slot is free");
+        assert_eq!(router.staging().lent_out(), 1);
+        assert_eq!(router.staging_available(), SLOTS - 1);
+        assert_eq!(router.staging().slot_state(idx), Some(SlotState::CpuMut));
+
+        let world = bytes.subslice(13..18).expect("a range of it");
+        let copy = bytes.clone();
+        drop(bytes);
+        drop(copy);
+        assert_eq!(world.as_slice(), b"world");
+        assert_eq!(
+            router.staging_available(),
+            SLOTS - 1,
+            "a range of the chain still holds its slot"
+        );
+        drop(world);
+        assert_eq!(
+            router.staging_available(),
+            SLOTS,
+            "the last range dropped: the slot is available"
+        );
+        assert_eq!(
+            router.staging_mut_reclaim(),
+            1,
+            "and goes home through the pool"
+        );
+        assert_eq!(router.staging().slot_state(idx), Some(SlotState::Free));
+        assert_eq!(router.staging().free_count(), SLOT_COUNT);
+        assert_eq!(router.staging().lent_out(), 0);
+    }
+
+    /// A reservation that would end past the slot moves the chain before it is
+    /// lent, keeps what the chain had staged, and is resolved as the heap
+    /// backing resolves one: a short fill stages only what was written. The
+    /// Router's bound still holds on the heap, on the reservation as on a commit.
+    #[test]
+    fn a_reservation_past_the_slot_moves_the_chain_and_keeps_its_bytes() {
+        const PAST: usize = SLOT_SIZE + 16;
+        let mut arena: PooledStaging<SLOTS, PAST> = BuildsOwnStorage::new();
+        let mut chain = ChainStaging::<SLOTS, PAST>::acquire(&mut arena).expect("slots");
+        let head = ChainStaging::<SLOTS, PAST>::buf(&mut arena, &mut chain, SLOT_SIZE - 2)
+            .expect("a reservation the slot holds");
+        head.fill(0x11);
+        head[..3].copy_from_slice(b"abc");
+        ChainStaging::<SLOTS, PAST>::commit(&mut arena, &mut chain, SLOT_SIZE - 2)
+            .expect("all of it");
+        assert!(
+            chain.slot_idx().is_some(),
+            "a chain that fits stays in its slot"
+        );
+        assert_eq!(arena.free_count(), SLOT_COUNT - 1);
+
+        let tail = ChainStaging::<SLOTS, PAST>::buf(&mut arena, &mut chain, 8)
+            .expect("a reservation past the slot, inside the bound");
+        tail.copy_from_slice(b"12345678");
+        ChainStaging::<SLOTS, PAST>::commit(&mut arena, &mut chain, 5).expect("5 of 8");
+        assert!(chain.slot_idx().is_none(), "the chain moved to the heap");
+        assert_eq!(
+            arena.free_count(),
+            SLOT_COUNT,
+            "its slot went home when it moved"
+        );
+
+        let bytes = ChainStaging::<SLOTS, PAST>::bytes(&arena, &chain);
+        assert_eq!(
+            bytes.len(),
+            SLOT_SIZE + 3,
+            "the three unwritten bytes are not staged"
+        );
+        assert_eq!(&bytes[..3], b"abc");
+        assert!(bytes[3..SLOT_SIZE - 2].iter().all(|b| *b == 0x11));
+        assert_eq!(&bytes[SLOT_SIZE - 2..], b"12345");
+
+        assert!(
+            ChainStaging::<SLOTS, PAST>::buf(&mut arena, &mut chain, 14).is_err(),
+            "one byte past the bound is refused on the heap too"
+        );
+        ChainStaging::<SLOTS, PAST>::buf(&mut arena, &mut chain, 13).expect("up to the bound");
+        ChainStaging::<SLOTS, PAST>::commit(&mut arena, &mut chain, 13).expect("all of it");
+        assert!(
+            ChainStaging::<SLOTS, PAST>::append(&mut arena, &mut chain, b"x").is_err(),
+            "an append past the bound is refused on the heap too"
+        );
+        assert_eq!(
+            ChainStaging::<SLOTS, PAST>::bytes(&arena, &chain).len(),
+            PAST
+        );
+        ChainStaging::<SLOTS, PAST>::release(&mut arena, chain);
+        assert_eq!(ChainStaging::<SLOTS, PAST>::available(&arena), SLOTS);
+        assert_eq!(arena.free_count(), SLOT_COUNT);
+    }
+
+    /// The Router's reach to its arena for a reclaim, for these tests: the
+    /// dispatcher hands out only a shared borrow of its staging.
+    trait ReclaimThroughRouter {
+        fn staging_mut_reclaim(&mut self) -> usize;
+    }
+
+    impl ReclaimThroughRouter for Pooled {
+        fn staging_mut_reclaim(&mut self) -> usize {
+            // A chain start reclaims; a refused one stages nothing. A peer key
+            // no test uses and a fragment that completes at once leave the
+            // Router as they found it.
+            let before = self.staging().lent_out();
+            self.ingest(frag(b"reclaim", 0, 0, b""), MASK, 0, |_| {});
+            before - self.staging().lent_out()
+        }
+    }
+}
