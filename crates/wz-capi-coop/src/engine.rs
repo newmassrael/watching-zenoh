@@ -3981,6 +3981,8 @@ pub(crate) struct Takes {
     /// The walks the one hand-out (`pinned`'s `call_pinned`) took up, one for each producer's
     /// walk however many pins and calls it made.
     pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
+    /// The walks of the table for the matching listeners owed a verdict (`Session::pin_walk`).
+    pub(crate) verdict_pins: core::sync::atomic::AtomicUsize,
     /// The reads that found the one link holding input it had already taken from its stack, and
     /// so worked out no wait (`direct`).
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
@@ -9816,6 +9818,9 @@ pub(crate) enum CallEnd {
     /// The last call of a row an undeclaration waits for: the ender wakes it, and the row is that
     /// undeclaration's to let go of.
     Joined,
+    /// The call of a standing row found owed another while it ran: the ender walks again
+    /// (`pinned::CallsLeft`).
+    Again,
 }
 
 /// End `call`, as its row's latch tells the end ([`Finish`]): the one end of every kind's call
@@ -9836,6 +9841,7 @@ unsafe fn finish<Row: wz_session_core::row_callback::LatchedRow<Latch = Latch>>(
         // The row is retired and keeps its slot until its ender gives it back by this place.
         Finish::Last => CallEnd::LetGo(at),
         Finish::Joined => CallEnd::Joined,
+        Finish::Again => CallEnd::Again,
     }
 }
 
@@ -20313,8 +20319,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
     /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
     /// its callback is begun on its row under the session's lock and made after it. A row whose
-    /// call runs begins none, so two calls of one never overlap, and the pin after a call ends
-    /// finds the verdict owed since. A listener undeclared since its verdict changed is handed
+    /// call runs begins none, so two calls of one never overlap: the verdict owed since is
+    /// left to that call, whose end has its caller walk again. A listener undeclared since its verdict changed is handed
     /// nothing.
     #[inline(never)]
     fn tell_matching(&self, owed: bool) {
@@ -21351,7 +21357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         take: impl FnOnce(&mut CoopTables<Abi>, NonNull<u8>) -> Option<R>,
     ) {
         match end {
-            CallEnd::Running => {}
+            CallEnd::Running | CallEnd::Again => {}
             CallEnd::LetGo(at) => self.let_go_over(at, take),
             // Read after the call's end, with no lock held: the undeclaration that waits reads no
             // call running once told. With one thread no undeclaration waits on a call.
@@ -21558,8 +21564,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The entity's own declaration told again is one of them: a client's link that refuses it
             // fails the declaration at its key.
             let again = made.again.filter(|_| heard);
-            let refused_again =
-                again.is_some_and(|again| core.announce_again(DeclaredRow::of(again), true, legs));
+            let refused_again = again.is_some_and(|again| {
+                cold_path();
+                core.announce_again(DeclaredRow::of(again), true, legs)
+            });
             let key_first = made.made || again.is_some();
             // From here a token of the session's own is news to a subscriber.
             #[cfg(feature = "liveliness-to-self")]
@@ -24165,7 +24173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match declared {
             Some(Ok(id)) => {
                 match first {
-                    Some((call, matching)) => self.call_listener(call, matching),
+                    Some((call, matching)) => self.call_listener(call, matching, moved),
                     None => self.tell_matching(moved),
                 }
                 Ok(id)

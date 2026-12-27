@@ -3506,7 +3506,9 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
     use crate::declare::remote::DeclKind;
     let mut tables = of_build::<Calls>();
     assert!(
-        !tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None),
+        !tables
+            .write_filters_meet(DeclKind::Subscriber, "demo/a", None)
+            .met(),
         "CONTROL: tables with no filter meet nothing"
     );
     tables
@@ -3521,38 +3523,58 @@ fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
             false,
         )
         .unwrap();
-    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None));
+    assert!(tables
+        .write_filters_meet(DeclKind::Subscriber, "demo/a", None)
+        .met());
     let start = crate::keyexpr_match::intersect_walks();
-    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a", None));
+    assert!(tables
+        .write_filters_meet(DeclKind::Subscriber, "demo/a", None)
+        .met());
     assert_eq!(
         crate::keyexpr_match::intersect_walks(),
         start,
         "a second declaration on the filter's own key reads neither text"
     );
-    assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a", None));
+    assert!(!tables
+        .write_filters_meet(DeclKind::Subscriber, "other/a", None)
+        .met());
     assert!(
-        !tables.write_filters_meet(DeclKind::Subscriber, "q/a", None),
+        !tables
+            .write_filters_meet(DeclKind::Subscriber, "q/a", None)
+            .met(),
         "a querier's filter meets no subscriber"
     );
-    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/a", None));
+    assert!(tables
+        .write_filters_meet(DeclKind::Queryable, "q/a", None)
+        .met());
     assert!(
-        !tables.write_filters_meet(DeclKind::Queryable, "demo/a", None),
+        !tables
+            .write_filters_meet(DeclKind::Queryable, "demo/a", None)
+            .met(),
         "a publisher's filter meets no queryable"
     );
-    assert!(tables.write_filters_meet(DeclKind::Token, "anything", None));
+    assert!(tables
+        .write_filters_meet(DeclKind::Token, "anything", None)
+        .met());
     #[cfg(feature = "keyexpr-wildcard-double")]
     assert!(
-        tables.write_filters_meet(DeclKind::Subscriber, "demo/**", None),
+        tables
+            .write_filters_meet(DeclKind::Subscriber, "demo/**", None)
+            .met(),
         "a wild declaration that intersects the filter's key meets it"
     );
     #[cfg(feature = "keyexpr-wildcard-single")]
     {
-        assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*", None));
+        assert!(tables
+            .write_filters_meet(DeclKind::Queryable, "q/*", None)
+            .met());
         tables
             .declare_write_filter(Plane::Subscribers, "wild/*", false)
             .unwrap();
         assert!(
-            tables.write_filters_meet(DeclKind::Subscriber, "wild/a", None),
+            tables
+                .write_filters_meet(DeclKind::Subscriber, "wild/a", None)
+                .met(),
             "a declaration on a key a wild filter covers meets it"
         );
     }
@@ -4121,8 +4143,9 @@ fn a_matching_listener_is_told_each_change_once() {
 
 /// The status of the one filter a listener is declared on is read by the listener's own handle, the
 /// new one recorded as owed; another filter's change is left for its own reading, and a listener
-/// undeclared reads none. Turned red by a reading that walks to another filter's row, or that
-/// records nothing.
+/// undeclared reads none. The change is told of where another listener of the filter is owed it: a
+/// lone one's is its own to begin. Turned red by a reading that walks to another filter's row, that
+/// records nothing, or that tells of a lone listener's change.
 #[test]
 fn a_listeners_own_filter_is_read_by_its_handle() {
     let mut tables = of_build::<Calls>();
@@ -4139,13 +4162,23 @@ fn a_listeners_own_filter_is_read_by_its_handle() {
     assert!(!tables.read_listened(listener, &peers), "nothing declared");
     peers.declares.set(true);
     peers.written.set(1);
-    assert!(tables.read_listened(listener, &peers));
-    assert!(!tables.read_listened(listener, &peers), "read once");
-    let matching = |filter| tables.write_filters().get(filter).unwrap().matching();
-    assert_eq!((matching(one), matching(other)), (true, false));
-    let _ = tables.undeclare_matching_listener(listener);
+    assert!(!tables.read_listened(listener, &peers), "its own to begin");
+    let matching = |tables: &Tables, filter| tables.write_filters().get(filter).unwrap().matching();
+    assert_eq!(
+        (matching(&tables, one), matching(&tables, other)),
+        (true, false)
+    );
+    tables.declare_matching_listener(one, 5).unwrap();
     peers.declares.set(false);
     peers.written.set(2);
+    assert!(
+        tables.read_listened(listener, &peers),
+        "another is owed it too"
+    );
+    assert!(!tables.read_listened(listener, &peers), "read once");
+    let _ = tables.undeclare_matching_listener(listener);
+    peers.declares.set(true);
+    peers.written.set(3);
     assert!(!tables.read_listened(listener, &peers), "undeclared");
 }
 
@@ -4180,9 +4213,10 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
 /// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
-/// listener a pin. Turned red by a pin that hands a verdict twice (`PinReach::reaches`
-/// recording no `told`), that hands a change undone before it was handed, or that begins a call
-/// beside one that runs (`SessionTables::owed_status` reading no `running`).
+/// listener a pin, and a pin that leaves none owed says so. Turned red by a pin that hands a
+/// verdict twice (`PinReach::reaches` recording no `told`), that hands a change undone before it
+/// was handed, that begins a call beside one that runs, or that leaves that call untold of it
+/// (`SessionTables::owed_status` asking no `leave`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -4199,6 +4233,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         let reach = PinReach::Verdict {
             now: &mut matching,
             taken: false,
+            more: false,
         };
         let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
         assert!(
@@ -4208,7 +4243,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
             "a verdict pins a matching listener alone"
         );
         let taken = numbers(&calls);
-        assert_eq!(whole, taken.is_empty(), "one listener a pin");
+        assert!(whole, "no other listener is owed");
         assert!(!end_all(&mut calls), "a standing row is not let go");
         taken.first().map(|&number| (matching, number))
     };
@@ -4221,7 +4256,9 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
     let running = begun(&tables, listener).unwrap();
     assert_eq!(owed(&mut tables), None, "a call of it runs");
-    assert!(!ended(running), "a standing row is not let go");
+    // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+    let end = unsafe { running.finish() };
+    assert_eq!(end, crate::row_callback::Finish::Again, "left to its call");
     assert_eq!(
         owed(&mut tables),
         Some((true, 3)),
@@ -4280,6 +4317,7 @@ fn a_listener_declared_on_a_matching_filter_begins_its_own_first_call() {
         let reach = PinReach::Verdict {
             now: &mut false,
             taken: false,
+            more: false,
         };
         tables.pin(reach, &mut calls, |callback| callback.begin());
         let taken = numbers(&calls);
@@ -4290,6 +4328,49 @@ fn a_listener_declared_on_a_matching_filter_begins_its_own_first_call() {
     assert_eq!(pinned(&mut tables), [0_u32; 0], "the second was told");
     let _ = tables.undeclare_matching_listener(second);
     assert!(tables.begin_owed(second).is_none(), "undeclared");
+}
+
+/// A verdict's pin takes the first listener owed and says whether another is owed after it, so the
+/// last listener's pin is the walk's last. The CONTROL is a listener of another filter, which moved
+/// nothing. Turned red by a pin that ends the walk at its first listener, or one that asks for a
+/// walk that finds none.
+#[test]
+fn a_verdicts_pin_says_whether_another_listener_is_owed() {
+    let mut tables = latched_tables();
+    let mut filter = |key| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let (moves, stands) = (filter("k"), filter("other"));
+    for (filter, number) in [(moves, 3), (stands, 4), (moves, 5), (stands, 6)] {
+        tables
+            .declare_matching_listener(filter, latched(number))
+            .unwrap();
+    }
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((moves, true)),
+        "the other filter is not read"
+    );
+    let mut pinned = || {
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let reach = PinReach::Verdict {
+            now: &mut false,
+            taken: false,
+            more: false,
+        };
+        let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
+        let taken = numbers(&calls);
+        end_all(&mut calls);
+        (taken, whole)
+    };
+    assert_eq!(pinned(), (std::vec![3], false));
+    assert_eq!(pinned(), (std::vec![5], true));
+    assert_eq!(pinned(), (Vec::new(), true), "CONTROL: none is owed");
 }
 
 #[test]
@@ -16023,8 +16104,12 @@ fn a_peers_declaration_answers_the_filters_it_opens_alone() {
     };
     let declare = |key, at: Option<u64>| {
         let at = at.and_then(core::num::NonZeroU64::new);
-        assert!(tables.write_filters_meet(DeclKind::Subscriber, key, at));
-        assert!(tables.write_filters_meet(DeclKind::Queryable, key, at));
+        assert!(tables
+            .write_filters_meet(DeclKind::Subscriber, key, at)
+            .met());
+        assert!(tables
+            .write_filters_meet(DeclKind::Queryable, key, at)
+            .met());
         peers.written.set(peers.written.get() + 1);
     };
     declare("demo/**", None);
@@ -16042,13 +16127,139 @@ fn a_peers_declaration_answers_the_filters_it_opens_alone() {
     assert_eq!(answered(addressed), (false, 1), "one node's peer is asked");
     peers.written.set(3);
     assert_eq!(answered(opened[0]), (false, 1), "the count moved on");
-    assert!(tables.write_filters_meet(
-        DeclKind::Subscriber,
-        "demo/c",
-        core::num::NonZeroU64::new(4)
-    ));
+    assert!(tables
+        .write_filters_meet(
+            DeclKind::Subscriber,
+            "demo/c",
+            core::num::NonZeroU64::new(4)
+        )
+        .met());
     peers.written.set(4);
     assert_eq!(answered(aggregated), (true, 0), "on its own key");
+}
+
+/// Peers that hold subscribers on keys, each with the filters its declaration met, and answer by them.
+#[cfg(feature = "keyexpr-wildcard-double")]
+#[derive(Default)]
+struct Holding {
+    held: core::cell::RefCell<Vec<(&'static str, crate::declare::remote::Meeting)>>,
+    written: Cell<u64>,
+    asked: Cell<u32>,
+}
+
+#[cfg(feature = "keyexpr-wildcard-double")]
+impl Holding {
+    fn any(&self, holds: impl Fn(&str) -> bool) -> bool {
+        self.asked.set(self.asked.get() + 1);
+        self.held.borrow().iter().any(|(key, _)| holds(key))
+    }
+}
+
+#[cfg(feature = "keyexpr-wildcard-double")]
+impl PeerDeclarations for Holding {
+    fn declares(&self, plane: Plane, key: &str) -> bool {
+        self.any(|held| plane == Plane::Subscribers && keyexpr_intersects(held, key))
+    }
+
+    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
+        if aggregate {
+            return self.any(|held| plane == Plane::Subscribers && held == key);
+        }
+        self.declares(plane, key)
+    }
+
+    fn declares_at(&self, _plane: Plane, _key: &str, _node: &[u8]) -> bool {
+        false
+    }
+
+    fn written(&self) -> u64 {
+        self.written.get()
+    }
+}
+
+/// What a filter keeps of the peers' answer through their declarations and retractions is what they
+/// answer, for every order of four of them and whichever of them the filters are read after: on a
+/// filter's own key, on a wider one that meets it alone and on one that meets several, with a filter
+/// that counts its own key alone and one of the other plane among them. The CONTROL is that the peers
+/// were asked less often than the filters were read. Turned red by a filter that shuts while another
+/// declaration opens it, that stays open past its last, or that keeps an answer of before a move that
+/// changed it (`WriteFilterRow::gained`, `WriteFilterRow::lost`, `WriteFilterRow::stands`).
+#[cfg(feature = "keyexpr-wildcard-double")]
+#[test]
+fn a_filter_keeps_what_the_peers_answer_through_every_order_of_their_moves() {
+    use crate::declare::remote::DeclKind;
+    const KEYS: [&str; 4] = ["demo/a", "demo/c/x", "demo/c/**", "demo/**"];
+    // Each key declared, then the first and the last held retracted; each move read after or not.
+    const MOVES: usize = KEYS.len() + 2;
+    const STEPS: u32 = 4;
+    let mut tables = of_build::<Calls>();
+    let of = [
+        (Plane::Subscribers, "demo/a", false),
+        (Plane::Subscribers, "demo/c/x", true),
+        (
+            Plane::Queryables {
+                complete_required: false,
+            },
+            "demo/a",
+            false,
+        ),
+    ];
+    let filters = of.map(|(plane, key, aggregate)| {
+        tables
+            .declare_write_filter_as(plane, key, false, Some(aggregate), None)
+            .unwrap()
+            .handle
+    });
+    let peers = Holding::default();
+    let (mut reads, mut searches) = (0, 0);
+    let mut read = |order: usize| {
+        for (filter, (plane, key, aggregate)) in filters.into_iter().zip(of) {
+            let asked = peers.asked.get();
+            let open = tables.write_filter_open(filter, &peers);
+            searches += peers.asked.get() - asked;
+            reads += 1;
+            assert_eq!(
+                open,
+                Some(peers.declares_asked(plane, key, aggregate)),
+                "{key} after {:?}, order {order}",
+                peers.held.borrow()
+            );
+        }
+    };
+    for order in 0..(2 * MOVES).pow(STEPS) {
+        peers.held.borrow_mut().clear();
+        peers.written.set(peers.written.get() + 2);
+        let mut rest = order;
+        for _ in 0..STEPS {
+            let (step, read_after) = (rest % (2 * MOVES) / 2, rest % 2 == 1);
+            rest /= 2 * MOVES;
+            let next = peers.written.get() + 1;
+            let at = core::num::NonZeroU64::new(next);
+            let met = if let Some(&key) = KEYS.get(step) {
+                let met = tables.write_filters_meet(DeclKind::Subscriber, key, at);
+                peers.held.borrow_mut().push((key, met));
+                met
+            } else {
+                let gone = {
+                    let mut held = peers.held.borrow_mut();
+                    match held.len() {
+                        0 => continue,
+                        len => held.remove(if step == KEYS.len() { 0 } else { len - 1 }),
+                    }
+                };
+                tables.write_filters_lost(gone.0, gone.1, at);
+                gone.1
+            };
+            if met.met() {
+                peers.written.set(next);
+            }
+            if read_after {
+                read(order);
+            }
+        }
+        read(order);
+    }
+    assert!(searches < reads / 2, "CONTROL: {searches} of {reads}");
 }
 
 /// A write filter whose Interest asked its peers for an aggregated answer is read by their answer
@@ -16537,7 +16748,7 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
-    use crate::declare::remote::DeclKind;
+    use crate::declare::remote::{DeclKind, RowMove};
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     use crate::slot_observer::ObserverTables;
     let mut tables = ruled(
@@ -16548,8 +16759,11 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     let declared = tables.declare_keyexpr("demo/k").unwrap();
     moves.moved();
     assert_eq!(tables.filter_moves(), moves, "one held back more");
-    let watched =
-        |tables: &SessionTables<Calls, _>, kind, key| tables.watches_declared(kind, key, None);
+    let watched = |tables: &SessionTables<Calls, _>, kind, key| {
+        tables
+            .watches_declared(kind, key, RowMove::Gone, None)
+            .met()
+    };
     for (kind, key, reached) in [
         (DeclKind::Subscriber, "demo/k", true),
         (DeclKind::Queryable, "demo/k/beneath", true),
