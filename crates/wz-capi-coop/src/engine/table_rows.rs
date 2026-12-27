@@ -194,9 +194,10 @@ pub(super) const PAGE_END: usize = {
     use crate::arena::BLOCK_PAGE;
     use wz_session_core::bounded::ARENA_ALIGN;
 
-    let mut end = ROWS_END_BYTES;
+    #[cfg(not(wz_pushes_apart))]
+    let end = ROWS_END_BYTES;
     #[cfg(wz_pushes_apart)]
-    {
+    let end = {
         let list = super::push::published::NamedRows::<()>::SPAN;
         let past = sum(&[
             2 * list,
@@ -207,16 +208,18 @@ pub(super) const PAGE_END: usize = {
             #[cfg(wz_prepared_puts)]
             super::PREPARED_SPAN,
         ]);
-        let mut at = end;
-        while at + QUEUE_FRONT_BYTES <= BLOCK_PAGE {
+        let mut at = ROWS_END_BYTES;
+        loop {
+            if at + QUEUE_FRONT_BYTES > BLOCK_PAGE {
+                break ROWS_END_BYTES;
+            }
             let lists = at.wrapping_sub(past) & (BLOCK_PAGE - 1);
             if lists + list + ARENA_ALIGN <= BLOCK_PAGE {
-                end = at;
-                break;
+                break at;
             }
             at += ARENA_ALIGN;
         }
-    }
+    };
     assert!(
         end >= ROWS_END_BYTES
             && end + QUEUE_FRONT_BYTES <= BLOCK_PAGE
