@@ -215,11 +215,11 @@ why = "No case judges the bits in an extension it reads, or sets them in one it 
 [[unasked]]
 requirement = "B-SN-1"
 text = "2^14 - 1 for 16 bits"
-beside = ["TP-SN-6"]
+beside = ["TP-SN-10", "TP-SN-6"]
 because = "unwritten"
 why = '''
-It is asked of what the implementation takes. What it sends itself is followed to the largest of
-8 bits alone.
+It is asked of what the implementation takes and of the first number it states itself. What it
+sends after that is followed to the largest of 8 bits alone.
 '''
 
 [[unasked]]
