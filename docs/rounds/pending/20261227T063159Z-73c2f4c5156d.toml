@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two things land together. The demo's peer run on the cooperative engine takes the forty-one flags only its tokio run took, each as the key of the document that run already writes; what the tokio run did not do unless a flag asked for it, and upstream's default does, is stated off, so a flag means one thing on either engine. And the runner of upstream's example programs goes from one step to the next at what a program says, not after a time: the row that lost its delete between two upstream programs had counted seconds on a busy machine.
+'''
+changes = '''
+- crates/wz-ap-demo: coop_mesh.rs reads the flags into members of the document (asked_members) and into the application the peer runs (MeshApp: puts, deletes, the band); the list of flags it refused is gone, and --peer-mode linkstate alone is refused, by the name of its debt. coop_demo.rs shares the members both roles write.
+- docs/design/tokio-engine-exit.md: the rows of the peer's modes and of the peer run say what is left.
+- scripts/lib/z8_expectation_gate.py and its Rust port: a scenario's steps are stand, run, says and stop, with no seconds; docs/z8-examples-expected.tsv states its 31 scenarios in them.
+- scripts/lib/z8_upstream_suite.py: run_scenario takes its port, its programs and its clock from a world, and names the word that never came.
+'''
+verification = '''
+- the demo's tests of the peer run and of the engine run, with engine-coop, advanced, group, scouting-active, scouting-responder, zenoh-config, transport-qos and routing-peer: 52 passed (ee13f69478b)
+- the scenario table's reader in tools/wz-verify: 8 passed (73c2f4c5156)
+- clippy of wz-ap-demo by default and with engine-coop alone: no warning (73c2f4c5156)
+- the selftests of the two scenario modules pass; the wait for a word, the wait for the last line and the end of a wait for a program that is gone, each taken out, turn one red
+- the test layer gate exits 0 and the landing door accepts 73c2f4c5156
+'''
+carry = '''
+- the scenarios were not run on the real upstream programs here; that is the examples lane's
+- a write of access rules into a running node is not carried (debt-coop-engine-changes-no-rule-while-it-runs)
+'''
