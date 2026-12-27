@@ -1587,7 +1587,7 @@ fn lexed_dictionary(
     let from = lex.pos();
     let mut placing = Placing::new(document, from, door);
     let alike = known.and_then(|ids| placing.place_alike(ids));
-    let mut take = |mut row: Row<'_>| {
+    let mut take = |row: &mut Row<'_>| {
         let id = row.whole(0).and_then(|id| ExprId::try_from(id).ok());
         let (Some(id), Some(key)) = (id, row.written(1)) else {
             return Err(Refused);
@@ -1630,7 +1630,7 @@ fn lexed_links(
         },
     ];
     let mut links: Vec<(String, KeyWireForm)> = Vec::new();
-    read_rows(lex, depth, &LINK, &mut |mut link| {
+    read_rows(lex, depth, &LINK, &mut |link| {
         let (Some(locator), Some(form)) = (link.text(0), link.text(1)) else {
             return Err(Refused);
         };
