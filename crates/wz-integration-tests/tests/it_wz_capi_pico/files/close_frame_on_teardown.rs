@@ -39,8 +39,14 @@
 //!   **3 of 20**, none in the other 17. Its teardown is NONDETERMINISTIC.
 //! * `wz-capi-pico` `z_close` — 0 Closes, 20/20.
 //!
+//! `wz-capi-pico`'s zero was of the engine before the cooperative one. A session
+//! now tells each link its close unless its config states `close-tells-peers` off,
+//! as zenoh's close does
+//! (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = tu.close(close::reason::GENERIC).await;`),
+//! so its count is 1. That is wz's policy and not pico's: see below.
+//!
 //! So the R311y486 carry was WRONG: a bare TCP FIN is inside real pico's own
-//! envelope, and wz-capi-pico's silence is fidelity rather than the gap that
+//! envelope, and a silent close was fidelity rather than the gap that
 //! carry named. The carry reached the opposite conclusion by reading
 //! `_z_unicast_send_close` in the pico tree and assuming `z_close` reaches it —
 //! it does not. The only caller is the lease task (`lease.c`, `_Z_CLOSE_EXPIRED`),
@@ -194,17 +200,14 @@ fn who_sends_a_session_close_at_teardown() {
          pico={pico_closes} (nondeterministic, measured 3/20) capi={capi_closes}"
     );
 
-    // The one stable, non-vacuous assertion: wz-capi-pico never emits a Close,
-    // measured 0 of 20. This PINS current behaviour rather than blessing it --
-    // emitting one would also be inside pico's envelope. If a later round makes
-    // the C ABI emit a Close, this red is the prompt to update the line and say
-    // why, which is the point of pinning it.
+    // The C library's session states nothing of `close-tells-peers`, so its one link is told its
+    // close, once. zenoh-pico's `z_close` writes no Close
+    // (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`),
+    // so this is the policy's count and no equality with the leg above.
     assert_eq!(
-        capi_closes, 0,
-        "wz-capi-pico now emits {capi_closes} Close-opening batch(es) at z_close \
-         where it previously emitted none. That is not necessarily wrong -- real \
-         pico does it sometimes too -- but it is a deliberate wire change and \
-         this line is where it gets acknowledged."
+        capi_closes, 1,
+        "wz-capi-pico handed {capi_closes} Close-opening batch(es) to its one link at z_close; a \
+         session that states nothing of close-tells-peers tells each link once"
     );
 }
 
