@@ -94,7 +94,7 @@ use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
-#[cfg(wz_group_senders)]
+#[cfg(any(wz_group_senders, all(feature = "group", feature = "liveliness-get")))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
