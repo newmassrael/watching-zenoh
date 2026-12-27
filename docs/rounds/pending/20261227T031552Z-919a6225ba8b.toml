@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that lists and prepares every test case of the conformance suite answers the environment's items by hand, and did not answer X-TIMER-TOLERANCE-MS, which TP-KA-1 has read since the cases that judge a time were added. It has been red on main since then, in a test executable the lanes of those changes did not run.
+The test now answers the item, for every case that reads it.
+'''
+changes = '''
+- One line in crates/wz-conformance-run/tests/system/files/live.rs. No case is named: a case added later that reads the item is answered too.
+'''
+verification = '''
+- Before, on a branch that had merged main: listing_and_preparing_every_case_opens_nothing failed, TP-KA-1 refused for the missing item.
+- On the tip: the system tests of wz-conformance-run, 11 passed, that test among them.
+- The eighteen static gates and the preflight of the tip: no finding. Clippy was not run on this tip.
+'''
+carry = '''
+- A case that reads another item is refused by this test until the item is answered here, which is what the test is for.
+'''
