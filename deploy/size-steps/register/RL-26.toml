@@ -9,5 +9,5 @@ cases = ["*"]
 owner = "rl8-3-1223"
 # Read on the shared library at da8726c649a: fifteen entries of its offset table, 120 B. The images
 # hold no offset table of the C's functions.
-estimate = [0, 0]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 deletes = ["the entries of the offset table for the library's own C"]

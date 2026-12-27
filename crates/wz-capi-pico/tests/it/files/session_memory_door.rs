@@ -152,12 +152,7 @@ fn the_rows_are_the_engines_for_the_limits_the_session_opened_under() {
         );
         if cfg!(feature = "query") {
             let gets = row(&rows, "pending queries");
-            let liveliness = if cfg!(feature = "liveliness-get") {
-                caps::MAX_PENDING_LIVELINESS_GETS
-            } else {
-                0
-            };
-            assert_eq!(gets.door.count, caps::MAX_PENDING_QUERIES + liveliness);
+            assert_eq!(gets.door.count, caps::MAX_PENDING_QUERIES);
             assert!(gets.door.enforced, "a get past them is refused");
         }
         assert_eq!(row(&rows, "session keys").door.count, caps::KEY_ARENA_BYTES);
