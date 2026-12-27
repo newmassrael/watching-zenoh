@@ -204,6 +204,7 @@ use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
 use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
+use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
@@ -478,24 +479,19 @@ type AppStore<Abi> = RegionField<AppHold<Abi>>;
 )))]
 struct NoDeclWatches;
 
-/// How the session's state holds its gets' part (`SessionParts::Gets`), by value in every form: the
-/// read of its own queryables' replies where it answers its own gets, nothing otherwise. A get's
-/// legs are a column of its row (`registry::GetColumn`), not a part of the state.
-#[cfg(feature = "local-queryable")]
-type GetsStore = registry::OwnReplies;
-#[cfg(not(feature = "local-queryable"))]
-type GetsStore = NoGets;
-
-/// The gets' part of a session that asks nothing of its own queryables: every leg is its get's row.
-#[cfg(not(feature = "local-queryable"))]
-#[derive(Default)]
-struct NoGets;
-
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
 /// (`SessionParts::Keys`): the session's key arena, where the tables take their memory at the open.
 type KeyStore = KeySpace;
 
 mod replay;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "push",
+    feature = "listen",
+    not(wz_told_at_once)
+))]
+pub(crate) use registry::FACES_ASKED;
 #[cfg(all(
     test,
     feature = "std",
@@ -3376,6 +3372,13 @@ pub struct Session<
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
+    /// Where a start of the read task that makes several threads stands ([`StartState`]), which
+    /// each of them reads before anything else, and told under it: no thread of a start that is
+    /// refused runs a call of the program's, so the start joins them wherever it is made.
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    start_state: os::Mutex<StartState>,
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    start_told: os::Condvar,
     /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
     /// read at each start of the task: every thread of it is started with them.
     #[cfg(feature = "task-attributes")]
@@ -3475,7 +3478,7 @@ pub struct Session<
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// Whether a reply a program left bare is stamped by the session's clock, as the
     /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
-    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    /// byte where the build's domain leaves `on` out ([`Self::reply_clock`]).
     #[cfg(all(feature = "queryable", feature = "node-clock"))]
     stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
@@ -7225,6 +7228,14 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &mut EngineState<L, C, Abi>,
     step: impl FnOnce(&mut CoopTables<Abi>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
+    // Asked only where a key may wait for a match.
+    #[cfg(feature = "shared-key-ids")]
+    if tables(&core.app).holds_for_match() {
+        let held = tables(&core.app).shared_key_ids().is_some()
+            && core.engine.standing.all_share_ids()
+            && !replay::joins_a_group(&core.faces);
+        tables_mut(&mut core.app).peers_hold_shared_key_ids(held);
+    }
     let side = TakeSide {
         faces: Some(&core.faces),
         #[cfg(feature = "open-plan")]
@@ -7256,10 +7267,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
         self.faces.is_some_and(router_among)
     }
 
-    fn peer_reaches(&self, key: &str) -> bool {
-        self.faces.is_some_and(|faces| peer_reaches(faces, key))
-    }
-
     #[cfg(feature = "open-plan")]
     fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
         let Some(aggregation) = self.aggregation else {
@@ -7280,18 +7287,18 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
 /// Whether a peer of a face in `faces` declared a subscriber or a queryable whose key meets `key`
 /// or a key beneath it: what a key held back for a peer's match waits for
 /// (`SessionTables::holds_for_match`).
-// Out of line: a declaration, the program's key and the walk of the held-back keys share this one
-// body.
+// Out of line: the program's key and the walk of the held-back keys share this one body.
 #[inline(never)]
 fn peer_reaches(faces: &impl registry::FaceSets, key: &str) -> bool {
-    use wz_session_core::declare::remote::KeyRule;
-    let queryables = Plane::Queryables {
-        complete_required: false,
-    };
-    [Plane::Subscribers, queryables]
+    [Plane::Subscribers, ANY_QUERYABLE]
         .into_iter()
         .any(|plane| registry::FaceSets::any_declares(faces, plane, key, KeyRule::Beneath))
 }
+
+/// Every queryable, one that answers part of its key alone among them.
+const ANY_QUERYABLE: Plane = Plane::Queryables {
+    complete_required: false,
+};
 
 /// Whether some peer of the session is a router, as the facts of the faces in `faces` name it.
 // Out of line: the session's answer and a write filter's rule under a declaration's take share
@@ -8201,6 +8208,18 @@ impl ReadTaskTiming {
     }
 }
 
+/// Where a start of the read task that makes several threads stands (`Session::start_state`).
+#[cfg(all(feature = "threads", feature = "read-team"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartState {
+    /// None is under way: each thread of the last is the read task's.
+    Stands,
+    /// A start makes its threads now, and none of them runs yet.
+    Making,
+    /// The start is refused, and each thread it made ends with nothing run.
+    Refused,
+}
+
 /// Where the stops of a session's read task stand (`Session::stop_state`).
 #[cfg(feature = "task-deadlines")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8296,6 +8315,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
+        #[cfg(feature = "read-team")]
+        if !self.engine.start_stands() {
+            return;
+        }
         // The task of a session with one reader sits in the reader's seat for its whole run, once a
         // program's read in it stood up: a read of the program's beside it reads nothing
         // (`direct`). Where reads lead and follow each other, the task is one of them, sitting for
@@ -9148,8 +9171,6 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
     type Queryables = Placed<QueryPlane<Abi>>;
     #[cfg(not(feature = "queryable"))]
     type Queryables = ();
-    /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
-    type Gets = GetsStore;
     /// The session's own gets carry their rows' request ids (`request_of`): no counter apart.
     type LocalRequests = ();
     type Holds = Held;
@@ -10849,7 +10870,8 @@ struct GetSend<'a> {
     order: &'a wz_capi_port::GetOrder<'a>,
     /// The id and the rest the key goes by on every link, read under the get's first hold: as the
     /// ABI named it where the session may send it so ([`sent_wire`]) and every face was told the
-    /// declaration (`Replays::names_everywhere`), and whole otherwise, as a put's is.
+    /// declaration (`Replays::names_everywhere`, `Replays::names_to`), and whole otherwise, as a
+    /// put's is.
     named: core::cell::Cell<(ExprId, Option<&'a str>)>,
     /// The id every leg carries, written by the decision once the get's row is begun.
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
@@ -13807,8 +13829,20 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// (`Session::tell_matching`). Always `false` where the session holds back none so.
     fn key_awaits_telling(&self) -> bool;
 
-    /// Tell every link, through `legs`, each key held back for a peer's match that has one. A key a
-    /// client's one link refused is held back again.
+    /// The next key at or after place `from` of the tables that a peer's declaration has told
+    /// (`SessionTables::held_back_for`), `from` moved past it: one held back which some peer
+    /// declared, and one told by match which a face whose peer declared it was not told
+    /// ([`Self::owes_match`]).
+    fn next_matched_key(&self, from: &mut usize) -> Option<KeyexprHandle>;
+
+    /// Whether some face that takes changes was not told the key expression `handle` names, told by
+    /// match, whose key is `key`, though its peer declared what it names now
+    /// ([`registry::face_reaches`]).
+    fn owes_match(&self, handle: KeyexprHandle, key: &str) -> bool;
+
+    /// Tell every link, through `legs`, each key held back for a peer's match that has one, or each
+    /// link whose peer has the match where the session tells a key so
+    /// (`SessionTables::tells_by_match`). A key a client's one link refused is held back again.
     fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
     where
         C: Clone;
@@ -14342,9 +14376,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(always)]
     fn key_awaits_telling(&self) -> bool {
-        tables(&self.app)
-            .held_back_for(|key| peer_reaches(&self.faces, key))
-            .is_some()
+        self.next_matched_key(&mut 0).is_some()
+    }
+
+    fn owes_match(&self, handle: KeyexprHandle, key: &str) -> bool {
+        #[cfg(not(wz_told_at_once))]
+        {
+            // The router tells the faces' peers for the session, so the session owes them nothing.
+            #[cfg(feature = "router")]
+            if !self.engine.tells_faces() {
+                return false;
+            }
+            let tables = tables(&self.app);
+            let row = DeclaredRow::of(handle);
+            self.faces.placed().any(|(at, place)| {
+                !tables.is_told(row, at)
+                    && FaceRec::up(place).is_some()
+                    && place.replay.admits_changes()
+                    && tables.tells(row, FaceRec::told_face(place))
+                    && registry::face_reaches(&place.row, key)
+            })
+        }
+        // The tables keep nothing of what a face was told, so no key is told by match.
+        #[cfg(wz_told_at_once)]
+        {
+            let _ = (handle, key);
+            false
+        }
+    }
+
+    fn next_matched_key(&self, from: &mut usize) -> Option<KeyexprHandle> {
+        let tables = tables(&self.app);
+        tables.held_back_for(from, |handle, key| {
+            if tables.told_by_match(handle) {
+                self.owes_match(handle, key)
+            } else {
+                peer_reaches(&self.faces, key)
+            }
+        })
     }
 
     fn tell_matched_keys(&mut self, legs: &mut Legs<'_, C, L, Abi>)
@@ -14354,10 +14423,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Where the tables keep nothing of what a face was told, a key a client's link refused is
         // told by no later write, so its refusal is answered here.
         let whole = !CoopTables::<Abi>::TOLD_KEPT;
-        while let Some(key) = tables(&self.app).held_back_for(|key| peer_reaches(&self.faces, key))
-        {
-            if tables_mut(&mut self.app).tell_keyexpr(key).is_none() {
-                return;
+        let mut from = 0;
+        while let Some(key) = self.next_matched_key(&mut from) {
+            if tables_mut(&mut self.app)
+                .tell_matched_keyexpr(key)
+                .is_none()
+            {
+                // Told already, by match: the links that hold it are told nothing again.
+                #[cfg(not(wz_told_at_once))]
+                self.hand_declared(DeclaredRow::of(key), legs);
+                continue;
             }
             if self.announce(DeclaredRow::of(key), whole, legs) {
                 tables_mut(&mut self.app).untell_keyexprs(&[Some(key)]);
@@ -14368,11 +14443,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(always)]
     fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool {
+        // Told by match, each link is asked as it is told.
+        #[cfg(not(wz_told_at_once))]
+        let each = tables(&self.app).tells_by_match() && !replay::joins_a_group(&self.faces);
+        #[cfg(wz_told_at_once)]
+        let each = false;
         tables(&self.app).holds_for_match()
             && !declared.told
-            && peer_reaches(&self.faces, key)
+            && (each || peer_reaches(&self.faces, key))
             && tables_mut(&mut self.app)
-                .tell_keyexpr(declared.handle)
+                .tell_matched_keyexpr(declared.handle)
                 .is_some()
     }
 
@@ -15118,9 +15198,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
-        #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        // SAFETY: the half lies in the state of a session whose engine is made.
-        let gate = unsafe { EngineHalf::key_gate(core::ptr::from_ref(&self.engine)) };
         // A link begins with no shared memory negotiated, whatever an earlier link of the face
         // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
         // shared memory negotiates nothing with its members: its face reads every descriptor a
@@ -15167,8 +15244,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     stamp.stamp(set);
                 }
             }
-            #[cfg(all(feature = "key-set-closed", feature = "query"))]
-            set.replies.set_key_gate(gate);
             #[cfg(feature = "multicast-declarations")]
             if members_keyexprs {
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -15612,8 +15687,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match (policy.key_set(), key_set) {
             (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
             // SAFETY: the catalogue lies in the session's state, which is not moved once the open
-            // placed it, and is written once, before any gate borrows it; every gate made here is
-            // held by that state (its tables, its faces' and its own replies), dropped with it.
+            // placed it, and is written once, before any gate borrows it; the one gate made here is
+            // held by that state's tables, dropped with it.
             (wz_session_core::policy::KeySet::Closed, Some(catalogue)) => {
                 KeyGate::closed(unsafe { &*core::ptr::from_ref(catalogue) })
             }
@@ -17053,21 +17128,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
-        // The replies of the session's own queryables are judged by the gate its tables are.
-        #[cfg(all(feature = "key-set-closed", feature = "local-queryable"))]
-        {
-            // SAFETY: the prepare wrote the policy and the key set where they stay, and the lend the
-            // gets' tables, which nothing else reaches until the engine is handed out.
-            let (gate, gets) = unsafe {
-                (
-                    EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)),
-                    &mut (*at).gets,
-                )
-            };
-            if let Some(gate) = gate {
-                gets.set_key_gate(gate);
-            }
-        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
@@ -17569,7 +17629,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: _,
                 replay_pacing: _,
                 plane: _,
-                gets: _,
                 holds:
                     StateHolds {
                         places: _,
@@ -17985,6 +18044,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_run).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
+            #[cfg(all(feature = "threads", feature = "read-team"))]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).start_state)),
+                |start| start.write(StartState::Stands),
+            );
+            #[cfg(all(feature = "threads", feature = "read-team"))]
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).start_told)));
             #[cfg(feature = "task-attributes")]
             os::mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).read_attributes)),
@@ -18193,6 +18259,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_run: _,
                 #[cfg(feature = "threads")]
                     reader_ended: _,
+                #[cfg(all(feature = "threads", feature = "read-team"))]
+                    start_state: _,
+                #[cfg(all(feature = "threads", feature = "read-team"))]
+                    start_told: _,
                 #[cfg(feature = "task-attributes")]
                     read_attributes: _,
                 #[cfg(feature = "task-deadlines")]
@@ -18411,10 +18481,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
-    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
-    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
-    /// without that feature. It only falls for the engine's whole life.
+    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the bytes of its
+    /// keys past those an arena walks that no key has reached yet, on Windows, and with `commit-rows`,
+    /// on every host, the rows of its tables past the count its open guaranteed
+    /// (`OPEN_COMMITTED_ROWS`) that no slot has reached too. Zero for a session whose open committed all
+    /// it reserved, as every other does. It only falls for the engine's whole life.
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
@@ -18580,6 +18651,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.count_unsent_write();
         true
+    }
+
+    /// The number of the set of links the session's closed key set states for its entity of `kind`
+    /// on exactly `key` (`EntityRow::link_set`), read off the one catalogue the session holds
+    /// ([`Prepared::hold_key_set`]): 0 for a row that names none, `None` for an entity the key set
+    /// declares no row of, a session that holds none, and a closed one, which tells no link of a
+    /// declaration.
+    #[cfg(feature = "key-set-closed")]
+    pub fn named_link_set(
+        &self,
+        kind: wz_session_core::key_gate::EntityKind,
+        key: &str,
+    ) -> Option<u8> {
+        let core = self.live()?;
+        let row = core.0.engine.key_set.as_ref()?.declared(kind, key)?;
+        Some(row.link_set)
+    }
+
+    /// [`Self::named_link_set`] of a session whose engine is still to be made ([`Prepared`]), read
+    /// where [`Self::declare_prepared`] declares: no lock is taken, as no other thread reaches the
+    /// session.
+    ///
+    /// # Safety
+    /// As [`Self::declare_prepared`]'s for `prepared`.
+    #[cfg(feature = "key-set-closed")]
+    pub unsafe fn named_link_set_prepared(
+        prepared: &EngineHold<Self>,
+        kind: wz_session_core::key_gate::EntityKind,
+        key: &str,
+    ) -> Option<u8> {
+        // SAFETY: the caller's: the engine's place holds the key set the prepare wrote or
+        // `Prepared::hold_key_set` wrote over it, and nothing else reaches it during the call.
+        let held = unsafe {
+            let at = Self::state_place(EngineHold::address(prepared)).as_ptr();
+            &*core::ptr::addr_of!((*at).engine.key_set)
+        };
+        Some(held.as_ref()?.declared(kind, key)?.link_set)
     }
 
     /// Whether a declaration made now cannot be told to the session's links: a client whose link
@@ -21855,6 +21963,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's declarations the step made or moved to the wire go first, in the order
             // the step made them, then the entity.
             let heard = core.hears_declarations();
+            // The answer that judges the filter tells its key: its row keeps it for the verdict the
+            // first that asks for one has written (`Declarations::judge_first`).
+            if tables(&core.app).holds_for_match() {
+                let waits = made.waits.get();
+                let meets = waits && heard && tables(&core.app).peers_meet(row, &core.peers());
+                if waits {
+                    tables_mut(&mut core.app).tell_waiting(made, meets);
+                }
+                #[cfg(not(wz_told_at_once))]
+                legs.judged(meets, !made.in_part.get());
+            }
             // The entity's own declaration told again is one of them: a client's link that refuses it
             // fails the declaration at its key.
             let again = made.again.filter(|_| heard);
@@ -23039,7 +23158,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`declared-key-announce`), as does one a face was not told, to every face.
                 if let Some(wire) = sent_wire(tables(&core.app), wire) {
                     let named = abi_names(wire, keyexpr);
-                    if named.0 != 0 && core.names_everywhere(named.0) {
+                    if named.0 != 0
+                        && core.names_everywhere(named.0)
+                        && (!wz_session_core::session_tables::HOLDS_FOR_MATCH
+                            || core.names_to(wire.declared(), &reach))
+                    {
                         send.named.set(named);
                     }
                 }
@@ -23859,9 +23982,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
     /// query's row came by, written into that place's transmit slot under the session's lock, or to
     /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
-    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, or when its place lent it nothing to go over
-    /// (`ReplyError::NoRoom`); dropped, as a lost link drops it, when the session is closed or the
-    /// place holds another session than the query came on. A reply onto
+    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, and as one its link did not take when the
+    /// session is closed or the place holds another session than the query came on. A reply onto
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
@@ -23874,7 +23996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
-        // dropped and counted once it holds another, whose peer never asked it.
+        // refused and counted once it holds another, whose peer never asked it.
         let at = answer.at;
         // Held from the first reply, so the rest and the Final join its frame and the answer
         // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
@@ -23900,17 +24022,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             parts,
             raises,
             raised: core::cell::Cell::new(false),
-            refused: core::cell::Cell::new(None),
+            went: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
-            #[cfg(not(all(wz_send_lock, wz_in_place)))]
+            #[cfg(wz_owes_answers)]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
             match Self::reply_fits(core, parts) {
                 Ok(()) => Some(at),
                 Err(refusal) => {
-                    reply.refused.set(Some(refusal));
+                    reply.went.set(Some(Err(refusal)));
                     None
                 }
             }
@@ -23921,15 +24043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reply.raised.get() {
             raised.set(true);
         }
-        // The place the take found was not lent to the reply: another holder had it, or it holds no
-        // link any more. It was written nowhere and is held nowhere, so its caller is told. The form
-        // that writes it in the call under the send lock the faces share finds there the link the
-        // take found (`Self::write_at_query_place`), and asks nothing.
-        #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        if stale == Some(false) && reply.first.get() && reply.refused.get().is_none() {
-            return Err(ReplyError::NoRoom);
-        }
-        reply.refused.take().map_or(Ok(()), Err)
+        reply.told()
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -23947,14 +24061,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
     /// what the entry's consolidation forwards at once is handed to the leg's callback by this
     /// thread, once it lets go of the session, and what it holds is handed out when the answer
-    /// ends (`Self::answer`). Refused and dropped as [`Self::send_reply`] says.
+    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says.
     // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
     // a link holds none of it.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
     fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let Some(mut core) = self.live() else {
-            return Ok(());
+            return Err(ReplyError::NoRoom);
         };
         Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
@@ -24840,12 +24954,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
     /// task is [`READ_TEAM`] threads, each made by `spawn`, or its first alone where the session has
     /// one reader ([`Self::has_one_reader`]) or the stack makes readiness sets, the faces going to
-    /// the process's owners (`owners`): a team the system gives fewer threads is stopped whole and
-    /// answered `NoThread` as well. A start from a
+    /// the process's owners (`owners`): a team the system gives fewer threads is answered
+    /// `NoThread` as well, the threads made joined, none of which ran anything
+    /// (`Self::start_stands`), and a path's task of the program's left as it was. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
     /// thread is. With `task-deadlines` each thread of the start, a path's task's too, begins by
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
-    /// system), a start past it refused with the threads made stopped; and while a stop is under
+    /// system), a start past it refused with the threads made joined; and while a stop is under
     /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
     /// is refused (`Stopping`).
     #[cfg(feature = "threads")]
@@ -24906,6 +25021,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
         let run = self.begin_run();
+        #[cfg(feature = "read-team")]
+        self.tell_start(StartState::Making);
         let (thread, id) = spawn(ReaderBody {
             engine,
             run,
@@ -24914,6 +25031,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
         .inspect_err(|_| {
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(feature = "read-team")]
+            self.tell_start(StartState::Stands);
         })?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
@@ -24941,10 +25060,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "listen", feature = "group")
         ))]
         self.followers.store(members > 0, Ordering::Release);
+        // Each path's tasks start with the read task, each on a thread of its own, in the same
+        // run, so the stop that ends the one ends the others.
+        #[cfg(feature = "link-tasks")]
+        let short = self
+            .start_path_tasks(
+                run,
+                #[cfg(feature = "task-deadlines")]
+                start_by,
+            )
+            .err();
+        #[cfg(feature = "link-tasks")]
+        let members = if short.is_none() { members } else { 0 };
+        #[cfg(all(feature = "read-team", not(feature = "link-tasks")))]
+        let short = None;
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
-            let mut short = None;
+            let mut short = short;
             for member in team.iter_mut().take(members) {
                 match self.hold().map(|engine| {
                     spawn(ReaderBody {
@@ -24967,32 +25100,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (team, short)
         };
+        // The threads made already end as they read the start refused, and are waited for under the
+        // reader's lock, so no other start finds one of them.
+        #[cfg(feature = "read-team")]
+        if let Some(refused) = short {
+            self.tell_start(StartState::Refused);
+            thread.join();
+            for (member, _) in team.into_iter().flatten() {
+                member.join();
+            }
+            #[cfg(feature = "link-tasks")]
+            self.join_refused_paths();
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+            self.followers.store(false, Ordering::Release);
+            self.run_ended(run);
+            self.tell_start(StartState::Stands);
+            return Err(refused);
+        }
         *reader = Some(ReadTask::Own {
             thread,
             id,
             #[cfg(feature = "read-team")]
             team,
         });
-        // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
-        if let Some(refused) = short {
-            drop(reader);
-            let _ = self.stop_reader_as_stated();
-            return Err(refused);
-        }
-        // Each path's tasks start with the read task, each on a thread of its own, in the same
-        // run, so the stop that ends the one ends the others.
-        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        let paths = self.start_path_tasks(run);
-        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
-        let paths = self.start_path_tasks(run, start_by);
-        #[cfg(feature = "link-tasks")]
-        if let Err(refused) = paths {
-            drop(reader);
-            let _ = self.stop_reader_as_stated();
-            return Err(refused);
-        }
+        self.tell_start(StartState::Stands);
         Ok(())
+    }
+
+    /// The start under way stands at `now`, told to each thread it made (`Self::start_stands`).
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    fn tell_start(&self, now: StartState) {
+        *lock(&self.start_state) = now;
+        self.start_told.notify_all();
+    }
+
+    /// Whether the start that made the calling thread stands, once it is no longer being made: a
+    /// thread of one that is refused runs nothing, so the start, which may be made inside a callback
+    /// another call of the session's waits for, joins it with no call of the program's to wait for.
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    fn start_stands(&self) -> bool {
+        let mut start = lock(&self.start_state);
+        while *start == StartState::Making {
+            start = self.start_told.wait(start);
+        }
+        *start == StartState::Stands
     }
 
     /// Stop the read task as the program stated a stop of it: with `task-deadlines` given up at
@@ -25063,9 +25215,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the session's read task read that its run is over, which its caller counted, or that
     /// the session is closed.
     #[cfg(feature = "threads")]
-    // Out of line where a close that keeps its session closing tells it too.
-    #[cfg_attr(feature = "held-close", inline(never))]
-    #[cfg_attr(not(feature = "held-close"), inline(always))]
+    // Out of line: a stop tells it, and so does a close that waits for no task.
+    #[inline(never)]
     fn tell_run_over(&self) {
         // A task still waiting for the reader's seat gives the wait up.
         seat::tell_waiting(&self.seat, self);
@@ -30443,6 +30594,43 @@ mod up_facts_tests {
         );
         second.bring_up(&mut standing, || facts(2, 1));
         assert_eq!(standing.count(), 1, "a link up again stands again");
+    }
+
+    /// Every peer holds the dictionary while some face stands and none that does names keys
+    /// otherwise: not with no face, not while one stands apart, and again once that one's session
+    /// ended, its link was lost or came up naming keys by the dictionary. Turned red by a count of
+    /// the faces apart that a move leaves behind (`FacesStanding::moved`), or one read with no face
+    /// standing (`FacesStanding::all_share_ids`).
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn every_standing_face_shares_the_ids_or_one_stands_apart() {
+        use super::{FacesStanding, HeldFacts};
+        let of = |by_ids: bool| {
+            move || UpFacts {
+                names_by_shared_ids: by_ids,
+                ..facts(1, 1)
+            }
+        };
+        let mut standing = FacesStanding::NONE;
+        let (mut first, mut second) = (HeldFacts::default(), HeldFacts::default());
+        assert!(!standing.all_share_ids(), "no face stands");
+        first.bring_up(&mut standing, of(true));
+        assert!(standing.all_share_ids());
+        second.bring_up(&mut standing, of(false));
+        assert!(!standing.all_share_ids(), "one stands apart");
+        second.end(&mut standing);
+        assert!(standing.all_share_ids(), "its session ended");
+        second.lose(&mut standing);
+        assert!(standing.all_share_ids(), "its loss counts nothing more");
+        second.bring_up(&mut standing, of(false));
+        second.lose(&mut standing);
+        assert!(standing.all_share_ids(), "its link was lost");
+        second.bring_up(&mut standing, of(false));
+        second.bring_up(&mut standing, of(true));
+        assert!(standing.all_share_ids(), "it came up by the ids");
+        first.lose(&mut standing);
+        second.lose(&mut standing);
+        assert!(!standing.all_share_ids(), "none is left");
     }
 
     /// A face whose link comes up a second time holds the second link's facts alone, standing, the

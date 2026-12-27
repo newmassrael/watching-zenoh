@@ -129,11 +129,12 @@ unsafe fn text_of(bytes: *const z_loaned_bytes_t) -> String {
     let mut slice: z_owned_slice_t = std::mem::zeroed();
     assert_eq!(z_bytes_to_slice(bytes, &mut slice), Z_OK);
     let loaned = z_slice_loan(&slice);
-    let text = String::from_utf8_lossy(std::slice::from_raw_parts(
-        z_slice_data(loaned),
-        z_slice_len(loaned),
-    ))
-    .into_owned();
+    // A slice of no bytes starts nowhere.
+    let bytes = match z_slice_len(loaned) {
+        0 => &[],
+        len => std::slice::from_raw_parts(z_slice_data(loaned), len),
+    };
+    let text = String::from_utf8_lossy(bytes).into_owned();
     z_slice_drop(z_slice_move(&mut slice));
     text
 }

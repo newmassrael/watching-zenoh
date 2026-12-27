@@ -504,7 +504,7 @@
  * checks its own counts against them when it compiles:
  * _Static_assert(4 <= ZEXT_LIMIT_MAX_SUBSCRIPTIONS, "four subscribers"). */
 #define ZEXT_LIMIT_MAX_KEYEXPR_BYTES 256
-#define ZEXT_LIMIT_KEY_ARENA_BYTES 11984
+#define ZEXT_LIMIT_KEY_ARENA_BYTES 4194304
 #define ZEXT_LIMIT_OPEN_COMMITTED_ROWS 4294967295
 #define ZEXT_LIMIT_MAX_SUBSCRIPTIONS 100
 #define ZEXT_LIMIT_MATCH_MEMO_SLOTS 8

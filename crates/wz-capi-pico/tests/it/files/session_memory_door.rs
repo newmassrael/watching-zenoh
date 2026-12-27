@@ -39,6 +39,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_ERR_NULL, Z_OK,
 };
 use wz_session_core::caps;
+use wz_session_core::key_arena::KeySpace;
 use wz_session_core::limits::SessionLimits;
 
 use crate::streams::Streams;
@@ -79,6 +80,25 @@ unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, 
         })
         .collect();
     (summary, rows)
+}
+
+/// Holds that all `summary` counts is committed but, where the build commits a session's block in
+/// parts, the bytes of its keys no key has reached, less the pages they share with what lies beside
+/// them.
+fn all_but_the_far_keys_is_committed(summary: &zext_session_memory_t) {
+    const PAGE: usize = 4096;
+    let in_parts = cfg!(any(feature = "commit-rows", windows));
+    let near = KeySpace::near_bytes(caps::KEY_ARENA_BYTES);
+    let far = if in_parts {
+        caps::KEY_ARENA_BYTES - near
+    } else {
+        0
+    };
+    let waiting = summary.total_bytes - summary.committed_bytes;
+    assert!(
+        waiting <= far && waiting + 2 * PAGE >= far,
+        "{waiting} bytes wait of {far} of the keys: {summary:?}"
+    );
 }
 
 fn row<'a>(rows: &'a [Row], part: &str) -> &'a Row {
@@ -122,8 +142,8 @@ fn the_total_is_the_sum_of_the_rows() {
             }
             eprintln!("session memory {role}: total {}", summary.total_bytes);
             assert_eq!(summary.total_bytes, sum);
-            // The build guarantees every row, so nothing of the session waits to be committed.
-            assert_eq!(summary.committed_bytes, summary.total_bytes);
+            // The build guarantees every row of a table.
+            all_but_the_far_keys_is_committed(&summary);
             assert!(summary.bounded);
             assert_eq!(summary.enforced, rows.iter().all(|row| row.door.enforced));
         }
@@ -378,7 +398,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 }
 
 /// A session opened with a document that guarantees one row of each table reports what it reserved
-/// and, apart, the less it committed; the listener opened with no document commits all it reserves.
+/// and, apart, the less it committed; the listener opened with no document commits every row.
 /// Turned red by a limit the open does not read, or by a report that states the reserved bytes as committed.
 #[cfg(all(feature = "config-document", feature = "commit-rows"))]
 #[test]
@@ -411,9 +431,10 @@ fn a_document_that_guarantees_one_row_leaves_the_rest_to_commit() {
         let dialer = world.open(&mut cfg).expect("the dialler opens");
         let (whole, _) = report(z_session_loan(&*listener));
         let (kept, _) = report(z_session_loan(&*dialer));
-        assert_eq!(whole.committed_bytes, whole.total_bytes);
+        all_but_the_far_keys_is_committed(&whole);
+        let waiting = |memory: &zext_session_memory_t| memory.total_bytes - memory.committed_bytes;
         assert!(
-            kept.committed_bytes > 0 && kept.committed_bytes < kept.total_bytes,
+            kept.committed_bytes > 0 && waiting(&kept) > waiting(&whole),
             "{kept:?}"
         );
         world.close(dialer);

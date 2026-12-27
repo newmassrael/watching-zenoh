@@ -1439,6 +1439,12 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
 
+# What a face's record keeps of its link (`engine::up_facts_tests::`) where a session shares a
+# dictionary with its peers (`shared-key-ids`): whether every standing face shares it.
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae" = "wz-capi-coop|hook|engine::up_facts_tests::|"
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae connectivity" = ""
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae shared-key-ids" = ""
+
 # A write that falls back to its node's groups and reports its sends (`publish-fallback`,
 # `link-report`): its reach names its node and walks the groups, and what this engine refuses of
 # either statement by its name (`engine::filter_scope::fallback_tests::`,
@@ -2205,6 +2211,13 @@
 # that face's place. Scope `lane`: its tests ran 16 s (2026-12-26).
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
+
+# A start of a read team refused a thread inside a callback, which joins the thread it made: the
+# team leads and follows only in a build that takes no faces, whose threads are the session's own.
+"wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
+"wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 local-subscriber" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 model" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68 read-team" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -3189,6 +3202,16 @@
 "wz-capi-coop:tests::key_table:::4bc9aec2 static-key-ids" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 std" = ""
 
+# A key told to the links whose peer declared it (`tests::key_told_by_link::`) where the session
+# shares a dictionary with its peers: a key of the dictionary is named by its id on the links whose
+# peer holds it, and waits for a match on the others. `query` and `queryable` join for the asks
+# that name such a key.
+"wz-capi-coop:tests::key_told_by_link:::707ab829" = "wz-capi-coop|hook|tests::key_told_by_link::|"
+"wz-capi-coop:tests::key_told_by_link:::707ab829 listen" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 query" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 queryable" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 shared-key-ids" = ""
+
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
@@ -3953,6 +3976,15 @@
 "wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
 "wz-capi-coop:tests::queryable:::15014106 std" = ""
 "wz-capi-coop:tests::queryable:::15014106 threads" = ""
+
+# The answers where each face sends under a place of its own and a put names its nodes: the form
+# whose reply waits in the call for its link's room, and is told of a link lost in that wait.
+"wz-capi-coop:tests::queryable:::c91acd12" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::c91acd12 face-send-places" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 listen" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 publish-targets" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 query" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 queryable" = ""
 
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
@@ -6733,8 +6765,8 @@
 
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
-# sets, their group rows named by id with `named-link-sets`); the leg above reads the build
-# without a key set.
+# sets, their group rows named by id with `named-link-sets`), an entity declared with the open among
+# them (`open-declared`); the leg above reads the build without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -6746,6 +6778,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 named-link-sets" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 open-declared" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 session-step" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 time-base" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"
@@ -7536,11 +7569,6 @@
 "wz-host-sync:one_thread_models:::85406da8" = "wz-host-sync|hook|one_thread_models::|"
 "wz-host-sync:one_thread_models:::85406da8 model" = ""
 "wz-host-sync:one_thread_models:::85406da8 one-thread" = ""
-
-# The host's pages in the form that reserves a block's addresses and commits its pages apart
-# (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.
-"wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
-"wz-host-sync:pages:::0e9d155a commit-rows" = ""
 
 # The crate's tests in the build that names its threads: the names of a thread of the library and of
 # `std` (`thread-names`, `std-thread`), a thread's attributes (`thread-attributes`), and a hold told

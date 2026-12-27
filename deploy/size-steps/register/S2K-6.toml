@@ -1,0 +1,20 @@
+title = "an answer is stated once on its way down"
+design = "docs/size/steps/session2-stack.md"
+section = "9.31"
+status = "branch"
+branch = "s2k6-1227"
+change = "Ic43f08698d9ab2a4179c93b43da1cfd9381214d6"
+families = ["query", "declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the frames of the chain that answers a query in its callback, 4,296 bytes in the
+# one-thread profile at ab9376f90d0, and of the chain that tells a declaration.
+deletes = [
+    "the copy of an answer's parts made to put the clock's time in them",
+    "reply_stated, the second body of a reply",
+    "the owned timestamp a reply door read out of its options",
+    "the message made of the caller's to change two of its fields",
+    "the frame of send_declare_entity_in under a declaration told",
+]
+adds = ["ReplyClock for Session", "SendParts::timestamp_lent"]
+after = ["S2K-5"]
