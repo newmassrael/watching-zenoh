@@ -2067,4 +2067,8 @@ step on it. So:
 While a call is out on one thread, another thread's reads find one place of the room free where they found two: the second
 message such a reader takes in that time is told as a loss, where it was the third.
 
+The room and what it is owed lie in the crate that owns the watches' facts (`HeardRoom`, `wz-session-core`), which holds the two
+rules a call without a lock rests on: a place that is read takes no event, and an event makes way once no row is left for it. The
+engine keeps the watches' rows alone.
+
 A row is smaller by its lock and its count. The step itself is not measured.

@@ -44,6 +44,7 @@ use wz_session_core::bounded::{BoundedString, LendRefused, Static, Storage};
 use wz_session_core::callbacks::DeclWatchCallback;
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
+use wz_session_core::decl_watch::heard::{HeardOwed, HeardRoom};
 use wz_session_core::decl_watch::{
     DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
 };
@@ -472,7 +473,7 @@ struct Table {
     session: u32,
     /// Which of the room's places hold what the dispatch of the last record held for the watches,
     /// until the delivery after it hands it out.
-    owed: Owed,
+    owed: HeardOwed,
     /// The call that is out, while one is ([`CALLING`]): the last one, once it ended.
     out: Out,
 }
@@ -554,7 +555,7 @@ impl Table {
             addr_of_mut!((*at).observers).write(PlaneObservers::default());
             addr_of_mut!((*at).next_id).write(0);
             addr_of_mut!((*at).session).write(0);
-            addr_of_mut!((*at).owed).write(Owed { first: 0, len: 0 });
+            addr_of_mut!((*at).owed).write(HeardOwed::NONE);
             addr_of_mut!((*at).out).write(Out {
                 row: Self::ROWS,
                 place: HEARD_EVENTS,
@@ -574,10 +575,9 @@ pub(super) struct DeclWatches<W> {
     /// is.
     hearing: HearingPlace,
     table: StateLock<Table>,
-    /// The room: the places of the events the dispatch of a record holds, one after the other, the
-    /// first after the last, which the table names ([`Owed`]). Outside its lock, as a call reads its
-    /// own past the lock.
-    heard: [Heard; HEARD_EVENTS],
+    /// The events the dispatch of a record holds, which the table names ([`HeardOwed`]). Outside its
+    /// lock, as a call reads its own past the lock.
+    room: HeardRoom<Told, HEARD_EVENTS, { caps::MAX_DECL_WATCHES }>,
     /// A row for each watch the build holds at most, made as the first watch takes it
     /// ([`Held::made`]): its watch reached with the table's lock held, its sink outside the lock
     /// ([`Row`]).
@@ -678,26 +678,16 @@ impl<W> DeclWatches<W> {
         keyexpr: &str,
         peer: Option<SessionZid>,
     ) -> bool {
-        let owed = &mut table.owed;
-        let at = Owed::after(owed.first, owed.len);
-        let read = table.out.place == at && self.marks.now() & CALLING != 0;
-        if owed.len == HEARD_EVENTS || read {
-            return false;
-        }
-        let Some(heard) = self.heard.get(at) else {
-            return false;
-        };
-        // SAFETY: the table's lock is held, the place holds no event still to be handed out, and the
-        // call that is out, if one is, reads another.
+        let read = (self.marks.now() & CALLING != 0).then_some(table.out.place);
+        // SAFETY: the table's lock is held, and it says which place the call that is out reads.
         let took = unsafe {
-            let took = (*heard.told.get()).set(kind, id, keyexpr, peer);
-            *heard.reached.get() = reached;
-            took
+            (self.room).hold(&mut table.owed, read, reached, |told| {
+                told.set(kind, id, keyexpr, peer)
+            })
         };
         if !took {
             return false;
         }
-        owed.len = owed.len.saturating_add(1);
         self.marks.set(HEARD);
         true
     }
@@ -868,63 +858,10 @@ impl Told {
     }
 }
 
-/// The rows of a table an event is still to be handed to, each at its place.
+/// The rows of a table an event reached as it was heard, each at its place: no watch is asked of it
+/// again as it is handed out. A row's watch may have gone since, and a watch that took the row is
+/// owed its catch-up while the room holds anything, by which it is told apart.
 type Reached = [bool; Table::ROWS];
-
-/// An event the dispatch held, and the rows whose watch it reached as it was heard: no watch is
-/// asked of it again as it is handed out. A row's watch may have gone since, and a watch that took
-/// the row is owed its catch-up while the room holds anything, by which it is told apart.
-struct Heard {
-    /// Read and written with the table's lock held.
-    reached: UnsafeCell<Reached>,
-    /// Written with the table's lock held while no call reads it ([`DeclWatches::hold`]), and read by
-    /// the call that has it out with no lock held.
-    told: UnsafeCell<Told>,
-}
-
-// SAFETY: as its fields' documentation says, so neither is written while it is read; a write and a
-// read are ordered by the table's lock and [`Marks`].
-unsafe impl Sync for Heard {}
-
-impl Heard {
-    /// Make the room's places at `at`, none holding an event, a place at a time.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of the places and aligned for them, and nothing else reaches them.
-    unsafe fn init_room_at(at: *mut [Self; HEARD_EVENTS]) {
-        let places = at.cast::<Self>();
-        for place in 0..HEARD_EVENTS {
-            // SAFETY: the caller's contract; the place lies in the room.
-            unsafe {
-                places.add(place).write(Self {
-                    reached: UnsafeCell::new([false; Table::ROWS]),
-                    told: UnsafeCell::new(Told::default()),
-                });
-            }
-        }
-    }
-}
-
-/// Which places of the room hold an event still to be handed out, in the order they were held.
-struct Owed {
-    /// The place of the event handed out now.
-    first: usize,
-    len: usize,
-}
-
-impl Owed {
-    /// The place `by` places after `at`.
-    fn after(at: usize, by: usize) -> usize {
-        let at = at.wrapping_add(by);
-        at.checked_sub(HEARD_EVENTS).unwrap_or(at)
-    }
-
-    /// The first event was handed to every row it reached: the next is handed out from now on.
-    fn handed(&mut self) {
-        self.first = Self::after(self.first, 1);
-        self.len = self.len.saturating_sub(1);
-    }
-}
 
 /// A declaration a catch-up found ([`next_held`]).
 struct CaughtUp {
@@ -1055,7 +992,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         unsafe {
             addr_of_mut!((*at).marks).write(Marks(AtomicU8::new(0)));
             addr_of_mut!((*at).hearing).write(HearingPlace(UnsafeCell::new(None)));
-            Heard::init_room_at(addr_of_mut!((*at).heard));
+            HeardRoom::init_at(addr_of_mut!((*at).room));
             let table = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).table
             )));
@@ -1253,29 +1190,26 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         let Table {
             held, owed, out, ..
         } = &mut *table;
-        while owed.len != 0 {
-            let place = owed.first;
-            let Some(heard) = self.heard.get(place) else {
-                break;
+        // SAFETY: the table's lock is held, and no call is out; the one claimed below says which
+        // place it reads.
+        let next = unsafe {
+            (self.room).next(
+                owed,
+                || self.each(held),
+                |(watch, _)| watch.as_ref().is_some_and(|watch| !watch.catching_up),
+            )
+        };
+        if let Some(next) = next {
+            let marks = if owed.is_empty() {
+                marks & !HEARD
+            } else {
+                marks
             };
-            // SAFETY: the table's lock is held for as long as it is borrowed.
-            let reached = unsafe { &mut *heard.reached.get() };
-            let next = (self.each(held).zip(&mut *reached).enumerate()).find_map(
-                |(row, ((watch, sink), reached))| {
-                    let reached = core::mem::take(reached)
-                        && watch.as_ref().is_some_and(|watch| !watch.catching_up);
-                    reached.then_some((row, sink))
-                },
-            );
-            if !reached.contains(&true) {
-                owed.handed();
-            }
-            if let Some((row, sink)) = next {
-                let marks = if owed.len == 0 { marks & !HEARD } else { marks };
-                // SAFETY: the place is written by no one while the call is out ([`Self::hold`]).
-                let told = unsafe { &*heard.told.get() };
-                return Some(self.claimed(out, marks, Out { row, place }, sink, told));
-            }
+            let at = Out {
+                row: next.at,
+                place: next.place,
+            };
+            return Some(self.claimed(out, marks, at, next.row.1, next.told));
         }
         self.marks.clear(HEARD);
         None
@@ -1414,7 +1348,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// nothing more.
     pub(super) fn close(&self, joins: bool) -> impl Iterator<Item = Gone<'_, W>> {
         let mut table = self.table();
-        table.owed.len = 0;
+        table.owed.clear();
         self.marks.clear(WATCHED | HEARD | BEHIND);
         let out = table.out;
         let gone: [Option<Gone<'_, W>>; caps::MAX_DECL_WATCHES] = {
