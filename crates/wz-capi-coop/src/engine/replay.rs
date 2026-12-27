@@ -1690,7 +1690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !spoken {
                 read.say_owed(at, told, told_face, Telling::AsMade, &mut said);
             }
-            let Some(change) = &said else {
+            let Some(change) = &mut said else {
                 // A row that tells this face nothing is no row it is held as told.
                 match key.take() {
                     Some(_) => pairs = false,
@@ -1704,7 +1704,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             if key.is_none() && pairs {
-                match (change, made.row(next)) {
+                match (&*change, made.row(next)) {
                     (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
                         key = Some(KeyMessage::Declared(*id, text));
                         continue;
@@ -1717,7 +1717,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let paired = key.is_some();
-            let wrote = match (change, peer_asks.asked(named, change)) {
+            let wrote = match (&*change, peer_asks.asked(named, change)) {
                 _ if matches!(key, Some(KeyMessage::Declared(..)))
                     && !change.goes_with_its_key() =>
                 {
@@ -2273,7 +2273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Err(end) => break walk.ends(tables, end),
                     };
                     let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
-                    let wrote = match &change {
+                    let wrote = match &mut change {
                         None | Some(Delta::Unnamed) => Wrote::Untold,
                         // What the peer is not asked it holds as told, with nothing written.
                         Some(change) if !peer_asks.asked(row, change) => match key {
@@ -2889,10 +2889,14 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
     push_id: PushId,
     actions: &LinkActions<C, D>,
 ) -> bool {
+    // A build that declares nothing holds no entity to tell a link of.
+    #[cfg(not(feature = "declare"))]
+    let _ = beside;
     match *change {
         Delta::Keyexpr(id, key) => actions
             .send_declare_keyexpr_in(id, key, push_id.get())
             .is_ok(),
+        #[cfg(feature = "declare")]
         Delta::Entity {
             kind,
             id,
@@ -2910,6 +2914,7 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
             )
             .is_ok(),
         Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
+        #[cfg(feature = "declare")]
         Delta::EntityGone {
             kind,
             id,
@@ -2938,9 +2943,10 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// Interests) and for one the build keeps no rows of.
 pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     match table {
+        #[cfg(feature = "declare")]
         DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
         // An aggregate's row is told and retracted as a subscriber on the aggregate.
-        #[cfg(feature = "open-plan")]
+        #[cfg(all(feature = "declare", feature = "open-plan"))]
         DeclaredTable::Aggregates => Some(DeclaredKind::Subscriber),
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
@@ -3939,28 +3945,28 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
     /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
-    /// hold the two.
+    /// hold the two. `change` is left as the link was sent it.
+    // In the frame of each of its two callers, which holds the change: a frame of its own would
+    // stand under every write of a declaration.
+    #[inline(always)]
     fn change(
         &mut self,
         read: &super::CoopTables<Abi>,
         row: DeclaredRow,
-        change: &Delta<'_>,
+        change: &mut Delta<'_>,
         key: Option<&KeyMessage<'_>>,
         named: bool,
     ) -> Wrote {
         // An Interest names its key by the declaration told ahead of it, or in its frame: the
         // tables are asked whether the face holds it where the caller does not say it is `named`.
-        let whole;
-        let change = if key.is_none()
+        if key.is_none()
             && !named
             && row.table == DeclaredTable::Interests
             && !read.names_filter_on(row, self.at)
         {
-            whole = change.asking_whole();
-            &whole
-        } else {
-            change
-        };
+            change.ask_whole();
+        }
+        let change: &Delta<'_> = change;
         #[cfg(feature = "interest-answer")]
         if self.asks {
             // A peer told of its own Interests' keys is told each by the change's own walk.
@@ -4702,6 +4708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::*;
 
+    #[cfg(feature = "declare")]
     use wz_session_core::session_tables::Retracting;
 
     /// What a paced replay tells ahead of its turns has the face owing it at once, one row alone; a
@@ -4823,6 +4830,7 @@ mod tests {
     /// told to no group. The CONTROL is the subscribers' table, which every build keeps. Turned
     /// red by an arm of `entity_kind` that names another kind or names one for a table of no
     /// entities, and by `retraction_of` dropping the kind or ending no ask of the groups.
+    #[cfg(feature = "declare")]
     #[test]
     fn each_table_of_entities_is_told_and_retracted_by_its_kind_alone() {
         // No facts: a row whose key no retraction was handed for.
@@ -4894,6 +4902,7 @@ mod tests {
     /// key whole, the form the peers were told it by and the traffic the entity took. The CONTROL
     /// is the kind and the id. Turned red by `retraction_of` dropping the names or the group's
     /// facts, or by `end_entity` reading them after the declaration went.
+    #[cfg(feature = "declare")]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::SubscriberSink;
@@ -6083,6 +6092,7 @@ mod tests {
     }
 
     /// The bytes of the rows a session's tables' description lays out.
+    #[cfg(feature = "declare")]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
         false,
@@ -6092,6 +6102,7 @@ mod tests {
     };
 
     /// The writes of a region's open over a `OneTables`, folded from its tables' description.
+    #[cfg(feature = "declare")]
     const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
         match wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines()) {
             Ok(laid) => laid,
@@ -6100,12 +6111,14 @@ mod tests {
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
+    #[cfg(feature = "declare")]
     struct OneTables {
         tables: super::super::CoopTables<wz_capi_port::PortCallbacks>,
         rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
+    #[cfg(feature = "declare")]
     impl OneTables {
         /// The lines of its tables' description.
         const LINES: wz_session_core::bounded::RegionLines<
@@ -6117,6 +6130,7 @@ mod tests {
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
     /// region's set lends them, dropped in place and given back after.
+    #[cfg(feature = "declare")]
     fn with_placed_tables(
         test: impl FnOnce(&mut super::super::CoopTables<wz_capi_port::PortCallbacks>),
     ) {
@@ -6162,6 +6176,7 @@ mod tests {
 
     /// Does nothing with what it is handed: the callback of a row whose calls this module never
     /// makes.
+    #[cfg(feature = "declare")]
     unsafe fn hears_nothing(
         _context: *mut core::ffi::c_void,
         _sample: &wz_session_core::sink::SampleRef<'_>,
@@ -6173,6 +6188,7 @@ mod tests {
     /// none, and so does the row once it is undeclared. The CONTROL is the subscriber read while
     /// it stands. Turned red by an arm of `SessionTables::declared_as` that reads another table's
     /// row, drops the row's id or kind, or reads a row the tables hold no more.
+    #[cfg(feature = "declare")]
     #[test]
     fn a_row_is_read_into_its_declaration_by_its_own_table_alone() {
         use wz_capi_port::SubscriberSink;

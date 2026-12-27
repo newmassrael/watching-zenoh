@@ -146,7 +146,7 @@ parts are units of their own and each part's digest reads only what its part run
 static gates, is the first (`runci_plan.LEG_PARTED`): its leg ledger names some two hundred
 gates and what each leans on, a part is one set of legs joined by `--after` (a gate and its
 selftest), and its digest reads the lane's function less every other part's legs
-(`runci_plan.leg_slice`, in `lane_digest.py` and its Rust port). A change of one gate's script
+(`runci_plan.leg_slice`, in `lane_digest.py`). A change of one gate's script
 moves that gate's part and no other. C0 stays postsubmit until every part has declared inputs
 (the whole lane is opaque today because some of its legs are) and a measured time; then the
 whole lane moves to presubmit, and a landing runs only the gates it touched.

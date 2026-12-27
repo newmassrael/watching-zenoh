@@ -36,7 +36,9 @@ use wz_router_core::gossip::GossipPolicy;
 use wz_router_core::heard_again::HeardAgain;
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
-use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare};
+use wz_session_core::driver_loop::InPlaceRecord;
+#[cfg(feature = "declare")]
+use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::extbound::Bound;
 use wz_session_core::locator_directory::LocatorText;
 
@@ -517,6 +519,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// `declare`, a Declare the face `face` read, handed to the session's gossip: whether it is the
     /// Final of the question the face was asked behind what the session declares, which numbers its
     /// next entity `next`.
+    #[cfg(feature = "declare")]
     pub(super) fn hear_gateway(
         &mut self,
         face: FaceId,

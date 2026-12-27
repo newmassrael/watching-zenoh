@@ -13,11 +13,11 @@
 //! the next config that takes the place ([`in_place`]): the pool of configs hands out the place given
 //! back last, which for a program that opens one session after another is the same.
 //!
-//! Only a document that states its key ids, its profile, its policies, its limits, its transport
-//! and its node's address is kept ([`KeptDocument::of`]): any other thing it states has rows of its own, or
-//! is written to the config's keys.
+//! Only a document that states its key ids, its policies, its limits and what is a value of its own
+//! ([`DocumentSaid`]) is kept ([`KeptDocument::of`]): any other thing it states has rows of its
+//! own, or is written to the config's keys.
 
-use wz_session_core::policy_document::{DocumentTransport, LimitMarks, Profile};
+use wz_session_core::policy_document::LimitMarks;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::KeyIds;
 use wz_session_core::stated_policies::StatedPolicies;
@@ -29,7 +29,7 @@ use wz_session_core::stated_policies::StatedPolicies;
     feature = "config-e2e"
 ))]
 use super::DocumentTables;
-use super::{under, DocumentRows, PolicyStatements, BYTE_ORDER_MARK};
+use super::{DocumentRows, DocumentSaid, PolicyStatements, BYTE_ORDER_MARK};
 use crate::config::ConfigState;
 
 /// What a document states beside its dictionary, but for the numbers of its limits, which lie after
@@ -38,9 +38,7 @@ use crate::config::ConfigState;
 /// holds the dictionary.
 #[derive(Clone, Copy)]
 struct KeptDocument {
-    profile: Option<&'static Profile>,
-    transport: Option<DocumentTransport>,
-    owned_address: Option<[u8; 4]>,
+    said: DocumentSaid,
     /// The policies with nothing of a door's.
     policies: StatedPolicies,
     limits: LimitMarks,
@@ -52,12 +50,8 @@ impl KeptDocument {
     fn of(statements: &PolicyStatements) -> Option<Self> {
         // Destructured whole, so a member a document gains is refused here until it is kept or not.
         let DocumentRows {
-            profile,
+            said,
             limits,
-            transport,
-            owned_address,
-            #[cfg(feature = "gossip")]
-            gossip,
             #[cfg(any(
                 feature = "key-wire-forms",
                 feature = "entity-link-table",
@@ -66,10 +60,6 @@ impl KeptDocument {
             ))]
             tables,
         } = &statements.document;
-        #[cfg(feature = "gossip")]
-        if *gossip != crate::gossip::DocumentGossip::default() {
-            return None;
-        }
         #[cfg(any(
             feature = "key-wire-forms",
             feature = "entity-link-table",
@@ -80,12 +70,8 @@ impl KeptDocument {
             return None;
         }
         Some(Self {
-            profile: *profile,
-            transport: *transport,
-            owned_address: *owned_address,
-            policies: statements
-                .stated
-                .document_alone(under(*profile), statements.profile.is_some())?,
+            said: *said,
+            policies: statements.stated.document_alone()?,
             limits: limits.marks(),
         })
     }
@@ -226,18 +212,9 @@ fn state(
     kept: KeptDocument,
     mut numbers: impl Iterator<Item = usize>,
 ) -> Option<()> {
-    let DocumentRows {
-        profile,
-        limits,
-        transport,
-        owned_address,
-        ..
-    } = &mut statements.document;
+    let DocumentRows { said, limits, .. } = &mut statements.document;
     limits.state_again(kept.limits, || numbers.next())?;
-    *profile = kept.profile;
-    *transport = kept.transport;
-    *owned_address = kept.owned_address;
-    let profiled = statements.profile.is_some();
-    statements.stated.state_document(&kept.policies, profiled);
+    *said = kept.said;
+    statements.stated.state_document(&kept.policies);
     Some(())
 }

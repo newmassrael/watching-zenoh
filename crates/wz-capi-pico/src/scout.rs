@@ -1074,7 +1074,11 @@ unsafe fn scout_for(
     };
     // The policies `z_open` opens the config under; a scout handed no config reads pico's
     // defaults, as one of a config that states nothing.
-    let policy = cfg.map_or(&crate::session::OPENING_POLICY, |cfg| cfg.policies.policy());
+    let policy = match cfg {
+        Some(cfg) => cfg.policies.policy(),
+        None => crate::config_policy::OpenPolicy::Held(&crate::session::OPENING_POLICY),
+    };
+    let policy = policy.get();
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };

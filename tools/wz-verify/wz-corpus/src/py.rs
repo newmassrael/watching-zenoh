@@ -530,39 +530,11 @@ pub struct Dump {
 }
 
 impl Dump {
-    /// `sort_keys=True, separators=(",", ":"), ensure_ascii=False`: a key's canonical bytes.
-    pub const CANON: Dump = Dump {
-        sort_keys: true,
-        ensure_ascii: false,
-        indent: None,
-        compact: true,
-    };
-    /// `sort_keys=True, separators=(",", ":")`.
-    pub const SORTED_COMPACT: Dump = Dump {
-        sort_keys: true,
-        ensure_ascii: true,
-        indent: None,
-        compact: true,
-    };
-    /// `separators=(",", ":")`, keys in their order.
-    pub const COMPACT: Dump = Dump {
-        sort_keys: false,
-        ensure_ascii: true,
-        indent: None,
-        compact: true,
-    };
     /// `json.dumps(x)` with every default.
     pub const DEFAULT: Dump = Dump {
         sort_keys: false,
         ensure_ascii: true,
         indent: None,
-        compact: false,
-    };
-    /// `sort_keys=True, indent=1`.
-    pub const RECORD: Dump = Dump {
-        sort_keys: true,
-        ensure_ascii: true,
-        indent: Some(1),
         compact: false,
     };
 }
@@ -846,21 +818,29 @@ mod tests {
             ),
             ("a".into(), J::Dict(vec![])),
         ]);
+        let how = Dump::DEFAULT;
+        let canon = Dump {
+            sort_keys: true,
+            ensure_ascii: false,
+            compact: true,
+            ..how
+        };
         assert_eq!(
-            dumps(&v, Dump::CANON),
+            dumps(&v, canon),
             "{\"a\":{},\"b\":[\"x\u{e9}\\\"\\n\",-3,null]}"
         );
         let e9 = esc("00e9");
         assert_eq!(
-            dumps(&v, Dump::SORTED_COMPACT),
-            format!("{{\"a\":{{}},\"b\":[\"x{e9}\\\"\\n\",-3,null]}}")
-        );
-        assert_eq!(
             dumps(&v, Dump::DEFAULT),
             format!("{{\"b\": [\"x{e9}\\\"\\n\", -3, null], \"a\": {{}}}}")
         );
+        let record = Dump {
+            sort_keys: true,
+            indent: Some(1),
+            ..how
+        };
         assert_eq!(
-            dumps(&v, Dump::RECORD),
+            dumps(&v, record),
             format!("{{\n \"a\": {{}},\n \"b\": [\n  \"x{e9}\\\"\\n\",\n  -3,\n  null\n ]\n}}")
         );
         let astral = format!("\"{}{}{}\"", esc("d83d"), esc("de00"), esc("0001"));

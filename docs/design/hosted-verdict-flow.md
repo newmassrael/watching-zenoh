@@ -532,7 +532,7 @@ after the narrowing lands, on a hosted runner (a time on a loaded workstation or
 not one): its plan job's `the plan took N s` and `seconds by phase` against 75 s (ci.yml's plan at
 38ed7c45b7), and the job-minutes of the lane steps that run reused. The narrowing stays when the
 plan's increase is less than the lane time reuse saved; otherwise one commit takes back the reach
-keys (`_reached_code` and its Rust port) and keeps the tools key and the printed-path reading.
+keys (`_reached_code`) and keeps the tools key and the printed-path reading.
 
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A

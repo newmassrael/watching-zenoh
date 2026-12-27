@@ -107,14 +107,21 @@ import plan_store  # noqa: E402
 #: docs/adr/0226), and the schema of a line of its answer, a file of the pinned SCE tree.
 LIST_FLAG = "--list"
 LIST_SCHEMA = "schemas/sce-formal-unit-list.v1.schema.json"
-#: What `LIST_SCHEMA` says of a line: every one of its fields and no other, the kinds of unit, the
-#: word of the definition of its key, and its anchored patterns, each matched whole. The selftest
-#: holds them to the pinned file.
+#: What `LIST_SCHEMA` says of a line of `formal models`: every one of its fields and no other, the kinds of
+#: unit, the word of the definition of its key, and its anchored patterns, each matched whole. The selftest
+#: holds them to the pinned file, and runs where the pin moves (`ARM_READS`).
 LIST_FIELDS = ("unit", "kind", "weight", "inputs", "key", "scheme", "generator")
 LIST_KINDS = ("declaration", "run", "inductive", "houdini", "symbolic", "machine", "guarantee", "invariant")
 UNIT_KEY_SCHEME = "sce-formal-unit-key.1"
 LIST_PATTERNS = {"unit": "^[^/]+/.+$", "key": "^[0-9a-f]{64}$", "generator": "^([0-9a-f]{64}|unavailable)$",
                  "sha256": "^[0-9a-f]{64}$"}
+#: What the schema says only of the list of a seams manifest (`formal seams --list-units`, SCE docs/adr/0238), which
+#: wz does not ask for: the kind of its units, and the registry packages a Rust body is built from. Known and not
+#: used: a line that holds either is refused as one of another shape.
+SEAMS_FIELDS = ("packages",)
+SEAMS_KINDS = ("implementation",)
+#: What the build-free arm reads of the tree (`changed_gate_selftests.py`): the pin, whose schema the reader is held to.
+ARM_READS = {"--selftest": ("vendor/sce",)}
 #: The schema word of the product.
 PRODUCT_SCHEMA = "wz-formal-units/1"
 #: The product action of bx.toml that makes the units, and where it lays them.
@@ -123,8 +130,7 @@ PRODUCT_DIR = "products/formal-units"
 PRODUCT_FILE = "units.json"
 #: The flag of bx that lays a product (bx docs/rfc/0105).
 PRODUCT_FLAG = "--product"
-#: The plan store the products are kept in by their key (`plan_store.store`), the Rust planner's too
-#: (`STORE` of tools/wz-verify/wz-plan/src/formal_units.rs).
+#: The plan store the products are kept in by their key (`plan_store.store`).
 STORE = "lane-digest/formal-units"
 #: The lane, the directory of its models and the part of its trace checker.
 LANE = "FM"
@@ -412,9 +418,8 @@ def _entry_memory(manifest: str, unit: str, entry: dict) -> Memory | None:
 
 
 def _product_unit(entry: object) -> Unit:
-    """One unit of the product, as the Rust planner reads it (`read_entry` of
-    tools/wz-verify/wz-plan/src/formal_units.rs); Refused for an entry of another shape, inputs
-    that are not sorted paths of the repository, or a part that is not its unit's name."""
+    """One unit of the product; Refused for an entry of another shape, inputs that are not sorted
+    paths of the repository, or a part that is not its unit's name."""
     if not isinstance(entry, dict) or not isinstance(entry.get("manifest"), str):
         raise Refused(f"a unit of the product names no manifest: {entry!r}")
     manifest = entry["manifest"]
@@ -474,7 +479,7 @@ def read_product(text: str) -> list[Unit]:
 
 def unit_line(unit: Unit) -> str:
     """What the digest of the unit's part lists the product with in place of its file: the unit's
-    entry alone, hashed field by field (the Rust planner hashes the same bytes). Its memory is not
+    entry alone, hashed field by field. Its memory is not
     of them: the part's plan line, which the digest holds too, says it (`mem_of`)."""
     fields = [unit.part, unit.manifest, unit.unit, unit.kind, str(unit.weight), unit.key]
     fields += [f"{p}\0{h}" for p, h in unit.inputs]
@@ -595,8 +600,7 @@ def _git_env() -> dict[str, str]:
 
 
 def stored_at(store: Path, key: str) -> Path:
-    """Where `store` keeps the product named `key`: the sha256 of the key, so the Rust planner
-    keeps it at the same place (`tools/wz-verify/wz-plan/src/formal_units.rs`)."""
+    """Where `store` keeps the product named `key`: the sha256 of the key."""
     return store / f"{hashlib.sha256(key.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
 
 
@@ -879,6 +883,9 @@ def selftest() -> int:
     for name, broken, says in [
         ("a line of the plan the pinned judge does not print", old, "lacking generator, scheme, with schema"),
         ("a line with a field the schema does not admit", {**sample, "at": 1}, "with at"),
+        ("a line of a seams manifest, by its packages", {**sample, "packages": [{"name": "a", "version": "1", "source": "s"}]},
+         "with packages"),
+        ("a line of a seams manifest, by its kind", {**sample, "kind": SEAMS_KINDS[0]}, "is none of"),
         ("a line lacking a field", lacking, "lacking generator"),
         ("a line that is no object", ["x"], "of no schema"),
         ("a key of another definition", {**sample, "scheme": "sce-formal-unit-key.0"}, "keys its unit under"),
@@ -929,10 +936,11 @@ def selftest() -> int:
         schema = json.loads(pinned.read_text(encoding="utf-8"))
         props = schema.get("properties") or {}
         expect("the pinned schema's fields are the reader's",
-               sorted(schema.get("required") or []) == sorted(LIST_FIELDS) and sorted(props) == sorted(LIST_FIELDS)
-               and schema.get("additionalProperties") is False, schema.get("required"))
+               sorted(schema.get("required") or []) == sorted(LIST_FIELDS)
+               and sorted(props) == sorted(LIST_FIELDS + SEAMS_FIELDS)
+               and schema.get("additionalProperties") is False, (schema.get("required"), sorted(props)))
         expect("the pinned schema's kinds and word are the reader's",
-               props["kind"].get("enum") == list(LIST_KINDS) and props["scheme"].get("const") == UNIT_KEY_SCHEME,
+               props["kind"].get("enum") == list(LIST_KINDS + SEAMS_KINDS) and props["scheme"].get("const") == UNIT_KEY_SCHEME,
                (props["kind"], props["scheme"]))
         item = (props["inputs"].get("items") or {})
         said = {"unit": props["unit"].get("pattern"), "key": props["key"].get("pattern"),
@@ -966,9 +974,9 @@ def selftest() -> int:
     expect("a product that is no JSON is refused", "no JSON" in refused(lambda: read_product("{")))
 
     # The line a part's digest reads. Red if it moves with what is not its unit's, or holds still
-    # when its own input or key moves; the value is the Rust planner's too.
+    # when its own input or key moves.
     first = unit_line(units[0])
-    expect("a unit's line is its entry's, as the Rust planner hashes it",
+    expect("a unit's line is its entry's, each field of it hashed",
            first == UNIT_LINE + hashlib.sha256("\0".join([
                units[0].part, conn, units[0].unit, "run", "3300", hashlib.sha256(b"kConnEvents/ConnEvents.cfg").hexdigest(),
                f"docs/formal/WzApi.tla\0{h['b']}", f"docs/formal/conn-events/ConnEvents.cfg\0{h['c']}",

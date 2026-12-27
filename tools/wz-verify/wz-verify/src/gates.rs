@@ -81,8 +81,8 @@ mod tests {
     /// A declaration as the plan reads it: the graph, the paths, the variables, what is outside.
     type Declared = (bool, Vec<String>, Vec<String>, Vec<String>);
 
-    /// The declaration of what a run of a gate reads as `lane_digest.gate_reads` and `wz-plan`
-    /// read it from the port's file: whether it asks about the graph, the paths, the variables
+    /// The declaration of what a run of a gate reads as `lane_digest.gate_reads`
+    /// reads it from the port's file: whether it asks about the graph, the paths, the variables
     /// of the environment and what it reads outside the tree.
     fn declared(text: &str) -> Option<Declared> {
         declared_as(text, "READS")

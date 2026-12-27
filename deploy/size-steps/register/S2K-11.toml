@@ -1,0 +1,16 @@
+title = "a change is written where it lies"
+design = "docs/size/steps/declare-chain-stack.md"
+section = "1"
+status = "branch"
+branch = "s2k11-1227"
+change = "I0a7043a7ae85d010fdc8434ef374b837dcd5d48b"
+families = ["declare", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the frames of the two chains that tell a declaration, 3,272 and 3,336 bytes in the
+# one-thread default form at da6c62cf7f4.
+deletes = [
+    "the frame of Offer::change under every write of a declaration",
+    "Change::asking_whole and the second change it made",
+]
+adds = ["Change::ask_whole"]
