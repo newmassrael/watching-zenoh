@@ -662,7 +662,7 @@ fn rival_says(
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 /// `pub(crate) async fn del_link(&self, link: Link) -> ZResult<()> {`).
 /// So the node's own dial is let end first and the peer's link is answered by how it ended: refused
-/// with `MAX_LINKS` before any OpenAck where the peer took the dial, and admitted where the dial was
+/// as a second link is, before any OpenAck, where the peer took the dial, and admitted where the dial was
 /// refused, closed or not answered in time. The peer sees one link established and none closed after.
 /// Two nodes of this rule end as before: the one whose dial the rule keeps refuses the other's at
 /// its OpenSyn, waiting for nothing, so the two never wait for each other.

@@ -18,7 +18,7 @@ use wz_capi_port::{Refusal, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::{LinkRefusal, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -285,11 +285,11 @@ struct Crossed {
     peer_dialled_at: SocketAddr,
 }
 
-/// [`Crossed`], the session giving a link it takes off its port `taken_ms`, and answering the
-/// peer's OpenSyn with nothing: the world rests with neither end of either link up.
-fn crossed_with_a_peer_that_keeps_both(sim: &Sim, taken_ms: u64) -> Crossed {
+/// [`Crossed`], the session under `policy` giving a link it takes off its port `taken_ms`, and
+/// answering the peer's OpenSyn with nothing: the world rests with neither end of either link up.
+fn crossed_with_a_peer_that_keeps_both(sim: &Sim, policy: SessionPolicy, taken_ms: u64) -> Crossed {
     const PEER: u8 = 0x10;
-    let (session, endpoint) = listening_on(sim, host(3), admitting(), |config| {
+    let (session, endpoint) = listening_on(sim, host(3), policy, |config| {
         config.zid = config_zid(0xa0);
         config.open_timeout_ms = OWN_DIAL_MS;
         config.timeouts.accepting_inactivity_ms = taken_ms;
@@ -373,21 +373,31 @@ fn port_of(endpoint: &str) -> SocketAddr {
 }
 
 /// A peer that keeps each link takes the session's dial while the session holds the peer's own
-/// back: the session keeps the link the peer has up, and refuses the other with a Close before any
-/// OpenAck. Turned red by an admission that lets the peer's link in and closes its own dial at the
+/// back: the session keeps the link the peer has up, and refuses the other before any OpenAck, as
+/// its `link-refusal` says, with a Close or the stream's end alone. Turned red by an admission that lets the peer's link in and closes its own dial at the
 /// OpenAck: the peer reads a Close on a link it had up, which upstream's node ends the session
 /// with.
 #[test]
 fn a_dial_the_peer_took_is_kept_and_the_peers_own_link_refused() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let crossed = crossed_with_a_peer_that_keeps_both(&sim, TAKEN_MS);
-        crossed.the_peer_takes_the_sessions_dial(&sim);
-        assert!(
-            crossed.dialling.ended() && crossed.dialling.read_a_close(),
-            "seed {seed:#x}: the peer's link is refused with a Close"
-        );
-        crossed.keeps_one_face(&sim, &crossed.accepting, &crossed.dialling, "taken");
+        for (refusal, closes) in [
+            (LinkRefusal::CloseWithReason, true),
+            (LinkRefusal::Fin, false),
+        ] {
+            let sim = Sim::new(seed);
+            let mut policy = admitting();
+            policy
+                .select_link_refusal(refusal)
+                .expect("a build that selects policies holds every value of link-refusal");
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, policy, TAKEN_MS);
+            crossed.the_peer_takes_the_sessions_dial(&sim);
+            assert_eq!(
+                (crossed.dialling.ended(), crossed.dialling.read_a_close()),
+                (true, closes),
+                "seed {seed:#x}, {refusal:?}: the peer's link ended, and whether by a Close"
+            );
+            crossed.keeps_one_face(&sim, &crossed.accepting, &crossed.dialling, "taken");
+        }
     });
 }
 
@@ -399,7 +409,7 @@ fn a_dial_that_ends_unanswered_lets_the_peers_link_in() {
     each_seed(|seed| {
         for closed in [true, false] {
             let sim = Sim::new(seed);
-            let crossed = crossed_with_a_peer_that_keeps_both(&sim, TAKEN_MS);
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, admitting(), TAKEN_MS);
             let since = sim.clock().now_us();
             if closed {
                 sim.end_stream_at(crossed.dialled_at);
@@ -438,7 +448,7 @@ fn a_link_that_ends_while_it_waits_leaves_the_sessions_dial_alone() {
         for given_up in [true, false] {
             let sim = Sim::new(seed);
             let taken_ms = if given_up { TAKEN_MS } else { SHORT_MS };
-            let crossed = crossed_with_a_peer_that_keeps_both(&sim, taken_ms);
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, admitting(), taken_ms);
             let since = sim.clock().now_us();
             if given_up {
                 sim.end_stream_at(crossed.peer_dialled_at);
