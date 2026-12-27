@@ -7999,7 +7999,7 @@ mod admission_heap;
 ))]
 mod advanced;
 // The doors of a client over the program's transport, called from inside its own send.
-#[cfg(all(feature = "app-transport", feature = "push"))]
+#[cfg(all(feature = "app-transport", feature = "push", feature = "declare"))]
 mod app_dial;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
