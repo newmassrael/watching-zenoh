@@ -5875,20 +5875,20 @@ def override_findings(manifest: str, build_script: str, links: str) -> list[str]
 
 
 def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[str, str],
-                        ext_declared: set[str], target: str, form: str,
-                        target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+                        ext_declared: set[str], target: str, form: str, target_root: pathlib.Path,
+                        patches: list[str]) -> list[tuple[str, list[str], dict[str, str]]]:
     """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
-    list and its environment `env`), with `cargo check` in the
+    list with its `patches` and its environment `env`), with `cargo check` in the
     place of the link, `type_check_config` after the configuration and the native libraries of
     `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
     the features of the list it declares (`ext_declared`) and its own environment (`ext_env`,
     `ext_environment`). The packaging rule's configuration is left
     out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
     command, its environment over the caller's)."""
-    lib_args = library_args(features)
-    ext_args = ext_library_args(ext_features(features, ext_declared))
+    lib_args = library_args(features, patches=patches)
+    ext_args = ext_library_args(ext_features(features, ext_declared), patches)
     crates = [(LIB_CRATE, lib_args, env)] + ([(EXT_CRATE, ext_args, ext_env)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
                                          *([APART_CONFIG] if form == "split" else []), type_check_config(target),
@@ -5969,7 +5969,7 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str], shipped
         for arch, target in targets.items():
             for form in forms:
                 for what, cmd, env in type_check_commands(features, plan["env"], plan["ext_env"], declared,
-                                                          target, form, target_root):
+                                                          target, form, target_root, plan["patches"]):
                     trace(cmd)
                     code, error = cargo_checked(cmd, env)
                     failed += code != 0
@@ -6062,7 +6062,7 @@ def stable_link(target_root: pathlib.Path, roots: pathlib.Path, env: Mapping[str
 
 def release_link_commands(features: list[str], env: dict[str, str], target: str, target_dir: pathlib.Path,
                           configs: tuple[pathlib.Path | str, ...] = (), rustc_args: tuple[str, ...] = (),
-                          patches: list[str] | tuple[str, ...] = ()) -> list[tuple[str, list[str], dict[str, str]]]:
+                          *, patches: list[str]) -> list[tuple[str, list[str], dict[str, str]]]:
     """The links of wz's one library of a profile for `target`, each build of `NOSTD_BUILDS` composed
     as `build` composes that library's link (`capi_library_build.cargo_command`: the profile and
     its configuration, then `configs`, the profile's feature list with its `patches`
@@ -6080,8 +6080,8 @@ def release_link_commands(features: list[str], env: dict[str, str], target: str,
     return out
 
 
-def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
-                       ship_config: pathlib.Path, link_map: pathlib.Path,
+def dll_check_commands(features: list[str], patches: list[str], env: dict[str, str], target: str,
+                       target_root: pathlib.Path, ship_config: pathlib.Path, link_map: pathlib.Path,
                        stable: StableLink) -> list[tuple[str, list[str], dict[str, str]]]:
     """The links `--dll-check-release` runs of a profile's one library for `target`: the package's
     links (`release_link_commands`) with the packaging rule's `ship_config`, through the linker
@@ -6091,7 +6091,7 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
     return release_link_commands(features, {**env, **stable.env()}, target, target_root / DLL_CHECK_DIR,
                                  (ship_config, stable.config(target),
                                   *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
-                                 (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS))
+                                 (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS), patches=patches)
 
 
 def release_image_refusal(features: list[str], where: str, image: bytes, file: str) -> list[str]:
@@ -6216,16 +6216,16 @@ def arm_fragment(profile_text: str, symbols: tuple[str, ...]) -> str:
     return "".join(f"{line}\n" for line in head) + "".join(f"CONFIG_{symbol}=n\n" for symbol in symbols)
 
 
-def dll_check_link(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
+def dll_check_link(plan: dict, features: list[str], target: str, target_root: pathlib.Path,
                    ship_config: pathlib.Path, stable: StableLink, at: int,
                    where: str) -> tuple[LinkedLibrary, pathlib.Path, build_inputs.CargoRun]:
-    """The files of the link `at` of `dll_check_commands` of the one library of `features` and `env`
-    for `target`, the `where` build, the directory that holds its map (`linked_with`), and the cargo
+    """The files of the link `at` of `dll_check_commands` of the one library of `features`, the
+    library's of the resolved build `plan`, whose patches and environment the link takes, for `target`, the `where` build, the directory that holds its map (`linked_with`), and the cargo
     command that made the link, whose units the input digest reads."""
     made: list[build_inputs.CargoRun] = []
 
     def link(directory: pathlib.Path) -> str:
-        _, cmd, link_env = dll_check_commands(features, env, target, target_root, ship_config,
+        _, cmd, link_env = dll_check_commands(features, plan["patches"], plan["env"], target, target_root, ship_config,
                                               directory / FIRST_LINK_MAP, stable)[at]
         run_env = {**os.environ, **link_env}
         report = run(cmd, CRATES, run_env)
@@ -6291,7 +6291,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
                 if refused:
                     raise Refusal(refused)
             for at, (where, _) in enumerate(NOSTD_BUILDS):
-                linked, place, made = dll_check_link(features, plan["env"], target, target_root, ship_config, stable,
+                linked, place, made = dll_check_link(plan, features, target, target_root, ship_config, stable,
                                                      at, where)
                 found = linked_findings(linked, ship_check, own)
                 # The build's own reads held to the digest made of them, on a build of the library.
@@ -6354,7 +6354,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
                     continue
                 for at, (where, _) in enumerate(NOSTD_BUILDS):
                     started = time.monotonic()
-                    linked, _, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config,
+                    linked, _, _ = dll_check_link(arm, arm_features, target, target_root, ship_config,
                                                   stable, at, where)
                     found = header_export_findings(declared, defined,
                                                    {linked.dll.name: pe_exports(linked.dll.read_bytes())}, switches)
@@ -6657,7 +6657,7 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
                 builds = []
                 for _ in range(2):
                     shutil.rmtree(root / DLL_CHECK_DIR, ignore_errors=True)
-                    linked, _ = dll_check_link(features, plan["env"], target, root, ship_config, stable, at, where)
+                    linked, _, _ = dll_check_link(plan, features, target, root, ship_config, stable, at, where)
                     builds.append({path.name: path.read_bytes() for path in (linked.dll, linked.implib, linked.pdb)})
                 found = [line for file in builds[0]
                          for line in difference_findings(file, builds[0][file], builds[1].get(file, b""))]
@@ -11364,8 +11364,9 @@ def selftest() -> int:
 
     # A profile's type checks: each build of each library of the form, composed as its link is.
     root = pathlib.Path("/t")
+    slot = ["--config", "patch.crates-io.slot.path='/pkg/face'"]
     single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"WZ_LIMIT_Y": "4"}, {"door"},
-                                 "i686-pc-windows-msvc", "single", root)
+                                 "i686-pc-windows-msvc", "single", root, slot)
     expect("the single form is checked once for each build, the core alone",
            [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
     checked = {what: (cmd, env) for what, cmd, env in single}
@@ -11375,7 +11376,7 @@ def selftest() -> int:
                ROOT / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
                [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG,
                 *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
-               library_args(["os-host", "door"]),
+               library_args(["os-host", "door"], patches=slot),
                profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
     expect("the `release` check carries the profile's environment alone",
            release_env == {"WZ_LIMIT_X": "3"})
@@ -11383,7 +11384,7 @@ def selftest() -> int:
            all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
            and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
     # The shipped library on a platform: red if a check of Linux lets a warning by, for its table names Windows.
-    linux = type_check_commands(["os-host", "door"], {}, {}, {"door"}, "i686-unknown-linux-gnu", "single", root)
+    linux = type_check_commands(["os-host", "door"], {}, {}, {"door"}, "i686-unknown-linux-gnu", "single", root, [])
     expect("a check of the other family states its warnings where that family reads them",
            all("target.'cfg(unix)'.rustflags = ['-D', 'warnings']" in cmd and TYPE_CHECK_CONFIG not in cmd
                and unbuilt_config("i686-unknown-linux-gnu", links) in cmd for _, cmd, _ in linux for _, links in UNBUILT_LINKS))
@@ -11398,7 +11399,7 @@ def selftest() -> int:
     expect("the shipped library is the multi-threaded one", SHIPPED_PROFILE in RELEASE_PROFILES
            and SHIPPED_PROFILE in THREAD_ARMS.values())
     split = type_check_commands(["os-host", "door"], {"WZ_POLICY_A": "on"}, {"WZ_LIMIT_Y": "4"}, {"door"},
-                                "x86_64-pc-windows-msvc", "split", root)
+                                "x86_64-pc-windows-msvc", "split", root, slot)
     expect("the split form checks the core and the additional library in each build",
            [what for what, _, _ in split] == [f"{crate} {where}" for where, _ in NOSTD_BUILDS
                                               for crate in (LIB_CRATE, EXT_CRATE)])
@@ -11407,6 +11408,9 @@ def selftest() -> int:
     ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
     expect("the additional library is checked with the list's features it declares alone",
            ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    # Red where a check leaves the patches off: it reads the tree's empty slot and not the package's crate.
+    expect("each library of the split form is checked with the patches of the profile's build",
+           split != [] and all(any(cmd[at:at + len(slot)] == slot for at in range(len(cmd))) for _, cmd, _ in split))
     split_envs = {what: env for what, _, env in split}
     expect("each library of the split form is checked in its own environment, the additional "
            "library's that of the session core it links",
@@ -11430,11 +11434,11 @@ def selftest() -> int:
         arms: dict[bool, bool] = {}
         for name in RELEASE_PROFILES:
             features = library_features(resolve_build(release_decl, "--profile", name)["features"], release_table)
-            commands = type_check_commands(features, {}, {}, set(), ARCHES["x64"][0], "single", root)
+            commands = type_check_commands(features, {}, {}, set(), ARCHES["x64"][0], "single", root, [])
             arms[THREAD_SWITCH in features] = bool(commands) and all(ARCHES["x64"][0] in cmd for _, cmd, _ in commands)
         expect(f"the type checks compile both threading arms for x64 Windows ({arms})",
                arms == {True: True, False: True})
-    bare = type_check_commands(["os-host"], {}, {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    bare = type_check_commands(["os-host"], {}, {}, {"door"}, "x86_64-pc-windows-msvc", "split", root, [])
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
     try:
@@ -12040,7 +12044,7 @@ def selftest() -> int:
            and release_image_refusal(["os-host"], "release", b"\0z_open\0", "w.dll") == [])
     ship = pathlib.Path("/t/ship.toml")
     stable = StableLink(pathlib.Path("/t/wz-stable-link/release/wz-stable-link"), pathlib.Path("/t/ship.args"))
-    links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+    links = dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
                                pathlib.Path("/t"), ship, pathlib.Path("/t/x.map"), stable)
     expect("the DLL check links the one library once for each build",
            [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
@@ -12052,15 +12056,29 @@ def selftest() -> int:
                [capi_library_build.NOSTD_CONFIG, ship,
                 "target.x86_64-pc-windows-msvc.linker = '/t/wz-stable-link/release/wz-stable-link'",
                 *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
-               library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
+               library_args(["os-host", "door"], patches=slot), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
                rustc_args=(*LINK_ARGS, "-C", f"link-arg=/lldmap:{pathlib.Path('/t/x.map')}", "-C",
                            "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
     expect("the DLL check's link carries the profile's environment, the package's debug information and the "
            "packaging rule's argument file the linker reads",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", LINK_ROOTS_ENV: "/t/ship.args", **DEBUG_INFO_ENV})
+    # Red where a link of the check takes another build's patches, or none.
+    ran: list[list[str]] = []
+    replaced = {"run": lambda cmd, *_: ran.append(cmd) or "", "reported_link": lambda *_: None,
+                "linked_with": lambda link, *_: (link(pathlib.Path("/t/first")), pathlib.Path("/t/first"))}
+    kept_doors = {name: globals()[name] for name in replaced}
+    globals().update(replaced)
+    try:
+        dll_check_link({"patches": slot, "env": {"WZ_LIMIT_X": "3"}}, ["os-host", "door"], "x86_64-pc-windows-msvc",
+                       pathlib.Path("/t"), ship, stable, 0, NOSTD_BUILDS[0][0])
+    finally:
+        globals().update(kept_doors)
+    expect("a link of the DLL check is made with the patches of the build it is of",
+           ran == [dll_check_commands(["os-host", "door"], slot, {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                                      pathlib.Path("/t"), ship, pathlib.Path("/t/first") / FIRST_LINK_MAP, stable)[0][1]])
     released = release_link_commands(["os-host"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
-                                     pathlib.Path("/t/s"), ("a=b",), ("-C", "x"))
+                                     pathlib.Path("/t/s"), ("a=b",), ("-C", "x"), patches=[])
     expect("the package's link takes the configuration a caller adds after the profile's own, and the "
            "arguments a caller adds after the package's",
            [cmd for _, cmd, _ in released] == [capi_library_build.cargo_command(
