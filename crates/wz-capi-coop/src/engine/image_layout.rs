@@ -253,6 +253,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("lock", offset_of!(Engine, lock)));
     #[cfg(feature = "threads")]
     engine.push(("reader_ended", offset_of!(Engine, reader_ended)));
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    engine.push(("start_state", offset_of!(Engine, start_state)));
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    engine.push(("start_told", offset_of!(Engine, start_told)));
     #[cfg(feature = "task-attributes")]
     engine.push(("read_attributes", offset_of!(Engine, read_attributes)));
     #[cfg(feature = "task-deadlines")]
