@@ -10346,6 +10346,23 @@
         "The bytes DL-3 added to the nostd image, 288, are still owed",
         "Clippy of the changed crates follows this landing"
       ]
+    },
+    "Round 8274": {
+      "decision_summary": "A test's asking thread ends before its session closes\n\nA test of the engine's lock gave a second thread a hold of its session and let go of its own once that\nthread had answered, not once it had ended. When the test ended first, the thread was the session's\nlast holder and closed it itself, under no lock, and the lockset check ended the whole run inside\nwhichever test ran by then. The test joins the thread before it lets the session go.",
+      "changes_bullets": [
+        "an_operation_lets_the_session_go_for_the_next_one_on_another_thread joins the thread it asks on"
+      ],
+      "verification_bullets": [
+        "The one-thread engine's tests, 951 passed, and clippy of the crate in its default form, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The abort was seen once and not provoked again; its cause is read from its backtrace and the source"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
