@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two builds that carry fewer capabilities compile again
+'''
+changes = '''
+- owned_send imports size_hint and OutboundMessage only with data sent
+- One cfg, wz_document_rows, stands for the five members read into rows
+- A document build of none of the five has neither the arm nor its door
+'''
+verification = '''
+- cargo check wz-runtime-coop, a form that sends no data: exit 0
+- It was E0432 at 705c615da9a, whose owned_send.rs is main's
+- cargo clippy wz-capi-pico, the bare document form: exit 0
+- Eighteen static gates and the landing preflight: exit 0
+- Neither form was compiled before a landing, so both had passed by
+'''
+carry = '''
+- Neither form is among those compiled before a landing yet
+'''
