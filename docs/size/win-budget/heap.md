@@ -111,7 +111,7 @@ for `WZ_LIMITS_ZENOH_PICO`; the counts are measurement cell M2):
 | `MAX_PUBLISHERS` | 100 | 2 | entity slab quota |
 | `MAX_QUERYABLES` | 100 | 1 | entity slab quota |
 | `MAX_QUERIERS`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, `MAX_MATCHING_LISTENERS` | 2 | 1 each | entity slab quota |
-| `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS` | 2, 1 | 1, 1 | get rows |
+| `MAX_PENDING_QUERIES` | 3 | 1 | get rows |
 | `MAX_PENDING_REPLIES` | 2 | 1 | held reply rows |
 | `MAX_DECLARED_KEYEXPRS` | 306 | 4 | keyexpr rows |
 | `KEY_ARENA_BYTES` | 4,320 | 256 | key arena |

@@ -58,7 +58,7 @@ still take.
 `scripts/lib/tool_budgets.toml` is the single source. Each run of a tool is a table:
 
 ```toml
-[tool."lane_digest.py --check"]
+[tool."dll_lanes.py --check"]
 mem_mb = 6144
 where = "bx"
 ```

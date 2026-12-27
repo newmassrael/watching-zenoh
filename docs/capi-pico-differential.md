@@ -571,7 +571,8 @@ red.
 functions named, from the same reading of the inventory, families and rows the check makes, so the
 cells run are the cells counted. A cell's varied parameter takes its class, every other parameter
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
-A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
+A cell runs in a child the program forks, under an alarm, several children at once because a cell
+waits more than it computes, and its record, printed in the order of the cells, is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
 `inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's
 check and readers, whether a moved source was left with the program, how often a closure was called
@@ -590,7 +591,10 @@ the preprocessor condition each stands under; a struct with none has that class 
 
 A session, and what one declares, are made in the cell's own world until step 6 brings the
 deterministic one: the child forks a peer that plays one script on both arms over a loopback link,
-the handshake and, where the cell needs a query, one query. A session with its tasks sends one put
+the handshake and, at each put or get that asks it, the query, the sample or the reply the cell gave
+it over a socket of the two just before: as many values come as a cell asks for, each in a frame
+with a number of its own, and an answer names the request by the id the library gave it. A value
+that never comes ends the cell as soon as its callback is dropped, and the record says which. A session with its tasks sends one put
 before they start, because zenoh-pico's first keep-alive goes out as they start unless something was
 sent, and a put that may be dropped is refused when it meets one. The peer asks at a put the session
 sends once its queryable is declared: a key may be declared in a frame before the queryable's, so a
@@ -599,7 +603,9 @@ A loaned-write argument of the class aliased is the mutable loan of the object a
 of its type holds, so the call reads and writes one object through both; a function with no such
 other argument has that class unmade. An unmade cell must read alike on the two arms.
 
-`--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
+`--compare REFERENCE WZ` judges the two records by each cell's row, and fails a cell whose wz record
+is the alarm, or whose world one arm could not make, whatever its row says: two such records read
+alike and compare nothing. `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
 own header constants, an owned target left the gravestone), `pico-defect` holds them different,
 and a cell with no row is told with both records and judges nothing: that told output is what a

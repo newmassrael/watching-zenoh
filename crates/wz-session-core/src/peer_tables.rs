@@ -430,6 +430,21 @@ impl PeerTables<Static> {
         )
     }
 
+    /// [`Self::new_static`] on the heap, made where they lie: their rows are inline at the build's
+    /// capacity, which a test of two peers has no stack for.
+    #[cfg(all(test, feature = "alloc"))]
+    pub(crate) fn boxed_static() -> alloc::boxed::Box<Self> {
+        let layout = core::alloc::Layout::new::<Self>();
+        // SAFETY: the tables are a type of some bytes.
+        let at = unsafe { alloc::alloc::alloc_zeroed(layout) }.cast::<Self>();
+        assert!(!at.is_null(), "the test allocator answers");
+        // SAFETY: the block is this call's alone, of the layout a box of the tables is given back
+        // with, and at its zero bytes every table is empty (`ZeroEmpty`), of the bounds stated next.
+        let mut tables = unsafe { alloc::boxed::Box::from_raw(at) };
+        tables.limit_to(&crate::limits::SessionLimits::BUILD);
+        tables
+    }
+
     /// Empty tables of the static policy, whose rows of the queries answered and query side are
     /// `finals` and `queries`, a reply to the peer's queries held to `reply_bounds`.
     const fn static_with(

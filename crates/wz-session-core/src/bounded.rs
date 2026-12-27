@@ -3693,15 +3693,14 @@ pub enum RowCount {
     EntityRows,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,
-    /// The pending gets' one table: `MAX_PENDING_QUERIES` and, with `liveliness-get`,
-    /// `MAX_PENDING_LIVELINESS_GETS`, every get of either kind a row of it.
+    /// `MAX_PENDING_QUERIES`: the pending gets' one table, a query or a liveliness snapshot a row of
+    /// it.
     PendingGets,
     /// `MAX_PENDING_REPLIES`: the replies the consolidating gets hold back.
     HeldReplies,
-    /// `MAX_PENDING_QUERIES` of one face's requesters: the gets pending on it.
+    /// `MAX_PENDING_QUERIES` of each of one face's requesters: the queries pending on it and, with
+    /// `liveliness-get`, the liveliness snapshots.
     Queries,
-    /// `MAX_PENDING_LIVELINESS_GETS` of one face's requesters.
-    LivelinessGets,
     /// `MAX_DECL_OBSERVERS` of each of the application's lists of declaration watchers.
     DeclWatchers,
     /// `MAX_PENDING_FINALS` owed to one face's peer's queries.

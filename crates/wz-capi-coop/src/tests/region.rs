@@ -780,7 +780,7 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
         }
         pages
     };
-    assert_eq!(written(), [], "the open wrote past its arena");
+    assert_eq!(written(), [] as [usize; 0], "the open wrote past its arena");
     let dropped = Arc::new(AtomicUsize::new(0));
     let declare = |key: &str| {
         super::entity_tables::declare_subscriber(&engine, key, &dropped)
