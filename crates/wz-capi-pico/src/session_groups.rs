@@ -21,11 +21,10 @@ use wz_session_core::link_restriction::{LinkName, LinkSlot, GROUP_SLOTS};
 use wz_session_core::policy::MulticastLoopback;
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
+use crate::config::{stating, ConfigState};
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_FAILED_INSERT,
-    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
 
 /// The loopback a group's sockets take (`ZEXT_GROUP_LOOPBACK_*`).
@@ -283,42 +282,20 @@ pub unsafe extern "C" fn zext_config_group(
     locator: *const c_char,
     options: *const zext_group_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || locator.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if locator.is_null() {
+            return Err(Z_ERR_NULL);
         }
         let stated = if options.is_null() {
             GroupOptions::default()
         } else {
-            let raw = match crate::sized_in::read_in(options) {
-                Ok(raw) => raw,
-                Err(code) => return code,
-            };
-            match options_of(&raw) {
-                Ok(stated) => stated,
-                Err(code) => return code,
-            }
+            options_of(&crate::sized_in::read_in(options)?)?
         };
-        let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_EINVAL;
-        };
-        let id = if id.is_null() {
-            None
-        } else {
-            match CStr::from_ptr(id).to_str() {
-                Ok(id) => Some(id),
-                Err(_) => return Z_EINVAL,
-            }
-        };
-        let row = match GroupRow::judged(id, locator, stated) {
-            Ok(row) => row,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state.beside_mut().groups.state(row) {
-            Ok(()) => Z_OK,
-            Err(code) => code,
-        }
+        let text = |text| CStr::from_ptr(text).to_str().map_err(|_| Z_EINVAL);
+        let locator = text(locator)?;
+        let id = if id.is_null() { None } else { Some(text(id)?) };
+        let row = GroupRow::judged(id, locator, stated)?;
+        state.beside_mut().groups.state(row)
     })
 }
 
@@ -493,6 +470,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "config-document")]
     use crate::config::Z_CONFIG_LISTEN_KEY;
+    use crate::result::Z_OK;
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::limits::SessionLimits;
 

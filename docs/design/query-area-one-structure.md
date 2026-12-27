@@ -78,32 +78,20 @@ Per job wz keeps at most as many bodies as zenoh-pico's non-trivial bodies of th
 other bodies of J2 and J3 (the reply value's copy, move, steal, clear and free; the compares; the
 cancels' argument drops) are C's hand-written drops, which the drop of a row taken by value does.
 
-**The policy.** `PendingGetRow` is already generic in its legs (`owed: L`). The default build
-takes `L` = a count of the Finals owed (`u32`, zenoh-pico's `_remaining_finals`): a face lost
-before its Final leaves the get to its deadline, as in zenoh-pico. The wider form, a face's loss
-ending its own legs and a group counted by member, is `OwedLegs` behind one Kconfig policy, off by
-default (the owner's rulings that the core's defaults are zenoh-pico's and a wider switch defaults
-off). In the default build `OwedLegs`, `LegColumn`'s bodies, the bit helpers, the face loss's walk
-of the gets and the group's recount compile to nothing.
-
-**Q1 as built.** The wider column is the capability `get-legs-by-face` (`WZ_CAP_GET_LEGS_BY_FACE`),
-not a run-time policy: it changes the type of the row's column, so a build decides it. It is off
-in the zenoh-pico preset and on in the zenoh-c ABI's and in the core's own default build, as
-zenoh's router ends the queries a closed face owed. What changes where it is off, the cooperative
-engine's default for the pico ABI:
-
-- a face lost before its Final ends none of its gets' legs: the get stands until its deadline
-  (`tests::get::a_lost_face_leaves_a_counted_get_to_its_deadline`;
-  the wider form keeps `tests::get::a_get_ends_with_its_link`,
-  `a_get_ends_with_its_link_where_the_session_dials_again` and
-  `tests::snapshot::a_snapshot_ends_with_its_link`);
-- a Final of the get from any face takes one, and a reply from any face is the get's while it
-  owes one (`get_legs::tests::a_count_takes_a_final_of_any_face_and_a_loss_takes_nothing`,
-  `session_tables::tests::a_counted_get_ends_at_its_last_final_whichever_face_sends_it`);
-- a group past the groups a session joins is counted, not refused
-  (`engine::registry::count_tests::the_count_owes_every_leg_it_is_asked_wherever_its_face_lies`);
-- a group's leg that went out to nobody is taken back by the members it owed
-  (`get_legs::tests::a_count_takes_back_what_an_unsent_leg_owed_and_no_more`).
+**The legs.** `PendingGetRow` is generic in its legs (`owed: L`), and every build that asks gets
+takes `L` = `OwedLegs`: the faces that owe the get a Final, a bit for each place of the face table,
+and for each group asked its own count of member Finals. zenoh-pico's pending query counts its
+Finals and names no peer (`vendor/zenoh-pico/src/session/query.c` @
+`pen_qry->_remaining_finals--;`), so the loss of a peer ends none of its gets and the replies the
+others gave are thrown away at the timeout; that is a defect wz does not follow, and no build keeps
+a count in place of the faces. A face's loss ends its own legs, the last ending the get with the
+replies it holds (`tests::get::a_get_ends_with_its_link`,
+`a_get_ends_with_its_link_where_the_session_dials_again`,
+`tests::snapshot::a_snapshot_ends_with_its_link`,
+`tests/best_matching.rs` @
+`fn a_get_hands_out_the_reply_it_holds_when_the_other_peer_it_asked_leaves`), and a reply or a
+Final is taken only of a face that owes one. A Final reads one word of the column, tests its bit
+and clears it, where a count was read and lowered.
 
 **The end without lending.** `take_gets` takes the ended rows out of the table under one hold, and
 the held replies' chain with them: the chain's rows are the taker's alone once their get is out of
@@ -142,7 +130,7 @@ follows, so a walk that finds none left takes no hold to learn it. Deleted: `Get
 The estimate is 0.55 to 0.86 times zenoh-pico's family, under the 1.0 the area is held to; on the
 jobs both sides count, 8,550 to 13,550 against 12,005, 0.71 to 1.13 times: the high end of J1 and
 J2 is over zenoh-pico's, so those two are the ones read by body after their steps, and a step that
-leaves either over zenoh-pico's own job is not done. With the wider leg policy built, add 1,400
+leaves either over zenoh-pico's own job is not done. The legs by face add 1,400
 to 2,000 B to J1 and J3.
 
 ## 5. Steps
@@ -153,7 +141,7 @@ another lane.
 
 | step | structure | estimate |
 |---|---|---:|
-| Q1 | the legs a count by default, `OwedLegs` the wider policy | -1,500 to -2,500 |
+| Q1 | the legs the faces that owe them, `OwedLegs` in every build | -1,500 to -2,500 |
 | Q2 | the end the removal of a row by value: `take_gets` and `finish`, every ender a filter | -1,200 to -2,000 |
 | Q3 | a get's calls by the one hand-out, riding in its walk; no row grows (section 6) | -600 to -1,200 |
 | Q4 | one writer of a reply, whatever answers | -2,500 to -3,300 |

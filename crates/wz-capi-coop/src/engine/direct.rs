@@ -1388,8 +1388,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// it holds one (a group's, and a link's in the one-lock form), handed to the dispatch rather
     /// than let go of and taken again, else a take of its own (`Session::live`). The step takes its
     /// hold again after it (`Self::take_again`). A closed session hands nothing.
-    // Out of line: every record's arm and every event's dispatch share one copy of both takes.
-    #[inline(never)]
+    // Out of line where there are two takes: every record's arm and every event's dispatch share one
+    // copy of both. A build of one thread has one, the session's own call.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
     fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
         #[cfg(feature = "threads")]
         if let Some(held) = self.take_held() {
@@ -18069,7 +18071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.place_link_session(
             RowPlacing {
                 face,
-                slot,
+                slot: &mut *slot,
                 #[cfg(wz_place_waits)]
                 placing: hold,
             },
@@ -18078,6 +18080,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             made,
         ) {
             Ok(()) => {
+                // SAFETY: the placing wrote the pump and the records beside it, which the row holds
+                // (`RowBeside::hold_link`).
+                unsafe { LinkRx::link_mut(&mut slot.rx_mut().held) }.begin(made.role());
                 #[cfg(all(test, wz_owners, feature = "listen"))]
                 if made.role() == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
@@ -18439,8 +18444,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session of the link `opened`, made as `made` says, on the endpoint `Self::made_on` reads,
     /// built in the place of `row`'s face for it, under the caller's hold of that place where a
     /// send of another thread may hold it, and held by the face's link in its handshake, the row's
-    /// last link let go of by the caller first (`DirectFace::drop_link`). Never inlined, for the stack: what is built here
-    /// lies in this frame alone.
+    /// last link let go of by the caller first (`DirectFace::drop_link`). The session has said
+    /// nothing: its caller begins it. Never inlined, for the stack: what is built here lies in this
+    /// frame alone, and has gone before the link's first frame is sent.
     #[inline(never)]
     fn place_link_session(
         &self,
@@ -18596,7 +18602,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             session,
             input_wait: input,
             room_wait: room,
-            record: _,
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());
