@@ -15373,7 +15373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             let Some(moved) = walked else {
                 cold_path();
-                return false;
+                return TurnOwes::Nothing;
             };
             moved
         } else {
