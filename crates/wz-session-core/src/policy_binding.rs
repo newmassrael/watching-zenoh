@@ -1957,7 +1957,7 @@ mod tests {
             }
         }
         reads_through_its_type::<crate::policy::SubscriberOverload>();
-        reads_through_its_type::<crate::policy::LeaseExpiry>();
+        reads_through_its_type::<crate::policy::ConsolidationTie>();
     }
 
     /// The names a row was made from are its value type's, value for value.

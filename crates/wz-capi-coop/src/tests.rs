@@ -421,7 +421,7 @@ enum Command {
     DeclareSubscriber(wz_session_core::wire_id::EntityId, &'static str),
     /// Answer Interest `.0` with subscriber `.1` on the key `.2`, stamped with the Interest, as a
     /// router answers one: the stand-in is then a peer that answers the session's Interests.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "declare"))]
     AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
@@ -2143,7 +2143,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     wz_session_core::named_key::NamedKey::literal(key).expect("a key"),
                 );
             }
-            #[cfg(feature = "push")]
+            #[cfg(all(feature = "push", feature = "declare"))]
             Command::AnswerSubscriber(interest, id, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self

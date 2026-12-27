@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-REQ-14 (purposes/network.toml): two links ask under the same id, and
+  the end of one of them takes no answer from the other.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_req_14"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_req_14_configuration.scxml"
+              as="Configuration"/>
+</scxml>

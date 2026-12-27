@@ -196,8 +196,10 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -218,8 +220,10 @@ os-lwip = [
     "dep:freertos-sys",
     "wz-link-lwip/coop",
     "wz-link-lwip/alloc",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -255,8 +259,10 @@ os-host = [
     # gives back (`wz-host-sync`'s `spawn_fn`).
     "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/host-sys",
