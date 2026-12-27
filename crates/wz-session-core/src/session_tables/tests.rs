@@ -15164,9 +15164,10 @@ fn a_write_filter_addressed_to_one_node_keeps_its_plain_way_and_no_plan() {
     row(&tables, filter, "stated after", false);
 }
 
-/// A write filter's row is written from its ask as the declaration filled it: the entity's id, the
-/// peers counted where its writes go to them, and the plain way only where a declaration of the
-/// entity's own names its key, though its door asked for one. Turned red by a row written from
+/// A write filter's row is written from its ask as the declaration filled it: the entity's id, none
+/// where it declares none of its key and its caller numbers it, the peers counted where its writes
+/// go to them, and the plain way only where a declaration of the entity's own names its key, though
+/// its door asked for one. Turned red by a row written from
 /// what the door stated alone, or by an ask filled after the row is (`SessionTables::declare`).
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
@@ -15183,23 +15184,27 @@ fn a_filters_row_is_written_from_its_ask_as_the_declaration_filled_it() {
         let made = declare_in(&mut tables, ask, Entity::Filter(filter)).expect("room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
         let row = tables.write_filters().get(handle).unwrap();
-        assert_ne!(row.filter_facts().entity(), 0, "the entity's id");
-        (row.plain().is_some(), row.counts_peers())
+        (
+            row.filter_facts().entity() != 0,
+            row.plain().is_some(),
+            row.counts_peers(),
+        )
     };
     let (whole, wild) = (own_key::OwnPrefix::Whole, own_key::OwnPrefix::NonWild);
     assert_eq!(
         declare("demo/x", whole, Locality::Remote),
-        (true, true),
+        (true, true, true),
         "CONTROL: a declared key"
     );
     assert_eq!(
         declare("**", wild, Locality::Remote),
-        (false, true),
+        (false, false, true),
         "a key with nothing to declare"
     );
     assert_eq!(
         declare("demo/y", whole, Locality::SessionLocal),
         (
+            true,
             true,
             !cfg!(any(
                 feature = "carries-local-subscriber",
