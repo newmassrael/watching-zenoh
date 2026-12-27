@@ -1835,7 +1835,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
     /// first declarations, nor a key's own record, which no plane is handed. Beside it, whether the
-    /// rows of the subscribers or the queryables refused the declaration.
+    /// rows of the subscribers, the queryables or the keys refused the declaration.
     // Written into its caller: an engine hands a Declare in at one place, so a frame between that
     // one and this is a call and its arguments again for every declaration received.
     #[inline(always)]
@@ -1853,17 +1853,21 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // was declared, so an alias bound or unbound after it moves no row. What it says beside
         // its body, that the peer answers Interests, is read of it as of any Declare.
         if declare.of_key() {
+            use crate::declare::remote::DeclareCame;
             let mut frame = Default::default();
-            peers.subscribers.take_key_declare(
+            let refused = peers.subscribers.take_key_declare(
                 &peers.keys,
                 &mut self.tables,
                 declare,
                 self.room.buffer(&mut frame),
             );
             let interest_id = declare.view().interest_id.as_option().copied();
-            return crate::declare::remote::DeclareCame::moving(
-                peers.remote.interest_named(interest_id),
-            );
+            let came = DeclareCame::moving(peers.remote.interest_named(interest_id));
+            return if refused {
+                came | DeclareCame::REFUSED
+            } else {
+                came
+            };
         }
         // A token its caller took is asked nothing by the planes of the other kinds.
         #[cfg(feature = "liveliness-token")]

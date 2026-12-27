@@ -143,6 +143,9 @@ impl<P: Storage> SubscriberPeer<P> {
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
     /// one peer of a link.
+    ///
+    /// Whether the table refused the alias: its rows, the pool its peers share, the quota or the
+    /// keys' arena had no room for it, or its key is longer than one the table keeps.
     #[cfg(wz_lent_records)]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
@@ -151,7 +154,7 @@ impl<P: Storage> SubscriberPeer<P> {
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
         out: KeyexprOut<'_>,
-    ) {
+    ) -> bool {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
@@ -167,7 +170,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 ))]
                 if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
                     self.naming.count_alias_refused(keys);
-                    return;
+                    return true;
                 }
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
@@ -176,22 +179,25 @@ impl<P: Storage> SubscriberPeer<P> {
                     out,
                 ) {
                     Ok(Some(literal)) => literal,
-                    // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return,
+                    // Declared under an id that names no key.
+                    Ok(None) => return false,
+                    // Too long for the table's text.
+                    Err(_) => return true,
                 };
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
                 let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
-                    Err(crate::bounded::KeyUnkept::TooLong) => return,
+                    Err(crate::bounded::KeyUnkept::TooLong) => return true,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
                         self.naming.count_alias_refused(keys);
-                        return;
+                        return true;
                     }
                 };
                 // A refusal is counted by the table itself, as for the owned form.
-                self.naming
+                return !self
+                    .naming
                     .bind_alias(keys, key, crate::id_map::AliasRow::new(text));
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
@@ -208,14 +214,16 @@ impl<P: Storage> SubscriberPeer<P> {
             | DeclareVariant::CodecZenohDeclFinal(_)
             | DeclareVariant::Default { .. } => {}
         }
+        false
     }
 }
 
 impl<P: Storage> PeerNaming<P> {
     /// Bind the peer's alias `id` to `row`, the table lent the side's keys for this bind alone.
     /// Past the alias quota or the table's room it is refused and counted by the table; a group's
-    /// table holds the rows reserved for its members whatever one peer's quota and room.
-    fn bind_alias(&mut self, keys: &P::Keys, id: u64, row: PeerAliasRow<P>) {
+    /// table holds the rows reserved for its members whatever one peer's quota and room. Whether
+    /// the id names the row.
+    fn bind_alias(&mut self, keys: &P::Keys, id: u64, row: PeerAliasRow<P>) -> bool {
         self.names_changed();
         let quota = self.alias_quota;
         #[cfg(feature = "carries-multicast-declarations")]
@@ -229,17 +237,17 @@ impl<P: Storage> PeerNaming<P> {
                     crate::row_pool::PeerSlot::Aliases,
                 )
             };
-            let _ = crate::id_map::IdMap::bind_reserved(
+            return crate::id_map::IdMap::bind_reserved(
                 &mut aliases,
                 id,
                 row,
                 |count| quota.admits(count),
                 rows,
-            );
-            return;
+            )
+            .is_ok();
         }
         // SAFETY: as `aliases_ref`'s.
-        let _ = unsafe {
+        let bound = unsafe {
             PeerIds::bind_lent(
                 &mut self.aliases,
                 keys,
@@ -249,6 +257,7 @@ impl<P: Storage> PeerNaming<P> {
                 |count| quota.admits_in::<P>(count),
             )
         };
+        bound.is_ok()
     }
 
     /// Unbind the peer's alias `id`, the table lent the side's keys for this alone.

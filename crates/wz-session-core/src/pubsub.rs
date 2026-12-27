@@ -2240,7 +2240,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// alias, the owned form's rule over the borrowed view
     /// (`SubscriberPeer::absorb_declare_view`), which the planes of the records after it resolve
     /// through. Any other declaration binds nothing. The session's own key space is lent for a key
-    /// declared under an id alone, and `out` is where a key that has to be composed is.
+    /// declared under an id alone, and `out` is where a key that has to be composed is. Whether the
+    /// table refused the alias, which the session's log is told of.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
@@ -2253,7 +2254,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         out: crate::wireexpr_resolve::KeyexprOut<'_>,
-    ) {
+    ) -> bool {
         let own = if declare.declares_under_an_id() {
             subs.own_space()
         } else {
@@ -2265,7 +2266,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             own.as_ref(),
             declare.sender(),
             out,
-        );
+        )
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a

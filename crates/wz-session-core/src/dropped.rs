@@ -47,6 +47,9 @@ pub enum Dropped {
     /// A declaration the face's rows of its kind refused: they are full, or its key is longer than
     /// a row's text.
     Declaration(DeclKind),
+    /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
+    /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
+    KeyId,
 }
 
 impl Dropped {
@@ -107,6 +110,12 @@ impl core::fmt::Display for Dropped {
                      holds of a peer (MAX_REMOTE_DECLS) or the longest key: {so}"
                 )
             }
+            Self::KeyId => f.write_str(
+                "kept no row of a key the peer declared by an id, past the keys a session holds of \
+                 a peer (MAX_PEER_KEYEXPR_ALIASES) or of all (SESSION_MAX_PEER_KEYEXPR_ALIASES), \
+                 the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
+                 the id is dropped",
+            ),
         }
     }
 }
@@ -119,9 +128,9 @@ pub struct DroppedLog {
     #[cfg(feature = "log")]
     kinds: u32,
     /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
-    /// the subscribers, the queryables and the tokens refused a row.
+    /// the subscribers, the queryables, the tokens and the keys refused a row.
     #[cfg(feature = "log")]
-    dropped: [u32; 6],
+    dropped: [u32; 7],
 }
 
 impl DroppedLog {
@@ -147,6 +156,7 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
+                Dropped::KeyId => (6, false),
             };
             let so_far = self.dropped.get_mut(at)?;
             *so_far = so_far.saturating_add(1);
@@ -182,7 +192,8 @@ mod tests {
     fn a_repeat_is_told_at_each_doubling() {
         let mut log = DroppedLog::default();
         let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
-        for what in answers.into_iter().chain(REFUSED) {
+        let refused = REFUSED.into_iter().chain([Dropped::KeyId]);
+        for what in answers.into_iter().chain(refused) {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
         }
@@ -223,6 +234,7 @@ mod tests {
         assert!(!Dropped::Reply(999).is_error());
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
+        assert!(!Dropped::KeyId.is_error());
     }
 
     /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
@@ -267,5 +279,21 @@ mod tests {
             assert!(text.starts_with("kept no row of "), "{text}");
             assert!(text.contains(named) && text.ends_with(so), "{text}");
         }
+    }
+
+    /// A key refused a row names each limit that bounds the keys and what the session then does
+    /// without the id.
+    #[test]
+    fn a_refused_key_names_the_limits_it_was_past() {
+        let text = alloc::format!("{}", Dropped::KeyId);
+        assert!(text.starts_with("kept no row of a key "), "{text}");
+        for limit in [
+            "(MAX_PEER_KEYEXPR_ALIASES)",
+            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+            "(KEY_ARENA_BYTES)",
+        ] {
+            assert!(text.contains(limit), "{text}");
+        }
+        assert!(text.ends_with("names the id is dropped"), "{text}");
     }
 }
