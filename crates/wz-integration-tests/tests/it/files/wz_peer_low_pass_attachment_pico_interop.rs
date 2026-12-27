@@ -7,7 +7,8 @@
 //! plain `z_put` inside the budget is let through.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with, MeshNode,
+    MESH_NODE_FEATURES,
 };
 
 /// The value `z_pub_attachment` is given.
@@ -22,7 +23,7 @@ const PICO_PUB_PREFIX: &str = "[   0] ";
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put/z_pub_attachment CLIs); Layer E6 runs via --ignored"]
 fn wz_peer_low_pass_counts_a_pico_attachment_toward_the_budget() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let budget = PICO_PUB_PREFIX.len() + ATT_VALUE.len();
     let mut peer = MeshNode::spawn(

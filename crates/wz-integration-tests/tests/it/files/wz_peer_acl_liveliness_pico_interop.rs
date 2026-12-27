@@ -8,8 +8,8 @@
 //! `wz-router-core`, as a client whose question is dropped is told nothing.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, start_pico_client,
-    MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, start_pico_client,
+    wz_ap_demo_binary_with, MeshNode, MESH_NODE_FEATURES,
 };
 
 use super::router_events::until_a_later_token;
@@ -18,7 +18,7 @@ use super::router_events::until_a_later_token;
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_liveliness / z_sub_liveliness CLIs); Layer E6 runs via --ignored"]
 fn wz_peer_acl_denies_pico_liveliness_token() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
         &demo,

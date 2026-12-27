@@ -12,15 +12,15 @@ use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client,
-    zenoh_core_example_binary, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with,
+    zenoh_core_example_binary, MeshNode, MESH_NODE_FEATURES,
 };
 
 // wz-proves: adminspace-metrics wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,adminspace-metrics,engine-coop + zenoh-pico z_get CLI + zenoh z_get example); Layer E6f runs via --ignored"]
 fn wz_peer_adminspace_metrics_decoded_by_pico_z_get() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
         &demo,

@@ -7,8 +7,8 @@
 //! of the other peer, so what `z_pub` is told of it is told once it is declared, across the two.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, read_captured, start_pico_client,
-    MeshNode,
+    assert_demo_binary_newer_than_sources, read_captured, start_pico_client,
+    wz_ap_demo_binary_with, MeshNode, MESH_NODE_FEATURES,
 };
 
 // wz-proves: routing-peer wz->pico partial
@@ -24,7 +24,7 @@ use wz_integration_tests::common::{
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_pub/z_sub); Layer E6 runs via --ignored"]
 fn wz_peer_pushes_a_future_subscriber_and_reinjects_a_pico_publish_to_a_pico_sub() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let log = || tempfile::tempfile().expect("a log file");
     let publishers = MeshNode::spawn(&demo, "the publisher's peer", &[], log());

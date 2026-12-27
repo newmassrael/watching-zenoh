@@ -70,8 +70,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, read_captured, wait_for_substring,
-    zenoh_pico_cli_binary, ChildGuard, MeshNode,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring,
+    wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard, MeshNode, MESH_NODE_FEATURES,
 };
 
 use super::router_events::{until_a_later_token, until_alive};
@@ -91,7 +91,7 @@ const LATER_TOKEN: &str = "group1/later-token";
 
 /// A peer that listens, and dials `connect` where it is given one.
 fn spawn_peer(label: &str, connect: Option<&str>) -> MeshNode {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let args = connect.map_or(Vec::new(), |at| vec!["--connect", at]);
     MeshNode::spawn(

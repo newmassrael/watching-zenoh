@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 use wz_capture::agg::UnresolvedCause;
 use wz_capture::Dissection;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, MeshNode,
+    assert_demo_binary_newer_than_sources, wz_ap_demo_binary_with, MeshNode, MESH_NODE_FEATURES,
 };
 use wz_integration_tests::wire_tap::{synthesise_packets, tap_proxy, Recording, Side};
 
@@ -101,7 +101,7 @@ fn both_directions(recording: &Recording, budget: Duration) -> bool {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features transport-multilink,engine-coop); run-ci Layer E6c runs it via --ignored"]
 fn wz_peer_multilink_capture_is_one_keyexpr_id_space() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let mut subscriber = MeshNode::spawn(
         &demo,

@@ -10,7 +10,8 @@
 //! does not hang on how fast the machine is.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with, MeshNode,
+    MESH_NODE_FEATURES,
 };
 
 /// How many puts the burst is.
@@ -20,7 +21,7 @@ const BURST: u32 = 3;
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put/z_pub CLIs); Layer E6 runs via --ignored"]
 fn wz_peer_downsamples_a_pico_put_burst_to_the_rule_interval() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let hz = (1.0 / f64::from(10 * BURST)).to_string();
     let mut peer = MeshNode::spawn(

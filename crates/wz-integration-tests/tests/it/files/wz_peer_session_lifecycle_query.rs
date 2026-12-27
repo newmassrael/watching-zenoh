@@ -43,7 +43,8 @@ use std::time::Duration;
 
 use wz_host_test_support::{key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::common::{
-    mesh_node_binary, read_captured, wait_for_substring, ChildGuard, PortReservation, COOP_ENGINE,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring,
+    wz_ap_demo_binary_with, ChildGuard, PortReservation, COOP_ENGINE, MESH_NODE_FEATURES,
 };
 use wz_session_core::credential_identity::zid_from_spki_der;
 
@@ -62,11 +63,13 @@ fn spawn_peer(label: &str, args: &[&str]) -> Node {
 }
 
 fn spawn(label: &str, args: &[&str]) -> Node {
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
+    assert_demo_binary_newer_than_sources(&demo);
     let stderr = tempfile::tempfile().expect("tempfile for stderr");
     let writer = stderr.try_clone().expect("dup stderr handle");
     let guard = ChildGuard::wrap(
         label,
-        Command::new(mesh_node_binary())
+        Command::new(demo)
             .args(args)
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())

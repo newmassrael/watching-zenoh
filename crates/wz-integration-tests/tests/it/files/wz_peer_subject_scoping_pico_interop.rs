@@ -7,7 +7,8 @@
 //! through alone, the other is no rule of that link and lets every put through.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with, MeshNode,
+    MESH_NODE_FEATURES,
 };
 
 /// How many puts the burst is, one a second
@@ -17,7 +18,7 @@ const BURST: u32 = 3;
 /// Assert that `admitted` puts of a burst reach the subscriber of a peer whose rule is narrowed by
 /// `flag` to `name`.
 fn assert_admitted(flag: &str, name: &str, admitted: u32) {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let hz = (1.0 / f64::from(10 * BURST)).to_string();
     let mut peer = MeshNode::spawn(

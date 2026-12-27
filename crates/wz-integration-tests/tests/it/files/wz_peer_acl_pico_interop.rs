@@ -7,14 +7,15 @@
 //! session has gone down, which the peer tells after everything that session sent.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with, MeshNode,
+    MESH_NODE_FEATURES,
 };
 
 // wz-proves: access-acl pico->wz
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put CLI); Layer E6 runs via --ignored"]
 fn wz_peer_acl_denies_pico_zput_to_denied_keyexpr() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
         &demo,

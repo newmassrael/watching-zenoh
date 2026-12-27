@@ -5,8 +5,8 @@
 //! zenoh-pico's `z_queryable` is a client of one peer and its `z_querier` a client of the other.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, read_captured, start_pico_client,
-    MeshNode,
+    assert_demo_binary_newer_than_sources, read_captured, start_pico_client,
+    wz_ap_demo_binary_with, MeshNode, MESH_NODE_FEATURES,
 };
 
 // wz-proves: routing-peer wz->pico partial
@@ -20,7 +20,7 @@ use wz_integration_tests::common::{
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_queryable/z_querier); Layer E6 runs via --ignored"]
 fn wz_peer_hosts_a_pico_client_queryable_across_the_mesh() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let log = || tempfile::tempfile().expect("a log file");
     let answering = MeshNode::spawn(&demo, "the queryable's peer", &[], log());

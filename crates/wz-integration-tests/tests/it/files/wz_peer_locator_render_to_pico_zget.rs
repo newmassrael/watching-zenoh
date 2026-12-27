@@ -6,14 +6,15 @@
 //! `tcp/<address>` in its admin space, so the scheme is not what the node was given.
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+    assert_demo_binary_newer_than_sources, run_pico_client, wz_ap_demo_binary_with, MeshNode,
+    MESH_NODE_FEATURES,
 };
 
 // wz-proves: locator-tcp wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,adminspace-introspection-handlers,engine-coop + zenoh-pico z_get CLI); Layer E6b runs via --ignored"]
 fn wz_peer_locator_render_decoded_by_pico_z_get() {
-    let demo = mesh_node_binary();
+    let demo = wz_ap_demo_binary_with(MESH_NODE_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
         &demo,

@@ -4262,20 +4262,18 @@ pub mod common {
         (guard, reader, port)
     }
 
-    /// The `wz-ap-demo` of a [`MeshNode`]: one form for every test of a `--peer` node, so that
-    /// they share its build.
-    pub fn mesh_node_binary() -> PathBuf {
-        wz_ap_demo_binary_with(&[
-            "transport-multilink",
-            "adminspace-introspection-handlers",
-            "adminspace-metrics",
-            "adminspace-read",
-            "session-close-ingress",
-            "tls",
-            "zenoh-config",
-            "engine-coop",
-        ])
-    }
+    /// The features of the `wz-ap-demo` a [`MeshNode`] is ([`wz_ap_demo_binary_with`]): one form for
+    /// every test of a `--peer` node, so that they share its build.
+    pub const MESH_NODE_FEATURES: &[&str] = &[
+        "transport-multilink",
+        "adminspace-introspection-handlers",
+        "adminspace-metrics",
+        "adminspace-read",
+        "session-close-ingress",
+        "tls",
+        "zenoh-config",
+        "engine-coop",
+    ];
 
     /// A `--peer` node of the demo on the cooperative engine, listening on an ephemeral loopback
     /// port, and what it says of itself.
@@ -4289,7 +4287,7 @@ pub mod common {
     }
 
     impl MeshNode {
-        /// Start one of `demo` ([`mesh_node_binary`], which the test resolves and checks itself)
+        /// Start one of `demo` (built with [`MESH_NODE_FEATURES`], which the test resolves and checks)
         /// given `args` beside its role, its log in `log`, and wait until it listens.
         pub fn spawn(demo: &std::path::Path, label: &str, args: &[&str], log: File) -> Self {
             let mut all = vec![COOP_ENGINE, "--peer", "127.0.0.1:0"];
