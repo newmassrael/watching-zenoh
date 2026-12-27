@@ -267,7 +267,14 @@ impl<R: FaceRx, B> FaceRead<R, B> {
         let mut left = None;
         loop {
             let (rx, taken) = (&mut self.rx, &mut self.taken);
-            if let Some(walked) = walk_rx(rx, taken, &mut left, input, now_ms, hand) {
+            if let Some(walked) = walk_rx(
+                rx,
+                taken,
+                &mut left,
+                ThroughInput::Walk(input),
+                now_ms,
+                hand,
+            ) {
                 return walked;
             }
             hand.hand_asked();
@@ -278,7 +285,9 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// begin and its bookkeeping (`FaceRx::begin`, `FaceRx::serve`), as [`ThroughInput::Serve`]
     /// serves them. A read that waits for its input before it reads serves the face's time so.
     pub fn serve<H: EventSink>(&mut self, now_ms: u64, hand: &mut H) -> Walked {
-        serve_rx(&mut self.rx, now_ms, hand)
+        let (rx, taken) = (&mut self.rx, &mut self.taken);
+        // Nothing is taken, so no record ends the walk.
+        walk_rx(rx, taken, &mut None, ThroughInput::Serve, now_ms, hand).unwrap_or(Walked::Done)
     }
 }
 
@@ -320,7 +329,7 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
     #[inline(always)]
     pub fn step(&mut self, input: ThroughInput, now_ms: u64) -> Option<Walked> {
         let hand = self.hand.as_mut()?;
-        through_rx(
+        walk_rx(
             &mut self.rx,
             self.taken,
             &mut self.left,
@@ -351,7 +360,7 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
         let mut walked = None;
         through(hand, &mut |around| {
             let around = &mut Around(around);
-            walked = through_rx(rx, taken, left, input, now_ms, around);
+            walked = walk_rx(rx, taken, left, input, now_ms, around);
         });
         walked
     }
@@ -517,50 +526,16 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     }
 }
 
-/// `input` walked by `rx` at `now_ms` into `hand`, whichever way the walk is run: a read that
-/// walks its face with no hand around its own and one that serves the face's time alone reach the
-/// receive through one hand type, so the receive's bookkeeping is one body for both.
-fn through_rx<R: FaceRx, H: EventSink>(
-    rx: &mut R,
-    taken: &mut usize,
-    left: &mut Option<Left>,
-    input: ThroughInput,
-    now_ms: u64,
-    hand: &mut H,
-) -> Option<Walked> {
-    match input {
-        ThroughInput::Walk(input) => walk_rx(rx, taken, left, input, now_ms, hand),
-        ThroughInput::Serve => {
-            cold_path();
-            Some(serve_rx(rx, now_ms, hand))
-        }
-    }
-}
-
-/// The serving walk of [`ThroughInput::Serve`]: `rx`'s bookkeeping at `now_ms`, each record it
-/// hands handed to `hand`, nothing of what the link holds taken.
-fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> Walked {
-    rx.begin(now_ms, hand);
-    let walked = if rx.serve(now_ms, hand) {
-        Walked::Ended
-    } else if rx.over() {
-        Walked::Held
-    } else {
-        Walked::Done
-    };
-    rx.end(hand);
-    walked
-}
-
 /// The body of [`FaceRead::walk`]: `input` walked at `now_ms` by `rx`, each record handed to
 /// `hand`, each unit taken counted in `taken`, and the walk ended
-/// ([`FaceRx::end`]). `None` where it ended at a record `hand` left, with where it did in `left`,
-/// which the call after the record is handed goes on from.
+/// ([`FaceRx::end`]). The serving walk of [`ThroughInput::Serve`] is this one with no unit taken:
+/// `rx`'s bookkeeping, and whether its link holds input. `None` where it ended at a record `hand`
+/// left, with where it did in `left`, which the call after the record is handed goes on from.
 fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
     left: &mut Option<Left>,
-    input: ReadInput,
+    input: ThroughInput,
     now_ms: u64,
     hand: &mut H,
 ) -> Option<Walked> {
@@ -591,10 +566,12 @@ fn run_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
     left: &mut Option<Left>,
-    input: ReadInput,
+    input: ThroughInput,
     now_ms: u64,
     hand: &mut H,
 ) -> Option<Walked> {
+    // A serving walk takes nothing, and answers what its link holds all the same.
+    let serves = matches!(input, ThroughInput::Serve);
     let (stood, settled, mut due, mut run);
     let mut handed = left.is_some();
     if let Some(at) = *left {
@@ -610,7 +587,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
             cold_path();
             rx.established()
         };
-        due = matches!(input, ReadInput::Due);
+        due = !matches!(input, ThroughInput::Walk(ReadInput::Resume));
         run = 0_usize;
         if due {
             cold_path();
@@ -627,7 +604,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
         let past_record = core::mem::take(&mut handed);
         if past_record {
             stands = stands && rx.stands();
-        } else {
+        } else if !serves {
             if stood {
                 rx.runs(true, hand);
             }
@@ -680,10 +657,10 @@ fn run_rx<R: FaceRx, H: EventSink>(
             break Walked::Ended;
         }
         // A walk that took nothing leaves none to read at once ([`Walked::Done`]).
-        if run == 0 || !more {
+        if !more || (run == 0 && !serves) {
             break Walked::Done;
         }
-        if !settled || turned || !goes_on || !hand.reads_on() {
+        if serves || !settled || turned || !goes_on || !hand.reads_on() {
             break Walked::Held;
         }
         due = false;
@@ -870,7 +847,14 @@ mod tests {
     ) -> Walked {
         let mut left = None;
         loop {
-            if let Some(walked) = walk_rx(rx, taken, &mut left, input, now_ms, hand) {
+            if let Some(walked) = walk_rx(
+                rx,
+                taken,
+                &mut left,
+                ThroughInput::Walk(input),
+                now_ms,
+                hand,
+            ) {
                 return walked;
             }
             hand.hand_asked();
@@ -1697,7 +1681,7 @@ mod tests {
     /// A walk ends its receive once, after its last unit, whatever it took and however it ended,
     /// and a walk that serves the face's time alone ends it too. Turned red by a walk that ends its
     /// receive before its last unit or at each unit (`walk_rx`), by one whose session ended at a
-    /// serve that leaves it unended, or by a serve alone that does not end it (`serve_rx`).
+    /// serve that leaves it unended, or by a serve alone that does not end it (`run_rx`).
     #[test]
     fn a_walk_ends_its_receive_once_after_its_last_unit() {
         let mut rx = Rx::holding(3, true);
