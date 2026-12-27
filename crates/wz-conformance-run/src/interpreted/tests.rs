@@ -2684,16 +2684,17 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     let judged: Vec<&str> = verdicts.iter().map(|(id, _)| id.as_str()).collect();
     let listed: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
     assert_eq!(judged, listed, "every case of the suite is judged here");
+    let mut wrong = Vec::new();
     for (id, faults) in &verdicts {
         for (fault, verdict) in faults {
             let result = run(id, *fault);
-            assert_eq!(
-                result.verdict, *verdict,
-                "{id} {fault:?}: {:#?}",
-                result.log
-            );
+            if result.verdict != *verdict {
+                let (is, log) = (result.verdict, result.log);
+                wrong.push(format!("{id} {fault:?}: {is:?}, not {verdict:?}: {log:#?}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The order keeps two test cases that each bring a fault from writing them at one place.
