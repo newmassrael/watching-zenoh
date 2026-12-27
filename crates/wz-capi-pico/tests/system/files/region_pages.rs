@@ -1231,15 +1231,21 @@ impl Joined {
         }
     }
 
-    /// The pages the process holds of the listener's block and of the dialler's apart from the
-    /// session's body.
+    /// The pages the process holds of the listener's block and of the dialler's, apart from the
+    /// session's body and in all.
     #[cfg(not(feature = "gossip"))]
-    fn held(&self) -> [usize; 2] {
+    fn held(&self) -> [[usize; 2]; 2] {
         [
             self.listener.reservation.expect("the listener's block"),
             self.dialler.reservation.expect("the dialler's block"),
         ]
-        .map(|(start, end)| pages_apart(&present_pages(start, end)))
+        .map(|(start, end)| {
+            let present = present_pages(start, end);
+            [
+                pages_apart(&present),
+                present.iter().filter(|held| **held).count(),
+            ]
+        })
     }
 
     /// End both sessions and what they were opened over.
@@ -1255,14 +1261,15 @@ impl Joined {
     }
 }
 
-/// The most pages the blocks of two joined sessions hold apart from the session's own body
-/// ([`pages_apart`]), `[listener, dialler]`: once the two are
+/// The most pages the blocks of two joined sessions hold, `[listener, dialler]`, each apart from the
+/// session's own body ([`pages_apart`]) and in all, so rows that move from the body's last page to
+/// one of their own, or back, do not pass for a page won or lost. Counted once the two are
 /// open and at rest, and once each has done the first of what it does while it runs. A page is held
 /// whole for one byte written, so a row an open or a first call writes apart from the others is one
-/// more here. A step that brings two of them onto one page lowers its number. The body's pages are
-/// not judged: their number is the size the build's features give it. The process's pools
-/// are not counted: this harness states their share by the host's threads. Not judged in a build with
-/// gossip, whose tables of nodes and faces an open writes whole.
+/// more here. A step that brings two of them onto one page lowers its number. The body's own pages
+/// are the size the build's features give it: the count in all is of the widest build of a leg that
+/// runs this. The process's pools are not counted: this harness states their share by the host's
+/// threads. Not judged in a build with gossip, whose tables of nodes and faces an open writes whole.
 #[cfg(all(
     target_os = "linux",
     feature = "link-tcp",
@@ -1271,9 +1278,10 @@ impl Joined {
     feature = "queryable",
     not(feature = "gossip")
 ))]
-const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [2, 2]), ("running", [4, 3])];
+const MOST_PAGES: [(&str, [[usize; 2]; 2]); 2] =
+    [("joined", [[2, 8], [2, 6]]), ("running", [[4, 10], [3, 7]])];
 
-/// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
+/// Two joined sessions hold no more pages than counted ([`MOST_PAGES`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
 /// put twice (the second as the first prepared it) and asked once: what was written is read off
 /// the process's page map, so neither the time a step took nor where a block lies is judged.
@@ -1377,10 +1385,12 @@ fn two_sessions_hold_no_more_pages_than_counted() {
     joined.report("running");
     held.push(joined.held());
     joined.close();
-    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
+    for ((point, most), held) in MOST_PAGES.iter().zip(&held) {
+        let mut counts = held.iter().flatten().zip(most.iter().flatten());
         assert!(
-            held.iter().zip(most).all(|(held, most)| held <= most),
-            "{point}: [listener, dialler] hold {held:?} pages apart from the body, at most {most:?}"
+            counts.all(|(held, most)| held <= most),
+            "{point}: [listener, dialler] hold {held:?} pages apart from the body and in all, at \
+             most {most:?}"
         );
     }
 }

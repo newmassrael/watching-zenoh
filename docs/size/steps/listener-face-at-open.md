@@ -1672,7 +1672,7 @@ new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of 
 
 | the run | what meets in it | where it lies |
 |---|---|---|
-| the peers and the links | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet 512 B into a page |
+| the peers and the links | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet where the slot's first record ends on the page |
 | the engine and the program | the engine's rows, whose end the first prepared put takes; the first program link's queue, up | the rows end 1,024 B before the page does |
 
 - A room of a page less one span lies ahead of each run (`ArenaPart::LinkBufferRoom`,
@@ -1682,6 +1682,11 @@ new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of 
   and the first slot lie side by side in every session (`LinkRows::laid_apart`).
 - The process's dictionary of key ids starts on the page of the pools' marks, where it took two of
   its own.
+- The first page is shared by the batch (`TransportRows::meeting`): the first transmit slot lies on
+  it whole where the pools keep 256 bytes beside it, and else by room for a Put of 1500 payload
+  bytes, and the pools have the rest. Two batches of 2048 bytes and their heads are longer than a
+  page, so at that batch a longer record writes the page after. A batch that fills the page leaves
+  the pools their 256 bytes and the receive buffer the page's end.
 - `Session::OPEN_PAGES` counts the pages from the layout as the compiler reads it, and
   `OPEN_PAGES_MOST` holds the count, so a row that would push a front over a page's end fails the
   build and not a measurement.
