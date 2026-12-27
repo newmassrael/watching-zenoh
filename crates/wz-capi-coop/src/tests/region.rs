@@ -113,7 +113,7 @@ fn prepared_in(
 /// [`prepared_in`] under `policy`.
 fn prepared_under(
     sim: &Sim,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     walked: bool,
     policy: &wz_session_core::policy::SessionPolicy,
 ) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
