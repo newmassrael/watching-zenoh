@@ -8,6 +8,9 @@
 //! subscriber hears it.
 
 mod becomes;
+// What the session's links counted, read while another thread sends on one of them.
+#[cfg(all(feature = "transport-stats", feature = "model", debug_assertions))]
+mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -1653,7 +1656,10 @@ fn joined_at_the_hub(
 
 /// `from` puts `payload` on `key` until `at` holds it: the world turns between the puts, so the
 /// hub's router holds what each end declared by the time one is heard.
-#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[cfg(any(
+    all(wz_face_joins, feature = "connectivity"),
+    all(feature = "transport-stats", feature = "model", debug_assertions)
+))]
 fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
     sim.turns_until("the put to be heard", || {
         put(from, key, payload);

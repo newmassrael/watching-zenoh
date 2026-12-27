@@ -6389,6 +6389,24 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask, opened: bool 
     the form's features leave out, or with `opened` those the compiler opens none of,
     `lane_graph.gated_off`)."""
     tree = ctx.tree
+    reach, sets, memo = _reached(ctx, root, key, ask)
+    left_out: set[str] = set()
+    for k, files in reach.sources.items():
+        features = sets[k]
+        if features is None:
+            continue
+        on = features & lane_graph.cfg_features(tree, files)
+        roots = lane_graph.target_roots(tree, ctx.spaces[root].packages[k].dirs[0]) if opened else None
+        left_out |= _GATED_OFF.take((memo, k, on, opened),
+                                    lambda files=files, on=on, roots=roots: lane_graph.gated_off(
+                                        tree, files, on, reach.named, roots))
+    return reach, left_out
+
+
+def _reached(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_LegReach, dict[str, frozenset[str] | None], str]:
+    """(the `_LegReach` of a build of the package `key` in the form `ask`, the packages it compiles with the features each may
+    have on, the name it is kept under)."""
+    tree = ctx.tree
     asks = {key: ask}
     sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
     targets = "all" if ask.targets is None else ",".join(sorted(ask.targets))
@@ -6405,18 +6423,7 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask, opened: bool 
                          frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)),
                          frozenset(paths) | {p for p in named if p.endswith((".rs", ".py"))})
 
-    reach = git_tree.kept(_LEG_REACH, memo, made)
-    left_out: set[str] = set()
-    for k, files in reach.sources.items():
-        features = sets[k]
-        if features is None:
-            continue
-        on = features & lane_graph.cfg_features(tree, files)
-        roots = lane_graph.target_roots(tree, ctx.spaces[root].packages[k].dirs[0]) if opened else None
-        left_out |= _GATED_OFF.take((memo, k, on, opened),
-                                    lambda files=files, on=on, roots=roots: lane_graph.gated_off(
-                                        tree, files, on, reach.named, roots))
-    return reach, left_out
+    return git_tree.kept(_LEG_REACH, memo, made), sets, memo
 
 
 #: The legs of the tables read last, by the table's text and the part each is (`_legs`).
@@ -9810,6 +9817,11 @@ def _build_inputs(ctx: Ctx, call: Call) -> tuple[list[str], dict]:
         return [why], _whole_tree(tree)
     gitlinks = tree.gitlinks()
     links = {g: gitlinks[g] for g in in_links}
+    if len(pairs) == 1:
+        # The builds of one package that compile the same packages read the same files, and `unopened` reads them too.
+        reach, _, _ = _reached(ctx, *pairs[0], call.ask())
+        links.update({g: gitlinks[g] for g in reach.links})
+        return [], _listing(tree, Analysis({}, {}, set(reach.files), links, reach.lock, [], reach.views))
     builds: dict[str, set[str]] = {}
     asks: dict[str, dict[str, lane_graph.Ask]] = {}
     for space, pkg in pairs:

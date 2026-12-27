@@ -710,11 +710,8 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1ca') }}
         # R311y816 — zenoh derives an OpenSyn / OpenAck `initial_sn` from the
         # (own zid, peer zid) pair (`compute_sn`); wz announced a literal 0.
-        # Count-guarded on both halves: the wz-session-core derivation is
-        # `codec-open-body`-gated and no other test lane names that feature,
-        # and the wz-runtime-tokio encode-seam tests otherwise ride only
-        # Layer C1's unfiltered workspace run, where a cfg that stopped
-        # matching would just make a summary number smaller.
+        # Count-guarded: the derivation is `codec-open-body`-gated, and no
+        # other test lane compiles it under that feature alone.
         run: bash scripts/run-ci.sh --layer C1ca
 
       - name: Layer C1cb — the initiator's InitAck admission rules
@@ -1571,7 +1568,7 @@ jobs:
   # entry, and it is also the one lane whose artifacts the rest of the job reads:
   # it builds the third-party dependency set (tokio, the RocksDB-backed storage
   # crates, the facade's tree) in the test profile once, and C2, C4, C4b and the
-  # `wz-runtime-tokio` lanes (C1ca, C1cb, C1i) build on it. Moving C1 would move
+  # `wz-runtime-tokio` lanes (C1cb, C1i) build on it. Moving C1 would move
   # that cost to whoever runs next and shorten nothing. The seven lanes here are
   # the other kind. Each runs `cargo test -p wz-session-core --features <union>`
   # or builds that one crate under a subset (`run-ci.sh`, layer_c1c .. layer_c1h

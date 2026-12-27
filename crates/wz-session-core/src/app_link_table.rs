@@ -1479,6 +1479,33 @@ impl Link {
         !self.being_read
     }
 
+    /// Why a send on the link may not go to the program now, `waker` kept where it will later.
+    // Out of line and cold: a send finds its link open, with no call out on it.
+    #[cold]
+    #[inline(never)]
+    fn send_held(&mut self, waker: Option<&Waker>) -> SendGate {
+        if self.kind.is_listener() {
+            return SendGate::Closed;
+        }
+        match self.state() {
+            AppLinkState::Opening => {
+                self.keep(Side::Opener, waker);
+                SendGate::Opening
+            }
+            AppLinkState::Blocked => {
+                self.keep(Side::Writer, waker);
+                SendGate::Blocked
+            }
+            // Another call of the program's is out on the link: a send, or the open the program
+            // reported up from inside it.
+            AppLinkState::Open => SendGate::Busy,
+            AppLinkState::Closing
+            | AppLinkState::Closed
+            | AppLinkState::Withdrawing
+            | AppLinkState::Refused => SendGate::Closed,
+        }
+    }
+
     /// A call the table let through on the link ended: a close or a drained left due for it is
     /// the host's to take now.
     fn call_ended(&mut self) -> Effects {
@@ -3225,34 +3252,15 @@ impl HeldTable<'_> {
         let Some(link) = self.link_mut(handle) else {
             return SendGate::Closed;
         };
-        if link.kind.is_listener() {
-            return SendGate::Closed;
+        if link.kind.is_listener() || link.state() != AppLinkState::Open || link.calls_out > 0 {
+            return link.send_held(waker);
         }
-        match link.state() {
-            AppLinkState::Opening => {
-                link.keep(Side::Opener, waker);
-                SendGate::Opening
-            }
-            AppLinkState::Blocked => {
-                link.keep(Side::Writer, waker);
-                SendGate::Blocked
-            }
-            AppLinkState::Closing
-            | AppLinkState::Closed
-            | AppLinkState::Withdrawing
-            | AppLinkState::Refused => SendGate::Closed,
-            // Another call of the program's is out on the link: a send, or the open the program
-            // reported up from inside it.
-            AppLinkState::Open if link.calls_out > 0 => SendGate::Busy,
-            AppLinkState::Open => {
-                link.calls_out = 1;
-                link.writable_since_send = false;
-                // Kept now, so a writable that comes while the program's answer is on its way
-                // wakes this writer.
-                link.keep(Side::Writer, waker);
-                SendGate::Go(SendTicket { handle })
-            }
-        }
+        link.calls_out = 1;
+        link.writable_since_send = false;
+        // Kept now, so a writable that comes while the program's answer is on its way wakes this
+        // writer.
+        link.keep(Side::Writer, waker);
+        SendGate::Go(SendTicket { handle })
     }
 
     /// What the program's send of `offered` bytes, let through by `ticket`, answered.
@@ -3262,7 +3270,23 @@ impl HeldTable<'_> {
         offered: usize,
         answer: ProgramSend,
     ) -> (SendStep, Effects) {
-        let handle = ticket.handle;
+        // A link that stands and took some of it goes on as it was, and is not done.
+        if let ProgramSend::Wrote(written @ 1..) = answer {
+            if let Some(link) = self.link_mut(ticket.handle) {
+                if written <= offered && !link.is_gone() {
+                    return (SendStep::Wrote(written), link.call_ended());
+                }
+            }
+        }
+        self.send_turned(ticket.handle, answer)
+    }
+
+    /// [`Self::send_answered`] of an answer that is not some of what was offered, or of a link that
+    /// went.
+    // Out of line and cold: the program takes what it is offered on a link that stands.
+    #[cold]
+    #[inline(never)]
+    fn send_turned(&mut self, handle: LinkHandle, answer: ProgramSend) -> (SendStep, Effects) {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return (SendStep::Closed, Effects::default());
         };
@@ -3272,11 +3296,11 @@ impl HeldTable<'_> {
             SendStep::Closed
         } else {
             match answer {
-                ProgramSend::Wrote(written) if written > offered => {
+                // More than it was offered: what it took of it was answered above.
+                ProgramSend::Wrote(1..) => {
                     effects.absorb(link.drive(&mut dues, AppLinkEvent::SendFailed));
                     SendStep::Failed
                 }
-                ProgramSend::Wrote(written) if written > 0 => SendStep::Wrote(written),
                 // Nothing written of something offered is a send that would block.
                 ProgramSend::Wrote(_) | ProgramSend::WouldBlock => {
                     if link.writable_since_send {

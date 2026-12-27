@@ -176,6 +176,11 @@ pub enum Ended {
         /// The stated length.
         length: u32,
     },
+    /// The other end sent more than a run is handed of a link.
+    Overrun {
+        /// The most octets a run is handed.
+        most: usize,
+    },
     /// The host failed a read of it, and it reads nothing more.
     Unread(HostError),
 }
@@ -283,6 +288,10 @@ impl fmt::Display for Ended {
             Ended::Overlong { length } => {
                 write!(f, "a frame of {length} octets, past the channel's bound")
             }
+            Ended::Overrun { most } => write!(
+                f,
+                "the other end sent more than the {most} octets a run is handed of a link"
+            ),
             Ended::Unread(error) => write!(f, "the host failed a read of it: {error}"),
         }
     }
@@ -364,6 +373,13 @@ mod tests {
                     how: Ended::Unread(error.clone()),
                 },
                 "system port link: the host failed a read of it: refused",
+            ),
+            (
+                Fault::Ended {
+                    port: "link".to_string(),
+                    how: Ended::Overrun { most: 5 },
+                },
+                "system port link: the other end sent more than the 5 octets a run is handed of a link",
             ),
             (
                 Fault::Untapped {
