@@ -159,6 +159,10 @@ typedef uint8_t zext_e2e_has_t;
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the
  * thread that polls, so neither may call a function of its own supervisor.
+ * @arm(multi-threaded)
+ * One such call is answered: zext_stream_supervisor_stop_task on the library's
+ * own task, refused with ZEXT_ERR_GENERIC, and the task goes on.
+ * @arm-end
  * @arm(single-threaded)
  * A call of a session's functions on another thread meanwhile is a second call
  * at once (session.h).
@@ -536,10 +540,16 @@ typedef struct zext_e2e_verdict_t {
   zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
   zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
-  bool timeout;                   /* the silence before it exceeded the
-                                     profile's timeout; never when the
-                                     profile's timeout_ms is 0, which states
-                                     no timeout */
+  bool timeout;                   /* the stream is silent past the profile's
+                                     timeout, this frame judged: never for one
+                                     that ends the silence (_OK, _FIRST,
+                                     _OUT_OF_RANGE), whose silence_ms says how
+                                     long it was; a repeated frame and one that
+                                     failed a check end none. A silence is told
+                                     while it lasts by
+                                     zext_e2e_receiver_judge_no_data. Never
+                                     when the profile's timeout_ms is 0, which
+                                     states no timeout */
   zext_e2e_unslotted_t unslotted; /* ZEXT_E2E_SLOTTED, _NOT_LISTED or
                                      _SLOTS_FULL */
   uint8_t reserved[3];
