@@ -9663,6 +9663,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The word an object outside the session names the declaration `row` by: its table's code,
     /// the whole generation its row was taken at and its place ([`ENTITY_WORD_TABLE_SHIFT`]).
     /// Never zero. `None` for a row that no longer stands.
+    // In line: a declaration of a running session reads it of the row it just wrote.
+    #[inline(always)]
     pub fn entity_word(&self, row: DeclaredRow) -> Option<u64> {
         let handle = Handle::<()>::from_bits(row.row)?;
         let place = handle.place();
