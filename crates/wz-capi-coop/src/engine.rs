@@ -3239,11 +3239,6 @@ pub struct Session<
     /// its path's endpoints (`path_tasks`).
     #[cfg(feature = "link-tasks")]
     paths: path_tasks::PathTasks,
-    /// A clone of the session's clock, which shares its source: what a read that leads while the
-    /// dial role's row is lent reads its wait's end on with nothing of the session held
-    /// (`leader_seat`), where no due of the session's holds a clock to read.
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    lead_clock: C,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -14602,13 +14597,14 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// wait lasts for the session's sake (the config's bound of a wait for input, a group's tick
     /// where a group's stack gives no wait), the time left on the earliest timer a port's stack
     /// keeps of its own (`u64::MAX` where none does), the session's wake waited on beside the
-    /// entries, and whether an entry was left out for want of room or a port gives no wait, which
-    /// bounds the wait at a look. Under the session's lock, by the reader in the seat.
+    /// entries, whether an entry was left out for want of room or a port gives no wait, which
+    /// bounds the wait at a look, and whether a dial under way names its answer, one whose row is
+    /// `lent` and whose entry is left out among them. Under the session's lock, by the reader in the seat.
     fn own_waits(
         &mut self,
         rows: &mut WaitRows,
         lent: impl RowsLent,
-    ) -> (u64, u64, Option<LinkWait>, bool);
+    ) -> (u64, u64, Option<LinkWait>, bool, bool);
 
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
@@ -14791,7 +14787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         rows: &mut WaitRows,
         lent: impl RowsLent,
-    ) -> (u64, u64, Option<LinkWait>, bool) {
+    ) -> (u64, u64, Option<LinkWait>, bool, bool) {
         let bound = u64::from(self.engine.config.idle_wait_ms).saturating_mul(1_000);
         // A group whose stack gives no wait for its input is looked at on its tick.
         #[cfg(feature = "group")]
@@ -14818,13 +14814,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .as_ref()
                 .and_then(crate::scout_answer::ScoutAnswer::input),
         );
-        let (look, stack_us) = self.engine.transport.links.put_session_waits(
+        let (look, stack_us, dialling) = self.engine.transport.links.put_session_waits(
             rows,
             WaitedFaces::beside(&self.faces, lent),
             others,
             beside.is_some(),
         );
-        (most_us, stack_us, beside, look)
+        (most_us, stack_us, beside, look, dialling)
     }
 
     #[cfg(feature = "group")]
@@ -17856,8 +17852,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .wake
             .as_ref()
             .map(|wake| unsafe { wake.waker() });
-        #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-        let lead_clock = core.engine.clock.clone();
         let reader_own = direct::ReaderOwn::new(room);
         // Under `every-face` a publish that finds the session held is dropped on every face and
         // kept for none, whatever places the arena laid out for kept ones.
@@ -18011,8 +18005,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, wz_owners))]
             addr_of_mut!((*at).test_pool)
                 .write(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()));
-            #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-            addr_of_mut!((*at).lead_clock).write(lead_clock);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
@@ -18231,8 +18223,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     followers: _,
                 #[cfg(all(test, wz_owners))]
                     test_pool: _,
-                #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-                    lead_clock: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
@@ -20761,11 +20751,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call runs begins none, so two calls of one never overlap: the verdict owed since is
     /// left to that call, whose end has its caller walk again. A listener undeclared since its verdict changed is handed
     /// nothing.
-    #[inline(never)]
+    #[inline(always)]
     fn tell_matching(&self, owed: bool) {
-        if !owed {
-            return;
+        if owed {
+            self.tell_owed_matching();
         }
+    }
+
+    /// [`Self::tell_matching`] of a listener owed its verdict.
+    #[cold]
+    #[inline(never)]
+    fn tell_owed_matching(&self) {
         let Some(held) = self.live() else {
             return;
         };

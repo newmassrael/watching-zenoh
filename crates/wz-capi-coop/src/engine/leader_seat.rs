@@ -15,8 +15,9 @@
 //! A read gives back the rows it stepped once their slots are let go of. Where the seat is free it
 //! sits there for no time and takes them out of the rows lent itself, with what its turns came
 //! to, so no read is woken: no read leads. Where a read leads, it marks them given back
-//! (`ReturnedRows`) and wakes that read's wait only where the wait is to take them in before it
-//! ends: a face with an entry the wait leaves out, input held, or a due before the wait's end.
+//! (`ReturnedRows`) and wakes that read's wait where it was gathered while they were lent: it
+//! names nothing of them, so whatever they wait on now, input, room, a due or a dial's answer, only
+//! the wait gathered next holds, and what that is, is that gather's to read and nobody else's.
 //! The leader folds what was given back into the rows it knows as lent as it begins a pass, so a
 //! row it reads as not lent is one no read's step holds: its wait never waits on a face another
 //! read steps, which would find that face's input at once, again and again, and read none of it.
@@ -24,7 +25,7 @@
 //! What the leader owns rides in the seat with the buffer of its waits (`direct::ReaderOwn`), so
 //! whichever read sits next reads what the last left.
 
-use crate::atomic::{fence, AtomicU64, Ordering};
+use crate::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use wz_runtime_coop::faces::{LentRows, RowsLent};
 
@@ -121,13 +122,12 @@ impl LentSet {
 pub(crate) const NONE_LENT: LentRows<'static> = LentRows::of(&[]);
 
 /// The rows the reads gave back to the read in the seat since it last folded them in
-/// (`LentSet::fold`): a bit a row, set by whichever read stepped it; and when the wait of the read
-/// leading now ends, which a read that gives a row back reads to know whether to wake it.
+/// (`LentSet::fold`): a bit a row, set by whichever read stepped it; and whether the read leading
+/// now waits on what it gathered with rows lent, which a read that gives a row back wakes.
 pub(crate) struct ReturnedRows {
     words: [AtomicU64; FACE_SLOT_WORDS],
-    /// When the wait of the read in the seat ends, on the session's clock in microseconds, while
-    /// it waits with rows lent; `0` while none does.
-    wait_ends_us: AtomicU64,
+    /// Whether the read in the seat waits with rows lent.
+    waits: AtomicBool,
 }
 
 impl ReturnedRows {
@@ -135,14 +135,15 @@ impl ReturnedRows {
     pub(crate) fn new() -> Self {
         Self {
             words: core::array::from_fn(|_| AtomicU64::new(0)),
-            wait_ends_us: AtomicU64::new(0),
+            waits: AtomicBool::new(false),
         }
     }
 
-    /// Give back the rows of `rows`, whose slots the caller let go of already. When the wait of the read in the seat
-    /// ends where one waits with rows lent: the caller wakes it where a row given back is to be in
-    /// that wait. Of this and a wait begun at once (`Self::begin_wait`), one reads the other.
-    pub(crate) fn give_back(&self, rows: &LentSet) -> Option<u64> {
+    /// Give back the rows of `rows`, whose slots the caller let go of already. Whether the read in
+    /// the seat waits on what it gathered with rows lent, the caller then to wake it. Of this and a
+    /// wait begun at once (`Self::begin_wait`), one reads the other.
+    #[must_use = "a wait that left the rows out is woken"]
+    pub(crate) fn give_back(&self, rows: &LentSet) -> bool {
         for (back, &word) in rows_of(&self.words).iter().zip(rows_of(&rows.words)) {
             if word != 0 {
                 // Release: the slots were let go of before, which a fold reads after.
@@ -150,16 +151,13 @@ impl ReturnedRows {
             }
         }
         fence(Ordering::SeqCst);
-        match self.wait_ends_us.load(Ordering::Relaxed) {
-            0 => None,
-            ends_us => Some(ends_us),
-        }
+        self.waits.load(Ordering::Relaxed)
     }
 
-    /// A wait of the read in the seat begins with rows lent, ending at `ends_us`: whether a row
-    /// was given back since the read last folded them in, whose wait is then to end at once.
-    pub(crate) fn begin_wait(&self, ends_us: u64) -> bool {
-        self.wait_ends_us.store(ends_us.max(1), Ordering::Relaxed);
+    /// A wait of the read in the seat begins with rows lent: whether a row was given back since the
+    /// read last folded them in, whose wait is then to end at once.
+    pub(crate) fn begin_wait(&self) -> bool {
+        self.waits.store(true, Ordering::Relaxed);
         fence(Ordering::SeqCst);
         rows_of(&self.words)
             .iter()
@@ -169,7 +167,7 @@ impl ReturnedRows {
     /// The wait begun by [`Self::begin_wait`] ended: a row given back from now is folded in by the
     /// next pass, and wakes no wait.
     pub(crate) fn end_wait(&self) {
-        self.wait_ends_us.store(0, Ordering::Relaxed);
+        self.waits.store(false, Ordering::Relaxed);
     }
 }
 
@@ -203,7 +201,7 @@ mod tests {
         assert!(lent.holds(last), "nothing given back yet");
         let mut back = LentSet::new();
         back.lend(last);
-        assert_eq!(returned.give_back(&back), None, "no read waits");
+        assert!(!returned.give_back(&back), "no read waits");
         assert!(lent.holds(last), "given back, not yet folded");
         lent.fold(&returned);
         assert!(!lent.holds(last), "folded in: free again");
@@ -221,7 +219,7 @@ mod tests {
         let returned = ReturnedRows::new();
         let mut back = LentSet::new();
         back.lend(70);
-        returned.give_back(&back);
+        assert!(!returned.give_back(&back), "no read waits");
         lent.fold(&returned);
         assert!(lent.holds(0), "the row not given back stays lent");
         assert!(!lent.holds(70), "given back where the words reach it");
@@ -248,29 +246,28 @@ mod tests {
         assert!(!lent.holds(2));
     }
 
-    /// A read that gives a row back reads when the wait of the read in the seat ends while that
-    /// read waits with rows lent, and nothing once it stopped waiting; a wait begun after a row was
-    /// given back and before the leader folded it in is told so, and none before. Turned red by a
-    /// give-back that never reads the wait's end, which leaves the leader asleep past a due it
-    /// never saw, or a wait that misses a row given back as it began.
+    /// A read that gives a row back is told that the read in the seat waits while that read waits
+    /// with rows lent, and not once it stopped waiting; a wait begun after a row was given back and
+    /// before the leader folded it in is told so, and none before. Turned red by a give-back that
+    /// never reads the wait, which leaves the leader asleep past what the row waits on now, or a
+    /// wait that misses a row given back as it began.
     #[test]
     fn a_give_back_and_a_wait_begun_beside_it_each_read_the_other() {
         let returned = ReturnedRows::new();
         let mut back = LentSet::new();
         back.lend(0);
-        assert!(!returned.begin_wait(500), "CONTROL: nothing given back yet");
-        assert_eq!(returned.give_back(&back), Some(500));
+        assert!(!returned.begin_wait(), "CONTROL: nothing given back yet");
+        assert!(returned.give_back(&back), "the wait left the row out");
         returned.end_wait();
-        assert_eq!(returned.give_back(&back), None, "the wait ended");
-        assert!(returned.begin_wait(0), "given back before the wait began");
-        assert_eq!(
+        assert!(!returned.give_back(&back), "the wait ended");
+        assert!(returned.begin_wait(), "given back before the wait began");
+        assert!(
             returned.give_back(&back),
-            Some(1),
-            "a wait that ends at once is still a wait"
+            "a wait that is to end at once is still a wait"
         );
         LentSet::new().fold(&returned);
         returned.end_wait();
-        assert!(!returned.begin_wait(9), "folded in: nothing given back");
+        assert!(!returned.begin_wait(), "folded in: nothing given back");
     }
 
     /// The rows lent are named from the first, once each, across the words they lie in, and none
@@ -418,7 +415,7 @@ mod tests {
                             unsafe { *rows.steps[*at].get() += 1 };
                         }
                         drop(claimed);
-                        rows.returned.give_back(&mine);
+                        let _ = rows.returned.give_back(&mine);
                     }
                 });
             }
