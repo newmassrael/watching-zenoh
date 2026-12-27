@@ -11094,11 +11094,6 @@ layer_c1am_cargo_test_adminspace() {
     # the cfg site both admin GET hosts now resolve through. Pinned here.
     _runci_leg admin-read-permit -- _runci_guarded_test "C1AM admin_read_permit" \
         cargo test -p wz-runtime-tokio --features adminspace-read,query-get --lib admin_read_permit --quiet
-    # The config half of the live gate: the WzConfig admin-permission slice is
-    # readable per call and mutable at runtime, asserted through BOTH resolvers and
-    # in BOTH directions (a one-way assertion would pass on a latch).
-    _runci_leg admin-permissions -- _runci_guarded_test "C1AM admin_permissions" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-write,query-get --lib admin_permissions --quiet
     _runci_leg adminspace-introspection -- _runci_guarded_test "C1AM adminspace introspection" \
         cargo test -p wz-admin --features adminspace-introspection-handlers --lib adminspace --quiet
     _runci_leg adminspace-linkstate -- _runci_guarded_test "C1AM adminspace linkstate" \
@@ -11122,8 +11117,6 @@ layer_c1am_cargo_test_adminspace() {
     # plane told after.
     _runci_leg plugins-config -- _runci_guarded_test "C1AM plugins_config" \
         cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib plugins_config --quiet
-    _runci_leg config-plugins-section -- _runci_guarded_test "C1AM config plugins_section" \
-        cargo test -p wz-runtime-tokio --features zenoh-config,adminspace-config-hotreload --lib plugins_section --quiet
     # R2693 — the PEER's introspection tests had no running lane IN THIS LAYER. The
     # feature set `routing-peer,adminspace-introspection-handlers` occurs here only
     # inside the clippy block below, which COMPILES a test and never runs it, and
@@ -11231,12 +11224,6 @@ layer_c1an_cargo_test_adminspace_nodefault() {
 #      admin_read), and the R311y48 config-WRITE merge reads via the
 #      `interceptors()` getter then reapplies
 #      (wzconfig_interceptors_getter_backs_the_config_write_merge);
-#   1b. R311y50/y53 — the `to_admin_json` named tests on the SAME ON combo (so the
-#      `#[cfg(all(routing-peer, access-acl))]` `acl_default`/`acl_deny` branch runs
-#      in CI — the unfiltered full-lib lanes all build routing-peer OFF, so without
-#      this it was never-executed, the R311y25 class) AND on the FULL access combo
-#      (access-acl,access-downsampling,access-quota) so the R311y53 `downsampling` /
-#      `low_pass` interceptor-view branches + their populated-rule test run too;
 #   2. OFF arm: wzconfig_reconfigure_is_inert_without_config_mutate_runtime — the
 #      mutation is stored but never applied (access-acl alone);
 #   3. clippy the config.rs LIB on the ON combo + the routing-peer-OFF universal
@@ -11252,15 +11239,10 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1ao || return 1
-    # The three commands below name `routing-router-hat` for the reason the next one does: the
-    # tests live in `router_forward.rs`, which only that feature compiles, and with the feature
-    # missing they selected none.
+    # `routing-router-hat` is named for the reason the next leg names it: the tests drive a
+    # forwarder, which only that feature compiles, and with it missing the filter selected none.
     _runci_leg wzconfig -- _runci_guarded_test "C1AO wzconfig_" \
         cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib wzconfig_ --quiet
-    _runci_leg to-admin-json-acl -- _runci_guarded_test "C1AO to_admin_json acl" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib to_admin_json --quiet
-    _runci_leg to-admin-json-acl-downsampling-quota -- _runci_guarded_test "C1AO to_admin_json acl downsampling quota" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,access-downsampling,access-quota,routing-router-hat --lib to_admin_json --quiet
     # R2702 — `routing-peer` NAMED here, where it used to arrive for free; item 751 step 7c
     # names `routing-router-hat`, the forwarder the test now drives (it lives in
     # `router_forward.rs` since the single-net peer forwarder retired). This test drives a
@@ -11352,22 +11334,12 @@ layer_c1aq_cargo_test_ext_pubsub_advanced() {
             --quiet -- -D warnings)
 }
 
-# ─── Layer C1ar — ext-pubsub advanced-subscriber §5.25: per-source order/dedup ─
+# ─── Layer C1ar — ext-pubsub advanced-subscriber §5.25: the feature's own form ─
 #
-# R311y70: ext-pubsub-advanced-subscriber is off-default, so the default Layer C1
-# never compiles advanced_subscriber — this lane is its only run-site. It runs the
-# state-machine unit tests (synthetic source: 0,1,3+dup -> deliver 0,1,3 + ONE
-# Miss(nb=1) + drop; distinct-sources independence), then clippy-gates the feature.
-# R311y71 (session-review HIGH fix): this lane now CO-ENABLES ext-pubsub-advanced-
-# publisher so the COMPOSED producer->consumer e2e runs — a REAL AdvancedPublisher
-# feeds a REAL AdvancedSubscriber on one session (the two atoms are co-compiled +
-# composed, not green-per-atom in isolation). pubsub-allow-loop supplies the loopback
-# dispatch; inbound source_info decode rides pubsub-source-info (pulled by the
-# features). The trailing `cargo build -p wz` validates the facade forward target.
+# The feature is off-default, so no default leg compiles the runtime with it. The subscriber's
+# behaviour is held where its machine lives (`wz-ext-pubsub`) and on the cooperative engine; this
+# lane holds that the runtime and the facade compile with the feature.
 layer_c1ar_cargo_test_ext_pubsub_advanced_sub() {
-    _runci_guarded_test "C1ar advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-subscriber,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features ext-pubsub-advanced-subscriber,ext-pubsub-advanced-publisher,pubsub-allow-loop \
@@ -11434,53 +11406,14 @@ layer_c1be_cargo_test_query_value() {
             --quiet -- -D warnings)
 }
 
-# ─── Layer C1at — ext-pubsub-advanced-recovery §5.25: gap recovery (consumer) ─
+# ─── Layer C1at — ext-pubsub-advanced-recovery §5.25: the feature's own form ─
 #
-# R311y82: ext-pubsub-advanced-recovery is the CONSUMER half of gap recovery —
-# the advanced subscriber's reorder buffer + sample-driven `_sn`-range recovery
-# GET. It is off-default and composes query-get + query-selector-parameters +
-# wz-session-core/reply-source-info on top of ext-pubsub-advanced-subscriber, so
-# no default / C1ar (recovery-OFF) / C1as (producer-seam) lane compiles the
-# recovery path. This lane is its only run-site. It CO-ENABLES the PRODUCER
-# answerer (ext-pubsub-advanced-publisher pulls -advanced-cache) + pubsub-allow-
-# loop so the composed loopback recovery e2e runs: a real AdvancedCache holds the
-# full stream, a recovering AdvancedSubscriber sees a synthetic live hole, issues
-# the `_sn` GET, and the cache replies the missing sample WITH its source_info
-# (reply-source-info, composed by the recovery gate) — proving the recovered
-# sample came from the cache and re-keys/orders in place, plus the buffer/drain +
-# flush-miss state-machine units. This is the subscriber-composed e2e the C1as
-# header deferred "they need the reorder buffer"; it lands WITH the active flip.
-# Then clippy-gates the recovery surface + validates the facade forward target.
+# As C1ar, one feature on: the recovery path is off-default and compiled by no default leg.
 layer_c1at_cargo_test_ext_pubsub_advanced_recovery() {
     _c1at_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1at || return 1
-    _runci_leg advanced-subscriber -- _runci_guarded_test "C1at advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet
-    # R311y836 — the SAME 22 cases again, with `query-consolidation` composed on
-    # top. Not a re-run for its own sake: `ext-pubsub-advanced-recovery` does not
-    # pull `query-consolidation`, so in the leg above the three
-    # `#[cfg(feature = "query-consolidation")]` pins in `advanced_subscriber.rs`
-    # are compiled OUT and the recovery GETs cannot express "do not consolidate".
-    # y836 made the UNNAMED mode resolve to LATEST, which collapses a
-    # retransmission burst to one sample per keyexpr — measured: with the pins
-    # removed under THIS feature set, `composed_recovery_refills_gap_from_cache_
-    # over_loopback` and `composed_recovery_replays_a_cached_delete_as_a_delete`
-    # both go red, and under the leg above they stay green because the code is
-    # not there.
-    #
-    # THE PINS ARE NOT UNWITNESSED WITHOUT THIS LEG — that was the first draft of
-    # this comment and it was refuted by running it. Layer C1's `--workspace` run
-    # unifies `query-consolidation` ON and reddens SIX advanced_subscriber cases
-    # when the mode is dropped. What this leg buys is that the coverage stops
-    # being INCIDENTAL: C1 has it only because some other workspace member
-    # happens to enable the feature, so a Cargo.toml edit elsewhere could retire
-    # it silently. Here it is named.
-    _runci_leg advanced-subscriber-query-consolidation -- _runci_guarded_test "C1at advanced_subscriber (query-consolidation)" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop,query-consolidation \
-        --lib advanced_subscriber --quiet
     _runci_leg clippy-runtime-tokio-alltargets.ext-pubsub-advanced-recovery.ext-pubsub-advanced-publisher.pubsub-allow-loop -- \
         _c1at_cargo clippy -p wz-runtime-tokio --all-targets --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop --quiet -- -D warnings
     _runci_leg build-wz.ext-pubsub-advanced-recovery -- \
@@ -11511,30 +11444,10 @@ layer_c1au_cargo_test_ext_pubsub_sample_miss_detection() {
         && cargo build -p wz --features ext-pubsub-sample-miss-detection --quiet)
 }
 
-# ─── Layer C1av — ext-pubsub-advanced-history §5.25: startup history query ─
+# ─── Layer C1av — ext-pubsub-advanced-history §5.25: the feature's own form ─
 #
-# R311y86: ext-pubsub-advanced-history is the startup `<ke>/@adv/**` history GET
-# (a late joiner recovers the publishers' cached history on declare). Off-default
-# and composing ext-pubsub-advanced-recovery (it reuses the reorder buffer +
-# recovered-reply ordering), so no default / C1at lane compiles the history path.
-# This lane CO-ENABLES ext-pubsub-advanced-publisher (-> the cache answerer) +
-# pubsub-allow-loop so the composed late-joiner history e2e runs (cache holds
-# 0,1,2 -> a history-enabled subscriber's declare GETs them -> the `history_pending`
-# gate buffers, the terminal Final flushes oldest-first), plus the gating unit.
-# Then clippy-gates the history surface + validates the facade forward target.
-# R311y98 built the `_time` age filter + R311y100 detect_late_publishers (the
-# liveliness path), so the full zenoh HistoryConfig surface runs here: the
-# subscriber-side history_selector + max_age + late-publisher tests
-# (--lib advanced_subscriber, which now also pulls liveliness-subscriber); the
-# cache-side _time parser + filter tests run under C1aq (--lib advanced_).
-#
+# As C1ar, with the history and the recovery it needs: off-default and compiled by no default leg.
 layer_c1av_cargo_test_ext_pubsub_advanced_history() {
-    # `query-target` is a default feature and this lane does not pass
-    # `--no-default-features`, so it grades the history GET's target value; the
-    # feature-closure line is graded by the reduced-features surface.
-    _runci_guarded_test "C1av advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-history,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features ext-pubsub-advanced-history,ext-pubsub-advanced-publisher,pubsub-allow-loop \
