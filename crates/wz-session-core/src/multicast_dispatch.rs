@@ -52,17 +52,12 @@
 //! clock: each live peer carries `last_seen_ms`, refreshed on every inbound
 //! message; [`MulticastDispatcher::sweep`] drives `peer.lost` into only the
 //! peers whose hold window has elapsed (a recycled slot is `Free` and
-//! cannot see a stale lease). Under `after-last-receipt` the window is PER
+//! cannot see a stale lease). The window is PER
 //! PEER: each peer is held for the lease ITS OWN JOIN advertised, as zenoh's
 //! transport times each member it adds
 //! (`io/zenoh-transport/src/multicast/transport.rs` @
 //! `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`),
-//! whatever the group's own lease. Under
-//! `once-a-lease` the members are judged together, at the least lease of
-//! the group, by whether each was heard since the judgment before, as
-//! zenoh-pico's lease task judges them
-//! (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-//! `return !peer->common._received;`). Mirrors
+//! whatever the group's own lease. Mirrors
 //! the reassembly Router's deadline split: value = wire advertisement,
 //! transition = statechart, clock = runtime.
 //!
@@ -2397,8 +2392,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
-    /// first lapse comes down to its own where that is earlier, whatever the session's
-    /// `lease-expiry`, so a member is let go its own lease after it was last heard and no later,
+    /// first lapse comes down to its own where that is earlier,
+    /// so a member is let go its own lease after it was last heard and no later,
     /// however long the group's own lease or the wait for the walk due before it. The group's
     /// least lease is at most its from now on, as the next walk of the members may be a lease away.
     // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
@@ -2824,7 +2819,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// (`PeerCommon::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
     /// departure while the table is not held lets each go apart.
     ///
-    /// Each member is judged at its own lapse whatever the session's `lease-expiry`: a group holds
+    /// Each member is judged at its own lapse: a group holds
     /// no judgment of its own, so a member quiet for its lease is let go then, never later than
     /// zenoh-pico's lease task, which judges every member at once each least lease of the group
     /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
@@ -4720,9 +4715,8 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
     }
 
-    /// Each member is let go a lease after it was last heard, whatever the session's
-    /// `lease-expiry`: A and B, admitted at 1 s with a 5 s lease, and B heard at 3 s, A at 6.001 s
-    /// and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
+    /// Each member is let go a lease after it was last heard: A and B, admitted at 1 s with a 5 s
+    /// lease, and B heard at 3 s, A at 6.001 s and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
     /// go. Turned red by a member let go a lease after a judgment of the group's, or kept by a
     /// receipt before it.
     #[test]
@@ -4807,9 +4801,8 @@ mod tests {
     }
 
     /// A member that joins after the group's walk with a lease shorter than the time to the next
-    /// due brings the due down to its own lapse, and is let go a lease after it was last heard,
-    /// whatever the session's `lease-expiry`: B, held to 3 s and admitted at 5 s beside A, held
-    /// to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
+    /// due brings the due down to its own lapse, and is let go a lease after it was last heard:
+    /// B, held to 3 s and admitted at 5 s beside A, held to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
     /// CONTROL is A, heard at 7 s, which stands. Turned red by an admission that leaves the due
     /// where the walk before it put it (`MulticastDispatcher::hold_lapse`), under which B stood
     /// and its frame was read until a judgment of the group's.

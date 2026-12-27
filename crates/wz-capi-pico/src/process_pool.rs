@@ -111,9 +111,7 @@ use wz_session_core::limits::SessionLimits;
     feature = "os-host",
     any(unix, windows)
 ))]
-use wz_session_core::shared_key_ids::{
-    give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES,
-};
+use wz_session_core::shared_key_ids::{BlockDoor, DoorAsk, BLOCK_ALIGN, PLACE_BYTES};
 
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -611,18 +609,17 @@ const BUILT_DICTIONARIES: usize = 1;
 struct DictionaryPlace([core::mem::MaybeUninit<u8>; PLACE_BYTES]);
 
 /// Where the block of a dictionary a document states is taken: its place in the pools, so an open
-/// that reads one takes nothing of the program's heap, or the heap where the place is held or the
-/// dictionary is wider.
+/// that reads one takes nothing of the program's heap but where the place is held or the dictionary
+/// is wider.
 // SAFETY: a slot of the pools lies on `SLOT_ALIGN`, is its holder's alone and is given back by its
-// address once; any other place is the heap's block, given back as such.
+// address once; any other place is handed back.
 #[cfg(all(
     feature = "config-document",
     feature = "shared-key-ids",
     feature = "os-host",
     any(unix, windows)
 ))]
-pub(crate) const DICTIONARY_DOOR: &BlockDoor =
-    &unsafe { BlockDoor::new(take_dictionary, give_dictionary) };
+pub(crate) const DICTIONARY_DOOR: BlockDoor = unsafe { BlockDoor::new(dictionary_door) };
 
 #[cfg(all(
     feature = "config-document",
@@ -632,15 +629,21 @@ pub(crate) const DICTIONARY_DOOR: &BlockDoor =
 ))]
 const _: () = assert!(BLOCK_ALIGN <= SLOT_ALIGN);
 
-/// A block of at least `bytes` bytes for a dictionary, and the bytes it has.
+/// [`DICTIONARY_DOOR`]'s one body.
+///
+/// # Safety
+/// As [`BlockDoor::new`] states of a block handed back.
 #[cfg(all(
     feature = "config-document",
     feature = "shared-key-ids",
     feature = "os-host",
     any(unix, windows)
 ))]
-fn take_dictionary(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-    dictionary_place(&RESERVED, bytes).or_else(|| heap_block(bytes))
+unsafe fn dictionary_door(ask: DoorAsk) -> Option<(NonNull<u8>, usize)> {
+    match ask {
+        DoorAsk::Take(bytes) => dictionary_place(&RESERVED, bytes),
+        DoorAsk::Give(at, bytes) => (!give_back(at)).then_some((at, bytes)),
+    }
 }
 
 /// The dictionary's place of the context `reserved` holds, where it is free and holds `bytes`
@@ -658,23 +661,6 @@ fn dictionary_place(reserved: &impl Holder, bytes: usize) -> Option<(NonNull<u8>
     }
     let place = reserved.hold(|reserved| reserved.region()?.take_unrefused(Kind::Dictionary))?;
     Some((place, PLACE))
-}
-
-/// Give back a block [`take_dictionary`] answered.
-///
-/// # Safety
-/// As [`BlockDoor::new`] states of `give`.
-#[cfg(all(
-    feature = "config-document",
-    feature = "shared-key-ids",
-    feature = "os-host",
-    any(unix, windows)
-))]
-unsafe fn give_dictionary(at: NonNull<u8>, bytes: usize) {
-    if !give_back(at) {
-        // SAFETY: the caller's: a block that is no place of the pools is the heap's.
-        unsafe { give_heap_block(at, bytes) };
-    }
 }
 
 #[cfg(all(feature = "object-pool", feature = "query"))]

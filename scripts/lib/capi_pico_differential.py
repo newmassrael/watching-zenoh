@@ -53,8 +53,9 @@ inventory matches exactly one family. A function of no parameter has the one cel
 parameter counted from 1 (0 for `call`). The verdicts:
 
     compared <path>::<test>       the cell runs against zenoh-pico and the records are equal
-    stronger <path>::<test>       zenoh-pico's behaviour is undefined there; the test holds wz to
-                                  the stronger guarantee of the design's section 4.3
+    stronger <path>::<test>       zenoh-pico's behaviour is undefined there, or its refusal leaves a
+                                  plain out parameter half written; the test holds wz to the
+                                  stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
                                   promise; and where a session's policy decides it, then
@@ -1617,6 +1618,121 @@ def _return_type(fn: str, proto: str) -> str:
     return proto[:proto.index(f"{fn}(")].strip()
 
 
+#: The functions zenoh-pico's platform answers, whose answer is the machine's (design, 4.4): of
+#: each, what its cells record is a property a program leans on, told by the program's own reading of
+#: the same clock or by the bytes of its own buffer, and never the machine's number.
+_MACHINES = re.compile(r"z_(?P<now>clock|time)_now|z_(?P<elapsed>clock|time)_elapsed_(?P<e_unit>us|ms|s)"
+                       r"|zp_clock_elapsed_(?P<s_unit>us|ms|s)_since|z_clock_advance_(?P<a_unit>us|ms|s)"
+                       r"|z_sleep_(?P<z_unit>us|ms|s)|z_random_(?P<bits>u8|u16|u32|u64)"
+                       r"|z_random_fill|z_malloc|z_realloc|z_free|z_time_now_as_str")
+#: A unit of time by the suffix that names it, in nanoseconds.
+_UNITS = {"us": 1_000, "ms": 1_000_000, "s": 1_000_000_000}
+#: The clocks a program is handed a reading of, by the word that names their functions: the type of a
+#: reading, the system's clock it is a reading of, the member below a second and its nanoseconds.
+_CLOCKS = {"clock": ("z_clock_t", "CLOCK_MONOTONIC", "tv_nsec", 1), "time": ("z_time_t", "CLOCK_REALTIME", "tv_usec", 1_000)}
+#: What a length or a duration of each class is, where one of these is asked it.
+_AMOUNTS = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": "ULONG_MAX - 1", "max": "ULONG_MAX"}
+PAST_RUN = "a sleep of this length ends in no run"
+
+
+def _machine_body(fn: str, asked: re.Match[str], varied: int, cls: str, key: str) -> list[str]:
+    """The C statements of the cell 'cls' of parameter 'varied' of 'fn', a function of `_MACHINES`
+    ('asked'), which print its record under 'key'."""
+    void = f'{_P}_say({key}, "ret", "void");'
+    amount = _AMOUNTS.get(cls, _AMOUNTS["typical"])
+    if clock := asked["now"]:
+        ctype, of, part, nanos = _CLOCKS[clock]
+        return [f"unsigned long long before = {_P}_nanos({of}) / {nanos} * {nanos};", f"{ctype} at = {fn}();",
+                f"unsigned long long after = {_P}_nanos({of});",
+                f"unsigned long long said = (unsigned long long)at.tv_sec * 1000000000ULL + (unsigned long long)at.{part} * {nanos};",
+                f'{_P}_say({key}, "ret", before <= said && said <= after ? "now" : "another time");']
+    if clock := asked["elapsed"]:
+        if cls == "null":
+            return [f'{_P}_size({key}, "ret", {fn}(NULL));']
+        # A reading at a whole second: the parts of the two readings borrow nothing of each other, which
+        # is a scene of its own (`scene-nanosecond-borrow`).
+        ctype, of, part, nanos = _CLOCKS[clock]
+        unit = _UNITS[asked["e_unit"]]
+        return [f"unsigned long long before = {_P}_nanos({of}) / {nanos} * {nanos};", f"{ctype} at;", "memset(&at, 0, sizeof at);",
+                "at.tv_sec = (time_t)(before / 1000000000ULL) - 2;",
+                "unsigned long long since = (unsigned long long)at.tv_sec * 1000000000ULL;",
+                f"unsigned long long ret = {fn}(&at);", f"unsigned long long after = {_P}_nanos({of});",
+                f'if (ret >= (before - since) / {unit} && ret <= (after - since) / {unit}) {_P}_say({key}, "ret", "the time between");',
+                f'else {_P}_size({key}, "ret", (size_t)ret);']
+    if asked["s_unit"]:
+        first, second = ("NULL" if varied == at and cls == "null" else f"&{name}" for at, name in ((1, "at"), (2, "epoch")))
+        return ["z_clock_t at, epoch;", "memset(&at, 0, sizeof at);", "memset(&epoch, 0, sizeof epoch);",
+                "at.tv_sec = 7, at.tv_nsec = 500000000;", "epoch.tv_sec = 5, epoch.tv_nsec = 250000000;",
+                f'{_P}_size({key}, "ret", {fn}({first}, {second}));']
+    if asked["a_unit"]:
+        if cls == "null":
+            return [f"{fn}(NULL, {amount});", void]
+        return ["z_clock_t at;", "memset(&at, 0, sizeof at);", "at.tv_sec = 5, at.tv_nsec = 999000000;",
+                f"{fn}(&at, {amount});", void, f'{_P}_int({key}, "a1.seconds", (long long)at.tv_sec);',
+                f'{_P}_int({key}, "a1.nanoseconds", (long long)at.tv_nsec);']
+    if unit := asked["z_unit"]:
+        if cls.startswith("max"):
+            return [f'{_P}_say({key}, "unmade", "{PAST_RUN}");']
+        # Two seconds are as typical as 42 and let the cell end. A sleep counted on the wall clock in
+        # parts of a second may end a millisecond early, so what is asked of that unit is less by two.
+        amount = "2" if unit == "s" and cls == "typical" else amount
+        early = 2_000_000 if unit == "ms" else 0
+        return [f"unsigned long long before = {_P}_nanos(CLOCK_MONOTONIC);", f"z_result_t rc = {fn}({amount});",
+                f"unsigned long long slept = {_P}_nanos(CLOCK_MONOTONIC) - before;", f'{_P}_int({key}, "rc", (long long)rc);',
+                f'{_P}_int({key}, "slept", slept + {early} >= {amount} * {_UNITS[unit]}ULL);']
+    if bits := asked["bits"]:
+        return [f"uint{bits[1:]}_t first = {fn}();", "int varies = 0;", f"for (int n = 0; n < 64; n++) varies |= {fn}() != first;",
+                f'{_P}_int({key}, "ret.varies", varies);']
+    if fn == "z_time_now_as_str":
+        return _now_as_str_body(fn, varied, cls, key, amount)
+    if fn == "z_free":
+        return [f"{fn}({'NULL' if cls == 'null' else 'z_malloc(8)'});", void]
+    placed = f'{_P}_say({key}, "ret", p == NULL ? "null" : "non-null");'
+    if fn == "z_random_fill":
+        if cls.startswith("max"):
+            return [f'{_P}_say({key}, "unmade", "{PAST_BUFFER}");']
+        if cls == "null":
+            return [f"{fn}(NULL, {amount});", void]
+        # A byte is filled when one of many fills changed it: one fill may write what stood there.
+        return ["unsigned char was[64], buf[64], changed[64] = {0};", f"memset(was, {JUNK}, sizeof was);",
+                "for (int n = 0; n < 64; n++) {", "    memcpy(buf, was, sizeof buf);", f"    {fn}(buf, {amount});",
+                "    for (size_t at = 0; at < sizeof buf; at++) changed[at] |= buf[at] != was[at];", "}", void,
+                "size_t filled = 0, past = 0;", f"for (size_t at = 0; at < sizeof buf; at++) *(at < {amount} ? &filled : &past) += changed[at];",
+                f'{_P}_size({key}, "a1.filled", filled);', f'{_P}_size({key}, "a1.past", past);']
+    # The compiler is not told what is asked: it refuses a constant no object is as large as.
+    write = [] if cls.startswith("max") else [f"if (p != NULL) memset(p, {JUNK}, asked);"]
+    if fn == "z_malloc" or cls == "null":
+        return [f"volatile size_t asked = {amount};", f"void *p = {fn}({'NULL, ' if fn != 'z_malloc' else ''}asked);", *write, placed, "z_free(p);"]
+    # Of a block of eight bytes, those the new one has room for are the old one's, and a refusal
+    # leaves the old block the program's.
+    refused = [f'if (p == NULL) {_P}_int({key}, "a1.kept", memcmp(was, "of-eight", 8) == 0);', "if (p == NULL) z_free(was);"]
+    return [f"volatile size_t asked = {amount};", "char *was = (char *)z_malloc(8);", 'memcpy(was, "of-eight", 8);',
+            f"char *p = (char *){fn}(was, asked);", placed,
+            f'if (p != NULL) {_P}_int({key}, "ret.kept", memcmp(p, "of-eight", asked < 8 ? asked : 8) == 0);',
+            *(refused if cls.startswith("max") else ()), "z_free(p);"]
+
+
+def _now_as_str_body(fn: str, varied: int, cls: str, key: str, amount: str) -> list[str]:
+    """The C statements of a cell of the text of the time, whose buffer holds what its class says
+    before the call. The two libraries write one time where the local one is UTC, which the cell is run
+    in; `scene-away-from-utc` parts them elsewhere."""
+    out = ['setenv("TZ", "UTC0", 1);', "tzset();", "char buf[64], was[64];", "memset(buf, 'a', sizeof buf);"]
+    if varied == 1 and cls not in ("null", "over-limit"):
+        out.append(f"strncpy(buf, {_TEXT[cls][0]}, sizeof buf);")
+    out += ["memcpy(was, buf, sizeof buf);", "time_t before = time(NULL);",
+            f"const char *p = {fn}({'NULL' if cls == 'null' else 'buf'}, {amount});",
+            f'{_P}_say({key}, "ret", p == NULL ? "null" : p == buf ? "arg1" : "other");']
+    if cls == "null":
+        return out + ["(void)before, (void)was;"]
+    if varied == 2 and cls in ("zero", "one"):
+        # No time fits: what the room holds is no text, so all a program can ask is that it ends.
+        return out + ["(void)before;", f'{_P}_int({key}, "a1.ended", {amount} == 0 || buf[0] == 0);',
+                      f'{_P}_int({key}, "a1.past", memcmp(buf + {amount}, was + {amount}, sizeof buf - {amount}) != 0);']
+    return out + ["int now = 0;", "for (time_t at = before; !now && at <= time(NULL); at++) {", "    char want[64];", "    struct tm of;",
+                  '    strftime(want, sizeof want, "%Y-%m-%dT%H:%M:%SZ", gmtime_r(&at, &of));', "    now = strncmp(buf, want, sizeof buf) == 0;", "}",
+                  f'if (now) {_P}_say({key}, "a1", "the time of the call");', f'else {_P}_hex({key}, "a1", buf, strnlen(buf, sizeof buf));']
+
+
 def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]],
               enums: dict[str, list[tuple[str, str]]], stated: str | None = None) -> list[str]:
     """The C statements of one cell, which print its record under the key '<fn> <cell>'. A cell of each
@@ -1625,6 +1741,8 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     params = parameters(fn, proto) or []
     at, _, cls = cell.partition(" ")
     varied = int(at)
+    if asked := _MACHINES.fullmatch(fn):
+        return _machine_body(fn, asked, varied, cls, key)
     if cls == "each-enumerator" and stated is None and (names := enums.get(params[varied - 1])):
         return [line for name, _ in names for line in
                 ("{", f'    {_P}_say({key}, "of", "{name}");',
@@ -1745,6 +1863,7 @@ _PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; co
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "zenoh-pico.h"
@@ -1768,6 +1887,12 @@ static void @_hex(const char *k, const char *f, const void *p, size_t n) {
     printf("[");
     for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
     printf("]\n");
+}
+// The system's clock, which a cell of a clock of the library is held to.
+static unsigned long long @_nanos(clockid_t of) {
+    struct timespec at;
+    clock_gettime(of, &at);
+    return (unsigned long long)at.tv_sec * 1000000000ULL + (unsigned long long)at.tv_nsec;
 }
 static void @_bytes(const char *k, const char *f, const void *p, size_t n) {
     for (size_t at = 0; at < n; at += 64) {
@@ -1840,6 +1965,14 @@ static void @_slices(const char *k, const char *f, z_bytes_slice_iterator_t *i) 
     snprintf(part, sizeof part, "%s.left", f);
     @_size(k, part, n);
 }
+// The length of a payload and its first bytes as a reader gives them: a copy of the whole would ask
+// the library for a block of its own, and answer for that block's room and not for the payload.
+static void @_read(const char *k, const char *f, const z_loaned_bytes_t *b) {
+    uint8_t some[64];
+    z_bytes_reader_t r = z_bytes_get_reader(b);
+    z_bytes_reader_read(&r, some, sizeof some);
+    @_hex(k, f, some, z_bytes_len(b));
+}
 // What a writer wrote is told by finishing it, so this read is the last of the writer's value.
 static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_t *l) {
     z_owned_bytes_writer_t w;
@@ -1850,7 +1983,7 @@ static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_
         return;
     }
     z_bytes_writer_finish(z_bytes_writer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_serialized(const char *k, const char *f, const ze_loaned_serializer_t *l) {
@@ -1862,7 +1995,7 @@ static void @_serialized(const char *k, const char *f, const ze_loaned_serialize
         return;
     }
     ze_serializer_finish(ze_serializer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
@@ -2441,12 +2574,21 @@ def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
 _MAKES_A_CLOSURE = re.compile(r"ze?_closure_[a-z_]+")
 
 
-def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str]) -> str | None:
-    """Why 'record', wz's in the cell of 'fn' zenoh-pico leaves undefined, is not the stronger guarantee."""
+def _refused_and_wrote(record: list[str]) -> str | None:
+    """The code of 'record', zenoh-pico's, when it refused the call and wrote a plain out parameter
+    all the same: what a program finds there is no value, so nothing can lean on it."""
+    fields = dict(part.partition("=")[::2] for part in record)
+    wrote = any(name.endswith(".untouched") and value == "0" for name, value in fields.items())
+    return fields["rc"] if wrote and fields.get("rc", "").startswith("-") else None
+
+
+def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str], reference: list[str]) -> str | None:
+    """Why 'record', wz's in the cell of 'fn' whose answer 'reference' of zenoh-pico is undefined or
+    leaves a plain out parameter half written, is not the stronger guarantee."""
     fields = dict(part.partition("=")[::2] for part in record)
     if "signal" in fields or "exit" in fields:
         return "it ended by a signal or an exit"
-    want = own.get("err-null") if cls == "null" else own.get("err-invalid")
+    want = _refused_and_wrote(reference) or (own.get("err-null") if cls == "null" else own.get("err-invalid"))
     if "rc" in fields and fields["rc"] != want:
         return f"rc={fields['rc']}, not {want}"
     held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
@@ -2519,7 +2661,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
         elif verdict == "stronger":
-            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
+            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own, expected)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
     told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped, {counts['stopped']} not measured")
@@ -2945,7 +3087,7 @@ def selftest() -> int:
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
 #: parameter the runner makes, one whose live values only a session makes, one whose argument
 #: aliases another, one that returns a pointer that is no loan, and those of a session, of what one
-#: declares and of a closure.
+#: declares and of a closure; then one of each kind the machine answers.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
@@ -2955,7 +3097,10 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
                      "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
                      "z_keyexpr_canonize", "z_keyexpr_canonize_null_terminated", "z_encoding_clone",
-                     "z_timestamp_new", "z_whatami_to_view_string")
+                     "z_timestamp_new", "z_whatami_to_view_string",
+                     "z_clock_now", "z_time_elapsed_s", "zp_clock_elapsed_ms_since", "z_clock_advance_us",
+                     "z_sleep_ms", "z_sleep_s", "z_random_u16", "z_random_fill", "z_malloc", "z_realloc", "z_free",
+                     "z_time_now_as_str")
 
 
 def _range_selftest(same: str, stronger: str) -> list[str]:
@@ -3036,6 +3181,16 @@ def _runner_selftest() -> list[str]:
          run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
         ("a stronger row whose plain out value stood", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of a value zenoh-pico's own refusal half wrote", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of such a value answered with another code", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-127, not -76"),
+        ("a stronger row of such a value wz wrote as well", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
+        ("a stronger row of a refusal that wrote nothing", run((k, "rc=-76"), (k, "a2.untouched=1")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-76, not -127"),
+        ("a stronger row of a value zenoh-pico read", run((k, "rc=0"), (k, "a2.untouched=0")),
+         run((k, "rc=0"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=0, not -127"),
         ("a stronger row whose view was emptied", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
         ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
@@ -3131,6 +3286,22 @@ def _runner_selftest() -> list[str]:
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
         ('    ' + _P + '_int("z_bytes_get_contiguous_view 1 typical", "a2.empty", ',
          "a view is read for being empty whatever the call answers"),
+        ('"z_clock_now 0 call", "ret", before <= said && said <= after ? "now"', "a clock is read between two readings of the system's"),
+        ("ret >= (before - since) / 1000000000 && ret <= (after - since) / 1000000000",
+         "the time since a reading is held between what the system's clock says before and after"),
+        ("zp_clock_elapsed_ms_since(&at, NULL)", "the time between two readings is asked of a null one"),
+        ("z_clock_advance_us(&at, ULONG_MAX - 1);", "a clock is moved by the longest durations"),
+        ('"z_sleep_s 1 max", "unmade", "' + PAST_RUN, "a sleep that ends in no run is not run"),
+        ("z_sleep_s(2);", "a sleep of seconds lets its cell end"),
+        ("slept + 2000000 >= 42 * 1000000ULL", "a sleep is as long as it was asked, but for the two milliseconds"),
+        ("varies |= z_random_u16() != first;", "a random number is asked until it differs"),
+        ('"z_random_fill 2 max", "unmade", "' + PAST_BUFFER, "a fill past its buffer is not run"),
+        ("z_random_fill(NULL, 42);", "a fill of a null buffer is asked bytes"),
+        ("void *p = z_realloc(NULL, asked);", "a reallocation of nothing is one"),
+        ('"z_realloc 2 max", "a1.kept"', "a refused reallocation leaves the old block"),
+        ("z_free(z_malloc(8));", "what is let go of was allocated"),
+        ("z_time_now_as_str(NULL, 42);", "the text of the time is asked into no buffer"),
+        ('"z_time_now_as_str 2 one", "a1.ended"', "a buffer the time does not fit is read for its end alone"),
         ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),

@@ -96,11 +96,13 @@ use std::time::{Duration, Instant};
 
 use wz_capture::Dissection;
 use wz_integration_tests::common::{
-    read_captured, run_query_until_answered, wait_for_tcp_accept_alive, zenoh_core_example_binary,
-    zenohd_binary, ChildGuard, PortReservation, QueryAttempts, ZENOHD_TCP_ACCEPT_BUDGET,
+    ask_once, read_captured, wait_for_tcp_accept_alive, zenoh_core_example_binary, zenohd_binary,
+    ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Recording, Side};
 use wz_session_core::passive::Direction;
+
+use super::router_events::{until_ended, until_queryable};
 
 /// The synthesised endpoint ports. They
 /// are NOT the real ones, and they are named because they DECIDE which half
@@ -130,16 +132,6 @@ const GET_RECEIVED: &str = ">> Received (";
 /// alike, so a generous deadline reads both as success.
 const GET_TIMEOUT_MS: &str = "3000";
 const GET_WALL_CLOCK: Duration = Duration::from_secs(15);
-
-/// How many one-shot queries the route-install window is allowed to eat.
-///
-/// R2311 (open-debt item 645) — the same budget the sibling prescription uses
-/// at `wz_to_zenohd_router.rs`'s pico-`z_get` leg. Six rather than two because
-/// the cost of an unnecessary attempt is a few milliseconds (a query that
-/// missed the route is finalized by the router and the process exits at once,
-/// which [`run_query_until_answered`] detects rather than waits out) while the
-/// cost of too small a budget is the hosted red this replaces.
-const GET_ATTEMPTS: usize = 6;
 
 /// The extension bodies this capture is asserted to carry, by `ext_name`.
 ///
@@ -276,14 +268,8 @@ fn spawn_declared_queryable(
     panic!("stock zenoh z_queryable failed to declare through the tap after {ATTEMPTS} attempts");
 }
 
-/// Spawn ONE stock `z_get` attempt, straight at the router, and hand back the
-/// child with the capture to read.
-///
-/// R2311 (open-debt item 645) — ONE ATTEMPT, NOT A VERDICT. This used to run
-/// the querier to completion and return its stdout, and the caller asserted on
-/// that single result; [`run_query_until_answered`] is now what turns attempts
-/// into a verdict, because the queryable's readiness marker is printed before
-/// its declaration reaches the router (see that helper's own note).
+/// Spawn a stock `z_get`, straight at the router, and hand back the child with the
+/// capture to read.
 fn spawn_zget(z_get: &std::path::Path, endpoint: &str) -> (ChildGuard, std::fs::File) {
     let out = tempfile::tempfile().expect("tempfile for z_get stdout");
     let out_writer = out.try_clone().expect("dup z_get stdout handle");
@@ -428,25 +414,25 @@ fn the_z64_body_walkers_read_what_a_stock_zenohd_and_queryable_wrote() {
     // is recorded; whatever reaches the tap because of it was written by the
     // ROUTER, which is what makes the `target` reading foreign twice over --
     // the flag was a stock client's and the bytes are a stock router's.
-    let answered = run_query_until_answered(
-        "stock z_get straight at zenohd",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    let router = format!("tcp/127.0.0.1:{zenohd_port}");
+    until_queryable(&router, QUERY_KEY, &mut [&mut zenohd, &mut queryable]);
+    let answered = ask_once(
+        "zenohd routes queries to the tapped queryable",
         GET_RECEIVED,
         GET_WALL_CLOCK,
-        || spawn_zget(&z_get, &format!("tcp/127.0.0.1:{zenohd_port}")),
+        || spawn_zget(&z_get, &router),
     );
     let qabl_out = read_captured(&mut qabl_reader);
     let (mut get_child, _get_reader, get_out) = answered.unwrap_or_else(|captured| {
         panic!(
-            "the stock querier got no reply in {GET_ATTEMPTS} attempts, so the router never \
-             forwarded the query through the tap and this capture holds a handshake only.\n\
+            "the stock querier got no reply, so the router never forwarded the \
+             query through the tap and this capture holds a handshake only.\n\
              --- z_get ---\n{captured}\n--- z_queryable ---\n{qabl_out}"
         )
     });
-    let _ = get_child.child_mut().kill();
-    let _ = get_child.child_mut().wait();
+    // The querier ends at the final, which reached it past the tap.
+    until_ended(&mut get_child);
 
-    std::thread::sleep(Duration::from_millis(300));
     let _ = queryable.child_mut().kill();
     let _ = queryable.child_mut().wait();
     let _ = zenohd.child_mut().kill();

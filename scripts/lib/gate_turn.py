@@ -116,7 +116,7 @@ APART: dict[str, Bundle] = {
         ("tool_memory_gate", "land_preflight.selftest", "reason_citation_gate.selftest", "lane_digest.selftest",
          "merge_keeps_parents_gate.selftest", "dll_lanes.selftest"),
         ("scripts/**", ".githooks/pre-push", ".githooks/pre-commit", ".gitattributes", ".gitignore", "bx.toml", "README.md",
-         "tools/wz-verify/wz-plan/lane_units.toml", "deploy/capi-reference*.json", "crates/wz-zenoh*/**/*.rs")),
+         "deploy/capi-reference*.json", "crates/wz-zenoh*/**/*.rs")),
     # What the baselines are read from is what the landing's `abi-file` writes them from (bx.toml), and the selftest lays a
     # tree of every file `MACRO_TREE_RE` of the gate names.
     f"{UNIT}:baselines": Bundle(

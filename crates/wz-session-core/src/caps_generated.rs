@@ -93,7 +93,10 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 }
 
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
-pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
+pub(super) const KEY_ARENA_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_KEY_ARENA_BYTES"),
+    no_os_or(11984, 4194304),
+);
 #[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
     limit(option_env!("WZ_LIMIT_OPEN_COMMITTED_ROWS"), 4294967295);
@@ -268,7 +271,7 @@ pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     16016,
 );
 pub(super) const SESSION_MAX_REMOTE_DECLS: usize =
-    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 16016);
+    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 17040);
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
     16016,

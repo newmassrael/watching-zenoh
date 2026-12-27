@@ -56,11 +56,12 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    run_query_until_answered, spawn_on_ephemeral_port, spawn_publishing_zpub,
-    spawn_subscribed_zsub, wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
-    QueryAttempts,
+    ask_once, assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    spawn_on_ephemeral_port, spawn_publishing_zpub, spawn_subscribed_zsub, wait_for_substring,
+    wz_ap_demo_binary_with, zenoh_pico_cli_binary,
 };
+
+use super::router_events::until_queryable;
 
 /// The literal keyexpr the pico clients agree on — distinct per test so parallel
 /// Layer E runs never cross-match.
@@ -375,13 +376,6 @@ const GET_FINAL_BUDGET: Duration = Duration::from_secs(5);
 const QABL_READY: &str = "Creating Queryable on";
 const QABL_RECEIVED: &str = ">> [Queryable handler] Received Query";
 
-/// How many one-shot queries the declaration-propagation window may eat.
-///
-/// R2311 (open-debt item 645) — the same budget the sibling legs use. A query
-/// that missed the route is finalized by the router and the process exits at
-/// once, so an unnecessary attempt costs milliseconds, not the deadline.
-const GET_ATTEMPTS: usize = 6;
-
 /// Spawn a zenoh-pico `z_queryable` as a CLIENT of `endpoint`, returning once it
 /// has opened its session and declared the queryable. Same retry-on-transient-
 /// open-failure shape as `common::spawn_subscribed_zsub`, and for the same
@@ -473,23 +467,14 @@ fn wz_router_routes_a_pico_get_to_a_pico_queryable() {
     let (mut qabl_child, mut qabl_reader) =
         spawn_declared_zqueryable(&z_queryable, KEY_QUERY, VALUE_QUERY, &endpoint);
 
-    // Ordering barrier, not a race: the queryable's link is Established on the
-    // router (face 0 — it connected first), so its DeclareQueryable is recorded
-    // before the querier below exists. Without this the query can legitimately
-    // find an empty route and be finalized at once, which is the OTHER leg's
-    // subject and would pass this one for the wrong reason.
-    let face0 = wait_for_substring(&mut r_reader, "face 0 UP", Duration::from_secs(10));
+    // The router holds the queryable before the querier below exists. Without this the
+    // query can legitimately find an empty route and be finalized at once, which is the
+    // OTHER leg's subject.
+    until_queryable(&endpoint, KEY_QUERY, &mut [&mut r_guard, &mut qabl_child]);
 
     let query_sent = std::time::Instant::now();
-    // R2311 (open-debt item 645) — the `face 0 UP` barrier above proves the
-    // queryable's LINK is Established, which is one step short of its
-    // DeclareQueryable having been recorded; a query can still arrive between
-    // the two and be finalized against an empty route, which is this leg's
-    // failure mode and the OTHER leg's subject. So the one-shot is retried
-    // rather than believed.
-    let (get_child, get_reader, received) = match run_query_until_answered(
-        "pico z_get through the wz router",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    let (get_child, get_reader, received) = match ask_once(
+        "the wz router routes queries to the queryable",
         GET_RECEIVED,
         Duration::from_secs(15),
         || spawn_zget(&z_get, KEY_QUERY, &endpoint),
@@ -504,7 +489,7 @@ fn wz_router_routes_a_pico_get_to_a_pico_queryable() {
     let finalized = match get_reader.as_mut() {
         Some(reader) => wait_for_substring(reader, GET_FINAL, GET_FINAL_BUDGET),
         None => Err(String::from(
-            "no attempt was answered, so none was finalized",
+            "the query was not answered, so its final was not waited for",
         )),
     };
     let final_after = query_sent.elapsed();
@@ -525,12 +510,6 @@ fn wz_router_routes_a_pico_get_to_a_pico_queryable() {
     eprintln!("--- wz router stderr ---\n{r_captured}");
     eprintln!("--- pico z_queryable stdout ---\n{qabl_captured}");
 
-    face0.unwrap_or_else(|c| {
-        panic!(
-            "wz router never logged 'face 0 UP' within 10s — the pico queryable's link did not \
-             reach Established on the router\n--- router stderr ---\n{c}"
-        )
-    });
     assert!(
         qabl_captured.contains(QABL_RECEIVED),
         "the pico QUERYABLE never logged '{QABL_RECEIVED}' — the wz router did not carry the \
@@ -539,7 +518,7 @@ fn wz_router_routes_a_pico_get_to_a_pico_queryable() {
     );
     let received_text = received.unwrap_or_else(|c| {
         panic!(
-            "pico z_get never logged '{GET_RECEIVED}' in {GET_ATTEMPTS} attempts of 15s — the \
+            "pico z_get never logged '{GET_RECEIVED}' within 15s — the \
              foreign queryable's REPLY did not come back through the wz router\n--- pico z_get \
              stdout ---\n{c}\n--- pico z_queryable stdout ---\n{qabl_captured}\n--- router \
              stderr ---\n{r_captured}"
@@ -580,14 +559,8 @@ fn wz_router_finalizes_a_pico_get_that_matches_no_queryable() {
     // makes the leg pass whether or not wz did anything — measured: the first
     // version of this test used 15s and stayed GREEN under the probe that
     // deletes `route_query` outright.
-    let (get_child, finalized) = match run_query_until_answered(
-        "pico z_get on a keyexpr no queryable covers",
-        QueryAttempts::Once {
-            because: "an ABSENT reply is this leg's finding — the subject is the \
-                      router's own empty-route final, so a second ask would \
-                      measure nothing and spend the budget the deadline above \
-                      was measured to be tight against",
-        },
+    let (get_child, finalized) = match ask_once(
+        "the router's own final of an empty route is what this leg looks for",
         GET_FINAL,
         GET_FINAL_BUDGET,
         || spawn_zget(&z_get, KEY_QUERY_UNMATCHED, &endpoint),

@@ -25,8 +25,9 @@
 # ## What it does
 #
 #   1. refuses a call that does not name the commit it submits (`--commit <sha>`), one whose
-#      commit is not the folder's HEAD, and a dirty tree (the item is a commit, and the change
-#      would not be in it). What is submitted is what HEAD is when this runs, and a caller whose
+#      commit is not the HEAD of a folder on a branch, a dirty tree (the item is a commit, and the change
+#      would not be in it), and a folder another call of this script has, which is the call's until it ends
+#      (`hold_folder`). A folder on no branch is moved to the commit named, by this call and not before it. What is submitted is what HEAD is when this runs, and a caller whose
 #      checkout failed before it stands on another commit and cannot see it from here: on
 #      2026-12-11 a script in that state submitted the commit of an item already in the queue four
 #      times, each with another lane's round on it. The name is the sha the caller made, kept when
@@ -158,6 +159,7 @@ if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
     bx_bin="$HOME/.local/bin/bx"
 fi
 
+given=("$@")
 status=0
 wait_item=""
 commit_arg=""
@@ -271,6 +273,36 @@ steps_took() {
     echo "land: took $((steps_us / 1000000)).$((steps_us / 100000 % 10)) s ($steps_said)"
 }
 
+# started <pid>: when a process started, in the machine's ticks; `-` where it runs no more or the machine keeps no such record.
+started() {
+    local stat
+    if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+        # The program's name before it may hold blanks and brackets.
+        cut -d' ' -f20 <<<"${stat##*) }"
+    else
+        echo -
+    fi
+}
+# hold_folder <what>: take this folder for this call, until it ends however it ends; 1 where another call has it, which is
+# named. A submission reads the folder for as long as a gate's binary takes to make, and one that moved it to another
+# commit had the first end 35 minutes on, asking for files that were gone (2026-12-27). Kept as the process and not
+# as a lock of a file: what this call starts outlives it and would hold such a lock on.
+folder_file="$(git rev-parse --absolute-git-dir)/wz-land-folder"
+hold_folder() {
+    local fd pid="" began="" what="" rc=0
+    exec {fd}<>"$folder_file"
+    flock "$fd"
+    read -r pid began what <&"$fd" || true
+    if [[ -n "$pid" && "$pid" != "$$" && "$(started "$pid")" == "$began" ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "land: this folder ($repo_root) is held by $what (process $pid) until that ends; land from another folder, or call this again then" >&2
+        rc=1
+    else
+        printf '%s %s %s\n' "$$" "$(started "$$")" "$1" >"$folder_file"
+    fi
+    exec {fd}>&-
+    return "$rc"
+}
+
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
 # (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
@@ -292,6 +324,10 @@ settle() {
             return 0
         fi
     done <"$submitted_file"
+    if ! hold_folder "the wait for the landed ${commit:0:12}"; then
+        echo "land: the item landed; the branch was not moved" >&2
+        return 4
+    fi
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
         echo "land: the item landed; the tree has uncommitted changes, so the branch was not moved" >&2
         echo "      (\`git rebase $tip\` once they are committed takes up from there)" >&2
@@ -406,6 +442,21 @@ if [[ -z "$named" || "$named" != "$commit_arg"* ]]; then
     echo "land: not submitted: --commit $commit_arg is no commit of this clone; this folder ($here) is at $(a_commit "$head")" >&2
     exit 1
 fi
+hold_folder "the submission of ${named:0:12}" || exit 1
+head="$(git rev-parse HEAD)"
+if [[ "$named" != "$head" ]] && ! git symbolic-ref -q HEAD >/dev/null; then
+    # A folder on no branch is moved here, under the hold: moved by the caller, before this call can refuse, it goes from
+    # under the call that has it. The rest is the commit's own script, as where the folder stood on it.
+    if [[ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]]; then
+        echo "land: the tree has uncommitted changes, so it was not moved to $(a_commit "$named"); commit or set them aside first" >&2
+        exit 2
+    fi
+    git switch -q --detach "$named" >&2 || exit 1
+    if [[ -f .gitmodules ]]; then
+        "${bx_bin%/*}/bx-wt" submodules . >&2 || echo "land: the submodules were not brought to this commit's (above)" >&2
+    fi
+    exec bash scripts/land.sh "${given[@]}"
+fi
 if [[ "$named" != "$head" ]]; then
     {
         echo "land: not submitted: the commit named is not this folder's"
@@ -420,6 +471,14 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     echo "land: the tree has uncommitted changes; commit or set them aside first" >&2
     exit 2
 fi
+
+# on_the_named: whether the folder is on the commit named still. `hold_folder` keeps another call of this script from moving it,
+# and git by hand moves it all the same: what was read since is then no word on the item.
+on_the_named() {
+    [[ "$(git rev-parse HEAD)" != "$named" ]] || return 0
+    echo "land: not submitted: this folder ($repo_root) moved to $(a_commit HEAD) while this ran; the commit named is $(a_commit "$named")" >&2
+    return 1
+}
 
 # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
 step_rc=0
@@ -559,6 +618,7 @@ WZ_VERIFY_AS_OF=origin/main bash scripts/file-round.sh --check || step_rc=$?
 step_end round "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
+    on_the_named || exit 1
     echo "land: not submitted: the integrator would not file a round of this item (the lines above say why); a refused derive ends the turn of every item judged with it" >&2
     exit 1
 fi
@@ -618,12 +678,7 @@ case "$preflight_rc" in
     ;;
 esac
 
-# Another process of this folder can move HEAD under this one; what is submitted is what was named
-# and judged.
-if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
-    echo "land: not submitted: this folder ($repo_root) moved to $(a_commit HEAD) while this ran; the commit named is $(a_commit "$named")" >&2
-    exit 1
-fi
+on_the_named || exit 1
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
     staged=1
