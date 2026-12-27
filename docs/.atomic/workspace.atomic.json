@@ -8647,6 +8647,138 @@
         "the image sizes and the memory lines of a prepare are not measured yet; the estimate is about 24 code lines and 23 data lines of a process's first prepare",
         "a take of a pool's slot reads one line of the plan more than before; the cells that take one for each message are to be read for it"
       ]
+    },
+    "Round 8193": {
+      "decision_summary": "Defect fix, a red of the last round but one. census_arm_gate_lint compared the cfg of each arm of the census of discarded messages with the cfg of its InboundFrame variant. The census counts by the kind on the row now, a number every build has, so its arms carry no cfg and the gate found none to compare. The gate goes. What it did not cover is closed by the type: the census had an arm for the rest, which would have counted a new kind as unknown without a word. The kinds are now an enum, declared with the reader of their numbers from one list, and the census matches every one of them, so a kind it does not count does not compile, in any build.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/inbound.rs: FrameKind, FrameKind::of_code and InboundFrame::kind; the nine KIND constants are gone, and kind_code answers the same numbers. crates/wz-session-core/src/passive_messages.rs: DroppedFrameCensus::count has no arm for the rest. crates/wz-capture/src/lib.rs and node.rs ask by the enum. tools/wz-verify census_arm_gate_lint.rs, its leg in scripts/run-ci.sh and its row in PORTING.md are deleted. The gate's own tests stood in no layer's record, so no row of removed.toml names them."
+      ],
+      "verification_bullets": [
+        "42 tests of wz-session-core passed with all features, the row lists and the kinds, and 123 of wz-capture with dissect and fixtures, the ceiling, the release and the census among them. The control: a kind added to the list alone fails the build of wz-session-core at the census, error E0004. Clippy is clean for wz-session-core in its default form and with all features, and for wz-capture with dissect and fixtures."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8194": {
+      "decision_summary": "What one run of the conformance runner writes in its log is bounded. An implementation that sends without end made a run keep a line for every message it sent, and the runtime's own log and the record grew with them, for as long as the test case's guard let it.\nThe bound is of the whole log of a run and not of the lines that wait for the caller. A bound of the waiting lines would leave the runtime's log and the record as they were, and would end a run by how fast its caller takes them, which is the clock's to say and not the implementation's. A run past it is stopped with no verdict, as the test system's failure, At::Log; no run waits longer for it.",
+      "changes_bullets": [
+        "Added: MOST_LOG_OCTETS, 64 MiB of a run's lines together, and At::Log, which a run that was to write more ends with. The line that would pass it is not handed, nor is one after it.",
+        "Changed: At has one more variant. It is matched whole on purpose, so a caller that does so adds an arm.",
+        "Changed: the replay of the kept records also says that none of them writes an eighth of the bound.",
+        "Changed: docs/conformance-suite.md says what the bound is and how a run past it ends."
+      ],
+      "verification_bullets": [
+        "wz-conformance-run on the merged tip: its library's tests, 85 passed; its integration tests, 8 passed. Clippy found nothing. Its tests of the host, 13 passed, ran before the merge and the last two edits of tests.",
+        "With the bound taken out, the three tests of it failed and the others of the same filter passed.",
+        "The live run of the suite was not made: no test case and no component changed.",
+        "The eighteen static gates and the preflight of the tip: no finding."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What a link has read and the run has not taken yet is held without a bound (the channel of a LiveAdapter's arrivals): an implementation that sends faster than the run reads fills it before a line is written. It needs a bound of its own."
+      ]
+    },
+    "Round 8195": {
+      "decision_summary": "A queryable's answer is stated once on its way down: one body owns the reply from the door to the send, and the clock's time goes in as the answer's parts are lent, not into a copy of them.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/query.rs: reply_query is the one body of a reply, reply_stated is gone into it, and the session is the clock a bare sample is stamped by",
+        "crates/wz-capi-coop/src/engine/router_role.rs: a bare sample answering a query the router handed is stamped before the router's responder takes it",
+        "crates/wz-capi-pico/src/pubsub.rs and query.rs: a reply's options lend their timestamp as parts, and timestamp_hint_of of the publisher's door is gone",
+        "crates/wz-session-core/src/session_actions.rs: a message sent beside a key's is changed where its caller holds it, and send_declare_entity_in is written into its callers",
+        "docs/size/steps/session2-stack.md: section 9.31; deploy/size-steps/register: S2K-6"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: with the full set of features at the tip 93ca8c4dc79: 1,884 passed, 0 failed, 10 ignored",
+        "wz-capi-coop tests:: in the one-thread form with a send place for each face at the tip: 1,061 passed, 0 failed, 6 ignored",
+        "wz-session-core bundle_tests in the lend-only form at the tip: 197 passed, 0 failed",
+        "wz-capi-pico query::tests:: at the tip: 21 passed, 0 failed",
+        "wz-capture without default features checks at the tip",
+        "land_preflight rc 0 at the tip against main da6c62cf7f4",
+        "no test was added: the ones above hold a reply's bytes, its stamp and its refusal, and none was turned red by a changed line",
+        "not run yet: clippy with every feature of wz-capi-pico, wz-session-core and wz-capi-coop; not read: this step's images and frames"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The frames of the chain that answers a query, 4,168 bytes in the one-thread profile at b735396b24e, are the measuring lane's to read at this tip: about 310 less is expected of the bodies of the reply. The chain is judged when it is under 3,096, with the steps after this one. The images over main are read after it lands and written in the register's row."
+      ]
+    },
+    "Round 8196": {
+      "decision_summary": "The other 45 payload functions of zenoh-pico's C interface are held cell by cell against the real libzenohpico, so all 145 are, and the list of functions nobody compared loses their 45 lines and holds 299. These differed, and each difference was judged first. Where zenoh-pico answers for a value that holds nothing, wz answers the same now: a value that was moved from is one of no bytes to the functions that take it, a slice the library made of no bytes starts nowhere, and a NULL is told apart from both and refused. Where zenoh-pico breaks its own text the row says so and wz keeps the promise: an index past a string array's end is NULL by the header and a place past the array in zenoh-pico, a copy of an empty text answers out of memory there though it was made, the data of an empty string is NULL there where the header promises a place, so wz answers an empty C string a program can read to its end, and a view of no bytes over a buffer is not empty there while the slice it lends is, so wz calls it empty. A number read from a payload that ends early is refused by both with one code, and zenoh-pico leaves the bytes it had read in the program's variable; the differential takes that as a guarantee wz may exceed, and says so in its design.",
+      "changes_bullets": [
+        "wz-capi-pico bytes.rs, serde.rs, string_array.rs and wz-capi-port payload.rs: the empty value has one start, a terminator of the library's, so an empty string and an array's empty entry read as an empty C string; z_slice_data shows that start as NULL",
+        "docs/abi/pending/pico-payload-answers.toml: the answers that changed, function by function",
+        "deploy/capi-pico-differential/cells.toml: 382 rows of 45 functions; their lines leave not-compared.toml",
+        "capi_pico_differential.py: what a writer wrote is read with a reader, not copied whole, and a value zenoh-pico's own refusal half wrote may be judged stronger, with five arms of its selftest",
+        "crates/wz-capi-pico test placed_channel_doors.rs, the dial_a_listener example: an empty slice is read by its length, not from a place it does not have",
+        "publication.rs a_declared_schema_is_read_once_for_each_put: the put held back goes before any subscriber stands, because an open now reads what its peer declared behind its answer"
+      ],
+      "verification_bullets": [
+        "cells_of_the_* against the real libzenohpico, with --ignored: 4 passed; 3678 cells recorded, none not measured",
+        "wz_capi_pico_it in the wide form, the modules that read a payload: 51 passed",
+        "publication:: in the form of the row that was red: 31 passed, a_declared_schema_is_read_once_for_each_put among them",
+        "wz-capi-pico unit tests of bytes, serde, string_array, encoding, connectivity, keyexpr, message_payload and heap_refusal: 159 passed",
+        "wz-capi-port payload::, on c7b95010464, whose crate is the same: 35 passed",
+        "clippy of wz-capi-pico and of wz-capi-port, default: exit 0 each",
+        "the static gates and land_preflight --tip: exit 0 each",
+        "size of this tip: not measured, no build machine could take the action; the tip before the two answers were put back grew pico-client-coop-nostd by 191 bytes of flash and no RAM"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a slice of no bytes the library made answers NULL from z_slice_data, as zenoh-pico's does, so a program that hands that pointer on without its length finds no place",
+        "ze_deserialize_bool leaves the program's variable as it was where it refuses, as the readers of numbers do; earlier it wrote false there"
+      ]
+    },
+    "Round 8197": {
+      "decision_summary": "A test that asks a foreign one-shot querier again until one query is answered says nothing of the queries that were lost, and passes or fails by which of two programs started first. The helper that asked up to six times is gone from the seventeen places that used it. Each now asks once. Where the query could reach a router, or a listening queryable, ahead of the declaration, a client of the test's own first asks that router or listener whether it holds the queryable, and the wait ends at that event. The five places that already asked once keep their stated reason. The gate that read a retry as readiness now refuses one and takes the wait or a single ask with its reason. Two fixed sleeps after a reply became a wait for the querier's own end. No product code is changed.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/src/lib.rs: run_query_until_answered and QueryAttempts removed, ask_once added",
+        "nine test files of crates/wz-integration-tests/tests/it/files ask once",
+        "tools/wz-verify: foreign_query_readiness_gate refuses a retry; one_sided_wait_lint names the new helper"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests: of the seventeen tests run by name, fourteen passed; the other three need a demo built with other features (preset-ap-full, routing-routes, query-selector-parameters) and are for the lanes that build it",
+        "wz-verify foreign_query: 5 passed; a gate that takes a retry for readiness is seen red by its fixture of a query asked again",
+        "clippy of wz-integration-tests and wz-verify, all targets: exit 0",
+        "the readiness waits were not seen red: a run without them loses only by the order two programs start in"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "twelve spawners of the interop tests still start a foreign program again when its session does not open, and three tests open their own session to a zenohd again until it answers: each is the same shape at the open and is not changed here"
+      ]
+    },
+    "Round 8198": {
+      "decision_summary": "The open's questions answer in one place. The answers of an open's reading of its config lay in three frames at once: the tables as they were admitted, all of the answers in a value of their own, and that value again in the body that wrote the reading out of it. The reading is now written in the open's room as soon as the zid and the endpoints are read, as a config that asks nothing has it, and each question writes its answer there; a question that refuses drops the reading where it lies. What is refused, with which code and in which order, is unchanged. A session's copy of its links' statements copies each as it stands, since each was judged when it was stated.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: the reading is made in its place and asked there; the struct that carried the answers and the second reading of the key ids beside it are deleted",
+        "crates/wz-capi-pico/src/tls_config.rs: a session's material is written over the one that states nothing",
+        "crates/wz-capi-pico/src/link_settings.rs, crates/wz-session-core/src/link_settings.rs: the links' statements are admitted in a frame of their own, a carrier is asked of them without carrying a statement, and a copy judges none a second time",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step SF2a and its register row"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico with the profile features: the tests of the open's reading, 9 passed, and of the TLS material, 18 passed; with the links' statements, their tests, 13 passed",
+        "wz-capi-pico in its default form with a program's transport: two joined sessions hold no more pages than counted, 16 passed",
+        "clippy of wz-capi-pico in its default form, all targets: pass",
+        "the static gates and the landing preflight: pass on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the deepest chain of an open and the image sizes are not measured yet; the estimate is about 1,600 B off a chain of 3,320 to 3,480 B",
+        "the rest of SF2 and SF3: the policy's and the limits' fields written once from a constant"
+      ]
     }
   },
   "inventory_entries": {
