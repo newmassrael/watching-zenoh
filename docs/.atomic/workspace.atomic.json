@@ -9255,6 +9255,25 @@
       "carry_forward_bullets": [
         "Neither form is among those compiled before a landing yet"
       ]
+    },
+    "Round 8221": {
+      "decision_summary": "A declaration watch's catch-up ends with its last call\n\nA watch declared while the peers hold declarations is told each of them. The claim of the last one left the watches marked as owed more, so the caller took the session's lock and the table's again and found nothing. Before each call past the room it also took the table's lock to learn that the room was empty.\n\nThe claim now reads whether any watch is owed another and takes the mark off with it, and an empty room is told by the marks alone.",
+      "changes_bullets": [
+        "DeclWatches::next_behind takes the BEHIND mark off as it claims the last call a watch is owed past the room",
+        "DeclWatches::next_call answers an empty room from the marks, with no lock taken",
+        "A test holds that the last call past the room leaves nothing owed, and that another watch's debt stays"
+      ],
+      "verification_bullets": [
+        "On 8fab27433e9, with main 286806778b4 merged: cargo test -p wz-capi-coop --lib by the names engine::decl_watch and tests::decl_watch, 39 passed with declarations-synced-event, liveliness and remote-declaration-watch, 40 passed with query, queryable and runtime-plan beside them",
+        "On e73045dc226, before that merge: the watch's engine scenes with all features, 14 passed",
+        "cargo clippy -p wz-capi-coop --all-targets in the default form and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and lines of the catch-up are not measured on this tip; the account of what the caller repeated is read from the source"
+      ]
     }
   },
   "inventory_entries": {
