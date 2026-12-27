@@ -25,6 +25,7 @@ use core::sync::atomic::AtomicPtr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::abi::z_loaned_config_t;
+use crate::config::stating;
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
@@ -266,26 +267,15 @@ pub unsafe extern "C" fn zext_config_set_session_region(
     base: *mut c_void,
     len: usize,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || base.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        let origin = NonNull::new(base.cast::<u8>()).ok_or(Z_ERR_NULL)?;
+        if len <= ZEXT_SESSION_REGION_HEAD_BYTES {
+            return Err(Z_EINVAL);
         }
-        {
-            if len <= ZEXT_SESSION_REGION_HEAD_BYTES {
-                return Z_EINVAL;
-            }
-            // SAFETY: the caller's: `len` bytes at `base`, past the head.
-            let head = match unsafe { RegionHead::at(base, true) } {
-                Ok(head) => head,
-                Err(refused) => return refused.code(),
-            };
-            let Some(origin) = NonNull::new(base.cast::<u8>()) else {
-                return Z_ERR_NULL;
-            };
-            let state = &mut *((*config).handle as *mut crate::config::ConfigState);
-            state.region = Some(SessionRegion { head, origin, len });
-            Z_OK
-        }
+        // The caller's: `len` bytes at `base`, past the head.
+        let head = RegionHead::at(base, true).map_err(|refused| refused.code())?;
+        state.region = Some(SessionRegion { head, origin, len });
+        Ok(())
     })
 }
 

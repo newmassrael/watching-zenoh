@@ -799,6 +799,19 @@ impl<M: PayloadMemory> ByteBuf<M> {
         }
     }
 
+    /// Where a string the library made of no bytes starts: a terminator, so it is a C string though
+    /// it holds no block, and one address, so a door tells it from a string over a caller's buffer.
+    pub const EMPTY_TEXT: NonNull<u8> = NonNull::from_ref(&TERMINATOR).cast::<u8>();
+
+    /// The empty payload as a string holds it, whose own start is the C string a program reads.
+    pub const fn empty_text() -> Self {
+        Self {
+            start: Self::EMPTY_TEXT,
+            extent: 0,
+            block: None,
+        }
+    }
+
     /// The first `len` bytes of `block`, which this payload holds a share of.
     fn over(block: Block<M>, len: usize) -> Self {
         Self {
@@ -1096,11 +1109,15 @@ impl<M: PayloadMemory> ByteBuf<M> {
     /// count. The copy a constructor makes of the caller's bytes, an extraction
     /// (`z_bytes_to_slice`, `z_bytes_to_string`, each in one walk of a chain's pieces as
     /// zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
-    /// A copy of no bytes, a string's among them, is the empty payload.
+    /// A copy of no bytes is the empty payload, a string's the empty text ([`Self::empty_text`]).
     #[inline(never)]
     pub fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
         if len == 0 {
-            return Ok(Self::new());
+            return Ok(if terminated {
+                Self::empty_text()
+            } else {
+                Self::new()
+            });
         }
         let room = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
         let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
@@ -1172,24 +1189,6 @@ impl<M: PayloadMemory> ByteBuf<M> {
             extent: self.extent,
             block,
         })
-    }
-
-    /// The block, for a holder that keeps the bytes of one piece from its start: a lent payload's
-    /// bytes, those of a part of a block that holds more (`Self::part_of`) and a chain's are
-    /// copied into one of their own first; an empty payload has none.
-    fn into_block(mut self) -> Result<Option<Block<M>>, NoRoom> {
-        if self.table().is_none()
-            && self
-                .block
-                .as_ref()
-                .is_some_and(|block| !block.is_receive() && block_start(block) == self.start)
-        {
-            return Ok(self.block.take());
-        }
-        if self.size() == 0 {
-            return Ok(None);
-        }
-        self.copied().map(|mut copy| copy.block.take())
     }
 
     /// A payload with the same bytes in one piece, in a block of its own: the copy an extraction
@@ -1501,17 +1500,6 @@ pub enum Joined<'a, M: PayloadMemory> {
     Copied(ByteBuf<M>),
 }
 
-impl<M: PayloadMemory> Joined<'_, M> {
-    /// The bytes as a payload of one piece of their own: the one copied, or a copy of those that
-    /// lie in the payload.
-    pub fn into_owned(self) -> Result<ByteBuf<M>, NoRoom> {
-        match self {
-            Self::Lies(bytes) => ByteBuf::copy_of(bytes),
-            Self::Copied(buf) => Ok(buf),
-        }
-    }
-}
-
 impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -1522,30 +1510,20 @@ impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
     }
 }
 
-impl<M: PayloadMemory> ByteBuf<M> {
-    /// The payload an owned slice or string keeps of `self`: one piece over a block of its own
-    /// from its start, as zenoh-pico's slice holds its own allocation, so its size is its whole
-    /// extent and its view reads it as a length. A lent payload's bytes, a part of a block that
-    /// holds more and a chain's are copied into a block of their own first; an empty one holds
-    /// none.
-    pub fn kept(self) -> Result<Self, NoRoom> {
-        let len = self.size();
-        Ok(match self.into_block()? {
-            Some(block) => Self::over(block, len),
-            None => Self::new(),
-        })
-    }
+/// What [`ByteBuf::EMPTY_TEXT`] names.
+static TERMINATOR: u8 = 0;
 
+impl<M: PayloadMemory> ByteBuf<M> {
     /// A string of the bytes of `parts` in order, in a block of its own followed by the NUL a C
     /// caller treating `z_string_data` as a C string relies on, which the payload does not count;
-    /// an empty one is the empty payload.
+    /// an empty one is the empty text ([`Self::empty_text`]).
     pub fn text_of(parts: &[&[u8]]) -> Result<Self, NoRoom> {
         let len = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
             .ok_or(NoRoom)?;
         if len == 0 {
-            return Ok(Self::new());
+            return Ok(Self::empty_text());
         }
         let block = Block::copy_of_parts(parts, true).ok_or(NoRoom)?;
         Ok(Self::over(block, len))

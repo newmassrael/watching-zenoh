@@ -1166,16 +1166,22 @@ impl QueryReply {
     /// ([`crate::reply_stage::ReplyParts`]): the one place a described reply becomes
     /// a [`QueryReply`], for a caller that keeps it past the call that wrote it.
     pub fn from_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
-        use crate::reply_stage::{PartsBody, PartsKind};
+        #[cfg(feature = "query-reply-err")]
+        use crate::reply_stage::ErrParts;
+        use crate::reply_stage::{AnswerParts, PartsBody, PartsKind};
         let keyexpr_literal = String::from(parts.keyexpr);
         let responder = parts.responder.map(|(zid, eid)| (zid.to_vec(), eid));
         match &parts.kind {
             PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info,
+                answer:
+                    AnswerParts {
+                        body,
+                        encoding,
+                        attachment,
+                        source_info,
+                        ..
+                    },
+                ..
             } => QueryReply::Reply {
                 rid: parts.rid,
                 keyexpr_literal,
@@ -1189,7 +1195,10 @@ impl QueryReply {
                     packed_id: e.packed_id,
                     schema: e.schema.map(|schema| schema.to_vec()),
                 }),
-                timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
+                timestamp: parts
+                    .kind
+                    .timestamp()
+                    .and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
@@ -1198,7 +1207,9 @@ impl QueryReply {
                 ts_stack: parts.ts_stack.cloned(),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => QueryReply::Err {
+            PartsKind::Err {
+                error: ErrParts { encoding, payload },
+            } => QueryReply::Err {
                 rid: parts.rid,
                 keyexpr_literal,
                 encoding: encoding.map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
@@ -1559,7 +1570,8 @@ impl<'q> AnswerOf<'q> {
     }
 }
 
-/// Whether a reply keyed `keyexpr` may be staged for the query `of` describes.
+/// Whether a reply keyed `keyexpr` may be staged for a query keyed `query` that accepts what
+/// `accept` says.
 ///
 /// The rule and its source are the requester side's
 /// ([`crate::reply_acceptance`]), which is the whole reason this gate needed
@@ -1574,11 +1586,10 @@ impl<'q> AnswerOf<'q> {
 /// instead, because the `ReplyOut` seam was `()`-returning; nothing read
 /// that count, and the handler that made the mistake could not.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-fn admit_reply(of: &AnswerOf<'_>, keyexpr: &str) -> Result<(), ReplyError> {
-    let query = of.keyexpr;
+fn admit_reply(query: &str, accept: ReplyKeyExpr, keyexpr: &str) -> Result<(), ReplyError> {
     // A reply keyed exactly as its query is the usual one, and its key is one: a queryable is asked
     // only a query whose key its own matched.
-    let admitted = of.accept == ReplyKeyExpr::Any
+    let admitted = accept == ReplyKeyExpr::Any
         || keyexpr == query
         || crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr);
     if admitted {
@@ -1640,7 +1651,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
         QueryAnswer::Sample(parts) => {
             let keyexpr = match parts.key {
                 Some(keyexpr) => {
-                    admit_reply(of, keyexpr)?;
+                    admit_reply(of.keyexpr, of.accept, keyexpr)?;
                     keyexpr
                 }
                 None => of.keyexpr,
@@ -1652,25 +1663,13 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
                 None
             };
             let kind = PartsKind::Reply {
-                body: parts.body,
-                encoding: parts.encoding,
-                timestamp: parts
-                    .timestamp
-                    .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
-                attachment: parts.attachment,
-                source_info: parts.source_info,
+                answer: parts,
+                stamp: stamp.as_ref(),
             };
             (keyexpr, parts.qos.unwrap_or(of.qos), kind)
         }
         #[cfg(feature = "query-reply-err")]
-        QueryAnswer::Err(parts) => (
-            of.keyexpr,
-            of.qos,
-            PartsKind::Err {
-                encoding: parts.encoding,
-                payload: parts.payload,
-            },
-        ),
+        QueryAnswer::Err(error) => (of.keyexpr, of.qos, PartsKind::Err { error }),
         // A build without Err replies stages none: there is no staged Err to hold one.
         #[cfg(not(feature = "query-reply-err"))]
         QueryAnswer::Err(_) => return Ok(()),
@@ -8092,7 +8091,6 @@ mod tests {
     /// query's, or that refuses the query's own.
     #[test]
     fn a_reply_keyed_as_its_query_is_admitted_and_a_disjoint_one_refused() {
-        let of = |keyexpr, accept| AnswerOf::new(7, keyexpr, accept, QosLevel::DEFAULT);
         let matching = ReplyKeyExpr::MatchingQuery;
         for (query, reply, accept, admitted) in [
             ("a/b", "a/b", matching, true),
@@ -8102,7 +8100,7 @@ mod tests {
             ("a/b", "a/c", ReplyKeyExpr::Any, true),
         ] {
             assert_eq!(
-                admit_reply(&of(query, accept), reply).is_ok(),
+                admit_reply(query, accept, reply).is_ok(),
                 admitted,
                 "{reply} to {query}"
             );

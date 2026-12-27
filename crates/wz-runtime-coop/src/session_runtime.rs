@@ -1173,10 +1173,12 @@ mod cookie_nonce_draw_tests {
             [true, true, true, false],
             "a kind whose values have no lock of their own sends under its engine's one hold"
         );
-        assert!(
-            !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
-            "no cooperative link keeps a writer to tell of a frame left open"
-        );
+        const {
+            assert!(
+                !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
+                "no cooperative link keeps a writer to tell of a frame left open"
+            );
+        }
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::KEYS_GO_BESIDE,
