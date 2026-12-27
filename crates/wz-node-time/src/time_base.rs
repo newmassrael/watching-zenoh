@@ -2224,24 +2224,6 @@ mod tests {
         }
     }
 
-    /// A waker that drops its own watch when it is woken, and counts its wakes.
-    struct DropsItsWatch {
-        watch: StdMutex<Option<Pin<Box<TimeBaseWatch>>>>,
-        woken: AtomicUsize,
-    }
-
-    impl Wake for DropsItsWatch {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.woken.fetch_add(1, Ordering::SeqCst);
-            let watch = self.watch.lock().unwrap().take();
-            drop(watch);
-        }
-    }
-
     /// A watch dropped from inside its own wake, on the thread that wakes it, returns at once: the
     /// drop does not wait for its own thread's wake, which it would wait for forever. The watch is
     /// woken no more after. Turned red (the word never returns) by a wake section the thread in it
@@ -2249,21 +2231,17 @@ mod tests {
     #[test]
     fn a_watch_dropped_from_inside_its_own_wake_returns_at_once() {
         let (_now, hold) = time_at(0);
-        let watcher = Arc::new(DropsItsWatch {
-            watch: StdMutex::new(None),
-            woken: AtomicUsize::new(0),
-        });
-        let watch = watching(&hold, Waker::from(watcher.clone()));
-        *watcher.watch.lock().unwrap() = Some(watch);
+        let [(_first, _), (own, dropped), (_third, _)] = three_watches(&hold);
+        *dropped.once.lock().unwrap() = Some(Box::new(move || drop(own)));
         hold.advanced();
-        assert_eq!(watcher.woken.load(Ordering::SeqCst), 1);
+        assert_eq!(dropped.woken.load(Ordering::SeqCst), 1);
         assert!(
-            watcher.watch.lock().unwrap().is_none(),
+            dropped.once.lock().unwrap().is_none(),
             "the wake dropped its watch"
         );
         hold.advanced();
         assert_eq!(
-            watcher.woken.load(Ordering::SeqCst),
+            dropped.woken.load(Ordering::SeqCst),
             1,
             "a watch dropped in its wake is woken no more"
         );
