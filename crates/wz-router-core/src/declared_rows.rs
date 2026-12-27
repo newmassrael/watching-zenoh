@@ -401,20 +401,19 @@ impl<'s, V: Clone> Declared<'s, V> {
         })
     }
 
-    /// Whether some face declares a key that intersects `keyexpr`.
-    fn any_intersecting(self, keyexpr: &str) -> bool {
-        self.every_meeting(keyexpr)
-            .any(|(key, _)| keyexpr_intersects(key, keyexpr))
-    }
-
-    /// Whether some declaration backs a reply for `keyexpr`: one that intersects it when the
-    /// reply is `aggregate` (it stands for everything its keyexpr meets), else one on that very key,
-    /// as a resource is one keyexpr and nothing else keeps it declared.
-    pub fn backs(self, keyexpr: &str, aggregate: bool) -> bool {
+    /// Whether a declaration of some face but `but` backs a reply for `keyexpr`: one that
+    /// intersects it when the reply is `aggregate` (it stands for everything its keyexpr meets),
+    /// else one on that very key, as a resource is one keyexpr and nothing else keeps it declared.
+    /// The one left out is a face that is never told what it declares itself.
+    pub fn backs(self, keyexpr: &str, aggregate: bool, but: Option<FaceId>) -> bool {
+        let others = |holders: Holders<'s, V>| {
+            but.is_none() || holders.faces().any(|face| Some(face) != but)
+        };
         if aggregate {
-            self.any_intersecting(keyexpr)
+            self.every_meeting(keyexpr)
+                .any(|(key, holders)| keyexpr_intersects(key, keyexpr) && others(holders))
         } else {
-            self.names_key(keyexpr)
+            self.holders(keyexpr).is_some_and(others)
         }
     }
 

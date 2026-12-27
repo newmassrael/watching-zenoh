@@ -52,9 +52,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    run_query_until_answered, spawn_on_ephemeral_port, wz_ap_demo_binary,
-    zenoh_core_example_binary, QueryAttempts,
+    ask_once, assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    spawn_on_ephemeral_port, wz_ap_demo_binary, zenoh_core_example_binary,
 };
 
 /// The keyexpr both queryables cover and the querier asks INSIDE of. The
@@ -233,24 +232,12 @@ fn spawn_zget(
     (child, out_reader)
 }
 
-/// Run one `z_get` leg and return its stdout, once it has been answered.
-///
-/// R2311 (open-debt item 645) — ASKED EXACTLY ONCE, AND THAT IS A DECISION.
-/// The generic hazard this routes through [`run_query_until_answered`] is a
-/// query that beats the queryable's declaration to the router; here the caller
-/// has ALREADY closed that window, by polling the wz router's own stderr until
-/// it has logged both queryables before the first leg runs. Retrying on top of
-/// that would break the measurement the file exists for: leg 3 asserts the
-/// complete queryable was asked EXACTLY three times, so a fourth query — even
-/// a well-meant one — is a wrong answer rather than a slow one.
+/// Run one `z_get` leg and return its stdout, once it has been answered. The
+/// complete queryable's queries are counted across the legs, so a query more is a
+/// wrong answer and not a slow one.
 fn run_zget(z_get: &std::path::Path, endpoint: &str, target: Option<&str>) -> String {
-    let (mut child, mut reader, _) = run_query_until_answered(
-        "zenoh z_get through the wz router",
-        QueryAttempts::Once {
-            because: "the caller polls the router's own stderr until both \
-                      queryables are declared, and leg 3 counts the complete \
-                      queryable's queries exactly",
-        },
+    let (mut child, mut reader, _) = ask_once(
+        "the wz router said it holds both queryables",
         GET_RECEIVED,
         GET_WALL_CLOCK,
         || spawn_zget(z_get, endpoint, target),

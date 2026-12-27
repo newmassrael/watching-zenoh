@@ -150,8 +150,8 @@ port's commit against the whole script. It follows five rules, in this order.
    graph), `paths` (the paths of the tree it reads, a directory covering what is under it and `""`
    the whole tree), `env` (the variables of the environment it reads) and `outside` (what it reads
    beyond the tree, by the name its reader gives: `wz_corpus::trace::LOCATION`, `CLOCK`, a pinned
-   checkout). The plan reads that declaration from the port's file (`lane_digest.gate_reads` and
-   `wz-plan`'s `gate_reads`) to key the run, and keeps what it printed while nothing it reads moves;
+   checkout). The plan reads that declaration from the port's file (`lane_digest.gate_reads`)
+   to key the run, and keeps what it printed while nothing it reads moves;
    a lane that runs the gate reads the same paths. A variable outside `WZ_*`, `CARGO*` and
    `RUST*`, which the plan does not key, makes the run unkeyed, and the plan says so for that
    gate; what lies outside the tree is named, not keyed. It is the one list of them: no reader keeps
@@ -287,7 +287,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capi_unknown_value_policy` |  |  |  |  |  |  | not |
 | `capture_anonymise` |  |  |  | JSON |  |  | not |
 | `cdylib_soname_gate` |  |  | yes | JSON |  | cargo, ELF tools | not |
-| `census_arm_gate_lint` |  |  |  |  |  | .rs text | wired |
 | `census_shard_plan` |  |  |  |  |  |  | wired |
 | `changed_crate_packages` |  | yes |  |  | yes | .rs text, git | not |
 | `changed_gate_selftests` |  |  |  |  |  | .rs text, git | not |

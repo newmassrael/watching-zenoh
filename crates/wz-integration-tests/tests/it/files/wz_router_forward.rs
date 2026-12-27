@@ -36,10 +36,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    run_query_until_answered, wait_for_substring, wz_ap_demo_binary_with, ChildGuard,
-    PortReservation, QueryAttempts,
+    ask_once, assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    wait_for_substring, wz_ap_demo_binary_with, ChildGuard, PortReservation,
 };
+
+use super::router_events::{until_queryable, until_said};
 
 /// The keyexpr both peers agree on — distinct from the other router e2e's
 /// `demo/router-test` so parallel Layer E runs never cross-match.
@@ -236,11 +237,6 @@ const QUERY_KEYEXPR: &str = "demo/route-q/x";
 const QUERYABLE_PATTERN: &str = "demo/route-q/**";
 /// The queryable's reply, checked byte for byte at the querier.
 const QUERY_REPLY: &str = "answered-across-the-router";
-/// How many one-shot queries the declaration-propagation window may eat: the
-/// router records the queryable's declaration on its own poll of that face, so
-/// a query can still find an empty route after the queryable logged its
-/// declaration. A query that misses is finalized at once and retried.
-const QUERY_ATTEMPTS: usize = 6;
 
 /// The QUERY plane through the same router, with wz on every side: a wz querier
 /// and a wz queryable that each hold one link to the router, so the reply can
@@ -276,12 +272,12 @@ fn wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face() {
             .spawn()
             .expect("spawn wz-ap-demo --connect --queryable"),
     );
-    let declared = wait_for_substring(
-        &mut qabl_reader,
-        "DECLARED ROUTED QUERYABLE",
-        Duration::from_secs(10),
+    until_said(&qabl_guard, &mut qabl_reader, "DECLARED ROUTED QUERYABLE");
+    until_queryable(
+        &format!("tcp/{addr}"),
+        QUERY_KEYEXPR,
+        &mut [&mut router_guard, &mut qabl_guard],
     );
-    let face0 = wait_for_substring(&mut router_reader, "face 0 UP", Duration::from_secs(10));
 
     let spawn_querier = || {
         let out = tempfile::tempfile().expect("tempfile for querier stderr");
@@ -303,9 +299,8 @@ fn wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face() {
         );
         (guard, out)
     };
-    let answered = run_query_until_answered(
-        "wz querier through the wz router",
-        QueryAttempts::UpTo(QUERY_ATTEMPTS),
+    let answered = ask_once(
+        "the wz router routes queries to the queryable",
         "REPLY RECEIVED",
         Duration::from_secs(15),
         spawn_querier,
@@ -331,12 +326,6 @@ fn wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face() {
     eprintln!("--- router stderr ---\n{router_captured}");
     eprintln!("--- queryable stderr ---\n{qabl_captured}");
 
-    declared.unwrap_or_else(|c| {
-        panic!("the queryable did not log 'DECLARED ROUTED QUERYABLE' within 10s\n--- queryable ---\n{c}")
-    });
-    face0.unwrap_or_else(|c| {
-        panic!("router did not log 'face 0 UP' within 10s\n--- router ---\n{c}")
-    });
     assert!(
         qabl_captured.contains(&format!("QUERYABLE FIRED pattern='{QUERYABLE_PATTERN}'"))
             && qabl_captured.contains(&format!("keyexpr='{QUERY_KEYEXPR}'")),
@@ -346,8 +335,8 @@ fn wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face() {
     );
     let final_log = finalized.unwrap_or_else(|c| {
         panic!(
-            "the querier saw no reply in {QUERY_ATTEMPTS} attempts, or no final within 5s of \
-             it — the reply did not come back across the router, or the query was not \
+            "the querier saw no reply, or no final within 5s of it — the reply did not come \
+             back across the router, or the query was not \
              closed\n--- querier ---\n{c}\n--- queryable ---\n{qabl_captured}\n--- router \
              ---\n{router_captured}"
         )

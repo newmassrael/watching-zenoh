@@ -250,6 +250,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -3478,7 +3479,7 @@ pub struct Session<
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// Whether a reply a program left bare is stamped by the session's clock, as the
     /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
-    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    /// byte where the build's domain leaves `on` out ([`Self::reply_clock`]).
     #[cfg(all(feature = "queryable", feature = "node-clock"))]
     stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
@@ -3986,7 +3987,7 @@ pub(crate) struct Takes {
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
     pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
-    /// The walks the one hand-out (`pinned`'s `call_pinned`) took up, one for each producer's
+    /// The walks the one loop of calls (`Session::make_calls`) took up, one for each producer's
     /// walk however many pins and calls it made.
     pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
     /// The walks of the table for the matching listeners owed a verdict (`Session::pin_walk`).
@@ -4081,6 +4082,7 @@ pub(crate) struct Takes {
     /// The records handed to the face's tables by the entry of their kind the one dispatch matched
     /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
     /// Interest's, the kinds whose planes the session core reads.
+    #[cfg(feature = "declare")]
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
     /// (`DirectSink::declare_token`).
@@ -7804,7 +7806,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether another thread may be waiting for the session's lock.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn is_awaited(&self) -> bool {
         SessionGuard::is_awaited(&self.core.guard)
@@ -10277,7 +10279,7 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without `on-use` names an entity's key as every other key (`key_on_link`).
-#[cfg(not(feature = "keyexpr-declare-on-use"))]
+#[cfg(all(feature = "declare", not(feature = "keyexpr-declare-on-use")))]
 #[inline(always)]
 fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -10288,7 +10290,10 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
-#[cfg(not(feature = "key-wire-forms"))]
+#[cfg(all(
+    not(feature = "key-wire-forms"),
+    any(feature = "push", feature = "declare")
+))]
 #[inline(always)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -11728,12 +11733,12 @@ mod plane_lock_tests {
 }
 
 /// Whether this build holds what a matching listener or a write filter of `plane` counts: the
-/// subscribers a peer declares in every build, and the queryables with a querier or a queryable
-/// (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
+/// subscribers a peer declares wherever it reads a declaration (`declare`), and the queryables
+/// with a querier or a queryable (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
 /// asked, as one the session has no row for is: there is no table to count it with.
 const fn counts(plane: Plane) -> bool {
     match plane {
-        Plane::Subscribers => true,
+        Plane::Subscribers => cfg!(feature = "declare"),
         Plane::Queryables { .. } => cfg!(any(feature = "query", feature = "queryable")),
     }
 }
@@ -18323,10 +18328,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
-    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
-    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
-    /// without that feature. It only falls for the engine's whole life.
+    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the bytes of its
+    /// keys past those an arena walks that no key has reached yet, on Windows, and with `commit-rows`,
+    /// on every host, the rows of its tables past the count its open guaranteed
+    /// (`OPEN_COMMITTED_ROWS`) that no slot has reached too. Zero for a session whose open committed all
+    /// it reserved, as every other does. It only falls for the engine's whole life.
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
@@ -20566,7 +20572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
-    /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
+    /// by the one hand-out every sample and token takes (`Self::call_pinned`): a call of
     /// its callback is begun on its row under the session's lock and made after it. A row whose
     /// call runs begins none, so two calls of one never overlap: the verdict owed since is
     /// left to that call, whose end has its caller walk again. A listener undeclared since its verdict changed is handed
@@ -21688,6 +21694,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         let longest = self.longest_key;
         let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        // An entity no peer could be told of is refused by name, as the session's one send of its
+        // declaration would refuse it.
+        if cfg!(not(feature = "declare")) {
+            return Err(not_taken(Unnamed::NotBuilt));
+        }
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands, or asks at once. Read here, as the tables take the ask.
         #[cfg(feature = "liveliness")]
@@ -23821,9 +23832,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
     /// query's row came by, written into that place's transmit slot under the session's lock, or to
     /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
-    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, or when its place lent it nothing to go over
-    /// (`ReplyError::NoRoom`); dropped, as a lost link drops it, when the session is closed or the
-    /// place holds another session than the query came on. A reply onto
+    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, and as one its link did not take when the
+    /// session is closed or the place holds another session than the query came on. A reply onto
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
@@ -23836,7 +23846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
-        // dropped and counted once it holds another, whose peer never asked it.
+        // refused and counted once it holds another, whose peer never asked it.
         let at = answer.at;
         // Held from the first reply, so the rest and the Final join its frame and the answer
         // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
@@ -23862,17 +23872,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             parts,
             raises,
             raised: core::cell::Cell::new(false),
-            refused: core::cell::Cell::new(None),
+            went: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
-            #[cfg(not(all(wz_send_lock, wz_in_place)))]
+            #[cfg(wz_owes_answers)]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
             match Self::reply_fits(core, parts) {
                 Ok(()) => Some(at),
                 Err(refusal) => {
-                    reply.refused.set(Some(refusal));
+                    reply.went.set(Some(Err(refusal)));
                     None
                 }
             }
@@ -23883,15 +23893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reply.raised.get() {
             raised.set(true);
         }
-        // The place the take found was not lent to the reply: another holder had it, or it holds no
-        // link any more. It was written nowhere and is held nowhere, so its caller is told. The form
-        // that writes it in the call under the send lock the faces share finds there the link the
-        // take found (`Self::write_at_query_place`), and asks nothing.
-        #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        if stale == Some(false) && reply.first.get() && reply.refused.get().is_none() {
-            return Err(ReplyError::NoRoom);
-        }
-        reply.refused.take().map_or(Ok(()), Err)
+        reply.told()
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -23909,14 +23911,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
     /// what the entry's consolidation forwards at once is handed to the leg's callback by this
     /// thread, once it lets go of the session, and what it holds is handed out when the answer
-    /// ends (`Self::answer`). Refused and dropped as [`Self::send_reply`] says.
+    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says.
     // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
     // a link holds none of it.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
     fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let Some(mut core) = self.live() else {
-            return Ok(());
+            return Err(ReplyError::NoRoom);
         };
         Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
@@ -27185,6 +27187,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         links: EntityLinks,
     ) -> Result<KeyHold, Declined> {
+        // A key no peer could be told of names nothing.
+        if cfg!(not(feature = "declare")) {
+            return Err(Declined::NotBuilt);
+        }
         if (links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links) {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,
