@@ -1,0 +1,40 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine's Declare is a feature of its own
+
+wz-capi-coop has a feature declare, on by default, and every crate that builds the engine names it.
+A build without it is a session that only puts. It refuses a declared key, an entity, a write
+filter and a matching listener as not built, sends nothing for them, and passes over a peer's
+Declare without ending the link.
+
+It is one feature and not one per declaration, because the engine's record of what it told each
+peer is one table whatever kinds a build declares. The features that need that table name it:
+query, queryable, liveliness, group, gossip, interest-answer and those that say how a declaration
+is told or heard. The facade's codec-declare and its five members forward to it, which is what the
+catalog's lane without codec-declare will measure once the probe stands on this engine.
+
+codec-frame, codec-init-body, codec-open-body, codec-close and codec-fragment get no feature. They
+are the handshake, the envelope of every message and a switch no preset turns off, so they are the
+floor of a build that opens a session. The floor values of Layer F are not read again here.
+'''
+changes = '''
+- crates/wz-capi-coop/Cargo.toml: the feature declare, in the defaults and named by each feature that needs the table of what a peer was told
+- crates/wz-capi-coop/build.rs: wz_counts_others and wz_initial_final need declare
+- crates/wz-capi-coop/src/engine.rs, crates/wz-capi-coop/src/engine/direct.rs, crates/wz-capi-coop/src/engine/dropped.rs, crates/wz-capi-coop/src/engine/faces_added.rs, crates/wz-capi-coop/src/engine/gossip.rs, crates/wz-capi-coop/src/engine/registry.rs, crates/wz-capi-coop/src/engine/registry/placed.rs, crates/wz-capi-coop/src/engine/replay.rs: what reads or tells a declaration is of that feature, and each door answers NotBuilt without it
+- crates/wz-capi-coop/tests/no_declare.rs and crates/wz-capi-coop/tests/support/coop_read.rs: the two tests of the form without declare, over a fed link
+- crates/wz/Cargo.toml, crates/wz-zenoh/Cargo.toml, crates/wz-capi-c/Cargo.toml, crates/wz-capi-pico/Cargo.toml: each names declare where it builds the engine
+- scripts/lib/nondefault_test_legs.toml: a leg for the new form, and declare in the forms without defaults whose tests declare
+- docs/design/codec-catalog-on-coop.md: step 4 built, with the floor stated
+'''
+verification = '''
+- wz-capi-coop --no-default-features --features push,runtime-plan,std --test no_declare: 2 passed
+- the same two under a mutation each (the refusal of an entity removed; a passed-over Declare that ends the session): 2 failed
+- wz-capi-coop tests::push_runs in the form without defaults with rx-key-plans: 24 passed, before the last merge of main
+- clippy of the engine by default, with every feature and without declare: 0 on the tip
+- size-verdict against the merge base: nostd +0/+0 and pdef +0/+0; api and ship were still being measured when this was written
+'''
+carry = '''
+- The probe of the codec catalog still stands on the tokio engine; Layer F reads the floors once when it moves
+- Codecs whose floors that reading replaces: frame, fragment, init-body, open-body, close, push, declare, request, response, response-final, scout, hello
+- A facade build that accepts links holds the Declare still, as session-unicast-accept answers an Interest
+'''
