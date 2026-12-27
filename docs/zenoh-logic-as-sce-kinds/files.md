@@ -1304,7 +1304,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/serial_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/session/admin_declarations.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/admin_space.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/session/arrival.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/buffered.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/decl_listener.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/frame_offer.rs` | S4 | |

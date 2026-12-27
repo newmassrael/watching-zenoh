@@ -782,35 +782,6 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
     })
 }
 
-/// [`any_local_queryable`] over every row, whatever origin it accepts.
-#[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
-    rows: &R,
-    query_keyexpr: &str,
-    require_complete: bool,
-) -> bool {
-    rows.any_row(|queryable| {
-        if require_complete {
-            // `shared-application-half` holds no watch without `session-matching`, which
-            // forwards `keyexpr-includes`; see `any_local_queryable`.
-            #[cfg(feature = "keyexpr-includes")]
-            {
-                queryable.complete
-                    && crate::keyexpr_canon::keyexpr_includes_as_canon(
-                        queryable.pattern,
-                        query_keyexpr,
-                    )
-            }
-            #[cfg(not(feature = "keyexpr-includes"))]
-            {
-                false
-            }
-        } else {
-            crate::keyexpr_match::keyexpr_intersects(queryable.pattern, query_keyexpr)
-        }
-    })
-}
-
 /// Send through `sink` the interest-response chain a peer through the face of `to` is owed for
 /// its QUERYABLE `Interest` `interest_id` on `pattern` (`None` asks every key), out of `rows`:
 /// one declaration stamped with the interest's id for each queryable whose links admit `to` and
@@ -918,11 +889,6 @@ pub trait LocalQueryables {
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool;
 
-    /// [`Self::has_local_queryable`] counting every queryable whatever origin it accepts: the
-    /// local half of a matching criterion that counts as zenoh's session does.
-    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool;
-
     /// Send through `sink` the interest-response chain a peer's QUERYABLE `Interest` is owed
     /// (this module's `answer_queryable_interest` says what it is): how many declarations.
     #[cfg(all(
@@ -964,11 +930,6 @@ impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
         any_local_queryable(&self.queryables, query_keyexpr, require_complete)
     }
 
-    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
-        any_local_queryable_any_origin(&self.queryables, query_keyexpr, require_complete)
-    }
-
     #[cfg(all(
         feature = "alloc",
         feature = "declare-queryable",
@@ -1005,11 +966,6 @@ impl<L: LocalQueryables> LocalQueryables for &mut L {
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
         (**self).has_local_queryable(query_keyexpr, require_complete)
-    }
-
-    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
-        (**self).has_local_queryable_any_origin(query_keyexpr, require_complete)
     }
 
     #[cfg(all(
@@ -2150,8 +2106,8 @@ pub struct QueryPeer {
     /// (decision D12): handed to every matched queryable as [`QueryRef::requester`]. All zero
     /// bytes, which no zid is, when none was proved, so a face of zero bytes has proved none.
     requester: [u8; 16],
-    /// The link of this face, which the queryables of an application half that several faces
-    /// share answer a query from or not (`RowLinks::admits`). Zero-sized without that half.
+    /// The link of this face, which the queryables of a table several faces share answer a query
+    /// from or not (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
     /// The most bytes of selector parameters (`QUERY_PARAMETERS_MAX_BYTES`) a query from a peer
     /// may carry for a queryable to run it: what the creator of the session resolved
@@ -2280,8 +2236,8 @@ impl QueryPeer {
         }
     }
 
-    /// Say which link this face came in on, which the queryables of an application half that
-    /// several faces share answer its queries by.
+    /// Say which link this face came in on, which the queryables of a table several
+    /// faces share answer its queries by.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
@@ -2504,19 +2460,6 @@ impl<C> QueryableRegistry<C, Profile> {
 }
 
 impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
-    /// Number every queryable from here on from `ids`: what a holder whose tables share one
-    /// count gives each of them. A registry numbered from a count it took none of its earlier ids
-    /// from may declare under an id it declared under already, so the holder gives the registry
-    /// its count before the registry declares anything.
-    pub fn number_from(&mut self, ids: I) {
-        debug_assert_eq!(
-            self.queryables.len(),
-            0,
-            "a registry is given its count before it declares anything"
-        );
-        self.ids = ids;
-    }
-
     /// R311gb-3b — register an explicit [`QuerySink`] for a keyexpr
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedQuerySink` heap closure on AP, a
@@ -7697,7 +7640,7 @@ mod tests {
     /// A peer's queryable interest is answered with the queryables its face may be told of: one
     /// restricted to another link is left out of the answer.
     #[cfg(all(
-        feature = "shared-application-half",
+        feature = "link-sets",
         feature = "alloc",
         feature = "declare-queryable",
         any(feature = "liveliness-token", feature = "declare-subscriber")
@@ -7766,7 +7709,7 @@ mod tests {
 
     /// A peer's query reaches a queryable restricted to some links only through a face whose link
     /// the restriction names, and the session's own query reaches it whatever its links.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_peers_query_reaches_a_restricted_queryable_only_through_a_named_face() {
         use crate::link_restriction::{LinkRestriction, LinkSlot};
@@ -8735,40 +8678,6 @@ mod local_matching_tests {
         assert!(
             !reg.has_local_matching("garden/temp", false),
             "a non-intersecting keyexpr is not a match",
-        );
-    }
-
-    /// A `Locality::Remote` queryable is NOT a local match — it declines
-    /// the loopback origin, so `Queryable::matches` would not fire it
-    /// either and a `true` here would predict a delivery that never
-    /// happens. pico applies the same filter before counting
-    /// (`_z_locality_allows_local(queryable->_allowed_origin)`,
-    /// `vendor/zenoh-pico/src/net/filtering.c:146`); zenoh reads only the
-    /// keyexpr, and this atom's `P=` is pico.
-    /// A criterion that counts as zenoh's session does sees a queryable that answers peers
-    /// alone, and still asks a complete one of a complete target. Red on
-    /// `QuerierCriterion::matches_local` asking `has_local_queryable` whatever
-    /// `local_any_origin` says, or on `any_local_queryable_any_origin` dropping the
-    /// completeness gate.
-    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
-    #[test]
-    fn a_criterion_of_any_origin_counts_a_queryable_that_answers_peers_alone() {
-        use crate::declare::queryable::QuerierCriterion;
-        let mut reg = QueryableRegistry::new();
-        reg.register_with_locality("home/temp", Locality::Remote, |_q, _r| {})
-            .expect("no quota is stated on this table");
-        let pico = QuerierCriterion::new("home/temp", Locality::Any, false).expect("a short key");
-        assert!(
-            !pico.matches_local(&reg),
-            "the pico rule counts only queryables that answer the session"
-        );
-        assert!(pico.clone().with_local_any_origin(true).matches_local(&reg));
-        let complete = QuerierCriterion::new("home/temp", Locality::Any, true)
-            .expect("a short key")
-            .with_local_any_origin(true);
-        assert!(
-            !complete.matches_local(&reg),
-            "an incomplete queryable answers no complete target"
         );
     }
 

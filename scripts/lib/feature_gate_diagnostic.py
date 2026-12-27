@@ -345,9 +345,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # the census now states in terms: its five sites are `cfg_attr`
             # derives, which are not gates (see `is_cfg_attr` there).
             "dissect-serde",
-            # `liveliness-subscriber` LEFT this list for `DEFERRED`, by the R2386 route: the keys
-            # the faces hold that a history subscriber is replayed, `slot_observer::TokenPresence`,
-            # are a `pub` type behind `all(shared-application-half, liveliness-subscriber)`.
+            "liveliness-subscriber",
             # `no_std` LEFT this list for `DEFERRED` below, by the route `declare-keyexpr`
             # took: the claim held until `pub mod hlc` was put behind
             # `any(target_has_atomic = "64", feature = "no_std")`, a compound cfg, and the
@@ -1139,10 +1137,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "query-consolidation",
                 "query-queryable",
                 "query-timeout",
-                # `liveliness-subscriber` MOVED HERE from `NO_PUBLIC_PATH` (see the note
-                # there): its one public site is `slot_observer::TokenPresence`, behind
-                # `all(shared-application-half, liveliness-subscriber)`.
-                "liveliness-subscriber",
                 # `rx-path-counts` gates the receive's count of the paths its units took
                 # (`unicast_rx::RxPathCounts` and its accessor), which only a receive in place
                 # has: each site is behind `all(rx-in-place, rx-path-counts)`.

@@ -87,7 +87,7 @@ impl EntityIdSource for OwnEntityIds {
 }
 
 /// A count of entity ids its holders take from through a shared borrow: the tables of one session,
-/// or every link and table of a node ([`NodeIds`]).
+/// or every link of a node ([`NodeIds`]).
 pub trait SharedEntityIds {
     /// The id [`Self::take`] hands out next, `None` once every one has been handed out.
     fn next(&self) -> Option<EntityId>;
@@ -129,10 +129,8 @@ impl<S: SharedEntityIds + ?Sized> EntityIdSource for alloc::sync::Arc<S> {
     }
 }
 
-/// The ids a node numbers its entities and its interests by, from one counter every link and
-/// every table of the node takes them from (`SessionLinkActions::share_node_ids`): no two of them
-/// hand out one id, and a row of the application half the node's faces share is named alike on
-/// every link. zenoh's runtime issues entity and interest ids from one space
+/// The ids a node numbers its entities and its interests by, from one counter every holder of
+/// it takes them from: no two of them hand out one id. zenoh's runtime issues entity and interest ids from one space
 /// (`zenoh/src/net/runtime/mod.rs` @ `next_id: AtomicU32::new(1), // 0 is reserved for routing core`):
 /// from 1, and here refused once every `u32` has been handed out rather than wrapped onto an id a
 /// live declaration holds.
