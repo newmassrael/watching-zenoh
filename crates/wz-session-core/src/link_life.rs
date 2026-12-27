@@ -2989,7 +2989,6 @@ mod state_look_tests {
             matching: MatchingRead::default(),
             replay_pacing: None,
             plane: (),
-            gets: (),
             holds: (),
         }
     }
