@@ -7369,9 +7369,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// room kept for it on the place and gone on with when it comes back, the chain waiting for
     /// room within the message's one deadline with nothing held
     /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
-    /// of the session while the chain is kept; the chain goes on only with the message it was cut
-    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
-    /// a chain of its own. It comes back to the place before it ends
+    /// of the session while the chain is kept, and is its message's too: a sender sends one message
+    /// under it, and one it comes back with in another length has the chain cut and is sent as a
+    /// chain of its own. A name of more than one message says so
+    /// ([`crate::tx_deadline::MANY_MESSAGES`]), and a control message and an answer written before
+    /// ([`Self::send_written_reply`]), which leave ahead of the sender's own, are told by their
+    /// bytes whatever the name says. It comes back to the place before it ends
     /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]
@@ -12469,7 +12472,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Made once, where the push first has something to wait for, on the conduit's lock: a message
         // that joins the frame open for it, or opens one of a link that answers its room at once,
         // waits for nothing, and its sender reads no lease.
-        let make = move || self.deadline_at(stage, droppable);
+        let control = conduit.priority == Priority::Control;
+        let make = move || self.deadline_at(stage, droppable, control);
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -12538,11 +12542,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// where `droppable`: read off words of the session, with no lock taken under the conduit's.
     /// Whichever way it asks, the sender that comes back for its message is named: only a probe
     /// keeps a chain by the name and only a spent send cuts another's by it, and a send that waits
-    /// goes on with its own.
+    /// goes on with its own. A `control` message is not the one its sender names: a declaration the
+    /// link is owed is written ahead of it, under its name.
     // Out of line: a push on a link that answers its room at once makes none.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    fn deadline_at(&self, stage: DispatchStage, droppable: bool) -> PushDeadline {
+    fn deadline_at(&self, stage: DispatchStage, droppable: bool, control: bool) -> PushDeadline {
         let conf = &self.params.tx_queue;
         let deadline = {
             #[cfg(feature = "alloc")]
@@ -12571,8 +12576,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
         } else {
-            deadline.of_sender(self.chain_sender())
+            let sender = self.chain_sender();
+            deadline.of_sender(if control {
+                crate::tx_deadline::of_many_messages(sender)
+            } else {
+                sender
+            })
         };
+        #[cfg(not(feature = "tx-kept-chain"))]
+        let _ = control;
         deadline
     }
 
@@ -19319,7 +19331,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
     /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
     /// the caller asks for room (`Self::set_room_ask`). What its dispatch answered: an error where
-    /// it reached no wire, its frame let go of past its wait among them.
+    /// it reached no wire, its frame let go of past its wait among them. A sender that waits for
+    /// room sends it ahead of the message it names (`Self::set_chain_sender`), so a chain kept of
+    /// it is told by its bytes.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
@@ -19330,6 +19344,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
+        #[cfg(feature = "tx-kept-chain")]
+        let named =
+            self.set_chain_sender(crate::tx_deadline::of_many_messages(self.chain_sender()));
         let sent = self
             .dispatch_answer(
                 DispatchStage::FRESH,
@@ -19342,6 +19359,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
             )
             .map(|_| ());
+        #[cfg(feature = "tx-kept-chain")]
+        self.set_chain_sender(named);
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
             return sent.and(self.flush_express(qos.priority()));
