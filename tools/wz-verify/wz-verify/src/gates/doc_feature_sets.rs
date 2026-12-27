@@ -181,8 +181,6 @@ docs carry are measured in the dependency; the residue is a crate's links INTO i
 Usage:
     doc_feature_sets.py <crate>            one line per largest set: `<label> <cargo argument>...`
     doc_feature_sets.py --reduced <crate>  the same, one line per reduced configuration
-    doc_feature_sets.py --clippy <crate>   one line per largest set: `<label>`, the target
-                                           selectors it builds, then its cargo arguments
     doc_feature_sets.py --tests <crate>    one line per largest set: `<label>`, then the
                                            `cargo test` arguments that list its tests; the label
                                            alone for a set whose targets build no test
@@ -1636,7 +1634,6 @@ fn workspace_package(packages: &[J], crate_name: &str) -> Result<J, Report> {
 enum Mode {
     Largest,
     Reduced,
-    Clippy,
     Tests,
 }
 
@@ -1652,7 +1649,6 @@ fn configurations(
     Ok(match mode {
         Mode::Largest => some(cargo_arguments(package)?),
         Mode::Reduced => some(reduced_arguments(package, packages, corpus)?),
-        Mode::Clippy => some(clippy_arguments(package)?),
         Mode::Tests => test_arguments(package)?,
     })
 }
@@ -2549,7 +2545,6 @@ impl Gate for DocFeatureSets {
         }
         let (mode, rest) = match argv.first().map(String::as_str) {
             Some("--reduced") => (Mode::Reduced, &argv[1..]),
-            Some("--clippy") => (Mode::Clippy, &argv[1..]),
             Some("--tests") => (Mode::Tests, &argv[1..]),
             _ => (Mode::Largest, argv),
         };
@@ -2659,6 +2654,20 @@ mod tests {
         read.sort();
         built.sort();
         assert_eq!(read, built);
+    }
+
+    #[test]
+    fn doc_feature_sets_answers_a_crate_and_its_two_modes_alone() {
+        // No tree: a mode it answers says so of the workspace, and one it does not is a usage error first.
+        let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
+        let usage = |mode: &str| {
+            let argv = [mode, "wz-session-core"].map(String::from);
+            GATE.main(&cx, &argv).stderr.contains("Usage:")
+        };
+        assert_eq!(
+            ["--reduced", "--tests", "--clippy"].map(usage),
+            [false, false, true]
+        );
     }
 
     #[test]

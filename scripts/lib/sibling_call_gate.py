@@ -10,10 +10,10 @@
 ## Why
 
 A landing gave a function of `land_preflight.py` another argument. `queue_forms.py` calls it with three, and
-judging a form that broke then ended in a TypeError on main. Its selftest says so in seconds, but before a landing
-a module's selftest runs where its own source changes, or where it declares what it reads
-(`changed_gate_selftests.py`), and four of some two hundred and forty declare it. Python reads a call only when
-it makes it, so nothing else says before a landing that a call and what it calls disagree. This reads them all.
+judging a form that broke then ended in a TypeError on main. Before a landing the selftest of a module that imports
+a changed one runs only where it is a short one of the static gates' lane (`changed_gate_selftests.py`), and says what
+its cases call. Python reads a call only when it makes it, so nothing else says before a landing that a call and what
+it calls disagree. This reads them all.
 
 ## What is judged
 

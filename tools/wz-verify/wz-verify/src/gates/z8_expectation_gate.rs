@@ -328,14 +328,21 @@ pub fn grade(
     (failures, notes)
 }
 
-/// One program of a scenario: `stand` stays up to the end, `run` is waited for `seconds`.
-#[derive(Clone, Debug, PartialEq)]
+/// One program of a scenario: `stand` stays up to the end or its stop, `run` is waited for.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
     pub name: String,
     pub mode: String,
-    pub seconds: f64,
     pub program: String,
     pub args: Vec<String>,
+}
+
+/// One step of a scenario: the `start` of a role, the wait until it `says` `text`, or its `stop`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub role: String,
+    pub act: String,
+    pub text: String,
 }
 
 /// What a role must show: `=` or `>=` a count of lines that contain `text`, or `exit` a status.
@@ -348,9 +355,10 @@ pub struct Observation {
 }
 
 /// One row of the examples table.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scenario {
     pub roles: Vec<Role>,
+    pub steps: Vec<Step>,
     pub observations: Vec<Observation>,
     pub status: String,
     pub lane: bool,
@@ -359,10 +367,14 @@ pub struct Scenario {
 
 static ROLE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"^([a-z][a-z0-9_]*):(stand|run)(?::(\d+(?:\.\d+)?))?=(z_[a-z0-9_]+)(?:\s+(.*))?$",
+        r"^([a-z][a-z0-9_]*):(stand|run)=(z_[a-z0-9_]+)(?:\s+(.*))?$",
         pyre::NONE,
     )
 });
+static WAIT: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([a-z][a-z0-9_]*):(?:says=(\S.*)|stop)$", pyre::NONE));
+/// The argument by which an example listens at an endpoint.
+const LISTENS: &str = "-l";
 static OBSERVATION: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"^([a-z][a-z0-9_]*)\s+(?:(>=|=)(\d+)\s+(\S.*)|exit\s+(-?\d+))$",
@@ -447,47 +459,70 @@ fn check_placeholders(text: &str, number: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// `float(seconds)` of the digits the role pattern took.
-fn seconds(text: &str) -> f64 {
-    text.parse().unwrap_or(0.0)
-}
-
-fn parse_roles(cell: &str, number: usize) -> Result<Vec<Role>, String> {
+/// The roles of a row and the steps it takes with them, in order.
+fn parse_roles(cell: &str, number: usize) -> Result<(Vec<Role>, Vec<Step>), String> {
     let mut roles: Vec<Role> = Vec::new();
+    let mut steps = Vec::new();
+    let step = |role: &str, act: &str, text: &str| Step {
+        role: role.to_string(),
+        act: act.to_string(),
+        text: text.to_string(),
+    };
+    // The roles that stand, and the listener no line of any role was waited for since it started.
+    let mut standing: BTreeSet<String> = BTreeSet::new();
+    let mut unheard: Option<String> = None;
     for part in cell.split(SEPARATOR).map(py::strip) {
+        if let Some(waited) = WAIT.match_(part) {
+            let name = waited.g(1);
+            if !standing.contains(name) {
+                return Err(format!(
+                    "line {number}: the step {} names a role that does not stand there",
+                    py_str(part)
+                ));
+            }
+            if let Some(text) = waited.get(2) {
+                check_placeholders(text, number)?;
+                steps.push(step(name, "says", text));
+                unheard = None;
+            } else {
+                standing.remove(name);
+                steps.push(step(name, "stop", ""));
+            }
+            continue;
+        }
         let Some(m) = ROLE.match_(part) else {
             return Err(format!(
-                "line {number}: role {} is neither `NAME:stand=PROGRAM ARGS` nor \
-                 `NAME:run:SECONDS=PROGRAM ARGS`",
+                "line {number}: step {} is none of `NAME:stand=PROGRAM ARGS`, \
+                 `NAME:run=PROGRAM ARGS`, `NAME:says=TEXT`, `NAME:stop`",
                 py_str(part)
             ));
         };
-        let (name, mode, secs, program, rest) = (m.g(1), m.g(2), m.get(3), m.g(4), m.get(5));
-        if mode == "run" && secs.is_none() {
-            return Err(format!(
-                "line {number}: the run role {name} does not say how many seconds it may run"
-            ));
-        }
-        if mode == "stand" && secs.is_some() {
-            return Err(format!(
-                "line {number}: the stand role {name} runs to the end of the scenario and takes no \
-                 seconds"
-            ));
-        }
+        let (name, mode, program, rest) = (m.g(1), m.g(2), m.g(3), m.get(4));
         if roles.iter().any(|role| role.name == name) {
             return Err(format!("line {number}: the role {name} is declared twice"));
         }
         let args = shlex_split(rest.unwrap_or(""))?;
         check_placeholders(&args.join(" "), number)?;
+        if mode == "stand" {
+            standing.insert(name.to_string());
+            if args.iter().any(|arg| arg == LISTENS) {
+                unheard = Some(name.to_string());
+            }
+        } else if let Some(listener) = &unheard {
+            return Err(format!(
+                "line {number}: the run role {name} starts before a `says` step tells that \
+                 {listener} listens"
+            ));
+        }
         roles.push(Role {
             name: name.to_string(),
             mode: mode.to_string(),
-            seconds: secs.filter(|s| !s.is_empty()).map_or(0.0, seconds),
             program: program.to_string(),
             args,
         });
+        steps.push(step(name, "start", ""));
     }
-    Ok(roles)
+    Ok((roles, steps))
 }
 
 fn parse_observations(
@@ -572,12 +607,13 @@ pub fn parse_examples_table(text: &str) -> Result<Vec<(String, Scenario)>, Strin
         if rows.iter().any(|(n, _)| n == name) {
             return Err(format!("line {number}: {name} is declared twice"));
         }
-        let roles = parse_roles(roles_cell, number)?;
+        let (roles, steps) = parse_roles(roles_cell, number)?;
         let observations = parse_observations(observe_cell, &roles, number)?;
         rows.push((
             name.to_string(),
             Scenario {
                 roles,
+                steps,
                 observations,
                 status: status.to_string(),
                 lane: lane == "yes",
@@ -860,14 +896,14 @@ fn selftest_subject() -> Result<(), String> {
 fn selftest_examples() -> Result<(), String> {
     let text = concat!(
         "# scenarios\n",
-        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; put:run:10=z_put -e {ep}\t",
+        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; sub:says=Press ; put:run=z_put -e {ep}\t",
         "sub =1 >> [Subscriber] Received PUT ('demo/example/zenoh-rs-put': 'Put from Rust!') ; put exit 0\t",
         "same\tyes\tmeasured\n",
-        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:run:6=z_pub -e {ep} -p 'a b;c'\t",
+        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:stand=z_pub -e {ep} -p 'a b;c' ; pub:says=at {port} ; pub:stop\t",
         "sub >=3 Received PUT ('demo/example/zenoh-rs-pub': '[\tdiffers\tno\tthe count\n",
-        "scout\tsub:stand=z_sub -l {ep} ; scout:run:5=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t",
+        "scout\tsub:stand=z_sub -l {ep} ; sub:says=Press ; scout:run=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t",
         "unmeasured\tno\tnot measured\n",
-        "forward\tf:stand=z_forward -l {ep} ; put:run:10=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n",
+        "forward\tf:stand=z_forward -l {ep} ; f:says=Forwarding ; put:run=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n",
     );
     let fail = |what: &str| Err(format!("AssertionError: {what}"));
     let rows = parse_examples_table(text)?;
@@ -881,20 +917,46 @@ fn selftest_examples() -> Result<(), String> {
         Role {
             name: "sub".into(),
             mode: "stand".into(),
-            seconds: 0.0,
             program: "z_sub".into(),
             args: strings(&["-l", "{ep}", "--no-multicast-scouting"]),
         },
         Role {
             name: "put".into(),
             mode: "run".into(),
-            seconds: 10.0,
             program: "z_put".into(),
             args: strings(&["-e", "{ep}"]),
         },
     ];
     if put_sub.roles != roles {
         return fail("the put_sub roles");
+    }
+    let steps = |of: &[(&str, &str, &str)]| {
+        of.iter()
+            .map(|(role, act, text)| Step {
+                role: role.to_string(),
+                act: act.to_string(),
+                text: text.to_string(),
+            })
+            .collect::<Vec<_>>()
+    };
+    if put_sub.steps
+        != steps(&[
+            ("sub", "start", ""),
+            ("sub", "says", "Press"),
+            ("put", "start", ""),
+        ])
+    {
+        return fail("the put_sub steps");
+    }
+    if rows[1].1.steps
+        != steps(&[
+            ("sub", "start", ""),
+            ("pub", "start", ""),
+            ("pub", "says", "at {port}"),
+            ("pub", "stop", ""),
+        ])
+    {
+        return fail("the pub_sub steps");
     }
     let observations = vec![
         Observation {
@@ -931,7 +993,7 @@ fn selftest_examples() -> Result<(), String> {
             return fail(&format!("accepted {}", py_str(bad)));
         }
     }
-    parse_examples_table("a\ts:run:5=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")?;
+    parse_examples_table("a\ts:run=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")?;
     let expected: BTreeMap<String, String> = rows
         .iter()
         .map(|(n, row)| (n.clone(), row.status.clone()))
@@ -1029,10 +1091,17 @@ const BAD_SCENARIOS: &[&str] = &[
     "A\tsub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
     "a\tsub:stand=z_sub\tsub exit 0\tmaybe\tyes\tx\n",
     "a\tsub:stand=z_sub\tsub exit 0\tsame\tsometimes\tx\n",
-    "a\tsub:run=z_sub\tsub exit 0\tsame\tyes\tx\n",
-    "a\tsub:stand:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+    "a\tsub:run:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+    // A program dialled before the one that listens has said it does.
+    "a\tsub:stand=z_sub -l {ep} ; put:run=z_put -e {ep}\tsub exit 0\tsame\tyes\tx\n",
+    // A step of a role that does not stand: not started, waited for already, and stopped already.
+    "a\tsub:says=Press ; sub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
+    "a\tput:run=z_put ; put:stop\tput exit 0\tsame\tyes\tx\n",
+    "a\tsub:stand=z_sub ; sub:stop ; sub:says=Press\tsub exit 0\tsame\tyes\tx\n",
+    "a\tsub:stand=z_sub ; sub:says=\tsub exit 0\tsame\tyes\tx\n",
+    "a\tsub:stand=z_sub ; sub:says=at {where}\tsub exit 0\tsame\tyes\tx\n",
     "a\tsub:stand=sub\tsub exit 0\tsame\tyes\tx\n",
-    "a\tsub:stand=z_sub ; sub:run:1=z_put\tsub exit 0\tsame\tyes\tx\n",
+    "a\tsub:stand=z_sub ; sub:run=z_put\tsub exit 0\tsame\tyes\tx\n",
     "a\tsub:stand=z_sub -l {prot}\tsub exit 0\tsame\tyes\tx\n",
     "a\tsub:stand=z_sub\tpub exit 0\tsame\tyes\tx\n",
     "a\tsub:stand=z_sub\tsub ~1 text\tsame\tyes\tx\n",
@@ -1174,9 +1243,12 @@ declares the scenario and its verdict:
 
     name <TAB> roles <TAB> observe <TAB> status <TAB> lane <TAB> reason
 
-`roles` are started in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
-stays up until the scenario ends (it is given a moment to come up before the next one starts), and
-`NAME:run:SECONDS=PROGRAM ARGS` starts one and waits for it to end, stopping it after SECONDS.
+`roles` are steps taken in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
+stays up until the scenario ends or its `NAME:stop`, `NAME:run=PROGRAM ARGS` starts one and waits for
+it to end by itself, `NAME:says=TEXT` waits until a line of the role's output contains TEXT, and
+`NAME:stop` interrupts a standing role and waits for its end. No step waits for a time: a program that
+listens says it stands before a `run` may dial it, so a row that starts a `run` with no `says` since
+its last listener started is refused. The scenario ends once `observe` is shown.
 `observe` is what the scenario must show, separated by ` ; `: `ROLE =N TEXT` (exactly N lines of
 the role's output contain TEXT), `ROLE >=N TEXT` (at least N do) and `ROLE exit N` (the role ended
 by itself with status N). `{ep}` in an argument or a text is the scenario's endpoint
