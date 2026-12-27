@@ -193,3 +193,120 @@ fn a_step_before_the_time_to_dial_again_turns_no_row_and_holds_nothing() {
         });
     });
 }
+
+/// Two reads of one session (`concurrent-reads`), each on a thread of the model checker's run, as
+/// one of them dials the lost link again: every schedule of one preemption, and a sample of the
+/// others (`every_schedule`).
+#[cfg(all(wz_leaders, feature = "model"))]
+mod searches {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::SessionDrive;
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+    use wz_runtime_coop::ClockSource;
+
+    use super::super::sim::{
+        answer_told_dials, beside_a_later_idle_wait, every_schedule, DialPlan, Dials,
+    };
+    use super::super::{CatchAll, Command};
+    use crate::CoopConfig;
+
+    /// The bound of a read's wait, past everything a search does.
+    const WAIT_MS: u32 = 10_000;
+
+    /// Answer each dial of `dials` past the first `told` inside the first wait at rest once it is
+    /// under way, as a network answers a dial while the session's read sleeps.
+    fn answer_dials_past(told: usize, dials: Dials) {
+        let begun = dials.clone();
+        beside_a_later_idle_wait(
+            move || begun.count() > told,
+            move || {
+                answer_told_dials();
+                answer_dials_past(dials.count(), dials);
+            },
+        );
+    }
+
+    /// A dial one read begins while another waits in the seat is answered to the read that waits: it
+    /// gathered its wait with the face's row lent to the read that dials, so its wait holds no
+    /// entry of the dial. The row given back wakes it (`Session::back_off_seat`), and it puts the
+    /// session's entries anew, that dial's among them (`LinkSupervisor::dial_answers`). The session
+    /// then stands on its link again with no wait's bound spent, in every order of the two reads.
+    /// CONTROL: in some schedule the read slept with the dial begun and its row not given back.
+    /// Turned red by a row given back that wakes a wait only for a link's own entry, and by a wait
+    /// that keeps the entries it put while the row was lent: the dial's answer is then nobody's
+    /// until the read's bound is over.
+    #[test]
+    fn a_dial_one_read_begins_is_answered_to_the_read_that_waits_beside_it() {
+        /// More steps than losing the link and dialling it again take.
+        const STEPS: usize = 8;
+        let beside_a_dial = Arc::new(AtomicUsize::new(0));
+        let seen = beside_a_dial.clone();
+        every_schedule(move |sim| {
+            let dials = Dials::new();
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_dialling_read_by_several(
+                sim.config().with(|config| CoopConfig {
+                    idle_wait_ms: WAIT_MS,
+                    lease_ms: u64::from(WAIT_MS) * 10,
+                    redial_ms: Some(core::num::NonZeroU64::MIN),
+                    ..config
+                }),
+                &dials,
+            );
+            dials.plan(DialPlan::MadeWhenTold);
+            router.send(Command::Close);
+            drop(router);
+            let _router = sim.stand_in(CatchAll::None);
+            sim.waits_block();
+            let (stepping, stepped) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let gave_back = Arc::new(AtomicBool::new(false));
+            {
+                let (stepped, dials, seen) = (stepped.clone(), dials.clone(), seen.clone());
+                let gave_back = gave_back.clone();
+                sim.beside_idle_wait(
+                    || true,
+                    move || {
+                        if dials.count() > 0 && !gave_back.load(Ordering::SeqCst) {
+                            seen.fetch_add(1, Ordering::SeqCst);
+                        }
+                        stepped.park();
+                        answer_dials_past(0, dials);
+                    },
+                );
+            }
+            let start = sim.clock().now_us();
+            scope(|threads| {
+                threads.spawn(|| {
+                    // The other read begins once this one runs, so one change of threads puts it
+                    // anywhere in these steps.
+                    stepping.unpark();
+                    for _ in 0..STEPS {
+                        if dials.count() > 0 {
+                            break;
+                        }
+                        let _ = SessionDrive::step_once(&*engine, 0);
+                    }
+                    gave_back.store(true, Ordering::SeqCst);
+                    stepped.unpark();
+                });
+                stepping.park();
+                sim.reads_until(&engine, "the session to stand on its link again", || {
+                    let spent_ms = (sim.clock().now_us() - start) / 1_000;
+                    assert!(
+                        spent_ms < u64::from(WAIT_MS),
+                        "{} dials begun and none answered to a read in {spent_ms} ms",
+                        dials.count()
+                    );
+                    engine.faces_up() == 1
+                });
+            });
+        });
+        assert!(
+            beside_a_dial.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept before the dial's row came back"
+        );
+    }
+}
