@@ -108,7 +108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .waits()
             .between_calls(&mut || self.standing.0.take_left());
         let left = lock(&self.let_go_later).take();
-        self.deliveries.hand(|| {
+        self.deliveries.within(|| {
             for one in left {
                 match one {
                     LetGoLater::Row(row, word) => {

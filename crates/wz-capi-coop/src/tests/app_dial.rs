@@ -104,7 +104,7 @@ impl Client {
         let links =
             app_links(SessionTransport::new(transport.clone(), &config.limits)).waited_by_owner();
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let engine = config
