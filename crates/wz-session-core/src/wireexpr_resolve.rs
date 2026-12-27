@@ -528,13 +528,6 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         self.shared().and_then(|ids| ids.key_of(id))
     }
-
-    /// No dictionary in a build without the shared key ids.
-    #[cfg(not(feature = "shared-key-ids"))]
-    #[inline(always)]
-    fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
-        None
-    }
 }
 
 impl<'a, P: Storage> OwnSpace<'a, P> {
@@ -1940,15 +1933,22 @@ where
     } else {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        let lent = peer.or_else(|| pair.half.shared_literal(id));
-        if lent.is_some() && suffix_opt.is_none() && home == KeyHome::Lent {
-            return Ok(lent);
-        }
-        // The dictionary beside our own space given apart is lent for no longer than that space:
-        // copied out of it, as a literal of the space is.
-        let Some(base) = lent.or_else(|| apart.and_then(|apart| apart.shared_literal(id))) else {
+        let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
+            // The dictionary beside our own space given apart, which is lent for no longer than that
+            // space: copied out of it, as a literal of the space is.
+            #[cfg(feature = "shared-key-ids")]
+            if let Some(base) = apart.and_then(|apart| apart.shared_literal(id)) {
+                out.push_str(base).map_err(|_| KeyexprPastBound)?;
+                if let Some(suffix) = suffix_opt {
+                    out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
+                }
+                return Ok(Some(out.into_str()));
+            }
             return Ok(None);
         };
+        if suffix_opt.is_none() && home == KeyHome::Lent {
+            return Ok(Some(base));
+        }
         out.push_str(base).map_err(|_| KeyexprPastBound)?;
     }
     if let Some(suffix) = suffix_opt {
