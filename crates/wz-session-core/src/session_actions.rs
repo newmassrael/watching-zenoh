@@ -11893,8 +11893,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether a reliable `head` the gate admitted `missing` numbers past its channel is the
     /// peer's first frame on a streamed link since its Open seeded the gates. A peer may number
     /// that frame from where its own sending stood rather than from the `initial_sn` its Open
-    /// announced, so the jump loses nothing of this link; a datagram link, a later frame or one
-    /// after a frame of another channel is judged as any gap is.
+    /// announced, so the jump loses nothing of this link; a datagram link, a later frame, one
+    /// after a frame of another channel or one after an old frame the gate dropped
+    /// (`drive::refuse_frame`, which lets go of the announced number) is judged as any gap is.
     #[cfg(feature = "codec-frame")]
     pub(crate) fn first_frame_since_open(
         &self,
