@@ -65,6 +65,15 @@ nothing and ends in seconds: the selection runs before a landing (`land_prefligh
 an arm that builds, as Layer C1bn's probes do, has no place. A module that declares nothing
 is selected by its own source alone, as before.
 
+## What imports a changed module is asked too
+
+A module with no table is asked where a module it imports by name changes, one step up and no further: f4c0d61a446 took
+an attribute from a class of `gate_ledger.py`, a class of `dll_lanes.py` stood on that one, and only the selftest of
+`dll_lanes.py` said so, in Layer C0 after the landing (`importers`). Of the 354 items that changed a module in the three days to
+2026-12-27, half would have asked for 5 more selftests or fewer and the widest for 191; by the seconds each took a hosted
+runner, eight at once end within 6 s, and within 21 s at the widest. Those are the selftests that are a leg of the static gates' lane (Layer
+C0), which build nothing, less the thirteen of `LONG`, which take longer than all the others together; a line names those left out.
+
 ## A declaration is measured, not believed (`--check`)
 
 `--check` holds every declaration of the tree: a literal table of arms the module accepts,
@@ -112,7 +121,7 @@ nowhere, so presence would run it with an argument it refuses.
 
 It runs the arms selected and nothing wider: a module's `--check` runs here only where the
 module declares it, and a changed module with neither a `--selftest` arm nor a declaration
-is not a member. A module that declares nothing is not selected by what it imports either, nor
+is not a member. A module that declares nothing is selected by no module it reaches through another, nor
 a shell script by what it sources: whether its selftest builds, or takes minutes, is not known
 until it declares. A gate whose `--check` takes more than half a minute and reads the crates or the
 scripts declares none, since nearly every change would wait for it: Layer C0 asks those.
@@ -403,6 +412,41 @@ class Arm(NamedTuple):
     why: str
 
 
+#: The dispatch script and the lane of the static gates in it, whose legs build nothing: the selftests of the modules that
+#: declare nothing are asked by no other lane before a landing.
+RUNCI, STATIC_LANE = "scripts/run-ci.sh", "layer_c0_test_discipline"
+#: The selftests that took a hosted runner of four cores 20 s to 309 s on 2026-12-26, and those that take one minutes each
+#: (`gate_turn.SLOW`): before a landing they are asked for where their own source changes alone.
+LONG = frozenset({
+    "apt_package_census", "capability_cost_gate", "capi_abi_baseline_gate", "derived_merge", "land_preflight", "lane_digest",
+    "lane_verdicts", "leg_forms", "merge_keeps_parents_gate", "pico_upstream_programs", "pico_windows_package",
+    "reason_citation_gate", "verdict_ledger"})
+
+
+def static_legs(runci: str) -> set[str]:
+    """The modules whose `--selftest` is a leg of the static gates' lane."""
+    body = runci.partition(f"\n{STATIC_LANE}() {{\n")[2].partition("\n}\n")[0]
+    return set(re.findall(rf"(?m)^\s*_runci_leg .*-- python3 ({LIB_PREFIX}\w+\.py) {SELFTEST}(?=\s|$)", body))
+
+
+def importers(changed: list[str], read, modules: list[str]) -> tuple[list[Arm], list[str]]:
+    """(the `--selftest` of each module of `modules` that imports a changed one by name, declares nothing of what that arm
+    reads and is a leg of the static gates; the names of those left out for `LONG`)."""
+    moved = {rel for rel in changed if is_lib_module(rel)}
+    legs = static_legs(read(RUNCI) or "") if moved else set()
+    picked, long = [], []
+    for rel in sorted(legs.intersection(modules) - moved):
+        source = read(rel)
+        hit = min(sibling_imports(source or "", moved), default=None)
+        if hit is None or SELFTEST in declared_reads(source or ""):
+            continue
+        if Path(rel).stem in LONG:
+            long.append(Path(rel).stem)
+        else:
+            picked.append(Arm(rel, SELFTEST, f"it imports {hit}"))
+    return picked, long
+
+
 def part_changed(part: Part, read, was) -> bool:
     """Whether the part's text is another in `read` than in `was` (each path -> source or None). A file either
     side has not is a change of every part of it."""
@@ -626,12 +670,16 @@ def told(arms: list[Arm], ran: dict[Arm, Ran], refused: dict[Arm, str]) -> list[
 def run(diff_range: str, root: Path = REPO_ROOT) -> int:
     """The arms the range selects, run in the checkout at `root`, which holds the range's end."""
     here = checkout_at(root)
+    changed = git_lines(root, "diff", "--name-only", diff_range)
     try:
-        arms = selection(git_lines(root, "diff", "--name-only", diff_range), here.read, here.modules,
-                         was=reader_at(root, diff_range.partition("..")[0]))
+        arms = selection(changed, here.read, here.modules, was=reader_at(root, diff_range.partition("..")[0]))
+        users, long = importers(changed, here.read, here.modules)
+        arms = sorted([*arms, *users])
     except ValueError as err:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
         return 1
+    if long:
+        print(f"  not asked before a landing, too long: the selftest of {', '.join(long)}, which import(s) what changed")
     if not arms:
         print(f"changed-gate-selftests: no gate module or shell script with a {SELFTEST} changed in {diff_range}, "
               "and no declared arm reads what it changes")
@@ -1224,6 +1272,27 @@ def selftest() -> int:
     expect("a pass of an arm that reads a part is found where the file changed beside it, and not where the part did",
            first is not None and first == beside != name(module="part", other="3"))
 
+    # What imports what changed. Red while a module that stands on a changed one is asked by no landing, or one that is asked
+    # builds, takes minutes, or declares what it reads and is asked by that.
+    word = 'p.add_argument("--selftest")\n'
+    using = {"scripts/lib/base.py": word, "scripts/lib/user.py": f"import base\n{word}", "scripts/lib/late.py": f"def f():\n    from base import x\n{word}",
+             "scripts/lib/far.py": f"import user\n{word}", "scripts/lib/legless.py": f"import base\n{word}", "scripts/lib/builds.py": f"import base\n{word}",
+             "scripts/lib/stated.py": f'import base\nARM_READS = {{"--selftest": ("t",)}}\n{word}',
+             f"scripts/lib/{min(LONG)}.py": f"import base\n{word}",
+             RUNCI: "layer_x() {\n    _runci_leg builds.selftest -- python3 scripts/lib/builds.py --selftest\n}\n" + f"{STATIC_LANE}() {{\n" + "".join(
+                 f"    _runci_leg {name}.selftest -- python3 scripts/lib/{name}.py --selftest{end}\n"
+                 for name, end in (("base", ""), ("user", " >/dev/null"), ("late", ""), ("far", ""), ("stated", ""), (min(LONG), ""))) + "}\n"}
+    modules = [rel for rel in using if rel != RUNCI]
+    got = importers(["scripts/lib/base.py", "README.md"], using.get, modules)
+    expect("a change of a module asks those that import it by name, one step up, with no table and as legs of the static gates",
+           got == ([Arm(f"scripts/lib/{name}.py", SELFTEST, "it imports scripts/lib/base.py") for name in ("late", "user")], [min(LONG)]), got)
+    got = importers(["scripts/lib/base.py", "scripts/lib/user.py"], using.get, modules)[0]
+    expect("one that changed itself is asked for that, and not twice", [a.module for a in got] == ["scripts/lib/far.py", "scripts/lib/late.py"], got)
+    gone = {rel: text for rel, text in using.items() if rel != "scripts/lib/base.py"}
+    got = importers(["scripts/lib/base.py"], gone.get, [rel for rel in modules if rel in gone])[0]
+    expect("one the change deleted asks them too", [a.module for a in got] == ["scripts/lib/late.py", "scripts/lib/user.py"], got)
+    expect("a change of no module asks none", importers(["README.md", RUNCI], using.get, modules) == ([], []))
+
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
     modules = lib_modules_on_disk()
@@ -1235,6 +1304,11 @@ def selftest() -> int:
            if a.module.endswith(".sh")]
     expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
            got == [("scripts/wz-verify.sh", SELFTEST)], got)
+    # Red once the lane of the static gates is called or written otherwise, so that no importer is asked.
+    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], on_disk.get, modules)[0]}
+    expect("a change of the ledger asks what stands on it (f4c0d61a446)", "scripts/lib/dll_lanes.py" in got, got)
+    unknown = LONG - {Path(rel).stem for rel in static_legs(on_disk[RUNCI] or "")}
+    expect("each selftest left out for its length is a leg of the static gates", not unknown, unknown)
     got = selection(["LICENSE"], on_disk.get, modules)
     expect("CONTROL: a change no arm reads selects nothing", got == [], got)
 
