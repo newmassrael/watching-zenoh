@@ -1722,9 +1722,15 @@ mod batch_walk_tests {
         d
     }
 
+    /// The bytes of one of a member's buffers. A build that keeps its sequences in place
+    /// (`bounded-heapless`) holds a pair of buffers for each priority of each member in the table
+    /// itself, so a longer one overflows the stack of the thread that builds the table by value.
+    #[cfg(feature = "reassembly")]
+    const OWN_BYTES: usize = 256;
+
     /// The buffers of one member of the group ([`OwnTable`]), heap ones.
     #[cfg(feature = "reassembly")]
-    type OwnBufs = crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>;
+    type OwnBufs = crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<OWN_BYTES>>;
 
     /// A group's table whose rows hold their members' buffers.
     #[cfg(feature = "reassembly")]
@@ -1736,8 +1742,11 @@ mod batch_walk_tests {
 
     /// What the members of an [`OwnTable`] claim their buffers of: four at most.
     #[cfg(feature = "reassembly")]
-    type OwnChains =
-        crate::face_rejoin::MemberRejoin<4, 4096, crate::chain_staging::HeapStaging<4, 4096>>;
+    type OwnChains = crate::face_rejoin::MemberRejoin<
+        4,
+        OWN_BYTES,
+        crate::chain_staging::HeapStaging<4, OWN_BYTES>,
+    >;
 
     /// A running group whose rows hold their members' buffers, and what those are claimed of.
     #[cfg(feature = "reassembly")]
@@ -3255,7 +3264,7 @@ mod batch_walk_tests {
     fn chosen_chains_rejoin_a_members_fragments_where_the_session_chose() {
         use crate::group_step::{ChosenChains, GroupChains, GroupRead};
         use crate::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-        type Router = ReassemblyDispatcher<4, 4096>;
+        type Router = ReassemblyDispatcher<4, OWN_BYTES>;
         type OwnRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, OwnBufs>;
         type Fixed = crate::table_growth::FixedTable;
 

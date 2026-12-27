@@ -11344,7 +11344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owned: &mut super::owners::Owned,
         on: wz_runtime_coop::session_drive::WaitOn,
         base: usize,
-        set: &dyn wz_runtime_coop::session_drive::ReadySet,
+        set: &wz_runtime_coop::session_drive::AnySet,
     ) -> bool {
         let facts = face.site.facts();
         let read = facts.read();
@@ -11762,7 +11762,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         base: usize,
         mine: &mut super::owners::OwnedRun,
         came_in: &[usize],
-        set: &dyn wz_runtime_coop::session_drive::ReadySet,
+        set: &wz_runtime_coop::session_drive::AnySet,
     ) -> super::owners::Pass {
         #[cfg(test)]
         {
@@ -17446,12 +17446,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(place) = place else {
             return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
-        let (opened, made) = match core::mem::replace(&mut place.link, Link::Idle) {
-            Link::Made(made) => made,
-            held => {
-                place.link = held;
-                return LinkInput::HandshakeRefused(Refused::Endpoint);
-            }
+        // Asked before it is taken, so that a link of another kind is never moved.
+        let taken = matches!(place.link, Link::Made(_))
+            .then(|| core::mem::replace(&mut place.link, Link::Idle));
+        let Some(Link::Made((opened, made))) = taken else {
+            return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
         // The last link goes first, its parts let go of under the hold.
         face.drop_recorded_link(

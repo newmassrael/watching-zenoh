@@ -3335,21 +3335,30 @@ mod kept_query_tests {
         }
     }
 
-    /// One get of the asking session: the data replies it heard, and whether it ended.
+    /// One get of the asking session: the data replies it heard before its end and after it, which
+    /// is none of them, the errors it heard, and whether it ended.
     #[derive(Default)]
     struct Asking {
         replies: AtomicUsize,
+        late: AtomicUsize,
+        errors: AtomicUsize,
         ended: core::sync::atomic::AtomicBool,
     }
 
-    /// A get's callback: each data reply is counted on its own `Asking`.
+    /// A get's callback: each reply is counted on its own `Asking`.
     unsafe extern "C" fn asking_heard(reply: *mut z_loaned_reply_t, context: *mut c_void) {
         // SAFETY: the context is the test's `Asking` of this get, which outlives it.
         let asking = unsafe { &*context.cast::<Asking>() };
         // SAFETY: the reply is the callback's own.
-        if unsafe { z_reply_is_ok(reply) } {
-            asking.replies.fetch_add(1, Ordering::SeqCst);
-        }
+        let data = unsafe { z_reply_is_ok(reply) };
+        let counted = if asking.ended.load(Ordering::SeqCst) {
+            &asking.late
+        } else if data {
+            &asking.replies
+        } else {
+            &asking.errors
+        };
+        counted.fetch_add(1, Ordering::SeqCst);
     }
 
     /// A get's drop: its end.
@@ -3671,15 +3680,14 @@ mod kept_query_tests {
     }
 
     /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
-    /// holds its Final, hands what it held as the library's `held-replies-at-deadline` says: its
-    /// reply under `deliver`, and the timeout alone under `discard`, zenoh-pico's own value, which a
-    /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
-    /// its reply under either value, and the reply of the timed-out get sent while it stood.
-    /// Turned red by an engine that hands what a get held at its deadline whatever the policy
-    /// says (`GetFate::hands_held`), or by one that keeps no reply of a get its Final ends.
+    /// holds its Final, hands the one reply it held and then ends, told of its deadline by no reply:
+    /// zenoh-pico lets go of what it held unread. The CONTROL is a get of the same kind ended by
+    /// its Final, which hands its reply, and the reply of the timed-out get sent while it stood.
+    /// Turned red by an engine that lets go of what a get held at its deadline
+    /// (`SessionTables::take_get`), one that ends the get before it handed that, or by one that
+    /// keeps no reply of a get its Final ends.
     #[test]
-    fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
-        use wz_session_core::policy::HeldRepliesAtDeadline;
+    fn a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends() {
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
         let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
@@ -3815,14 +3823,11 @@ mod kept_query_tests {
                 world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
                 "the deadline ends the get"
             );
-            let expected = match crate::session::opening_policy().held_replies_at_deadline() {
-                HeldRepliesAtDeadline::Deliver => 1,
-                HeldRepliesAtDeadline::Discard => 0,
-            };
+            let heard = [&asked[get].replies, &asked[get].errors, &asked[get].late];
             assert_eq!(
-                asked[get].replies.load(Ordering::SeqCst),
-                expected,
-                "what a get its deadline ends hands of what it held"
+                heard.map(|count| count.load(Ordering::SeqCst)),
+                [1, 0, 0],
+                "the reply it held before its end, no error, and nothing after its end"
             );
             z_query_drop(z_query_move(&mut timed));
 

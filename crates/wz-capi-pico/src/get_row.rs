@@ -3,7 +3,7 @@
 
 //! What a get of the program's keeps in its place beside its row of the session's pending gets
 //! while it is in flight ([`GetRecord`]). A place is one the session lends for each get it holds
-//! pending (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`). The record is the get's context
+//! pending (`MAX_PENDING_QUERIES`). The record is the get's context
 //! for its life: the engine's one callback of the get reads it, and its drop gives the place back.
 //!
 //! An advanced subscriber's gets keep nothing in a place: the engine's row of each holds its
