@@ -1,9 +1,14 @@
 seq = 4967
 id = "db3da22cd550"
-order = 4968
 
 [submit]
 commit = "e1a744717a172b3e6cee6ead53b183cc552a6199"
 base = "7e1c2fe27f7c0825297bcdb4dff13a0c38987e5c"
 machine = "mf977c53d872e"
 at = 1798359297
+
+[land]
+candidate = "b735396b24e1986027cf38dc7bde1d218a3c10bf"
+base = "debcc05786dafcc02fad0bdc4cd2f681e54aa849"
+with = [4969, 4967, 4968, 4970, 4971, 4972, 4973, 4974]
+at = 1798361801
