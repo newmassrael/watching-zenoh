@@ -39,7 +39,8 @@ a main that moved while the binary was made begins nothing again. The program is
 of this file, which the maker holds so that no sweep takes it).
 
 A lane's `land_preflight.py --tip` starts the same with no `--submit`, so that the result is kept, or on its way, when the item is
-submitted; with `--judge` that is the binary alone, by which the lane's next `--tip` is answered. Two of one key (`land_preflight.generator_key`) run one after the other, and the second takes what the first kept.
+submitted; with `--judge` that is the binary alone, by which the lane's next `--tip` is answered. A submission's is asked of bx in
+the band of what a landing waits for (`asked_for`), a lane's in its caller's. Two of one key (`land_preflight.generator_key`) run one after the other, and the second takes what the first kept.
 
 ## What is kept
 
@@ -97,6 +98,8 @@ ITEM = re.compile(r"^item \S+ (\S+)", re.MULTILINE)
 LOOK_SECS = 0.2
 KEEP_SECS, SHOWN_SECS = 3 * 86400, 86400
 LINES_SHOWN = 20
+#: The variable bx reads the band of a machine's queue from, and the band of what a landing waits for.
+BAND_ENV, LANDING = "BX_PRIORITY", "land"
 KILLED = "its making did not end: its process was killed, or the machine turned off"
 UNSURE = "its maker was killed as it submitted the item; the queue (bx --land-queue) shows whether it has it:"
 
@@ -231,6 +234,22 @@ def hold_program() -> int:
     return held
 
 
+@contextlib.contextmanager
+def asked_for(landing: bool) -> Iterator[None]:
+    """What is made here meanwhile is asked of bx as what a landing waits for, where one does (`landing`): in the band every
+    run has that names none, two items waited 48 minutes behind the runs of the lanes on 2026-12-27."""
+    before = os.environ.get(BAND_ENV)
+    if landing:
+        os.environ[BAND_ENV] = LANDING
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(BAND_ENV, None)
+        else:
+            os.environ[BAND_ENV] = before
+
+
 def make(root: Path, commit: str, what: What, bx: str, submit: bool, after: list[str], kept: Path | None,
          within: float = preflight.GENERATES_SECS) -> int:
     at, name = home(root), named(commit, submit)
@@ -245,12 +264,13 @@ def make(root: Path, commit: str, what: What, bx: str, submit: bool, after: list
         keep(at, name, row)
         # Once the lock is held and not before: who waits for the end reads it as the maker's life.
         loaded()
-        if what.key:
-            returned, unasked = preflight.previewed(root, commit, what.key, bx, within)
-        elif submit:
-            returned, unasked = judged(root, commit, what.judge, bx, what.ledger_only, within)
-        else:
-            returned, unasked = "", preflight.binary_made(root, commit, what.judge, within)
+        with asked_for(landing=submit):
+            if what.key:
+                returned, unasked = preflight.previewed(root, commit, what.key, bx, within)
+            elif submit:
+                returned, unasked = judged(root, commit, what.judge, bx, what.ledger_only, within)
+            else:
+                returned, unasked = "", preflight.binary_made(root, commit, what.judge, within)
         if returned:
             row |= {"state": RETURNED, "said": returned.splitlines()}
         elif unasked:
@@ -414,19 +434,22 @@ def selftest() -> int:
     with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-land-making-", ignore_cleanup_errors=True) as scratch:
         root, tools = fx.root, Path(scratch)
         git(root, "config", "gc.auto", "0")
-        fx.commit({"scripts/lib/queue_forms.py": "import pathlib, sys\nassert sys.argv[1:] == ['--start']\npathlib.Path('compiled').touch()\n"})
+        # A run bx was asked for in a band says it to what it runs.
+        os.environ.pop(BAND_ENV, None)
+        fx.commit({"scripts/lib/queue_forms.py": "import os, pathlib, sys\nassert sys.argv[1:] == ['--start']\n"
+                                                "pathlib.Path('compiled').write_text(os.environ.get('BX_PRIORITY', 'none'))\n"})
         commits = [fx.commit({"a": f"{n}\n"}) for n in range(9)]
         at, kept, bx = home(root), tools / "submitted", tools / "bx"
         at.mkdir()
         (at / "k.on").write_text(f"{commits[0]} gen\n", encoding="utf-8")
         # bx: a preview waits while the file `hold` is there and ends as `preview` says; a submission as `land` says.
-        bx.write_text(f'#!/bin/sh\ncd {tools}\necho "$*" >>ran\ncase "$1" in\n'
+        bx.write_text(f'#!/bin/sh\ncd {tools}\necho "$*" >>ran\necho "$1 ${{BX_PRIORITY:-none}}" >>bands\ncase "$1" in\n'
                       '--actions) while [ -f hold ]; do sleep 0.05; done; echo "src/a:1: no such state"; exit "$(cat preview)" ;;\n'
                       '--land) [ ! -f slow ] || sleep 1; cat item; exit "$(cat land)" ;;\n*) exit 2 ;;\nesac\n', encoding="utf-8")
         bx.chmod(0o755)
 
         def says(preview: int = 0, land: int = 0, item: str = "item 9 id9\n") -> None:
-            for name, text in (("preview", f"{preview}\n"), ("land", f"{land}\n"), ("item", item), ("ran", "")):
+            for name, text in (("preview", f"{preview}\n"), ("land", f"{land}\n"), ("item", item), ("ran", ""), ("bands", "")):
                 (tools / name).write_text(text, encoding="utf-8")
 
         def until(there: Callable[[], bool]) -> bool:
@@ -438,6 +461,9 @@ def selftest() -> int:
 
         def ran() -> list[str]:
             return (tools / "ran").read_text(encoding="utf-8").splitlines()
+
+        def bands() -> list[str]:
+            return (tools / "bands").read_text(encoding="utf-8").splitlines()
 
         def asked(commit: str, submit: bool = True, secs: float = 60.0, after: tuple[str, ...] = (),
                   what: What = What("k")) -> tuple[int, str]:
@@ -459,6 +485,8 @@ def selftest() -> int:
         # Red when the item is submitted before its preview ended, or not at all.
         expect("an item whose result is kept is submitted in the same call", rc == EXIT_OK and words == "item 9 id9\n"
                and ran() == asks, (rc, words, ran()))
+        # Red when what a landing waits for stands in the queue behind the runs of the lanes.
+        expect("its making is asked of bx as a landing's", bands()[:1] == ["--actions land"], bands())
         expect("and the worktree's line of it is written", kept.read_text(encoding="utf-8") == f"id9 9 {commits[0]}\n")
 
         says()
@@ -477,6 +505,9 @@ def selftest() -> int:
 
         # Red when the forms of an item submitted so are compiled by nobody.
         expect("and has the queue's tip compiled, by the tree it came from", until(lambda: (root / "compiled").exists()))
+        # Red when the compile nobody waits for takes the place of a landing.
+        expect("which is asked as nobody's landing", until(lambda: (root / "compiled").read_text(encoding="utf-8") == "none"),
+               (root / "compiled").read_text(encoding="utf-8"))
 
         for name, preview, land, code, word in (("what the queue would return", 1, 0, EXIT_RETURNED, "no such state"),
                                                 ("one with no answer", 2, 0, EXIT_NOT, "ended 2"),
@@ -499,6 +530,8 @@ def selftest() -> int:
         # Red when a lane that asks before anybody lands its commit lands it.
         expect("a lane's making submits nothing", rc == EXIT_OK and "is being made apart" in words
                and [ln.split()[0] for ln in ran()] == ["--actions"], (rc, words, ran()))
+        # Red when every lane that asks of its commit goes before what is being landed.
+        expect("it is asked of bx in its caller's band", bands() == ["--actions none"], bands())
         expect("and is no answer to a wait for its submission", told(at, commits[6]) == EXIT_UNKNOWN)
         keep(at, commits[6], {"v": 1, "commit": commits[6], "state": MAKING, "at": time.time(), "said": []})
         rc, words = waited(commits[6])
@@ -549,8 +582,8 @@ def selftest() -> int:
         bx.write_text(bx.read_text(encoding="utf-8").replace("*) exit 2 ;;", "--land-queue) echo '{\"order\": [], \"items\": []}' ;;\n*) exit 2 ;;"),
                       encoding="utf-8")
         (tools / "verdict").write_text("0\n", encoding="utf-8")
-        base = fx.commit({preflight.WZ_VERIFY: f'cd {tools}\n[ "$1" != --build ] || {{ : >built; exit; }}\n[ "$1" = change ] || exit 0\n'
-                                               f'echo "$3" >>judged\nwhile [ -f hold ]; do sleep 0.05; done\necho a rule; exit "$(cat verdict)"\n'})
+        base = fx.commit({preflight.WZ_VERIFY: f'cd {tools}\n[ "$1" != --build ] || {{ echo "${{BX_PRIORITY:-none}}" >built; exit; }}\n[ "$1" = change ] || exit 0\n'
+                                               f'echo "$3" >>judged\necho "$1 ${{BX_PRIORITY:-none}}" >>bands\nwhile [ -f hold ]; do sleep 0.05; done\necho a rule; exit "$(cat verdict)"\n'})
         git(root, "update-ref", f"refs/remotes/{preflight.BASE}", base)
         mine = [fx.commit({"b": f"{n}\n"}) for n in range(4)]
         onto = What(judge=base)
@@ -570,6 +603,7 @@ def selftest() -> int:
         expect("it is judged once, on the main it was handed on with, and submitted", rc == EXIT_OK and words == "item 9 id9\n"
                and judgments() == [base] and [ln for ln in ran() if ln.startswith("--land ")] == [f"--land {mine[0]} --submit"],
                (rc, words, judgments(), ran()))
+        expect("what judges it is asked of bx as a landing's too", "change land" in bands(), bands())
         says()
         (tools / "verdict").write_text("1\n", encoding="utf-8")
         rc, words = asked(mine[1], what=onto)
@@ -586,6 +620,7 @@ def selftest() -> int:
         expect("a lane's has the binary made, and nothing judged or submitted", rc == EXIT_OK and (tools / "built").exists()
                and (read(at, named(mine[1], False)) or {}).get("state") == MADE and len(judgments()) == judged_by
                and not any("--submit" in ln for ln in ran()), (rc, words))
+        expect("in its caller's band", (tools / "built").read_text(encoding="utf-8") == "none\n", (tools / "built").read_text(encoding="utf-8"))
 
         # Killed while it judges, as by a machine that is turned off.
         says()
