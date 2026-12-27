@@ -4046,53 +4046,6 @@ impl PlaneBounds {
     }
 }
 
-/// The liveliness snapshots among the gets the tables hold, standing or ended and not retired yet, as a
-/// chain through their rows ([`GetRow`]'s `before`), the latest first, so that the one an Interest's
-/// id names is found by the snapshots alone ([`SessionTables::snapshot_get`]). All zero for none.
-#[cfg(feature = "liveliness-get")]
-#[derive(Clone, Copy, Debug, Default)]
-struct SnapshotsHeld {
-    /// The place of the latest snapshot, past by one; 0 for none.
-    latest: u16,
-}
-
-#[cfg(feature = "liveliness-get")]
-impl SnapshotsHeld {
-    /// A get of `kind` is held, its row at `place`: what its row's `before` is.
-    fn begin(&mut self, kind: GetKind, place: usize) -> u16 {
-        match kind {
-            GetKind::Query => 0,
-            // A place is below `slot_map::MAX_SLOTS`, a `u16`.
-            GetKind::Snapshot => {
-                core::mem::replace(&mut self.latest, (place as u16).wrapping_add(1))
-            }
-        }
-    }
-
-    /// The get whose row at `place` said `before` was retired: where it was the latest snapshot,
-    /// the one before it is.
-    #[inline]
-    fn end(&mut self, is_snapshot: bool, place: usize, before: u16) -> SnapshotGap {
-        let gone = (place as u16).wrapping_add(1);
-        let between = if !is_snapshot {
-            None
-        } else if self.latest == gone {
-            self.latest = before;
-            None
-        } else {
-            Some((gone, before))
-        };
-        SnapshotGap { between }
-    }
-}
-
-/// What a retired get leaves among the snapshots, each of which names the one asked before it: the
-/// place it had, past by one, and the one it named, where a snapshot asked after it names it still.
-struct SnapshotGap {
-    #[cfg(feature = "liveliness-get")]
-    between: Option<(u16, u16)>,
-}
-
 /// The most rows of each kind the one table of entities holds: a subscriber's are held to
 /// `MAX_SUBSCRIPTIONS`, a liveliness subscriber's to `MAX_LIVELINESS_SUBSCRIPTIONS`, a token's to
 /// `MAX_LOCAL_TOKENS`, an application's queryable to `MAX_QUERYABLES`, with the rows kept for
@@ -4900,8 +4853,6 @@ impl GetBegun {
 pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     vacant: Vacant<'a, kind::PendingGet, PendingGet<F, P>>,
     get_due: &'a mut u64,
-    #[cfg(feature = "liveliness-get")]
-    held: &'a mut SnapshotsHeld,
     begun: GetBegun,
     gate: Option<P::Key>,
     /// What the get is begun with, read where its caller wrote it.
@@ -4918,29 +4869,32 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
     /// their timestamps when `expose`, asked for `owner`, which an end of that owner's gets picks
-    /// it by ([`GetsPicked::Owner`]), its replies' stacks completed by `arrival` as each is
-    /// admitted, and the gets' due time lowered to its deadline: what was begun, and the row as it
-    /// lies. Every column the reservation did not judge is written here, once, so the slot is never
+    /// it by ([`GetsPicked::Owner`]), owing a Final of each face whose bit `links` sets, where its
+    /// caller knows them by now, its replies' stacks completed by `arrival` as each is admitted,
+    /// and the gets' due time lowered to its deadline: what was begun, and the row as it lies.
+    /// Every column the reservation did not judge is written here, once, so the slot is never
     /// moved to be told one.
     pub fn fill(
         self,
         callback: F::Reply,
         expose: bool,
         owner: Option<GetsOwner>,
+        links: &[u64],
         #[cfg(feature = "pubsub-ts-stack")] arrival: Option<crate::reply_sink::ReplyArrival>,
     ) -> (GetBegun, &'a PendingGet<F, P>) {
+        use crate::get_legs::LegColumn;
+        let mut owed: F::GetLegs = Default::default();
+        owed.owe_links(links);
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.ask.mode,
-            owed: Default::default(),
+            owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
             told: self.ask.told,
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
-            #[cfg(feature = "liveliness-get")]
-            before: self.held.begin(self.ask.kind, self.begun.handle.place()),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
@@ -5100,9 +5054,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What holds a plane's write filters to its own bound in the table the two planes share.
     plane_bounds: PlaneBounds,
     pending_gets: PendingGetsKept<F, P>,
-    /// The snapshots among the gets.
+    /// The place of the snapshot an Interest's id named last ([`Self::snapshot_get`]).
     #[cfg(feature = "liveliness-get")]
-    snapshots_held: SnapshotsHeld,
+    snapshot_at: core::cell::Cell<u16>,
     /// At or before the earliest deadline of a standing get, past by one so that zero is none and
     /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
     /// standing, and worked out again by the walk that times out the gets past it
@@ -5604,7 +5558,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane_bounds: PlaneBounds::UNBOUND,
             pending_gets: <F::GetPresence as Presence>::empty::<PendingGets<F, P>>(),
             #[cfg(feature = "liveliness-get")]
-            snapshots_held: SnapshotsHeld::default(),
+            snapshot_at: core::cell::Cell::new(0),
             get_due: 0,
             ending: 0,
             last_ended: None,
@@ -8360,6 +8314,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     false,
                     None,
+                    &[],
                     #[cfg(feature = "pubsub-ts-stack")]
                     None,
                 )
@@ -8411,8 +8366,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(GetSlot {
             vacant,
             get_due: &mut self.get_due,
-            #[cfg(feature = "liveliness-get")]
-            held: &mut self.snapshots_held,
             begun: GetBegun { handle, asked },
             gate,
             ask,
@@ -8604,16 +8557,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
-        let (removed, gap) = Self::retire_entry(
+        Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held),
-            #[cfg(feature = "liveliness-get")]
-            (&mut self.snapshots_held, handle.place()),
             mark,
-        )?;
-        self.close_gap(gap);
-        Some(removed)
+        )
     }
 
     /// The live get `handle` names, found once in `gets`, the pending gets' table alone, so what
@@ -8628,75 +8577,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_entry(handle)
     }
 
-    /// Retire the get of `entry`, `mark` run on its callback first, let go of what its row still
-    /// holds back in `held` ([`Self::cancel_get`]), and out of the `snapshots`, its row at the place
-    /// beside them. The gap it leaves among the snapshots is its caller's to close
-    /// ([`Self::close_gap`]), once the table is let go of.
+    /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
+    /// still holds back in `held` ([`Self::cancel_get`]).
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
-        #[cfg(feature = "liveliness-get")] (snapshots, place): (&mut SnapshotsHeld, usize),
         mark: impl FnOnce(&ReplyCallback<F>),
-    ) -> Option<(Removal<PendingGet<F, P>>, SnapshotGap)> {
+    ) -> Option<Removal<PendingGet<F, P>>> {
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut chain = row.held.get();
-        #[cfg(feature = "liveliness-get")]
-        let (is_snapshot, before) = (!row.is_query(), row.before);
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
         #[cfg(feature = "storage-profile")]
         held.let_go(&mut chain);
-        let removed = removed?;
-        #[cfg(feature = "liveliness-get")]
-        let gap = snapshots.end(is_snapshot, place, before);
-        #[cfg(not(feature = "liveliness-get"))]
-        let gap = SnapshotGap {};
-        Some((removed, gap))
-    }
-
-    /// Join the snapshots either side of the one that left `gap`.
-    #[inline(always)]
-    fn close_gap(&mut self, gap: SnapshotGap) {
-        #[cfg(feature = "liveliness-get")]
-        if let Some((gone, before)) = gap.between {
-            self.join_snapshots(gone, before);
-        }
-        #[cfg(not(feature = "liveliness-get"))]
-        let SnapshotGap {} = gap;
-    }
-
-    /// The snapshot asked after the one of `gone`, a place past by one, names `before` in its place.
-    // Cold: a snapshot is seldom retired before one asked after it.
-    #[cfg(feature = "liveliness-get")]
-    #[cold]
-    #[inline(never)]
-    fn join_snapshots(&mut self, gone: u16, before: u16) {
-        let after = self
-            .snapshots()
-            .find(|(_, row)| row.before == gone)
-            .map(|(after, _)| after);
-        if let Some(row) = after.and_then(|after| self.kept_pending_get_mut(after)) {
-            row.before = before;
-        }
-    }
-
-    /// The snapshots held, the latest first.
-    #[cfg(feature = "liveliness-get")]
-    fn snapshots(&self) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
-        let mut next = self.snapshots_held.latest;
-        core::iter::from_fn(move || {
-            let mut place = usize::from(next.checked_sub(1)?);
-            let found = self.next_kept_pending_get(&mut place)?;
-            next = found.1.before;
-            Some(found)
-        })
+        removed
     }
 
     /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
@@ -8877,14 +8778,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// holds it, `None` for an id no pending snapshot holds, a late answer to one retired or an
     /// answer to another Interest of the session. Ids are never handed out twice, so a late
     /// answer names no later snapshot.
+    // The row that named the last answer is read first, as a peer answers a snapshot in one run of
+    // tokens and its Final, so the gets beside it are walked once for a run and not once a token.
     // Out of line: each reader of a snapshot's answer, its declaration, its Final and its lent
     // answer, inlined the lookup.
     #[cfg(feature = "liveliness-get")]
     #[inline(never)]
     pub fn snapshot_get(&self, id: crate::wire_id::InterestId) -> Option<PendingGetHandle> {
-        self.snapshots()
-            .find(|(_, row)| row.interest == id)
-            .map(|(handle, _)| handle)
+        let named = |(_, row): &(PendingGetHandle, &PendingGet<F, P>)| {
+            row.is_of(GetKind::Snapshot) && row.interest == id
+        };
+        let mut last = usize::from(self.snapshot_at.get());
+        let (handle, _) = self
+            .next_kept_pending_get(&mut last)
+            .filter(named)
+            .or_else(|| self.kept_pending_get_rows().find(named))?;
+        // A place is below `slot_map::MAX_SLOTS`, a `u16`.
+        self.snapshot_at.set(handle.place() as u16);
+        Some(handle)
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply

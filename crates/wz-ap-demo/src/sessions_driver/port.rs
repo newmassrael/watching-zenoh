@@ -6,16 +6,15 @@
 //! The tokio engine's session (`TokioSession`) plays every role. The zenoh API's session over the
 //! cooperative engine (`engine-coop`, `--coop-engine` beside a document flag) plays the roles
 //! written over [`DriverSession`] alone: one body for both engines, instantiated once for each
-//! (`super::Plays`). A role that reaches past the trait into the tokio session's own surface
-//! (a group) is played by the tokio engine only, and a document that asks it of the cooperative one
-//! is refused by key path (`crate::sessions::BuildCapabilities`).
+//! (`super::Plays`).
 //!
-//! The advanced entities are the tokio engine's own on that engine and zenoh-ext's over the zenoh
-//! API on the cooperative one (`wz::zenoh_family::zenoh_ext`): a role reads its keys into one ask
-//! (`PublisherAsk`, `SubscriberAsk`), which each engine maps onto its options.
+//! The advanced entities and the group are the tokio engine's own on that engine and zenoh-ext's
+//! over the zenoh API on the cooperative one (`wz::zenoh_family::zenoh_ext`): a role reads its keys
+//! into one ask (`PublisherAsk`, `SubscriberAsk`, `GroupMemberAsk`), which each engine maps onto its
+//! options.
 
 use std::any::Any;
-#[cfg(feature = "scouting-active")]
+#[cfg(any(feature = "scouting-active", feature = "group"))]
 use std::future::Future;
 
 use wz::runtime_tokio::declare::LivelinessSampleKind;
@@ -34,6 +33,8 @@ use wz::runtime_tokio::Reliability;
 use super::roles::advanced_publish::PublisherAsk;
 #[cfg(feature = "advanced")]
 use super::roles::advanced_subscribe::{Recovery, SubscriberAsk};
+#[cfg(feature = "group")]
+use super::roles::group_member::GroupMemberAsk;
 #[cfg(feature = "scouting-active")]
 use super::survey::{Heard, SurveyAsk, Surveyed};
 use super::{Ctx, Play, RoleDef};
@@ -55,7 +56,7 @@ macro_rules! both_engines {
         $crate::sessions_driver::Plays {
             tokio: on_tokio,
             #[cfg(feature = "engine-coop")]
-            coop: Some(on_coop),
+            coop: on_coop,
         }
     }};
 }
@@ -199,8 +200,49 @@ pub(crate) trait DriverSession: Clone + 'static {
         on_miss: impl Fn(u32) + Send + Sync + 'static,
     ) -> Result<AdvancedHeld, String>;
 
-    /// The function that plays `def` on this engine, or `None` for a role it does not carry.
-    fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play>;
+    /// A group a role joined on this session.
+    #[cfg(feature = "group")]
+    type Group: DriverGroup;
+
+    /// Join the group `group` as the member `ask` names. Refused, in the engine's own words, for
+    /// a group or a member id that is no plain key.
+    #[cfg(feature = "group")]
+    fn join_group(
+        &self,
+        group: &str,
+        ask: &GroupMemberAsk,
+    ) -> impl Future<Output = Result<Self::Group, String>> + Send;
+
+    /// The function that plays `def` on this engine.
+    fn play_of(def: &RoleDef) -> fn(Ctx<Self>) -> Play;
+}
+
+/// A group as a role written for both engines reads it; it is left as this is dropped.
+///
+/// Each call takes it alone: the tokio engine's group is not shared between threads.
+#[cfg(feature = "group")]
+pub(crate) trait DriverGroup: Send + 'static {
+    /// The next change of the view, none once no other can come; a call given up before it is
+    /// answered loses none, and one that came before the first call is told by it. The cooperative
+    /// engine's group is watched once it is joined, as upstream's API watches it, so a change
+    /// that came between the two is in the view and told by nobody.
+    fn next(&mut self) -> impl Future<Output = Option<GroupNews>> + Send;
+
+    /// The ids in the view now, the local member's among them, sorted.
+    fn members(&mut self) -> impl Future<Output = Vec<String>> + Send;
+
+    /// The id of the member the view elects.
+    fn leader(&mut self) -> impl Future<Output = String> + Send;
+}
+
+/// One change of a group's view, as a line prints it.
+#[cfg(feature = "group")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupNews {
+    /// The name of the event, the one both engines' event types give it.
+    pub(crate) kind: &'static str,
+    /// The id of the member it is about.
+    pub(crate) member: String,
 }
 
 /// An advanced publisher as a role written for both engines puts through it.
@@ -464,9 +506,67 @@ impl DriverSession for TokioSession {
         .map_err(|e| format!("{e:?}"))
     }
 
-    fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
-        Some(def.plays.tokio)
+    #[cfg(feature = "group")]
+    type Group = TokioGroup;
+
+    #[cfg(feature = "group")]
+    async fn join_group(&self, group: &str, ask: &GroupMemberAsk) -> Result<Self::Group, String> {
+        use wz::runtime_tokio::group::{Group, GroupOptions, Member};
+        let mut member = Member::new(ask.id.clone());
+        if let Some(lease) = ask.lease {
+            member = member.lease(lease);
+        }
+        Group::join_with_events(self, group, member, GroupOptions::default())
+            .map(|(group, events)| TokioGroup { group, events })
+            // The debug form names the variant, which tells a wildcard from a key that is none.
+            .map_err(|e| format!("{e:?}"))
     }
+
+    fn play_of(def: &RoleDef) -> fn(Ctx<Self>) -> Play {
+        def.plays.tokio
+    }
+}
+
+/// The tokio engine's group and the channel its changes come by.
+#[cfg(feature = "group")]
+pub(crate) struct TokioGroup {
+    group: wz::runtime_tokio::group::Group<TokioRuntime, TokioTime>,
+    events: tokio::sync::mpsc::UnboundedReceiver<wz::runtime_tokio::group::GroupEvent>,
+}
+
+#[cfg(feature = "group")]
+impl DriverGroup for TokioGroup {
+    async fn next(&mut self) -> Option<GroupNews> {
+        self.events.recv().await.map(tokio_news)
+    }
+
+    async fn members(&mut self) -> Vec<String> {
+        sorted(self.group.view().iter().map(|m| m.id().to_owned()))
+    }
+
+    async fn leader(&mut self) -> String {
+        self.group.leader().id().to_owned()
+    }
+}
+
+#[cfg(feature = "group")]
+fn tokio_news(event: wz::runtime_tokio::group::GroupEvent) -> GroupNews {
+    use wz::runtime_tokio::group::GroupEvent;
+    let (kind, member) = match event {
+        GroupEvent::Join(member) => ("Join", member.id().to_owned()),
+        GroupEvent::Leave(id) => ("Leave", id),
+        GroupEvent::LeaseExpired(id) => ("LeaseExpired", id),
+        GroupEvent::NewLeader(id) => ("NewLeader", id),
+    };
+    GroupNews { kind, member }
+}
+
+/// The ids of a view, in the order the lines list them.
+#[cfg(feature = "group")]
+pub(crate) fn sorted(ids: impl Iterator<Item = String>) -> Vec<String> {
+    let mut ids: Vec<String> = ids.collect();
+    ids.sort();
+    ids
 }
 
 /// The tokio engine's publisher options for `ask`: a cache `ask.cache` samples deep, and the
@@ -828,9 +928,72 @@ impl DriverSession for CoopSession {
         })
     }
 
-    fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
+    #[cfg(feature = "group")]
+    type Group = CoopGroup;
+
+    #[cfg(feature = "group")]
+    async fn join_group(&self, group: &str, ask: &GroupMemberAsk) -> Result<Self::Group, String> {
+        use wz::zenoh_family::zenoh_ext::group::{Group, Member};
+        let mut member = Member::new(ask.id.clone()).map_err(|e| e.to_string())?;
+        if let Some(lease) = ask.lease {
+            member = member.lease(lease);
+        }
+        let group = Group::join(std::sync::Arc::new(self.clone()), group.to_owned(), member)
+            .await
+            .map_err(|e| e.to_string())?;
+        let events = group.subscribe().await;
+        Ok(CoopGroup {
+            group,
+            next: Box::new(move || {
+                let events = events.clone();
+                Box::pin(async move { events.recv_async().await.ok() })
+            }),
+        })
+    }
+
+    fn play_of(def: &RoleDef) -> fn(Ctx<Self>) -> Play {
         def.plays.coop
     }
+}
+
+/// zenoh-ext's group over the zenoh API's session, and the way its next change is read. The channel
+/// it comes by is of a crate this one does not name, so it is held as the call that reads it.
+#[cfg(all(feature = "engine-coop", feature = "group"))]
+pub(crate) struct CoopGroup {
+    group: wz::zenoh_family::zenoh_ext::group::Group,
+    next: Box<dyn Fn() -> CoopGroupEvent + Send + Sync>,
+}
+
+#[cfg(all(feature = "engine-coop", feature = "group"))]
+type CoopGroupEvent = std::pin::Pin<
+    Box<dyn Future<Output = Option<wz::zenoh_family::zenoh_ext::group::GroupEvent>> + Send>,
+>;
+
+#[cfg(all(feature = "engine-coop", feature = "group"))]
+impl DriverGroup for CoopGroup {
+    async fn next(&mut self) -> Option<GroupNews> {
+        (self.next)().await.map(coop_news)
+    }
+
+    async fn members(&mut self) -> Vec<String> {
+        sorted(self.group.view().await.iter().map(|m| m.id().to_string()))
+    }
+
+    async fn leader(&mut self) -> String {
+        self.group.leader().await.id().to_string()
+    }
+}
+
+#[cfg(all(feature = "engine-coop", feature = "group"))]
+fn coop_news(event: wz::zenoh_family::zenoh_ext::group::GroupEvent) -> GroupNews {
+    use wz::zenoh_family::zenoh_ext::group::GroupEvent;
+    let (kind, member) = match event {
+        GroupEvent::Join(joined) => ("Join", joined.member.id().to_string()),
+        GroupEvent::Leave(left) => ("Leave", left.mid.to_string()),
+        GroupEvent::LeaseExpired(expired) => ("LeaseExpired", expired.mid.to_string()),
+        GroupEvent::NewLeader(elected) => ("NewLeader", elected.mid.to_string()),
+    };
+    GroupNews { kind, member }
 }
 
 /// The cache and the miss detection zenoh-ext is asked for: a cache `ask.cache` samples deep,
@@ -995,6 +1158,50 @@ mod tests {
             format!("{:?}", liveliness_kind(LivelinessSampleKind::Delete)),
             "Del"
         );
+    }
+
+    /// An event is named by its variant and says the member it is about, on either engine. Turned
+    /// red by an event named as another.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_change_of_a_group_is_named_as_its_event() {
+        let news = |kind, member: &str| GroupNews {
+            kind,
+            member: member.to_owned(),
+        };
+        let expected = [
+            news("Join", "a"),
+            news("Leave", "b"),
+            news("LeaseExpired", "c"),
+            news("NewLeader", "d"),
+        ];
+        {
+            use wz::runtime_tokio::group::{GroupEvent, Member};
+            let told = [
+                GroupEvent::Join(Member::new("a")),
+                GroupEvent::Leave("b".to_owned()),
+                GroupEvent::LeaseExpired("c".to_owned()),
+                GroupEvent::NewLeader("d".to_owned()),
+            ];
+            assert_eq!(told.map(tokio_news), expected);
+        }
+        #[cfg(feature = "engine-coop")]
+        {
+            use wz::zenoh_family::zenoh::key_expr::OwnedKeyExpr;
+            use wz::zenoh_family::zenoh_ext::group::{
+                GroupEvent, JoinEvent, LeaseExpiredEvent, LeaveEvent, Member, NewLeaderEvent,
+            };
+            let mid = |id: &str| OwnedKeyExpr::try_from(id.to_owned()).expect("a key");
+            let told = [
+                GroupEvent::Join(JoinEvent {
+                    member: Member::new(mid("a")).expect("a member"),
+                }),
+                GroupEvent::Leave(LeaveEvent { mid: mid("b") }),
+                GroupEvent::LeaseExpired(LeaseExpiredEvent { mid: mid("c") }),
+                GroupEvent::NewLeader(NewLeaderEvent { mid: mid("d") }),
+            ];
+            assert_eq!(told.map(coop_news), expected);
+        }
     }
 
     /// The final of a get is said once, however often the engine calls its callback. Turned red

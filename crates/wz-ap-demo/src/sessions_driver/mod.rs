@@ -349,24 +349,12 @@ fn no_check(_: &Args) -> Vec<(&'static str, String)> {
     Vec::new()
 }
 
-/// The functions that play a role, one for each engine the build carries; `None` for an engine
-/// that does not carry the role.
+/// The functions that play a role, one for each engine the build carries.
 #[derive(Clone, Copy)]
 pub(crate) struct Plays {
     pub(crate) tokio: fn(Ctx) -> Play,
     #[cfg(feature = "engine-coop")]
-    pub(crate) coop: Option<fn(Ctx<CoopSession>) -> Play>,
-}
-
-impl Plays {
-    /// A role that reaches past [`DriverSession`] into the tokio session's own surface.
-    pub(crate) const fn tokio_only(play: fn(Ctx) -> Play) -> Self {
-        Plays {
-            tokio: play,
-            #[cfg(feature = "engine-coop")]
-            coop: None,
-        }
-    }
+    pub(crate) coop: fn(Ctx<CoopSession>) -> Play,
 }
 
 /// One role the driver can play.
@@ -381,12 +369,12 @@ pub(crate) struct RoleDef {
     pub(crate) available: bool,
     /// Its rule across keys.
     pub(crate) check: Check,
-    /// It, played, on each engine that carries it.
+    /// It, played, on each engine.
     pub(crate) plays: Plays,
 }
 
 impl RoleDef {
-    /// A role every build plays, on each engine `plays` names (`both_engines!`).
+    /// A role every build plays (`both_engines!`).
     pub(crate) const fn played_by(
         word: &'static str,
         keys: &'static [KeyDef],
@@ -406,25 +394,6 @@ impl RoleDef {
     /// role's own module, so a build without it still compiles and refuses the
     /// role by key path.
     pub(crate) const fn gated(
-        word: &'static str,
-        keys: &'static [KeyDef],
-        feature: &'static str,
-        available: bool,
-        play: fn(Ctx) -> Play,
-    ) -> Self {
-        RoleDef {
-            word,
-            keys,
-            feature: Some(feature),
-            available,
-            check: no_check,
-            plays: Plays::tokio_only(play),
-        }
-    }
-
-    /// A role that needs `feature`, as [`Self::gated`], played on each engine `plays` names
-    /// (`both_engines!`).
-    pub(crate) const fn gated_played_by(
         word: &'static str,
         keys: &'static [KeyDef],
         feature: &'static str,
@@ -534,16 +503,6 @@ pub(crate) fn available_words() -> Vec<&'static str> {
     ROLES
         .iter()
         .filter(|r| r.available)
-        .map(|r| r.word)
-        .collect()
-}
-
-/// The role words THIS build plays on the cooperative engine.
-#[cfg(feature = "engine-coop")]
-pub(crate) fn coop_words() -> Vec<&'static str> {
-    ROLES
-        .iter()
-        .filter(|r| r.available && r.plays.coop.is_some())
         .map(|r| r.word)
         .collect()
 }
@@ -817,8 +776,7 @@ impl Say {
 }
 
 /// What a role's function is handed: where to say things, the session it runs on
-/// and the keys its entry carried. A role written over [`DriverSession`] takes it for any engine;
-/// one that reaches into the tokio session's own surface takes the default.
+/// and the keys its entry carried. A role takes it for any engine; the default is the tokio one's.
 pub(crate) struct Ctx<S = TokioSession> {
     pub(crate) say: Say,
     pub(crate) session: S,
@@ -887,10 +845,7 @@ async fn play<S: DriverSession>(lines: SessionLines, session: S, entry: DriverEn
     let Some(def) = find(entry.word) else {
         return;
     };
-    // A document whose roles this engine does not carry was refused before it started.
-    let Some(play) = S::play_of(def) else {
-        return;
-    };
+    let play = S::play_of(def);
     let say = Say {
         lines,
         word: def.word,
@@ -1141,40 +1096,5 @@ mod tests {
         for word in available_words() {
             assert!(find(word).is_some_and(|r| r.available));
         }
-    }
-
-    /// The cooperative engine plays exactly the roles written over the session port that the
-    /// build has, in the table's order. Turned red by a role given a cooperative play that reaches
-    /// past the port, or one written over the port and left to the tokio engine alone.
-    #[cfg(feature = "engine-coop")]
-    #[test]
-    fn the_cooperative_engine_plays_the_roles_written_over_the_port() {
-        let mut expected = vec![
-            "publish",
-            "put",
-            "delete",
-            "subscribe",
-            "get",
-            "answer",
-            "query",
-            "liveliness_token",
-            "liveliness_subscribe",
-            "liveliness_get",
-            "pull",
-            "forward",
-            "replay",
-        ];
-        if cfg!(feature = "scouting-active") {
-            expected.insert(7, "scout");
-        }
-        if cfg!(feature = "advanced") {
-            let at = expected
-                .iter()
-                .position(|word| *word == "liveliness_token")
-                .expect("listed");
-            expected.insert(at, "advanced_subscribe");
-            expected.insert(at, "advanced_publish");
-        }
-        assert_eq!(coop_words(), expected);
     }
 }

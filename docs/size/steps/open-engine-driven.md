@@ -709,6 +709,25 @@ About 28 lines of code of the second session's first link **E**: 11 of the text,
 statement, 5 of the face; not counted yet. Sizes against its base: nostd -32, pdef -92, api -176,
 ship -240, RAM +0.
 
+### 8.12 DL: every step of a dial is taken in one body
+
+A dial already kept its whole state in its face's row: not begun, an address under way, addresses
+left. Its steps were still ten bodies, each reading that state again: one began it, one asked it, one
+passed it on, one walked its host's addresses, one settled its answer, and a build of two stacks had
+a begin of its own beside them. One dial of the second session's first link ran 3,280 bytes of them
+in 71 lines **M** (`a1ee7790487`).
+
+| what | how |
+|---|---|
+| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks; one loop asks, takes a refusal to the next address of the host and begins it |
+| the walk of the loop | `walk_turn`, over the stack's calls, so tests that need no stack hold it |
+| a face's dial | `LinkSupervisor::step_dial`, which also places what the step came to in the row |
+| which stack a dial rides | `EitherLinks::dialled_over`, asked by the plan of the dial and by the begin of each address |
+| an address refused or late | passed over as before, on the stack that began it, and asked at the next step |
+| deleted | `answer_dial`, `settle_dial`, `Dial::begin_on`, `Dial::answer_on`, `Begun::begin_next`, `Begun::pass_on`, `begin_planned`, `begin_dial_on` in both its forms |
+
+A dial is to run 21 lines and 980 bytes less **E**; neither the lines nor the sizes are measured yet.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

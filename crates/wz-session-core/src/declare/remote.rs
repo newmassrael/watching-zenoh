@@ -92,24 +92,13 @@ impl DeclKind {
         }
     }
 
-    /// The slot the rows of this kind are lent.
-    #[cfg(feature = "storage-profile")]
-    const fn rows(self) -> PeerSlot {
-        match self {
-            Self::Subscriber => PeerSlot::Subscribers,
-            Self::Queryable => PeerSlot::Queryables,
-            Self::Token => PeerSlot::Tokens,
-        }
-    }
-
     /// The slot the repeats of this kind are lent: none for a token, which keeps none, as both
     /// references tell every token of a peer apart (`zenoh/src/api/session.rs` @
     /// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`).
     #[cfg(feature = "declaration-repeats-once")]
     const fn repeats(self) -> Option<PeerSlot> {
         match self {
-            Self::Subscriber => Some(PeerSlot::SubRepeats),
-            Self::Queryable => Some(PeerSlot::QueryableRepeats),
+            Self::Subscriber | Self::Queryable => Some(PeerSlot::Repeats),
             Self::Token => None,
         }
     }
@@ -897,7 +886,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             PeerIds::<PeerDeclaration<P>, P::Keys>::reset_lent(
                 self.declared.of_mut(kind),
                 keys,
-                kind.rows(),
+                PeerSlot::Declarations,
             );
         }
         #[cfg(feature = "declaration-repeats-once")]
@@ -974,7 +963,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         // owner is passed that kind on every call, and the owner of the keys gives every row back
         // through the old keys before it changes them, so the keys lend the table the space its
         // rows lie in.
-        unsafe { PairedIds::new(declared.of(kind), keys, kind.rows()) }
+        unsafe { PairedIds::new(declared.of(kind), keys, PeerSlot::Declarations) }
     }
 
     /// The rows of `kind`, to read: what a kind that keeps its own rule over them (the tokens')
@@ -992,7 +981,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         id: u64,
     ) -> Option<PeerDeclaration<P>> {
         // SAFETY: as `declared_ref`'s.
-        unsafe { PeerIds::unbind_lent(self.declared.of_mut(kind), keys, kind.rows(), id) }
+        unsafe {
+            PeerIds::unbind_lent(self.declared.of_mut(kind), keys, PeerSlot::Declarations, id)
+        }
     }
 
     /// Count a declaration of `kind` refused before it reached the rows, with what they refuse.
@@ -1003,7 +994,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             PeerIds::<PeerDeclaration<P>, P::Keys>::count_refused_lent(
                 self.declared.of_mut(kind),
                 keys,
-                kind.rows(),
+                PeerSlot::Declarations,
             );
         }
     }
@@ -1096,7 +1087,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             PeerIds::bind_lent_row(
                 self.declared.of_mut(kind),
                 keys,
-                kind.rows(),
+                PeerSlot::Declarations,
                 id,
                 PeerDeclaration {
                     keyexpr: text,
@@ -1120,7 +1111,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     pub(crate) fn release(&mut self, keys: &P::Keys, kind: DeclKind) {
         // SAFETY: as `declared_ref`'s.
         unsafe {
-            PeerIds::release(self.declared.of_mut(kind), keys, kind.rows());
+            PeerIds::release(self.declared.of_mut(kind), keys, PeerSlot::Declarations);
         }
         #[cfg(feature = "declaration-repeats-once")]
         if let (Some(at), Some(slot)) = (kind.tabled(), kind.repeats()) {
