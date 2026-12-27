@@ -48,18 +48,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// ahead: where the link's cells are one thread's.
     const READS_AHEAD: bool = !<C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC;
 
-    /// Read what the stream holds behind what the link has of it, for a send that waits for its
-    /// room, and look for the peer's Close among the whole batches held: whether the read added
-    /// input, so that more of it is worth a wait, or the failure of a link whose peer left. None is
-    /// read while the session is handed a batch of the buffer, nor where the buffer is full, the
-    /// pool has none, or the link reads through or in places of the stream's own. A Close behind
-    /// another message
-    /// of its batch, or in a batch written compressed, is the next receive's to find.
-    // Cold and apart: a send reaches it only once its stream took no more.
+    /// Look for the peer's Close among the whole batches the link holds, for a send that waits for
+    /// its stream's room, what the stream holds read behind them first where `reads`: whether the
+    /// read added input, so that more of it is worth a wait, or the failure of a link whose peer
+    /// left. None is read while the session is handed a batch of the buffer, nor where the buffer
+    /// is full, the pool has none, or the link reads through or in places of the stream's own. A
+    /// Close behind another message of its batch, or in a batch written compressed, is the next
+    /// receive's to find.
+    // Cold and apart: a send reaches it only to wait.
     #[cold]
     #[inline(never)]
-    fn read_ahead(&self) -> Result<bool, SocketFault> {
-        if self.rx.out.get() || self.reads_in_place() {
+    fn read_ahead(&self, reads: bool) -> Result<bool, SocketFault> {
+        let socket = self.stream_socket();
+        // A read the stream completes into the buffer takes the input the wait is to end on, so
+        // such a stream is read before the wait too.
+        let posts = socket.completes_into_buffer();
+        let reads = reads || posts;
+        if self.rx.out.get()
+            || self.reads_in_place()
+            || (!reads && self.rx.spent.get() == self.rx.held.get())
+        {
             return Ok(false);
         }
         #[cfg(feature = "handshake-sieve")]
@@ -80,10 +88,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let pooled = holders.is_some();
         // A payload may keep the bytes below what was read, which a move to the front would write.
         let shared = holders.is_some_and(|count| count.get(Ordering::Acquire) > 1);
-        let socket = self.stream_socket();
-        // A read posted into the buffer would take the input the wait is to end on: ended here, or
-        // found done, in the room the receive that posted it left it, which nothing moved since.
-        let posted = socket.completes_into_buffer() && {
+        // One posted is ended here, or found done, in the room the receive that posted it left it,
+        // which nothing moved since.
+        let posted = posts && {
             socket.wait_readable_by(right.lend(), 0);
             match socket.posted_read() {
                 PostedRead::Pending => return Ok(false),
@@ -106,7 +113,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             0 => None,
             // SAFETY: the read posted here completed, so this call takes it and posts none.
             _ if posted => unsafe { socket.read_posted_by(right.lend(), room)? },
-            _ => socket.try_read_by(right.lend(), room)?,
+            _ if reads => socket.try_read_by(right.lend(), room)?,
+            _ => None,
         };
         if read == Some(0) {
             return Err(SocketFault::PEER_LEFT);
@@ -177,9 +185,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             false => whole_us.min(*left_us),
         };
         let mut took_us = 0u64;
+        // A link whose peer was found gone has its Close left to send, to a peer that may read on:
+        // that waits for room alone.
+        let watched = self.lost().is_none();
         // The peer's Close may lie in what the link holds already.
-        let mut ahead = match Self::READS_AHEAD {
-            true => self.read_ahead().map(|_| true),
+        let mut ahead = match Self::READS_AHEAD && watched {
+            true => self.read_ahead(false).map(|_| true),
             false => Ok(false),
         };
         let room = loop {
@@ -187,9 +198,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Ok(input) => input,
                 Err(fault) => break Err(fault),
             };
-            let (woke, waited_us) = self
-                .stream_socket()
-                .wait_to_write(wait_us.saturating_sub(took_us), input);
+            let (socket, left) = (self.stream_socket(), wait_us.saturating_sub(took_us));
+            let (woke, waited_us) = match watched {
+                true => socket.wait_to_write(left, input),
+                false => {
+                    let (room, waited_us) = socket.wait_writable(left);
+                    (WriteWake::of_room(room), waited_us)
+                }
+            };
             took_us = took_us.saturating_add(waited_us);
             match woke {
                 WriteWake::Room => break Ok(true),
@@ -197,7 +213,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 WriteWake::PeerLeft => break Err(SocketFault::PEER_LEFT),
                 // Input the link has no room for, or cannot read now, is waited for no more, so
                 // each turn of the wait but the last adds to what the link holds.
-                WriteWake::Input if Self::READS_AHEAD => ahead = self.read_ahead(),
+                WriteWake::Input if Self::READS_AHEAD => ahead = self.read_ahead(true),
                 WriteWake::Input => ahead = Ok(false),
             }
         };

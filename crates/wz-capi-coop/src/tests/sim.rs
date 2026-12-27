@@ -1241,7 +1241,7 @@ impl NetState {
         };
         if self.has_room(WaitOn::Socket(id)) || end.shut || self.reset.contains(&id) {
             WriteWake::Room
-        } else if end.ended {
+        } else if end.sends_ended() {
             WriteWake::PeerLeft
         } else if input && !end.inbox.is_empty() && !self.in_flight.contains(&id) {
             WriteWake::Input
