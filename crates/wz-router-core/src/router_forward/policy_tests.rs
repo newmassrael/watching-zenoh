@@ -228,3 +228,111 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
         );
     }
 }
+
+/// Under `write-filter-scope = off` what the node's own session writes goes to every node a face
+/// reaches, a peer and a client that declared nothing: a put, a put addressed to one, and a get,
+/// which ends once each it was asked of has answered. What a client puts goes on to nobody, as
+/// nobody declared it. Under `session`, the CONTROL, nothing goes. Turned red by a router that
+/// routes its own writes by the declarations alone (`OnTables::writes_to_every_node`), or one
+/// that floods what others send.
+#[test]
+fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
+    use super::test_session::recording_actions;
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::policy::WriteFilterScope;
+    const PEER: [u8; 2] = [0xB1, 0x01];
+    for (scope, reached) in [(WriteFilterScope::Off, 1), (WriteFilterScope::Session, 0)] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_write_filter_scope(scope).is_err() {
+            continue;
+        }
+        let fwd = RouterForwarder::for_node(
+            WhatAmI::Peer,
+            Zid::from_slice(&[0x05]),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
+        let node = |id: usize, zid: &[u8], whatami: u8| {
+            let (actions, sink) = recording_actions();
+            let zid = wz_session_core::session_zid::SessionZid::new(zid).expect("a zid");
+            actions.fact_remote_peer_zid(|held| *held = Some(zid));
+            actions.fact_peer_whatami(|held| *held = Some(whatami));
+            fwd.register(FaceId(id), &actions);
+            (actions, sink)
+        };
+        let (_peer, to_peer) = node(1, &PEER, 0b01);
+        let (_client, to_client) = node(2, &[0xC2, 0x02], 0b10);
+        fwd.tick();
+        // The puts and the ids of the queries each was sent since the last look.
+        let sent = || {
+            [&to_peer, &to_client].map(|sink| {
+                let frames = (0..sink.frame_count()).map(|at| sink.frame_bytes(at));
+                let messages: Vec<NetworkMessage> = frames
+                    .filter_map(|frame| match parse_inbound(&frame) {
+                        Ok(InboundFrame::Frame { payload, .. }) => {
+                            wz_session_core::network_message::parse_frame_payload(&payload).ok()
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                sink.reset();
+                let puts = messages
+                    .iter()
+                    .filter(|m| matches!(m, NetworkMessage::Push(_)));
+                let puts = puts.count();
+                let asked = messages.iter().filter_map(|m| match m {
+                    NetworkMessage::Request(request) => Some(request.rid),
+                    _ => None,
+                });
+                (puts, asked.collect::<Vec<_>>())
+            })
+        };
+        sent();
+
+        fwd.publish("demo/none", b"own").expect("a put");
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [reached, reached], "{scope:?}: the node's put");
+        fwd.publish_to("demo/none", b"own", &PublishOptions::put(), &PEER)
+            .expect("a put to one node");
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [reached, 0], "{scope:?}: the put to the peer");
+
+        let ended = Arc::new(std::sync::Mutex::new(0));
+        let counted = ended.clone();
+        fwd.attach_local_face(Arc::new(move |event| {
+            if matches!(event, LocalFaceEvent::ReplyFinal { request_id: 7 }) {
+                *counted.lock().unwrap() += 1;
+            }
+        }));
+        let request = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/none").expect("a literal key"),
+        )
+        .expect("request");
+        fwd.local_get(&request);
+        let asked = sent().map(|(_, asked)| asked);
+        let counts = asked.each_ref().map(Vec::len);
+        assert_eq!(counts, [reached, reached], "{scope:?}: the node's get");
+        for (id, asked) in asked.into_iter().enumerate() {
+            for rid in asked {
+                assert_eq!(*ended.lock().unwrap(), 0, "{scope:?}: one is still asked");
+                let end = wz_session_core::response_final_build::build_response_final(
+                    rid,
+                    wz_session_core::sample::QosLevel::DEFAULT,
+                );
+                let end = NetworkMessage::ResponseFinal(Box::new(end));
+                route_frame_lent(&fwd, FaceId(id + 1), &[end], true, Priority::DEFAULT);
+            }
+        }
+        assert_eq!(*ended.lock().unwrap(), 1, "{scope:?}: the get ends once");
+
+        let theirs = NetworkMessage::Push(Box::new(
+            wz_session_core::push_build::build_push_literal("demo/none", b"theirs").expect("put"),
+        ));
+        route_frame_lent(&fwd, FaceId(2), &[theirs], true, Priority::DEFAULT);
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [0, 0], "{scope:?}: a client's put");
+    }
+}

@@ -1058,6 +1058,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/every_node.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_key_form.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_key_form_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |

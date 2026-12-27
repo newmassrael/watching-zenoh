@@ -498,6 +498,7 @@ mod declaration_ids;
 mod egress;
 #[cfg(test)]
 mod egress_tests;
+mod every_node;
 #[cfg(feature = "shared-key-ids")]
 mod face_key_form;
 #[cfg(all(test, feature = "shared-key-ids"))]
@@ -14421,7 +14422,8 @@ impl<
         let settled = ForwardStamp::settled(push);
         // `reliable` follows the inbound frame for a relayed message; a publication of the
         // node's own session is as reliable as its publisher asked it to be.
-        if destination.allows_remote() {
+        let to_every_node = self.writes_to_every_node();
+        if destination.allows_remote() && !to_every_node {
             self.deliver_to_client_subscribers(
                 LOCAL_FACE,
                 Region::Local,
@@ -14435,7 +14437,11 @@ impl<
             self.deliver_to_hosted_subscribers(true, own, Some(own_relative));
         }
         if destination.allows_remote() {
-            self.publish_client_push_into_meshes(Region::Local, egress, &settled, keyexpr);
+            if to_every_node {
+                self.push_to_every_node(egress, &settled, keyexpr);
+            } else {
+                self.publish_client_push_into_meshes(Region::Local, egress, &settled, keyexpr);
+            }
             #[cfg(feature = "router-multicast-faces")]
             self.broadcast_to_mcast_groups(
                 egress.reliable,
@@ -14455,12 +14461,16 @@ impl<
     /// ([`publish_to`](Self::publish_to)): stamped as every Put of the session is, and sent to
     /// that node's face alone, under the rewrite its region sends a Put of this node's with (a
     /// leaf's, or a mesh's origin with a fresh hop budget), when that node declared a subscriber
-    /// that matches `keyexpr` ([`node_declares`](Self::node_declares)); nothing otherwise.
+    /// that matches `keyexpr` ([`node_declares`](Self::node_declares)) or the session's writes
+    /// ask no node what it declared ([`writes_to_every_node`](Self::writes_to_every_node));
+    /// nothing otherwise.
     fn route_local_push_to(&self, node: &[u8], egress: Egress, push: &PushOwned, keyexpr: &str) {
         let Some((face, state)) = self.face_of_node(node) else {
             return;
         };
-        if !self.node_declares(face, state, MatchPlane::Subscribers, keyexpr) {
+        if !self.writes_to_every_node()
+            && !self.node_declares(face, state, MatchPlane::Subscribers, keyexpr)
+        {
             return;
         }
         let Some(stamped) = self.node_hlc.stamp_own_publication(push) else {
@@ -15220,6 +15230,9 @@ impl<
             Vec::new()
         };
         gateways.retain(|g| *g != inbound);
+        // What the node's own session asks where its writes go to every node whatever it declared.
+        let every_face =
+            (tier == Region::Local && self.writes_to_every_node()).then(|| self.every_face());
         // ONE query for every branch below, so that the closing final goes out LAST-OUT across all
         // the legs (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
         // per branch of `compute_final_route`. Every leg goes to faces its candidates name, so
@@ -15231,6 +15244,7 @@ impl<
             } else {
                 0
             }
+            + every_face.as_ref().map_or(0, Vec::len)
             + self.tables.local_queryables.len();
         let to = asker_of(inbound, request);
         let Some(fan) = self.open_query(to, reliable, request, most) else {
@@ -15247,6 +15261,10 @@ impl<
             L::with(&self.pending, |pending| pending.keep_asked(&fan, asked));
         }
         let forwarded = match read_request_target(request) {
+            _ if every_face.is_some() => {
+                let faces = every_face.unwrap_or_default();
+                self.ask_every_node(&faces, reliable, request, &keyexpr, &fan)
+            }
             // BestMatching (wire default): one pick for each region, the nearest COMPLETE
             // queryable of that region or all of its matching ones when none is complete.
             None => self.forward_request_best_matching(

@@ -570,6 +570,42 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
     }
 }
 
+/// What the hub puts once it routes reaches a peer that declared nothing on the key under
+/// `write-filter-scope = off`, and none under `session`; a client's put on it goes on under
+/// neither. Turned red by a peer the policy keeps from a node (`SessionPolicy::kept_from_node`: A
+/// does not hear what the client puts on [`KEY`]).
+#[test]
+fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
+    use wz_session_core::policy::WriteFilterScope;
+    const UNDECLARED: &str = "demo/undeclared";
+    for (scope, reached) in [(WriteFilterScope::Off, 1), (WriteFilterScope::Session, 0)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_write_filter_scope(scope)
+                    .expect("the build carries every scope");
+            });
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            c.push(UNDECLARED, b"undeclared, of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{scope:?}: the hub routes");
+            assert_eq!(times(&a, b"undeclared, of a client"), 0, "{scope:?}");
+            let options = PublishOptions::put().with_locality(Locality::Remote);
+            hub.publish_on_wire_all(UNDECLARED, &WireKey::literal(), b"of the hub", &options)
+                .expect("a put of the hub");
+            sim.turns_to_rest();
+            let heard = [&a, &c].map(|node| times(node, b"of the hub"));
+            assert_eq!(heard, [reached, reached], "{scope:?}");
+        });
+    }
+}
+
 /// The replies a node's own queryable makes to a client's query leave in the frame of the query's
 /// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
 /// order they were made; a query asked after is answered so too, the hold of the first having

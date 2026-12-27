@@ -2047,7 +2047,9 @@ choice WZ_POLICY_WRITE_FILTER_SCOPE
 	  The filter's answer for the whole session, which a matching status reports,
 	  is the same under every value. `off` asks no peer what it declared and holds
 	  no write back: every write goes to every link its entity may use, for a
-	  deployment whose peers declare nothing. `peer-told` is zenoh's: the filter
+	  deployment whose peers declare nothing. A session that routes for other nodes sends its own
+	  writes so too, and what another node sends it goes on where a declaration asks for it.
+	  `peer-told` is zenoh's: the filter
 	  holds writes back as under `session`, and every put and delete, a publisher's
 	  or not, passes over a unicast link whose peer said it wants none of it. Two
 	  peers tell each other all they hold and then that this was all, so once that

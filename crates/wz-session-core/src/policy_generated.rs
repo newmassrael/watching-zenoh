@@ -1607,15 +1607,16 @@ impl Default for HeldPublishDrop {
 /// filter's answer for the whole session, which a matching status reports, is the same
 /// under every value. `off` asks no peer what it declared and holds no write back: every
 /// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing. `peer-told` is zenoh's: the filter holds writes back as under `session`, and
-/// every put and delete, a publisher's or not, passes over a unicast link whose peer said
-/// it wants none of it. Two peers tell each other all they hold and then that this was all,
-/// so once that end came a subscriber not declared is not there; a peer that never sends
-/// the end, a router, a client and every group are sent the write. A get is sent as under
-/// `session`. It is a value here and not a policy of its own, because one rule says where a
-/// write goes: what a publisher's filter read of its peers and what a link's peer told are
-/// the same declarations. The tokio engine routes a put so under every value, and reads
-/// `peer-told` as `session`.
+/// nothing. A session that routes for other nodes sends its own writes so too, and what
+/// another node sends it goes on where a declaration asks for it. `peer-told` is zenoh's:
+/// the filter holds writes back as under `session`, and every put and delete, a publisher's
+/// or not, passes over a unicast link whose peer said it wants none of it. Two peers tell
+/// each other all they hold and then that this was all, so once that end came a subscriber
+/// not declared is not there; a peer that never sends the end, a router, a client and every
+/// group are sent the write. A get is sent as under `session`. It is a value here and not a
+/// policy of its own, because one rule says where a write goes: what a publisher's filter
+/// read of its peers and what a link's peer told are the same declarations. The tokio
+/// engine routes a put so under every value, and reads `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -18895,7 +18896,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-keyexpr-declare-on-interest")]
     0b11,
     0b11,
-    0b1011,
+    0b1111,
     0b11,
     0b11,
     #[cfg(feature = "carries-multicast-declarations")]
