@@ -109,19 +109,6 @@ impl GetFate {
         matches!(self, Self::Standing | Self::Answered | Self::TimedOut)
     }
 
-    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
-    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
-    /// its rows go back with its retirement ([`super::SessionTables::cancel_get`]).
-    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
-        !matches!(
-            (self, crate::policy_binding::in_build(at_deadline)),
-            (
-                GetFate::TimedOut,
-                crate::policy::HeldRepliesAtDeadline::Discard
-            )
-        )
-    }
-
     /// Whether a get of this fate may be given `next`: an answer or a deadline ends only a
     /// standing get, a stop ends any get not stopped already, and nothing makes a get stand again.
     const fn takes(self, next: Self) -> bool {
@@ -173,10 +160,6 @@ pub struct GetRow<Key, Cb, L> {
     /// The Interest id a liveliness snapshot is asked under; 0 for a query.
     #[cfg(feature = "liveliness-get")]
     pub(super) interest: crate::wire_id::InterestId,
-    /// The place of the snapshot asked before this one that is not retired yet, past by one; 0 for
-    /// none, and for a query. The tables hold the latest ([`super::GetsHeld`]).
-    #[cfg(feature = "liveliness-get")]
-    pub(super) before: u16,
     /// The replies it holds back, a chain of the rows of the tables' hold.
     #[cfg(feature = "storage-profile")]
     pub(super) held: crate::reply_hold::HeldChainCell,
@@ -237,8 +220,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: 0,
-            #[cfg(feature = "liveliness-get")]
-            before: 0,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]

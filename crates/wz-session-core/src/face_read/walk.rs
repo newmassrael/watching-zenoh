@@ -67,6 +67,15 @@ pub enum Walked {
 /// with no wait.
 const RUN_UNITS: usize = 32;
 
+/// The most walks it takes to read all a stream's link has in its buffer: the longest batch and the
+/// length in front of it, were they all units of one byte, each behind a length of its own,
+/// [`RUN_UNITS`] a walk. What bounds a reader that is to read what the link held as it began, and no
+/// more of a peer that keeps sending.
+pub const WALKS_OF_A_BUFFER: usize = {
+    let front = crate::link::STREAM_BATCH_LENGTH_BYTES;
+    ((u16::MAX as usize + front) / (front + 1)).div_ceil(RUN_UNITS)
+};
+
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {

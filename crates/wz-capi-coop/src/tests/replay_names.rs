@@ -97,7 +97,11 @@ fn amid_a_replay(id: ExprId, key: &str, told: bool) -> (ExprId, Option<String>) 
 /// told; what it was sent of each get is [`requests_of`].
 fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
     peer.seen(|seen| {
-        assert_eq!(seen.undeclared_pushes, [], "a put the peer cannot resolve");
+        assert_eq!(
+            seen.undeclared_pushes,
+            [] as [ExprId; 0],
+            "a put the peer cannot resolve"
+        );
         seen.push_keys.clone()
     })
 }
@@ -108,8 +112,8 @@ fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
 /// before it named the key (`Session::write_told_under`), which the peer then holds; once the
 /// replay told it the declaration they name it by its id. CONTROLS: the first link, told the
 /// declaration, is sent it by its id, and the writes were made in that window. Turned red by a key
-/// named by a declaration the link's replay has not told (`Replays::names_everywhere`,
-/// `Replays::names_on`), which the peer reads as an id it does not hold.
+/// named by a declaration the link's replay has not told (`Replays::names_everywhere`), which the
+/// peer reads as an id it does not hold.
 #[test]
 fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -183,7 +187,7 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
 /// for no turn of the replay, which the world's clock, moved by this thread only, would never
 /// bring; once the replay ended they name it by the declaration. CONTROL: the peer was told the
 /// first key alone when they were made. Turned red by a naming that asks whether the link is up and
-/// not whether its replay ended (`Replays::told_every_link`, `Replays::names_on`), or by a write
+/// not whether its replay ended (`Replays::told_every_link`, `Replays::names_everywhere`), or by a write
 /// that waits for the declaration it names.
 #[test]
 fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
@@ -244,7 +248,7 @@ fn requests_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
     peer.seen(|seen| {
         assert_eq!(
             seen.undeclared_requests,
-            [],
+            [] as [ExprId; 0],
             "a get the peer cannot resolve"
         );
         seen.request_wire.clone()
@@ -254,7 +258,7 @@ fn requests_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
 /// A get made alone while a paced replay is under way, on the key the replay has not reached yet,
 /// is sent at once and names that key whole, which its peer reads, and once the replay told the
 /// peer the declaration a get names the key by it: a key named whole waits for no turn of the
-/// replay, in every build (`Replays::names_on`). CONTROLS: the peer was told the first key alone
+/// replay, in every build (`Replays::names_everywhere`). CONTROLS: the peer was told the first key alone
 /// when the get was made, and the world's idle waits spend its clock, so a get that waits for the
 /// replay's turn ends and is seen to have waited. Turned red by a get that names a key by a
 /// declaration its link's replay has not told, or that waits for that turn to name it so.

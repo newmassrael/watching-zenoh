@@ -735,24 +735,24 @@ mod enforcement {
             .map(|_| ())
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` with nothing stated.
+    /// `MAX_PENDING_QUERIES` with nothing stated, on the liveliness snapshots.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn max_pending_liveliness_gets_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted::<MaxPendingLivelinessGets>(
-            caps::MAX_PENDING_LIVELINESS_GETS,
+    fn max_pending_queries_with_nothing_stated_admits_the_builds_snapshots() {
+        admits_what_the_build_admitted::<MaxPendingQueries>(
+            caps::MAX_PENDING_QUERIES,
             liveliness_get,
             |o| o.face_ref().liveliness_gets.len(),
         );
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` stated as two.
+    /// `MAX_PENDING_QUERIES` stated as two, on the liveliness snapshots.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn max_pending_liveliness_gets_stated_refuses_the_next() {
+    fn max_pending_queries_stated_refuses_the_next_snapshot() {
         held_to_two(
-            SessionLimits::select_max_pending_liveliness_gets,
-            MaxPendingLivelinessGets::DOMAIN.is_singleton(),
+            SessionLimits::select_max_pending_queries,
+            MaxPendingQueries::DOMAIN.is_singleton(),
             |limits| {
                 refuses_the_third(
                     limits,
@@ -808,14 +808,14 @@ mod enforcement {
         );
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` stated as two, on the requesters of a session on the slot
-    /// profile: the third pending get is refused as a full table and leaves the two pending.
+    /// `MAX_PENDING_QUERIES` stated as two, on the requesters of a session on the slot
+    /// profile: the third pending snapshot is refused as a full table and leaves the two pending.
     #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
     #[test]
-    fn max_pending_liveliness_gets_stated_refuses_the_next_on_a_slot_sessions_requesters() {
+    fn max_pending_queries_stated_refuses_the_next_snapshot_on_a_slot_sessions_requesters() {
         held_to_two(
-            SessionLimits::select_max_pending_liveliness_gets,
-            MaxPendingLivelinessGets::DOMAIN.is_singleton(),
+            SessionLimits::select_max_pending_queries,
+            MaxPendingQueries::DOMAIN.is_singleton(),
             |limits| {
                 let mut requesters = slot_requesters(limits);
                 let mut ask = |interest_id: u64| {
@@ -2881,7 +2881,7 @@ mod tests {
                 feature = "limits-zenoh",
                 not(feature = "bounded-heapless")
             ));
-            assert_eq!((opened, most), (16, if raised { 1024 } else { 16 }));
+            assert_eq!((opened, most), (24, if raised { 1024 } else { 24 }));
         }
         let lent = MaxPendingQueries::CAPACITY.is_some();
         assert_eq!(
