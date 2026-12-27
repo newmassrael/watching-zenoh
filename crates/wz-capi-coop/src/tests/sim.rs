@@ -2302,7 +2302,7 @@ impl ReadySet for SimSet {
         }
     }
 
-    fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
+    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
         let mut state = self.net.state();
         let mut found = 0;
         if let Some(set) = state.sets.get(&self.id) {
@@ -2315,8 +2315,14 @@ impl ReadySet for SimSet {
                 }
             }
         }
-        if let Some(set) = state.sets.get_mut(&self.id) {
-            set.woken = false;
+        let woken = state
+            .sets
+            .get_mut(&self.id)
+            .is_some_and(|set| core::mem::take(&mut set.woken));
+        drop(state);
+        // A task of a search that waits on the set in a thread of its own is blocked there.
+        if found == 0 && !woken && timeout_ms > 0 {
+            give_way_in_a_wait();
         }
         found
     }
@@ -4888,6 +4894,23 @@ impl Sim {
         );
         engine.use_pool(pool);
         key
+    }
+
+    /// Have the stack make readiness sets (`LinkWaits::ready_set`) for a session whose faces go to
+    /// the tasks of its own paths, with no pool named for it.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "link-tasks",
+        feature = "listen",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std"
+    ))]
+    pub(super) fn makes_ready_sets(&self) {
+        self.net.state().makes_sets = true;
     }
 
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).

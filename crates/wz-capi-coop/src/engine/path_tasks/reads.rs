@@ -275,6 +275,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|&at| self.owners.owner_of(at) == Some(member_of(task)))
             .count()
     }
+
+    /// Whether the body of the receive task `task` takes in the faces it is given.
+    // Read by the search beside a stop alone (`tests::owned_faces`), built where it is.
+    #[cfg(all(feature = "driven-reader", feature = "model", feature = "push"))]
+    pub(crate) fn path_reads(&self, task: usize) -> bool {
+        self.paths
+            .tasks
+            .get(task)
+            .is_some_and(|task| lock(&task.held).read.live)
+    }
 }
 
 // A row's mark holds the place of its owner in a byte, the pool's and the receive tasks' alike.
