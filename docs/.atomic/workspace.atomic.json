@@ -6868,6 +6868,68 @@
         "a table hung in a tree is walked in the tree's order and not in the order its rows came",
         "an answer to a snapshot that is not the one answered last walks the gets of the session once"
       ]
+    },
+    "Round 8108": {
+      "decision_summary": "Two defects of the C library's packages. A program of the single-threaded library compiled as ISO C did not build against the packaged headers: zenoh-pico's Unix header types its clock as the system's timespec and includes only sys/time.h, whose glibc copy defines that type under the compiler's extensions alone. The one place that stages zenoh-pico's headers for a package now includes time.h there, and the package's notice names the change. And the Windows type check and DLL check left out the patches of the build they check, so a profile that fills the package's slot would have been checked with the tree's empty slot; they take the build's patches now, and a link composed without stating them is refused by its call.",
+      "changes_bullets": [
+        "the packaged unix.h includes time.h and says it is changed; a pin whose header takes its clock from elsewhere is refused",
+        "the headers of both release arms are compiled with -std=c11 in the upstream-programs selftest, with zenoh-pico's own header as the control",
+        "type_check_commands, dll_check_commands and release_link_commands take a build's patches with no default",
+        "the DLL reproducibility check reads the three values its link returns, where it read two and ended at its first link"
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest and --check: exit 0; pico_upstream_programs.py --selftest: 522 of 522 arms",
+        "-std=c11 over the staged headers: the single-threaded arm was refused before the change and is accepted after it; the multi-threaded arm is accepted in both",
+        "the exit of each static gate is 0; land_preflight --tip: exit 0",
+        "the Windows type check, the DLL check and the DLL reproducibility check were not run"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the packaged headers still do not build as C99 in the single-threaded arm, which ISO C99 gives no timespec"
+      ]
+    },
+    "Round 8109": {
+      "decision_summary": "B-ROUTE-3 says a router declares to a face the subscribers, queryables and tokens of its other faces that match the face's Interest, and what follows it. Only the subscribers there already were asked.\nTP-ROUTE-9 asks for what follows: a declaration, then its undeclaration. TP-ROUTE-10 asks for queryables and tokens.",
+      "changes_bullets": [
+        "TP-ROUTE-9 and TP-ROUTE-10, each with its component, configuration, table of expected verdicts and one record to replay, and two templates.",
+        "The purposes ask the two parts of B-ROUTE-3 that no case asked, whose rows in the list of what no case asks are gone, and that what follows an Interest is told without an interest id (B-INT-3).",
+        "The made router tells a face what its other faces declare and undeclare after the face's Interest, answers an Interest in queryables and tokens, and has one more fault, AnswersFirstKind, which answers the first kind alone and fails."
+      ],
+      "verification_bullets": [
+        "The live run of the six libraries: rc 0, every verdict as its table says, 617 records. Both cases pass on the four that route, and are excluded on the two that do not.",
+        "The suite's own tests 168 passed, the interpreter with the made faults 80 passed, and clippy of both crates found nothing, on the commit without the records. With them: the records 4 passed.",
+        "The eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What follows an Interest is asked of subscribers alone: no case has a queryable or a token declared after another face's Interest."
+      ]
+    },
+    "Round 8110": {
+      "decision_summary": "The clock a test gives a program decides that every thread waits by reading their files in /proc, and a thread may end, or take another program, between two of these reads. What a file then answers differs by the file: `EACCES` for `syscall` and `fd`, nothing for `maps`, `ENOENT` for `exe`, `ENOENT` or `ESRCH` for each of them once the parent has let go of it. The first of these is also what a process that hides itself answers for as long as it lives, so an error alone does not say which it is, and one place that read it wrong ended a run now and then with no verdict. Every read of a task's files goes through one judgement now. A read that shows nothing is of a task that is ending where the task's `stat`, which is shown to anyone for as long as the task is there, says that it ended or gave its memory up, and the clock then looks at all of them anew. It is an error, which names the file and ends the run, where the task lives and did not run meanwhile; one that did run is asked again, as it may have been taking another program. The table of each file by each state of a task stands with that judgement, and a test makes each state and reads every file of it. Two ways to read wrong that no run had shown are closed with it. A process whose first thread has ended while others live has no memory to look the clock's library up in by its number, and passed for one on the clock: what the threads of a process have in common is asked of one that lives. That no socket waited for an acknowledgement was kept from a look that a thread ran in, so it is kept only from one in which none did. A number the kernel gives to another process is told apart by when the task began. No cell of the table is left that /proc does not decide, so the processes are neither traced nor held by descriptors of their own.",
+      "changes_bullets": [
+        "crates/wz-test-clock/src/task.rs: the reads of a task's files, the table of what each answers in each state of the task, and the one judgement of a read that shows nothing",
+        "crates/wz-test-clock/src/stillness.rs and src/keeper.rs read a task's files through it alone, and a signal to a thread that is gone is no error",
+        "the descriptors and the clock's library of a process are asked of a thread of it that lives",
+        "a list of threads that is not as long as the process says it has is read again",
+        "docs/deterministic-tests.md section 13: how a thread that ends meanwhile is told from one that hides itself"
+      ],
+      "verification_bullets": [
+        "each state of a task, one that lives, one that hides itself, one that ended, a process whose first thread ended and one let go of, made and every file of it read; the probe on the clock; the readings of the kernel's files: 39 tests pass",
+        "the conformance cases on zenoh, zenoh-c and wz's library for each, live and on the clock: pass",
+        "the conformance cases on zenoh-pico and wz's library for its API, live and on the clock, before main was merged in: pass",
+        "clippy with all targets, no warning: wz-test-clock"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a task that gave its memory up and has not ended yet is no state a test can hold one in; a test holds that the text of its `stat` is read as that of one that is ending"
+      ]
     }
   },
   "inventory_entries": {
