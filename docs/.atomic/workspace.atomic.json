@@ -11167,6 +11167,21 @@
         "The images' sizes are read after the tip is handed in",
         "The C program that showed the defect through zext_put was not run on the fixed library"
       ]
+    },
+    "Round 8313": {
+      "decision_summary": "A link given to the task of a path is given to the owner that task is, its place and its run in one value the task itself puts, and only while that run is the engine's. A task of a run that ended is given nothing, so a read stopped and started again leaves no link owned by nobody.",
+      "changes_bullets": [
+        "The task's body puts its owner beside its set and takes it back at its end; the giver marks a row with that value and the body lets go by it. The flag that a body lives, the run kept beside it and the giver's branch on a thread the library made are deleted. The world's readiness set gives way at every wait of a search."
+      ],
+      "verification_bullets": [
+        "A search over the threads, with a turn of the link set between a run's end and its task's, was red before the change (the next run's task never held the link) and is green with it. The owners', the path leases' and the groups' tests in three forms; clippy of the engine in five."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
