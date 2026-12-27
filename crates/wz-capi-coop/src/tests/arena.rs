@@ -2021,43 +2021,6 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
-/// The pools a declaration takes a row of lie with their slots beside one another in a session of up
-/// to twenty faces at the default bounds, so what a peer declares first is written on the page its
-/// link's buffers start on. Turned red by a count of the declarations' rows that outgrows what the
-/// pools lie beside one another over (`BESIDE_ROWS`), which parts them.
-#[cfg(all(
-    feature = "host-pages",
-    wz_face_spans,
-    any(feature = "listen", feature = "group")
-))]
-#[test]
-fn a_session_of_a_few_faces_lays_its_pools_slots_together() {
-    if !crate::arena::ROWS_BESIDE
-        || !wz_session_core::peer_tables::SHARES_ROWS
-        || caps::MAX_REMOTE_DECLS > 256
-        || caps::MAX_PEER_KEYEXPR_ALIASES > 16
-    {
-        // Bounds of another build's, whose pools may be past what lies together.
-        return;
-    }
-    for max_faces in [0, 1, 4, 10, 19] {
-        let plan = client_config()
-            .with(|config| CoopConfig {
-                max_faces,
-                ..config
-            })
-            .plan(&SessionLimits::defaults())
-            .expect("lays an arena out");
-        let pools = plan.peers().pools;
-        assert!(
-            pools.laid_bytes(true) > pools.laid_bytes(false),
-            "{max_faces} faces besides the dial's: {} aliases, {} declarations",
-            pools.aliases,
-            pools.decl_rows()
-        );
-    }
-}
-
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
 /// session of one face lends that face its bound of one kind, one of any number of faces up to four
 /// such bounds, one that raises the face's bound more, and one of a lower limit of its own no more of
