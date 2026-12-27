@@ -2719,6 +2719,7 @@
 # the first and empties the buffer at the next read, so the three that came in with it are lost; wz
 # hands the four.
 "z_open 0 scene-packets-together" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_zbuf_reset(&ztu->_common._zbuf);` against `vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `Read a single packet instead of the whole buffer` by crates/wz-integration-tests/tests/system/files/pico_single_read_twice_and_diff.rs::a_read_hands_the_packets_asked_for_on_wz_alone"
+"z_open 0 scene-query-on-an-undeclared-id" = "pico-defect `vendor/zenoh-pico/src/session/queryable.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);` against `zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope` by crates/wz-integration-tests/tests/it/files/handshake_cookie_twice_and_diff.rs::a_query_on_an_undeclared_id_is_left_unanswered_by_zenoh_pico_alone_on_wz_and_on_the_original switched by `query-unanswerable-final` = `empty-final`"
 
 # A client's dial after a lost link is answered with a Close. zenoh-pico dials again only after the few
 # codes it lists and gives the session's link up for good after any other: an answer that is no InitAck, a

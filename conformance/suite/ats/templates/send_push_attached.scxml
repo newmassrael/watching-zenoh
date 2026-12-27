@@ -17,7 +17,7 @@
     <data id="sn" sce:type="uint64" sce:direction="in"/>
     <data id="key" sce:type="string[256]" sce:direction="in"/>
     <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
-    <data id="attachment" sce:type="bytes[1024]" sce:direction="in"/>
+    <data id="attachment" sce:type="bytes[4096]" sce:direction="in"/>
   </datamodel>
   <sce:record-match>
     <sce:record-match field="batch">

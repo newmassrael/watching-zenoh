@@ -124,6 +124,13 @@ impl<'a> PutBy<'a> {
         }
     }
 
+    /// Whether the put is block-first: one of its priority waits for a link's room with its caller
+    /// gone on (`SendWait::goes_first`).
+    #[cfg(all(wz_link_pipeline, wz_dial_alone, not(wz_one_link)))]
+    pub(in crate::engine) fn block_first(&self) -> bool {
+        self.rides().1 == wz_session_core::qos::CongestionControl::BlockFirst
+    }
+
     /// [`Self::rides`] of a plain put sent from `params`.
     #[inline(always)]
     fn plain_rides(params: &PlainPutParams) -> (bool, wz_session_core::qos::CongestionControl) {
@@ -645,7 +652,30 @@ pub(in crate::engine) enum Leg<'l, 'a> {
 const _: () =
     assert!(core::mem::size_of::<Leg<'static, 'static>>() <= 2 * core::mem::size_of::<usize>());
 
+impl PutBody<'_> {
+    /// Whether the put is block-first: one of its priority waits for a link's room with its caller
+    /// gone on (`SendWait::goes_first`).
+    #[cfg(all(wz_link_pipeline, not(wz_dial_alone)))]
+    #[inline(always)]
+    fn block_first(&self) -> bool {
+        (self.meta.qos).is_some_and(|qos| {
+            qos.congestion() == wz_session_core::qos::CongestionControl::BlockFirst
+        })
+    }
+}
+
 impl<'l, 'a> Leg<'l, 'a> {
+    /// Whether the put is block-first ([`PutBody::block_first`]).
+    #[cfg(all(wz_link_pipeline, any(wz_face_places, wz_send_lock)))]
+    #[inline(always)]
+    fn block_first(self) -> bool {
+        match self {
+            Self::Taken(leg) => leg.put.block_first(),
+            #[cfg(wz_prepared_puts)]
+            Self::Kept(put) => put.block_first(),
+        }
+    }
+
     /// Send the leg over the link of `actions`, as `how` says it is sent
     /// ([`Session::send_on_links`]), under the name `sender` where it names one
     /// (`Session::chain_sender`); one that names none is made under the name its caller set,
@@ -1912,8 +1942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "local-subscriber")]
     #[inline(always)]
     fn accepts_unlinked(&self) -> bool {
-        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED
-            && !self.refuses_unlinked.contains(&true)
+        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED && !self.answers_unsent()
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -2371,8 +2400,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // held, by passes of the face's place (`Self::on_dial_unheld`).
         #[cfg(wz_dial_alone)]
         {
+            let wait = SendWait::of(droppable);
+            #[cfg(wz_link_pipeline)]
+            wait.goes_first(put.by.block_first());
             self.on_dial_unheld(
-                droppable,
+                &wait,
                 |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
                 dropped,
             )
@@ -2773,7 +2805,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// decided it found up, lost the link it found before any took the put: `sent`, what the put
     /// came to, names no failure and no link told its `wait` it took it. The put is then made again
     /// (`Answer::Again`), so that what it is answered, or sent on, is what a put begun after the loss
-    /// is: its caller cannot tell which came first. This is the one reading of a link lost between a
+    /// is: its caller cannot tell which came first. One that waited on the links it lost can, and is
+    /// told its failure (`SendWait::lost`). This is the one other reading of a link lost between a
     /// put's decision and its legs' end, whatever the put states and however its legs were passed.
     /// Read with nothing taken, off the word each face's link is told lost by before its place is
     /// let go of, so a put that waited for that place reads it.
@@ -3726,6 +3759,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.legs_handing_over(leg, (reached, passed), wait);
         }
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(leg.block_first());
         let legs = UnheldLegs {
             leg,
             reached,
@@ -4016,13 +4051,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
-                AfterPass::Ended => return told.and(Ok(sent)),
+                AfterPass::Ended => {
+                    // A face the pass was made to again neither took the put nor lacked room.
+                    if again.is_some() {
+                        self.lost_in_wait(wait);
+                    }
+                    return told.and(Ok(sent));
+                }
                 AfterPass::NoneTook => return Err(spent_after(told)),
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live() else {
+                self.lost_in_wait(wait);
                 return told.and(Ok(0));
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
@@ -5152,7 +5194,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sent = outcome?;
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
-                AfterPass::Ended => return groups.and(told).and(Ok(sent)),
+                AfterPass::Ended => {
+                    // As `Self::retry_on_faces` reads it.
+                    if again.is_some() {
+                        self.lost_in_wait(wait);
+                    }
+                    return groups.and(told).and(Ok(sent));
+                }
                 AfterPass::NoneTook => {
                     return groups.and(Err(spent_after(told)));
                 }
@@ -5161,6 +5209,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live_to_send() else {
+                self.lost_in_wait(wait);
                 return groups.and(told);
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
@@ -5349,6 +5398,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let droppable = wait.droppable();
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(put.body.block_first());
         let mut held = Some(core);
         let mut first = first;
         let mut outcome = Ok(0);
@@ -5567,6 +5618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.passes_handing_over(leg, (reached, passed), wait, send);
         }
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(leg.block_first());
         #[cfg(wz_in_place)]
         let sent = self.write_lane(&leg, reached, wait, send);
         #[cfg(not(wz_in_place))]

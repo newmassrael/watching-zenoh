@@ -893,23 +893,44 @@ impl<T: TransportFaces> TransportState<T> {
         self.key_forms.form_of(endpoint)
     }
 
-    /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
-    /// and class the endpoint states (`prio`, `rel`) in place of the session's, on a session that
-    /// offers the QoS transport (`session-extqos`). An endpoint that states neither gives a link
-    /// that states neither, as upstream reads the metadata of the link's endpoint alone, and only
-    /// where it offers QoS
+    /// The offer of the link dialled to or taken on `endpoint` as `role`: the session's, with the
+    /// QoS band and class the endpoint states (`prio`, `rel`) in place of the session's, on a
+    /// session that offers the QoS transport (`session-extqos`). An endpoint that states neither
+    /// gives a link that states neither, as upstream reads the metadata of the link's endpoint
+    /// alone, and only where it offers QoS
     /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
+    ///
+    /// The endpoint of a link taken is its own source locator, not the listener's
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let endpoint = link.get_src().to_endpoint();`), which states nothing but the pipe's, which
+    /// repeats the listener's metadata (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @
+    /// `endpoint.metadata(),`), and that of QUIC's datagrams, which states their class
+    /// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @ `"rel=0"`). So a listener's
+    /// band refuses no dialler: the link's is the one the dialler states.
     #[cfg(feature = "session-extqos")]
-    fn offer_of(&self, endpoint: Option<&str>) -> SessionOffer {
+    fn offer_of(&self, endpoint: Option<&str>, role: SessionRole) -> SessionOffer {
+        use wz_session_core::endpoint::Scheme;
+        use wz_session_core::extqos::QosLinkState;
+        use wz_session_core::reliability::Reliability;
         use wz_session_core::transport_mode::TransportMode;
         let qos_link = match endpoint {
             Some(endpoint) if self.offer.mode == TransportMode::Qos => {
                 let view = wz_session_core::endpoint::read_endpoint(endpoint);
                 // Every endpoint a link is made on was read by the reader of its text first
                 // (`crate::locator_text`), which refuses one whose values do not read.
-                wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+                let stated = wz_session_core::extqos::qos_link_from_metadata(view.metadata)
                     .ok()
-                    .flatten()
+                    .flatten();
+                match (role, view.scheme) {
+                    (SessionRole::Initiator, _) | (_, Scheme::Unixpipe) => stated,
+                    (_, Scheme::Quic) => stated
+                        .filter(|stated| stated.reliability == Some(Reliability::BestEffort))
+                        .map(|stated| QosLinkState {
+                            priorities: None,
+                            ..stated
+                        }),
+                    _ => None,
+                }
             }
             _ => None,
         };
@@ -1355,7 +1376,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(not(feature = "session-extqos"))]
             let staged = actions.apply_offer(&self.offer);
             #[cfg(feature = "session-extqos")]
-            let staged = actions.apply_offer(&self.offer_of(endpoint));
+            let staged = actions.apply_offer(&self.offer_of(endpoint, role));
             debug_assert!(
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"

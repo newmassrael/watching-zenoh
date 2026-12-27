@@ -135,6 +135,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -721,14 +722,26 @@ def selftest() -> int:
 #: A bx for a verdict of the selftest. `--explain-toolchain` says the toolchain of the file chosen beside
 #: it, when there is one. `--product` makes the product of the action it names from the commits its
 #: sources name, as the repository's file bytes says and with the compiler its rust-toolchain.toml
-#: names; it fails when the file fail is beside it, and the cc of its fingerprint is the file cc's, or
-#: another one for every product when that file says `each`. Each call is a line of the file calls: its words but the
-#: directory it lays in, and the toolchain it is bound to. Beside the receipt it lays the image, a file that names the
-#: commit measured, unless the file noimage is beside it.
+#: names; it fails when the file fail is beside it and names its action or none, and the cc of its fingerprint is the
+#: file cc's, or another one for each commit measured when that file says `each`. Each call is a line of the file calls:
+#: its words but the directory it lays in, and the toolchain it is bound to. Beside the receipt it lays the image, a file
+#: that names the commit measured, unless the file noimage is beside it.
+#: Three files hold a call back, a minute at most, so that a verdict that waits for what never comes is one that fails:
+#: `together`, until as many calls run as it says; `late`, one of the action it names first until the image it names
+#: second has been judged; `held`, until it is ended, which it notes beside the note of its start.
 _BX = r'''#!/usr/bin/env python3
-import json, os, pathlib, re, subprocess, sys
+import json, os, pathlib, re, signal, subprocess, sys, time
 here = pathlib.Path(__file__).resolve().parent
 argv = sys.argv[1:]
+def told_to_end(*_):
+    (here / f"ended-{os.getpid()}").write_text("")
+    os._exit(143)
+def until(stands):
+    ends = time.monotonic() + 60
+    while not stands():
+        if time.monotonic() > ends:
+            sys.exit("bx: held back for a minute")
+        time.sleep(0.02)
 bound = os.environ.get("BX_TOOLCHAIN", "-")
 with (here / "calls").open("a") as calls:
     words = [w for i, w in enumerate(argv) if w != "--into" and (i == 0 or argv[i - 1] != "--into")]
@@ -739,9 +752,20 @@ if argv == ["--explain-toolchain"]:
     sys.exit(0)
 if argv[:1] != ["--product"]:
     sys.exit("bx: this bx makes products alone")
-if (here / "fail").is_file():
-    sys.exit("bx: the run of the action failed")
 action, into = argv[1], pathlib.Path(argv[argv.index("--into") + 1])
+if (here / "fail").is_file() and (here / "fail").read_text() in ("", action):
+    sys.exit("bx: the run of the action failed")
+if (here / "together").is_file():
+    (here / f"began-{os.getpid()}").write_text("")
+    until(lambda: len(list(here.glob("began-*"))) >= int((here / "together").read_text()))
+if (here / "late").is_file():
+    late, image = (here / "late").read_text().split()
+    if action == late:
+        until(lambda: list((pathlib.Path(os.environ["WZ_SIZE_RECEIPTS"]) / "diff").glob(f"*-{image}.txt")))
+if (here / "held").is_file():
+    signal.signal(signal.SIGTERM, told_to_end)
+    (here / f"began-{os.getpid()}").write_text("")
+    until(lambda: False)
 sources = dict(argv[i + 1].split("=", 1) for i, w in enumerate(argv) if w == "--source")
 def show(commit, path):
     return subprocess.run(["git", "show", f"{commit}:{path}"], capture_output=True, text=True, check=False).stdout
@@ -749,10 +773,9 @@ def channel(commit):
     return re.search(r'channel = "([^"]+)"', show(commit, "rust-toolchain.toml")).group(1)
 measured, given = sources["measured"], sources["toolchain"]
 size = int(show(measured, "bytes"))
-n = len((here / "calls").read_text().splitlines())
 cc = (here / "cc").read_text().strip()
 lines = [f"PSEC .text {size} 60000020", "PSEC .data 8 c0000040", f"SYM {size} T f",
-         f"FP rustc rustc {channel(given)}", f"FP cc {n if cc == 'each' else cc}"]
+         f"FP rustc rustc {channel(given)}", f"FP cc {measured if cc == 'each' else cc}"]
 if channel(given) != channel(measured):
     lines.append("FP lints warned")
 out = into / "products" / action
@@ -780,8 +803,10 @@ print(f"\n{sys.argv[-1]}:     file format elf64-x86-64\n\n\nDisassembly of secti
 
 
 #: The projection of a verdict of the selftest, in the place of scripts/lib/size_inputs.py, whose own selftest holds
-#: what it leaves out: a commit of the one asked for's tree, its subject the other's after `of-`, kept by a tag.
-_INPUTS = r'''import subprocess, sys
+#: what it leaves out: a commit of the one asked for's tree, its subject the other's after `of-`, kept by a tag. Its
+#: dates are fixed, so two projections of one commit are one commit.
+_INPUTS = r'''import os, subprocess, sys
+os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "1700000000 +0000"
 rev = sys.argv[sys.argv.index("--commit") + 1]
 def git(*words):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], capture_output=True, text=True,
@@ -793,11 +818,12 @@ print(made)
 
 
 def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", chosen: str | None = "a" * 16,
-                    fail: bool = False, asm: str | None = None,
-                    noimage: bool = False) -> tuple[int, str, list[str], Path]:
+                    asm: str | None = None, beside: dict[str, str] | None = None,
+                    stop: int = 0) -> tuple[int, str, list[str], Path]:
     """scripts/size-verdict.sh with `words` over the repository of `root` with a bx and an objdump of
-    its own, SIZE_VERDICT_ASM set to `asm` when given: its exit, what it said, bx's calls with each
-    commit named by its subject, and its store of receipts."""
+    its own, the files of `beside` beside that bx (`_BX`), SIZE_VERDICT_ASM set to `asm` when given: its exit, what
+    it said, bx's calls with each commit named by its subject, those of products in the order of their words, since they run
+    at once, and its store of receipts. With `stop`, it is ended (TERM) once that many calls of bx run."""
     import git_tree
 
     bin_dir, store, repo = root / name, root / f"{name}.receipts", root / "repo"
@@ -810,19 +836,25 @@ def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", c
     (bin_dir / "cc").write_text(cc)
     if chosen is not None:
         (bin_dir / "chosen").write_text(chosen)
-    if fail:
-        (bin_dir / "fail").write_text("")
-    if noimage:
-        (bin_dir / "noimage").write_text("")
+    for file, text in (beside or {}).items():
+        (bin_dir / file).write_text(text)
+    (root / f"{name}.tmp").mkdir()
     env = {**git_tree.clean_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-           "WZ_SIZE_RECEIPTS": str(store), "GIT_CONFIG_GLOBAL": os.devnull}
+           "WZ_SIZE_RECEIPTS": str(store), "GIT_CONFIG_GLOBAL": os.devnull,
+           "TMPDIR": str(root / f"{name}.tmp")}
     env.pop("BX_TOOLCHAIN", None)
     env.pop("SIZE_VERDICT_ASM", None)
     if asm is not None:
         env["SIZE_VERDICT_ASM"] = asm
     script = Path(__file__).resolve().parents[1] / "size-verdict.sh"
-    ran = subprocess.run(["bash", str(script), *words], cwd=repo, env=env, capture_output=True, text=True,
-                         check=False)
+    ran = subprocess.Popen(["bash", str(script), *words], cwd=repo, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+    ends = time.monotonic() + 60
+    while stop and len(list(bin_dir.glob("began-*"))) < stop and ran.poll() is None and time.monotonic() < ends:
+        time.sleep(0.02)
+    if stop:
+        ran.terminate()
+    said = ran.communicate()[0]
     log = subprocess.run(["git", "log", "--all", "--format=%H %s"], cwd=repo, env=env, capture_output=True, text=True,
                          check=True).stdout.split("\n")
     calls = (bin_dir / "calls").read_text()
@@ -830,7 +862,8 @@ def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", c
         if line:
             sha, subject = line.split(" ", 1)
             calls = calls.replace(sha, subject)
-    return ran.returncode, ran.stdout + ran.stderr, calls.splitlines(), store
+    lines = calls.splitlines()
+    return ran.returncode, said, lines[:1] + sorted(lines[1:]), store
 
 
 def selftest_script(expect: Callable[..., None]) -> None:
@@ -897,7 +930,7 @@ def selftest_script(expect: Callable[..., None]) -> None:
                and f"measured {git('rev-parse', 'of-' + git('rev-parse', 'HEAD'))}" in got[1]
                and (root / "asm" / "objdump-calls").read_text() == "-d --no-show-raw-insn -C\n" * 2,
                (rc, said, got))
-        rc, said, _, _ = _script_verdict(root, "asmnone", ["nostd"], asm="^wz::put$", noimage=True)
+        rc, said, _, _ = _script_verdict(root, "asmnone", ["nostd"], asm="^wz::put$", beside={"noimage": ""})
         expect("... and a product that holds no image is said so, the verdict made",
                rc == 0 and "delta -96" in said and "asm base: bx laid no image of nostd" in said
                and "asm head: bx laid no image of nostd" in said, (rc, said))
@@ -905,10 +938,26 @@ def selftest_script(expect: Callable[..., None]) -> None:
         rc, said, calls, _ = _script_verdict(root, "unbound", ["nostd"], chosen=None)
         expect("a fleet that records no toolchain leaves the builds unbound",
                rc == 0 and calls[1].endswith("bound=-") and "every build bound to toolchain none" in said, (rc, calls))
-        rc, said, calls, _ = _script_verdict(root, "failed", ["nostd"], fail=True)
-        expect("a product bx could not make is exit 2, with what bx said",
-               rc == 2 and "could not be measured" in said and "the run of the action failed" in said
-               and len(calls) == 2, (rc, said))
+        rc, said, calls, _ = _script_verdict(root, "failed", ["nostd"], beside={"fail": ""})
+        expect("a product bx could not make is exit 2, with what bx said of each side",
+               rc == 2 and said.count("could not be measured (bx exit 1)") == 2
+               and said.count("the run of the action failed") == 2 and "delta" not in said and len(calls) == 3, (rc, said))
+        rc, said, _, _ = _script_verdict(root, "one-failed", ["nostd", "api"], beside={"fail": "size-nostd"})
+        expect("... and the other images are judged all the same",
+               rc == 2 and said.count("could not be measured") == 2 and said.count("delta -96") == 1,
+               (rc, said))
+        rc, said, calls, _ = _script_verdict(root, "together", ["nostd", "api"], beside={"together": "4"})
+        expect("both sides of every image are asked for at once",
+               rc == 0 and said.count("delta -96") == 2 and len(calls) == 5, (rc, said, calls))
+        rc, said, _, _ = _script_verdict(root, "late", ["api", "nostd"], beside={"late": "size-api nostd"})
+        expect("an image is judged as soon as its two sides are laid, whatever another still waits for",
+               rc == 0 and said.count("delta -96") == 2
+               and -1 < said.find("size-verdict: nostd of") < said.find("size-verdict: api of"), (rc, said))
+        rc, said, _, _ = _script_verdict(root, "stopped", ["nostd", "api"], beside={"held": ""}, stop=4)
+        began, ended = ({p.name.split("-")[1] for p in (root / "stopped").glob(f"{word}-*")} for word in ("began", "ended"))
+        expect("a verdict that is stopped ends each of its calls of bx, waits for them and leaves nothing",
+               rc == 143 and len(began) == 4 and began == ended and list((root / "stopped.tmp").iterdir()) == [],
+               (rc, said, began, ended))
         rc, said, _, _ = _script_verdict(root, "unlike", ["nostd"], cc="each")
         expect("images of two fingerprints are not compared, though bx bound both to one toolchain",
                rc == 2 and "built by different tools" in said and "delta" not in said, said)
@@ -926,14 +975,18 @@ def selftest_script(expect: Callable[..., None]) -> None:
                            env=env, check=True, capture_output=True)
 
         land()
+        rc, said, calls, _ = _script_verdict(root, "same", ["nostd"])
+        expect("two sides that hold the same of what an image is built from are one product, asked for once",
+               rc == 0 and "delta +0" in said and calls[1:] == [
+                   f"--product size-nostd --at B --source measured=of-B --source toolchain=B bound={ta}"], (rc, said, calls))
         commit("C", 4000, channel="1.101.0")
         rc, said, calls, _ = _script_verdict(root, "moved", ["nostd"])
         expect("when the toolchain moves, the base is built by the head's and its share by its own",
                rc == 0 and "toolchain moves (1.100.0 -> 1.101.0)" in said and "delta +0" in said
                and "toolchain share: flash +0" in said and calls[1:] == [
+                   f"--product size-nostd --at C --source measured=of-B --source toolchain=B bound={ta}",
                    f"--product size-nostd --at C --source measured=of-B --source toolchain=C bound={ta}",
-                   f"--product size-nostd --at C --source measured=of-C --source toolchain=C bound={ta}",
-                   f"--product size-nostd --at C --source measured=of-B --source toolchain=B bound={ta}"], (rc, said, calls))
+                   f"--product size-nostd --at C --source measured=of-C --source toolchain=C bound={ta}"], (rc, said, calls))
 
         land()
         commit("D", 3904, channel="1.101.0")
@@ -972,8 +1025,8 @@ def selftest_script(expect: Callable[..., None]) -> None:
         expect("... and once main is merged into it, the one base is what it is measured against",
                rc == 0 and f"against merge base {git('rev-parse', '--short=10', 'mainline')}" in said
                and calls[1:] == [
-                   f"--product size-nostd --at H3 --source measured=of-M2 --source toolchain=H3 bound={ta}",
-                   f"--product size-nostd --at H3 --source measured=of-H3 --source toolchain=H3 bound={ta}"],
+                   f"--product size-nostd --at H3 --source measured=of-H3 --source toolchain=H3 bound={ta}",
+                   f"--product size-nostd --at H3 --source measured=of-M2 --source toolchain=H3 bound={ta}"],
                (rc, said, calls))
 
 

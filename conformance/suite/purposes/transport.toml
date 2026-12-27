@@ -298,6 +298,64 @@ when = "The LT sends a Request on a/c with an extension of an id the base does n
 then = "The UT indicates no query on a/c: that on a/d, or none where the implementation ended the session."
 
 [[purpose]]
+id = "TP-EXT-10"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b whose Put has an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Push on a/b without one."
+then = "The UT indicates no sample of the Push with the extension: that of the last Push, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-11"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/** and indicated the query of a Request on a/b."
+when = "The LT sends a Request on a/c whose Query has an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Request on a/d without one."
+then = "The UT indicates no query on a/c: that on a/d, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-12"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/* with the consolidation monotonic and indicated the reply of a first Response on a/b."
+when = "The LT sends a Response on a/c with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Response on a/d without one."
+then = "The UT indicates no reply on a/c: that on a/d, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-13"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/* with the consolidation monotonic and indicated the reply of a first Response on a/b."
+when = "The LT sends a Response on a/c whose Reply has an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Response on a/d without one."
+then = "The UT indicates no reply on a/c: that on a/d, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-14"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/** and indicated the sample of a first Push on a/b."
+when = "The LT declares the key expression a under expression id 7 in a Declare with an extension of an id the base does not define with M set, a byte sequence; in the next Frames it sends a Push whose key scope is 7, M set, and whose suffix is /c, and a Push on a/b."
+then = "The UT indicates no sample on a/c: that of the last Push, or none where the implementation ended the session."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -331,6 +389,17 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT writes one batch of a Frame, a second Frame, a KeepAlive and a third Frame, each Frame with a Push on a/b."
 then = "The UT indicates three samples, in the order of the Frames."
+
+[[purpose]]
+id = "TP-BATCH-4"
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... its peer stated:", "or in the peer's Join on a multicast group"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join states its batch size, T-BATCH-MCAST."
+when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
+then = "No batch the implementation sends on the group is larger than T-BATCH-MCAST, and the put reaches the LT, in Fragments where that is 8192 bytes or less."
 
 [[purpose]]
 id = "TP-KA-1"

@@ -635,7 +635,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
             crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&OPENED),
         )
@@ -690,7 +690,7 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
             rows,
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&NoMemory)
         )
