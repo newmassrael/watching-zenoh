@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A caller of the conformance runner was handed the first line of a run's log as the run began and every other line once it had ended, because the runtime gave its records with the result alone. A person who watches a run saw nothing until it was over.
+The runtime at the present pin hands each record as it writes it, and can be stopped. The runner now uses both: each line is handed as the run writes it, and a cancel or a failure of the test system stops the run by the runtime's own stop.
+'''
+changes = '''
+- The test case runs on a thread of its own, and the caller's function is still called on the caller's thread, so it need not cross threads and may cancel the run. The signatures of run and execute are the same.
+- The line of a message that is sent is handed once the send has returned, which is when the octets that carried it are known. One its codec refuses is handed without octets and counted as no crossing.
+- A log function that panics cancels the run, and its panic reaches the caller.
+- Deleted: watch.rs, which cut the log of a stopped run after the fact, and the reading of the whole log at the end of a run. follow.rs hands the lines and raises the stop.
+- docs/conformance-suite.md and the crate's documentation say when a line comes, and that a verdict in the log is the run's only where the outcome is Judged.
+'''
+verification = '''
+- The tests of wz-conformance-run: 81 of the crate, 8 that replay, 13 of the system. New: a line of the log is read while the run waits for its upper tester; a log that panics ends its run and closes the channel; a record of another run has a verdict in its log and none as its outcome; and three of the order of lines and of the stop.
+- Not all ran on the tip. The 81 and the live run of the six libraries (rc 0, every verdict as its table says, 635 records) ran at fa4fa2c5dd3, the 13 at 7240a06d711. What came after changes tests and documentation alone. On the tip: five tests of the replays and records, and clippy.
+- The eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run.
+'''
+carry = '''
+- The lines wait in a queue without a bound when the caller's function is slower than the run.
+- No program of the repository runs a test case from a command line yet: the pinned Rust runtime has no runner of SCE's ADR 0247.
+'''
