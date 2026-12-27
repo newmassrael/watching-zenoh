@@ -2267,3 +2267,18 @@ pair.
 
 The estimate is 36 to 38 instructions in the two bodies and the 46 of the bodies called; it is not measured. A retraction by id
 is asked nothing here and gains the lend alone.
+
+## 52. A key's declaration has an entry of its own: DRX-59
+
+A key declared or undeclared binds or unbinds one alias of its peer. It ran through the entry of every other declaration, which
+also tells the declaration watches whose frame is read, counts the write a filter would read, looks for the end of a snapshot's
+leg and of the peer's first declarations, and asks whether the rows refused it. None of those reads a key's record: no plane is
+handed one, and no watch is told of one.
+
+The reading of a key declaration, body by body (fdf4ea7724de, one thread, one order of the sections, 66 lines in all), puts 19
+lines and 144 instructions in the shared entry. The key's own entry (`ControlParts::dispatch_key_declare`,
+`SlotObserverOf::dispatch_key_declare`) finds the face, binds the alias and learns whether the peer answers Interests. The
+shared entry no longer asks whether the record is a key's.
+
+The estimate is 9 to 12 lines and 40 to 55 instructions for a key's declaration; it is not measured. The body is new beside the
+shared one, so an image that reads declarations grows by what of it the shared entry does not give back.
