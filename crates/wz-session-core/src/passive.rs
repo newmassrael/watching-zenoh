@@ -6760,10 +6760,9 @@ mod tests {
         let mut list = crate::passive_messages::MessageList::new();
         list.push(s.next_frame(Direction::A).expect("network body"));
         let mut census = crate::passive_messages::DroppedFrameCensus::default();
-        census.absorb(
-            list.discard_oldest(&crate::passive_messages::NoBytes)
-                .expect("one body held"),
-        );
+        let source = crate::passive_messages::NoBytes;
+        let went = list.discard_oldest(&source, 1, &mut census, |_, _, _| {});
+        assert_eq!(went, 1, "one body held");
         assert_eq!(census.total(), 1);
         assert_eq!(census.network(), 1);
         assert_eq!(census.frame(), 0);
