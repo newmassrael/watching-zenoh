@@ -462,9 +462,10 @@ const _: () = {
 ///
 /// Since minor version 12 `after` may wait for something else of the query (`awaits`).
 /// `ZEXT_AFTER_ANSWER_ROOM`, asked once a reply to it was refused with
-/// `_Z_ERR_TRANSPORT_TX_FAILED`: it runs once the session holds no reply back for a link with no
-/// room, so one of any size it sends is taken again, or once the answer is over; where that is so
-/// already it is refused with `Z_ERR_ENTITY_UNKNOWN`, and the caller replies again.
+/// `_Z_ERR_TRANSPORT_TX_FAILED`: it runs once the session looked at the query's link again and
+/// sent what it held for it, when the caller makes that reply again and asks again where it is
+/// refused, or once the answer is over. Refused with `Z_ERR_ENTITY_UNKNOWN`, no room is told of any
+/// more: the answer is over, or its link took nothing for as long as a send waits for room.
 /// `ZEXT_AFTER_ANSWER_OVER_SHORT`: the end of the answer, which takes no reply from here and is sent
 /// no final, whether or not `after` is taken for it, so its requester waits out its get rather than
 /// take the answer for the whole.

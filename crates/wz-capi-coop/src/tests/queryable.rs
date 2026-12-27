@@ -2758,16 +2758,16 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     });
 }
 
-/// What waits for the room to go on with an answer runs once the replies held for the link left, and
-/// a reply is taken then; asked while the session holds none, it is refused, the room there
-/// already; and it runs when the answer is over though no room came. The CONTROLS are the turns the
-/// link takes nothing in, where it does not run. Turned red by a node that waits for the end of its
-/// answer (`Awaited::Room` read as `Awaited::Over`), or by room said while replies are held.
+/// What waits for the room to go on with an answer runs once the replies held for the link left, a
+/// reply is taken then, and it runs when the session closes though no room came. The CONTROLS are
+/// the turns the link takes nothing in, where it does not run. Turned red by a node that waits for
+/// the end of its answer (`Awaited::Room` read as `Awaited::Over`), by room said while replies are
+/// held, or by an ask no look at the link meets (`Session::ask_room`).
 #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
 #[test]
 fn what_waits_for_room_runs_once_the_replies_held_left() {
     use core::sync::atomic::{AtomicUsize, Ordering};
-    use wz_capi_port::{AfterAnswer, AfterRefused, Awaited};
+    use wz_capi_port::{AfterAnswer, Awaited};
     unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
         // SAFETY: the counter of the test, which outlives its session.
         unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
@@ -2818,7 +2818,6 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         assert_eq!(ran.load(Ordering::SeqCst), 1, "they left");
-        assert_eq!(wait(), Err(AfterRefused::Over), "there is room");
         reply_kept(&engine, row, "demo/room/a", b"rest").expect("room for a reply");
         sim.withhold_room(STAND_IN_AT);
         while reply_kept(&engine, row, "demo/room/a", &[0x5a; 512]).is_ok() {

@@ -709,8 +709,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// each; the engine allocates for none. A node may wait instead for the room to go on with the
     /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
     /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
-    /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first has room already, or no query
-    /// left to answer. Refused, it runs nothing for that query
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first is told of no room any more: the
+    /// answer is over, or its link's wait for room is spent. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
     /// over, the provided answer.
     ///

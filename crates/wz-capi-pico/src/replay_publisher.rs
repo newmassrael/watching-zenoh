@@ -91,8 +91,8 @@ use crate::query::{
 use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN,
-    Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
@@ -541,16 +541,6 @@ enum Stop {
     Never,
 }
 
-/// What the session answers a wait for its room.
-enum Waited {
-    /// It says when it has some ([`after_room`]).
-    Comes,
-    /// It has some already.
-    Has,
-    /// It says nothing: it is closed, or as many queries as it waits for are waited for.
-    Never,
-}
-
 /// The bytes of storage a cache of `shape` takes: the rings and the answer's area; `None` when the
 /// count overflows.
 fn storage_bytes_of(shape: &Shape) -> Option<usize> {
@@ -889,32 +879,19 @@ impl Shared {
         Told::error(query)
     }
 
-    /// Wait for the session's room to go on with the answer to `query`.
-    ///
-    /// # Safety
-    /// As [`Self::runs_after`]'s; the caller has the turn, and leaves it to the run where one comes.
-    unsafe fn wait_for_room(self: &Arc<Self>, query: *const z_loaned_query_t) -> Waited {
-        match self.runs_after(query, &self.room) {
-            Z_OK => Waited::Comes,
-            Z_ERR_ENTITY_UNKNOWN => Waited::Has,
-            _ => Waited::Never,
-        }
-    }
-
     /// Tell `query` the rest of its answer, having waited for room first where the session just
     /// `refused` a reply of it: what it was told, or `None` where the turn waits for room. An
-    /// answer that stands where it did after the session said it had room, or that no room will come
-    /// for, is given up for an error reply, and an error reply so refused for nothing.
+    /// answer no room will come for is given up for an error reply, and an error reply so refused for
+    /// nothing.
     ///
     /// # Safety
-    /// As [`Self::wait_for_room`]'s.
+    /// As [`Self::runs_after`]'s; the caller has the turn, and leaves it to the run for `None`.
     unsafe fn tell(
         self: &Arc<Self>,
         turn: &mut Turn<'_>,
         query: *const z_loaned_query_t,
         mut refused: bool,
     ) -> Option<Told> {
-        let mut stood = None;
         loop {
             if !refused {
                 if let Some(told) = self.send_rest(turn, query) {
@@ -922,12 +899,13 @@ impl Shared {
                 }
             }
             refused = false;
-            match self.wait_for_room(query) {
-                Waited::Comes => return None,
-                Waited::Has if stood != Some(turn.rest) => stood = Some(turn.rest),
-                _ if turn.rest == Rest::Error => return Some(Told::nothing()),
-                _ => turn.rest = Rest::Error,
+            if self.runs_after(query, &self.room) == Z_OK {
+                return None;
             }
+            if turn.rest == Rest::Error {
+                return Some(Told::nothing());
+            }
+            turn.rest = Rest::Error;
         }
     }
 

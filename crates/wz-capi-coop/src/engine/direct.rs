@@ -17429,9 +17429,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Taken with the place held and before its rows are read: a Final left in one after this
         // marks the face again, and one this send leaves is marked again below.
         let rows = self.answers_owed.take_row(&face.words.owes);
+        // An ask for the room is met once what the link was owed before it left; the program's next
+        // reply says whether there is any. Past the wait it is met whatever is left.
+        #[cfg(feature = "replay-cache")]
+        let room = self.answers_owed.take_room(&face.words.owes) && ask != RoomAsk::Spent;
         let left = |all: bool| {
             if !all && rows {
                 self.answers_owed.mark_row(&face.words.owes);
+            }
+            #[cfg(feature = "replay-cache")]
+            if !all && room {
+                self.answers_owed.ask_room(&face.words.owes);
             }
         };
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {
@@ -17642,14 +17650,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it, and its caller is
         // told so where it does not.
+        // An answer its program goes on with as room comes is owed for as long as it lasts: a reply
+        // that left, or is held where those before it left, ends the wait for room it was made in.
+        #[cfg(feature = "replay-cache")]
+        let moved = || {
+            if let Some(face) = self.direct.get(to.place()) {
+                face.end_owed_wait();
+            }
+        };
         if !actions.take_room_refused() {
+            #[cfg(feature = "replay-cache")]
+            moved();
             return Ok(());
         }
         if reads {
-            return self.hold_reply(actions, to, parts, sent);
+            let held = self.hold_reply(actions, to, parts, sent);
+            #[cfg(feature = "replay-cache")]
+            if held.is_ok() {
+                moved();
+            }
+            return held;
         }
         actions.note_room_refused();
         Err(ReplyError::NoRoom)
+    }
+
+    /// Ask for the room of the link the query `row` names came by, for a program that goes on with its
+    /// answer: whether it will be told (`Self::room_asked`), once the link's next look sent what it
+    /// was owed before. Not where the link's wait for room is spent, nor for a query no link brought.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn ask_room(&self, row: wz_capi_port::QueryRow) -> bool {
+        let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
+            return false;
+        };
+        self.answers_owed.ask_room(&face.words.owes);
+        // The reader looks again by itself at the end of the pass that asked.
+        #[cfg(feature = "threads")]
+        if !self.waits_for_no_room() {
+            self.wake_reader_of(face.words.row);
+        }
+        true
+    }
+
+    /// Whether the room asked for the answer to the query `row` names (`Self::ask_room`) was not
+    /// looked for yet.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn room_asked(&self, row: wz_capi_port::QueryRow) -> bool {
+        self.face_answered(row)
+            .is_some_and(|face| face.words.owes.asks_room())
+    }
+
+    /// The face at the place the query `row` names came by.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    fn face_answered(&self, row: wz_capi_port::QueryRow) -> Option<&DirectFace<L, C, Abi>> {
+        let at = self
+            .plane
+            .with_holds(|holds| holds.place_of(row.generation, row.rid))?;
+        self.direct.get(at)
     }
 
     /// Hold the reply of `parts` to the query `to` names, written over `actions` as `sent` says,

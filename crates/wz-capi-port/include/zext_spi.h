@@ -274,10 +274,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  *
  * Since minor version 12 after->awaits may name another end of the wait. Under
  * ZEXT_AFTER_ANSWER_ROOM, asked once a reply to query was refused for want of
- * room, run comes once the session holds no reply back for a link with no
- * room, so a reply of any size it sends is taken again, or once the answer is
- * over; where that is so already, ZEXT_ERR_ENTITY_UNKNOWN is answered and the
- * caller replies again. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
+ * room, run comes once the session looked at the query's link again and sent
+ * what it held for it: the caller makes that reply again, and asks again where
+ * it is refused. It comes too once the answer is over. ZEXT_ERR_ENTITY_UNKNOWN
+ * says that no room is told of any more: the answer is over, or its link took
+ * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
  * reply from here and is sent no final, whether or not after is taken for it,
  * so whoever asked waits out its get rather than take the answer for whole.
  *

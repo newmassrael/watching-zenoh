@@ -24319,23 +24319,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.give_up(row.generation, row.rid));
         }
-        let waits = |row| self.answers(row) && !(awaited == Awaited::Room && self.has_reply_room());
+        #[cfg(wz_owes_answers)]
+        let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
+        // Each reply waited for its link's room in its call, so no more comes after it.
+        #[cfg(not(wz_owes_answers))]
+        let waits = |row| self.answers(row) && awaited != Awaited::Room;
         // SAFETY: the caller's.
         unsafe { self.answered.keep(node, row, waits) }
-    }
-
-    /// Whether a reply refused for want of room may be made again: the session holds none back for a
-    /// link that had no room. Where none is ever held, each waited for its link's room in its call.
-    #[cfg(feature = "replay-cache")]
-    fn has_reply_room(&self) -> bool {
-        #[cfg(wz_owes_answers)]
-        {
-            self.answers_owed.holds_none()
-        }
-        #[cfg(not(wz_owes_answers))]
-        {
-            true
-        }
     }
 
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
@@ -24343,7 +24333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
     /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
-    /// once there is some. Called with nothing of the session held.
+    /// once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
@@ -24357,7 +24347,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.answered.run(&|room, row| {
             if room {
-                self.has_reply_room() || !self.answers(row)
+                #[cfg(wz_owes_answers)]
+                let asked = self.room_asked(row);
+                #[cfg(not(wz_owes_answers))]
+                let asked = false;
+                !(asked && self.answers(row))
             } else {
                 names(row) && !self.answers(row)
             }

@@ -100,11 +100,6 @@ impl<P: SeqsGrow> UnsentReplies<P> {
         Ok(())
     }
 
-    /// Whether no reply is held: one of any size a session sends is held here next.
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
     /// Whether a reply of the query `of` names is held.
     pub fn holds_for(&self, of: &UnsentFinal) -> bool {
         self.rows.iter().any(|row| row.to.same_query(of))

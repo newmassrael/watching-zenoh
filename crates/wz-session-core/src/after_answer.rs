@@ -24,8 +24,8 @@ use crate::wire_id::RequestId;
 pub enum Awaited {
     /// The end of its answer: its callbacks returned, nothing keeps it, and its Final left.
     Over = 0,
-    /// Room to go on with its answer after a reply was refused for want of it: the session holds no
-    /// reply back for a link, or the answer is over.
+    /// Room to go on with its answer after a reply was refused for want of it: the session looked
+    /// again at the query's link and sent what it owed it before, or the answer is over.
     Room = 1,
     /// The end of its answer, which is left short: no Final of it leaves, so its requester waits
     /// out its get rather than take what it was sent for the whole.
