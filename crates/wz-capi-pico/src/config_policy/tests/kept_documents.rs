@@ -65,12 +65,17 @@ fn ids_of(config: &Config) -> KeyIds {
 /// config by its doors, and what is kept state together. Another test's document may be the
 /// process's for a moment, so it is read until it is found.
 fn known_again(text: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
+    known_again_as(text, text, before)
+}
+
+/// [`known_again`] of a config handed `other`, the document `text` written another way.
+fn known_again_as(text: &str, other: &str, before: impl Fn(&mut Config)) -> (Config, Config) {
     for _ in 0..1 << 16 {
         let mut read = Config::new();
         assert_eq!(read.document(text), Z_OK);
         let mut again = Config::new();
         before(&mut again);
-        if kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok() {
+        if kept::again(&mut again.state_mut().policies, other.as_bytes()).is_ok() {
             return (read, again);
         }
     }
@@ -215,8 +220,7 @@ fn a_document_is_known_past_its_byte_order_mark() {
     let text = stating("kept/mark", "");
     let marked = format!("\u{feff}{text}");
     let (_held, _again) = known_again(&marked, |_| {});
-    let mut again = Config::new();
-    assert!(kept::again(&mut again.state_mut().policies, text.as_bytes()).is_ok());
+    let (_unmarked, _marked) = known_again_as(&marked, &text, |_| {});
     let twice = format!("\u{feff}{marked}");
     assert!(kept::again(&mut PolicyStatements::none(), twice.as_bytes()).is_err());
 }
