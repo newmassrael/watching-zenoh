@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every step of a dial is taken in one body
+
+A dial kept its whole state in its face's row, and ten bodies each read that state again: to begin it,
+to ask it, to pass it on, to walk its host's addresses, to settle its answer, and to begin it over one
+of two stacks. One body now takes every step, told whether it begins or asks, in one loop over the
+addresses. What a dial does is unchanged: a refused or late address passes to the next of its host on
+the stack that began it, and is asked at the next step.
+'''
+changes = '''
+- dial::step takes every step of a dial, begun or asked, by one loop
+- LinkSupervisor::step_dial places what a step came to in the face's row
+- EitherLinks::dialled_over answers which stack a dial rides, for its plan and its every address
+- Deleted: answer_dial, settle_dial, Dial::begin_on, Dial::answer_on, begin_next, pass_on, begin_planned, begin_dial_on
+'''
+verification = '''
+- 248 tests of the dial, the faces, the two stacks and the link texts and 134 of the engine's opens and simulated links, exit 0
+- Clippy of wz-runtime-coop with all targets, exit 0: with its full link set, and with no listener
+- Sizes and the lines a dial runs are not measured yet
+'''
+carry = '''
+- The lines and the instructions of the second session's first link after this step are to be counted; 21 lines are the estimate
+- The sizes of the four images are to be written in the step's register row
+'''
