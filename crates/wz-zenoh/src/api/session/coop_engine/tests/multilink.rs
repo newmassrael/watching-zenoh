@@ -77,7 +77,8 @@ fn a_second_link_to_a_peer_joins_its_transport_where_both_ends_admit_it() {
 
 /// A peer whose second link to a node was refused there answers a third node's get, over the link
 /// that node dialled after the refusal. The refusing node admits one link to a peer, the refused one
-/// two. Turned red by a peer that stops reading its links once one of them was refused.
+/// two. Turned red by a face standing by for a node held elsewhere whose look counts as a move of the
+/// links, which asks for that look again at every pass.
 #[test]
 fn a_peer_whose_second_link_was_refused_answers_a_third_node() {
     let world = World::new();

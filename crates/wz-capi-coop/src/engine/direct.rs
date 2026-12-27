@@ -15736,7 +15736,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reads of it.
         let links = &mut core.engine.transport.links;
         let mut wake_us = None;
-        if let Some(place) = links.face_mut(&mut core.faces, face.at()) {
+        let place = core.faces.face(face.at());
+        // A look that found the node of a life standing by held still moved nothing. Counted as a
+        // move of the links it would owe the session's bookkeeping, which wakes each such life
+        // (`Self::wake_standing_by`): the two would ask for each other at every pass.
+        let stood_by = cfg!(feature = "listen")
+            && input == LinkInput::Tick
+            && place.is_some_and(|place| matches!(place.life.phase(), LinkPhase::Held));
+        if !stood_by {
+            links.moved();
+        }
+        if let Some(place) = place {
             // Told established and up after it: of this look's inputs, the one that brings a
             // link up, whose peer is owed the replay's first turn.
             brought_up =
