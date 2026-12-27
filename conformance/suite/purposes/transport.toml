@@ -784,3 +784,14 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Join stating a batch size other than the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
 then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-3"
+asks = [
+    { of = "B-JOIN-2", words = ["A Join without S states the defaults", "8192 bytes."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join that leaves S clear and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b. Where the implementation's parameters are the defaults the four are one datagram, sent again each second until the UT indicates a sample; where they are not, the last two are."
+then = "The first sample the UT indicates is of the first Push where the implementation's resolutions and batch size are 32 bits, 32 bits and 8192 bytes, and of the second Push where they are not."
