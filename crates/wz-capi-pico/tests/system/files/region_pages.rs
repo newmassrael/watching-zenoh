@@ -1271,7 +1271,7 @@ impl Joined {
     feature = "queryable",
     not(feature = "gossip")
 ))]
-const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
+const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [2, 2]), ("running", [4, 3])];
 
 /// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
 /// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
