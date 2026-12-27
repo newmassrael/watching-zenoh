@@ -25509,7 +25509,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what its open would have answered with: `None` for a session whose links came up, one
     /// still opening, one the program closed meanwhile, and one opened by the call that opened it,
     /// which answered itself.
-    #[cfg(any(feature = "session-state", feature = "threads"))]
     pub fn opening_failed(&self) -> Option<OpenError> {
         if !self.opens_by_steps() || !Session::is_closed(self) {
             return None;
@@ -30017,7 +30016,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Session::opening_failed`].
-    #[cfg(any(feature = "session-state", feature = "threads"))]
     pub fn opening_failed(&self) -> Option<OpenError> {
         self.engine_ref().opening_failed()
     }
