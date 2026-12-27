@@ -15,13 +15,15 @@
 //!   router's, found by the other's liveliness get, and told gone once it is undeclared.
 //!
 //! Each step waits for what the one before it did to arrive, and each get for its final, so no
-//! line is of how fast the host is.
+//! line is of how fast the host is. A liveliness get of an upstream node is read past its final
+//! ([`answered`]), which may overtake the reply.
 //!
 //! The nodes find nobody by multicast scouting. Two clients reach each other only through the
 //! router; two peers, as zenoh's default has it, learn where the other listens from the router's
 //! gossip and dial each other, since a router between peers of the default `routing/peer/mode`
 //! forwards nothing from one to the other.
 
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use wz_family_differential_coop::{
@@ -50,6 +52,27 @@ fn counts(node: &dyn Node, counted: &str) -> String {
         seen = read();
     }
     seen
+}
+
+/// What a liveliness get `asked` made finds, `finds` being what it was handed up to its final and
+/// `told` the watcher of the same node, which was told of the token already.
+///
+/// An upstream node that knows the token answers its own get and asks the router as well. It
+/// gathers its answer under a lock and hands it over once the lock is released
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @
+/// `self.interest(msg, &mut |p, m| declares.push((p.clone(), m)));`), so the final the router's
+/// reply brings on another thread may come first. The session then takes the answer for a token
+/// it is told of (`zenoh/src/api/session.rs` @
+/// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`), and its watcher is told of it
+/// once more: that is where the answer is read. A node of wz's hands it to the get.
+fn answered(asked: Crate, finds: String, told: &Receiver<String>) -> String {
+    if asked == Crate::Wz || finds != "nothing" {
+        return finds;
+    }
+    match next_told(told, WAIT).strip_prefix("put ") {
+        Some(key) => key.to_owned(),
+        None => finds,
+    }
 }
 
 /// A router of `router` and two nodes of `mode`, of `first` and `second`, that dial it: what
@@ -122,7 +145,7 @@ fn routed(
     )));
     out.push(said(format!(
         "the first's token declared, the second's get finds: {}",
-        found(other.liveliness_get(&token))
+        answered(second, found(other.liveliness_get(&token)), &told)
     )));
     one.undeclare_token();
     out.push(said(format!(
@@ -187,6 +210,25 @@ fn only_the_lines_that_differ_are_named_each_with_upstreams() {
             r#""more" where upstream's says "no such line""#,
         ])
     );
+}
+
+/// The CONTROLs are a get that found the token, and one whose watcher is told nothing more. Turned
+/// red by an answer after the final read for a node of wz's, or not read for an upstream node.
+#[test]
+fn an_answer_after_the_final_is_read_for_an_upstream_node_alone() {
+    let seen = |asked: Crate, finds: &str, late: Option<&str>| {
+        let (sender, told) = std::sync::mpsc::channel();
+        if let Some(late) = late {
+            sender.send(late.to_owned()).expect("the receiver stands");
+        }
+        drop(sender);
+        answered(asked, finds.to_owned(), &told)
+    };
+    assert_eq!(seen(Crate::Up, "nothing", Some("put a")), "a");
+    assert_eq!(seen(Crate::Wz, "nothing", Some("put a")), "nothing");
+    assert_eq!(seen(Crate::Up, "nothing", Some("delete a")), "nothing");
+    assert_eq!(seen(Crate::Up, "a", None), "a", "CONTROL");
+    assert_eq!(seen(Crate::Up, "nothing", None), "nothing", "CONTROL");
 }
 
 /// Every router of [`ROUTERS`] and pair of nodes of `mode`, each node counting `counted`, held
