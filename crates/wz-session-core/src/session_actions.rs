@@ -14958,24 +14958,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let written =
             written.under_namespace(self.egress_namespace().map(OwnedNonWildKeyExpr::as_str));
+        let hint = crate::transport_tx::size_hint(|| written.encoded_len());
         self.dispatch_beside(
-            crate::transport_tx::OutboundMessage::declaration(
-                written.qos(),
-                true,
-                crate::transport_tx::size_hint(|| written.encoded_len()),
-                crate::tx_buf::WireWriter::of(
-                    &written,
-                    crate::lent_control::WrittenDeclaration::write_wire,
-                ),
+            crate::tx_buf::WireWriter::of(
+                &written,
+                crate::lent_control::WrittenDeclaration::write_wire,
             ),
+            |body| {
+                crate::transport_tx::OutboundMessage::declaration(written.qos(), true, hint, body)
+            },
             beside,
         )
     }
 
-    /// Send `message`, a declaration, a retraction or an interest of the session's own, with
-    /// `beside` in its frame where there is one, both or neither: one message to the send, whose
-    /// body lays out the two. The caller asked whether a frame holds them
-    /// ([`Self::keeps_together`]): a chain of fragments carries one message.
+    /// Send the message `make` makes of the writer it is handed, a declaration, a retraction or an
+    /// interest of the session's own that `alone` writes, with `beside` in its frame where there is
+    /// one, both or neither: one message to the send, whose body lays out the two. The caller asked
+    /// whether a frame holds them ([`Self::keeps_together`]): a chain of fragments carries one
+    /// message. The message is made once, where the send reads it.
     #[cfg(any(
         feature = "declare-keyexpr",
         feature = "declare-subscriber",
@@ -14991,15 +14991,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(always)]
     fn dispatch_beside(
         &self,
-        message: crate::transport_tx::OutboundMessage<'_>,
+        alone: crate::tx_buf::WireWriter<'_>,
+        make: impl for<'m> FnOnce(
+            crate::tx_buf::WireWriter<'m>,
+        ) -> crate::transport_tx::OutboundMessage<'m>,
         beside: Option<&KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         #[cfg(wz_key_beside)]
-        let (beside, form, alone) = (
-            Self::handed_beside(beside),
-            self.declare_form(),
-            message.body,
-        );
+        let beside = Self::handed_beside(beside);
         // The key's message is made as it is written: made here, it would stand in this frame
         // under every wait and write of the send.
         #[cfg(wz_key_beside)]
@@ -15008,7 +15007,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return alone.call(out);
             };
             let (what, interest) = key.declaration();
-            let written = what.written_as(form).in_interest(interest);
+            let written = what.written_as(self.declare_form()).in_interest(interest);
             if key.goes_ahead() {
                 written.write_wire(out)?;
                 alone.call(out)
@@ -15017,20 +15016,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.write_wire(out)
             }
         };
-        // One message for the pair and for `message` alone, the caller's with its body changed where
-        // it is a pair: a message made of the other's fields is a copy of each of them.
         #[cfg(wz_key_beside)]
-        let mut message = message;
-        #[cfg(wz_key_beside)]
+        #[cfg_attr(not(feature = "link-loss-count"), allow(unused_mut))]
+        let mut message = make(match beside {
+            Some(_) => crate::tx_buf::WireWriter::new(&both),
+            None => alone,
+        });
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         if beside.is_some() {
-            #[cfg(feature = "link-loss-count")]
-            {
-                message.outbound.conduit.rides = crate::send_place::Rides::Pair;
-            }
-            message.body = crate::tx_buf::WireWriter::new(&both);
+            message.outbound.conduit.rides = crate::send_place::Rides::Pair;
         }
         #[cfg(not(wz_key_beside))]
         let _ = beside;
+        #[cfg(not(wz_key_beside))]
+        let message = make(alone);
         let sent = self.dispatch_network_message_of(DispatchStage::FRESH, &message);
         // A retraction's id is the session's to forget whatever the send came to, as the
         // retraction's own send (`Self::send_undeclare_kexpr`) forgets it.
@@ -15369,13 +15368,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             &interest_of,
             crate::lent_control::InterestOf::write_wire,
         );
+        let hint = crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode));
         self.dispatch_beside(
-            crate::transport_tx::OutboundMessage::interest(
-                qos,
-                true,
-                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
-                encode,
-            ),
+            encode,
+            |body| crate::transport_tx::OutboundMessage::interest(qos, true, hint, body),
             beside,
         )
     }

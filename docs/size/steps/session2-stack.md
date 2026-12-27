@@ -1708,5 +1708,8 @@ and source info are second copies of the caller's: it was made field by field of
 - `ResponseWriter::naming` took the writer and gave it back to set one field, so its first place
   stood under the send. `on_wire_by` makes the writer with its key, and asks for the key only where
   the reply names one. The two senders of a reply make their writer in one body, `reply_writer`.
+- `dispatch_beside` makes its message once, of the writer that lays the pair or of the message's own.
+  It took the message made and moved it to change its body, so an interest with no key beside it
+  paid the move too: 6 to 8 instructions of a query (read at 545bf673f81).
 
 Target: the reply's body 80 bytes less and `dispatch_reply_parts` 24 to 32 less (estimated).
