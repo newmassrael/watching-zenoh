@@ -183,9 +183,11 @@ pub fn parse_report(text: &str) -> BTreeMap<String, (String, u64)> {
     rows
 }
 
-static FAILED: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bignored=\d+ \[([^\]]+)\]", pyre::NONE));
+static FAILED: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\bignored=\d+ \[([^\]]+)\]\s*(.*)", pyre::NONE));
 
-/// `name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts).
+/// `name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts),
+/// and what they said as they failed where the row says it, after the names.
 pub fn failed_tests(text: &str) -> BTreeMap<String, String> {
     let mut rows = BTreeMap::new();
     for line in py::splitlines(text) {
@@ -194,7 +196,13 @@ pub fn failed_tests(text: &str) -> BTreeMap<String, String> {
         }
         let cells: Vec<&str> = line.split('\t').collect();
         if let Some(found) = cells.get(2).and_then(|cell| FAILED.search(cell)) {
-            rows.insert(cells[0].to_string(), found.g(1).to_string());
+            let (names, reasons) = (found.g(1), found.g(2));
+            let said = if reasons.is_empty() {
+                names.to_string()
+            } else {
+                format!("{names}; said: {reasons}")
+            };
+            rows.insert(cells[0].to_string(), said);
         }
     }
     rows
@@ -245,7 +253,8 @@ pub fn judge(
         .map(|(name, row)| (name.clone(), row.clone()))
         .collect();
     let (failures, notes) = grade(&scope, &measured);
-    // A count below its row does not say which test went, and the run's log stays on its machine.
+    // A count below its row does not say which test went, nor at which line, and the run's log stays
+    // on its machine.
     let failed = failed_tests(text);
     let failures = failures
         .into_iter()
@@ -869,11 +878,16 @@ fn selftest_subject() -> Result<(), String> {
         return fail("a report of no file");
     }
     let below = "# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n\
-                 qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n";
+                 qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x tests/q.rs:5:9 [x] boom\n";
     if judge(below, &expected).0
-        != ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"]
+        != ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b; said: 2x tests/q.rs:5:9 [x] boom"]
     {
-        return fail("a file below its row that says which of its tests failed");
+        return fail("a file below its row that says which of its tests failed, and at which line");
+    }
+    let unsaid = "# measured: family\nqos\tfail\tran=2 passed=1 ignored=0 [m::a] \n";
+    if judge(unsaid, &expected).0 != ["qos: expected pass, measured fail (1 passed); failed: m::a"]
+    {
+        return fail("a file below its row whose failed test said nothing");
     }
     Ok(())
 }

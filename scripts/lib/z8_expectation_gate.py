@@ -153,10 +153,11 @@ def report_subjects(text: str) -> list[str]:
 
 
 def failed_tests(text: str) -> dict[str, str]:
-    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts)."""
+    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts),
+    and what they said as they failed where the row says it, after the names."""
     rows = (line.split("\t") for line in text.splitlines() if not line.startswith("#"))
-    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]", cells[2])) for cells in rows if len(cells) > 2)
-    return {name: found.group(1) for name, found in said if found}
+    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]\s*(.*)", cells[2])) for cells in rows if len(cells) > 2)
+    return {name: "; said: ".join(filter(None, found.groups())) for name, found in said if found}
 
 
 def subject_findings(text: str) -> list[str]:
@@ -418,7 +419,8 @@ def judge(text: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[st
     # grades that part, and a file it does not run is neither passed nor failed.
     scope = {name: row for name, row in expected.items() if name in measured}
     failures, notes = grade(scope, measured)
-    # A count below its row does not say which test went, and the run's log stays on its machine.
+    # A count below its row does not say which test went, nor at which line, and the run's log stays on
+    # its machine.
     failed = failed_tests(text)
     names = [failure.split(":")[0] for failure in failures]
     failures = [f"{failure}; failed: {failed[name]}" if name in failed else failure for name, failure in zip(names, failures)]
@@ -545,10 +547,14 @@ def selftest_subject() -> None:
     assert len(failures) == 1 and "measured upstream" in failures[0] and (notes, scope) == ([], 0), (
         failures, notes, scope)
     assert judge("# measured: family\n", expected) == (["the report grades no file"], [], 0)
-    # Red if a file below its row does not say which of its tests failed, or one within it is told of.
+    # Red if a file below its row does not say which of its tests failed and at which line, or one
+    # within it is told of.
     failures, _, _ = judge("# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
-                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n", expected)
-    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"], failures
+                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x tests/q.rs:5:9 [x] boom\n", expected)
+    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b; "
+                        "said: 2x tests/q.rs:5:9 [x] boom"], failures
+    failures, _, _ = judge("# measured: family\nqos\tfail\tran=2 passed=1 ignored=0 [m::a] \n", expected)
+    assert failures == ["qos: expected pass, measured fail (1 passed); failed: m::a"], failures
 
 
 def selftest_examples() -> None:

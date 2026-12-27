@@ -3091,7 +3091,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.local/tlc
-          key: formal-tlc-${{ hashFiles('vendor/sce/sce-build/src/formal/toolchain.json', 'vendor/sce/sce-build/src/formal/install_tool.sh') }}
+          key: formal-tlc-${{ hashFiles('vendor/sce/tools/formal/toolchain.json', 'vendor/sce/tools/formal/install_tool.sh', 'vendor/sce/tools/formal/install/tlc.sh', 'vendor/sce/tools/formal/install/source_of_commit.sh') }}
 
       - name: Give the trace checker TLC
         # scripts/lib/api_trace_check.py's selftest judges the recorded traces of docs/formal/api-trace
@@ -3107,7 +3107,7 @@ jobs:
           if [[ -e "$place" ]]; then
             "$place/bin/tla2tools" --version
           else
-            bash vendor/sce/sce-build/src/formal/install_tool.sh tlc "$place"
+            bash vendor/sce/tools/formal/install_tool.sh tlc "$place"
           fi
 
       - name: Save the trace checker's TLC (cache miss only)
@@ -3270,7 +3270,7 @@ jobs:
   # job builds that sce-codegen from vendor/sce, or takes the build a run of main saved at the same
   # source state (.github/actions/sce-codegen, class sce-codegen), and the lane has the judge
   # install TLC and Apalache, each with the Java it runs on, admitted by the digests of
-  # vendor/sce/sce-build/src/formal/toolchain.json. WZ_SCE_ORACLE_REQUIRE=1: a
+  # vendor/sce/tools/formal/toolchain.json. WZ_SCE_ORACLE_REQUIRE=1: a
   # binary or a tool that cannot be had is a FAIL, never a SKIP.
   #
   # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
