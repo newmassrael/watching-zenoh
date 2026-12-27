@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open whose links all ride the program's transport makes no TLS channel. Such an open made the secure channel of the host's links as any open does and let go of it unused. Now the parts of a session's links say whether the channels lie among them: they are made where a link may ride the host's sockets, or where the config states a certificate, a key or an endpoint with keys of its own, and nowhere else. Material a config states is judged as before and refused with the same code.
+'''
+changes = '''
+- crates/wz-capi-pico/src/session.rs: HostChannels holds the TLS and DTLS channels of a session's links and says whether they were made; LinkSources::over_host and make_channels; two tests
+- crates/wz-platform/src/tls_material.rs: SessionTls::states_material, with its test
+- scripts/lib/nondefault_test_legs.toml: a leg for the two tests with both stacks compiled
+- deploy/size-steps, docs/size/steps/reloc-free.md: the step OD-25
+'''
+verification = '''
+- wz-capi-pico host_channel_tests: 2 passed in the single-threaded profile's form, 2 with app-transport, link-settings and transport-link-tls
+- wz-platform any_certificate: 1 passed; wz-capi-pico tls: 22 passed
+- real opens over the host's sockets: TLS round trip 14 passed, DTLS round trip 4 passed
+- clippy with warnings denied: three forms of wz-capi-pico (both profiles, and link-dtls with app-transport and link-settings) and wz-platform, exit 0; the static gates and the land preflight, exit 0
+'''
+carry = '''
+- the first-touch lines of the step are not measured: about 23 are estimated from a trace of an earlier tree; the image sizes are not measured
+- the rest of the first-touch lines of an open: empty values written over zeroed memory, the node clock made at the open
+'''
