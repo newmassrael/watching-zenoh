@@ -34,8 +34,8 @@ do not wait for each other: these seven (`--plan-compiles`, `--plan-gates`, `--p
 
 Of what a landing changed, the library that ships and the packages that changed are compiled before it (pre-push gate 1p;
 `land_compiles.py` says which). What that asks for only after the landing has a set of its own (`--plan-compiles`), so that it
-waits for no hours of forms: the C interface with every feature a host holds at once, no more often than `WIDE_SECS`, the
-session core with none, and a build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
+waits for no hours of forms: the C interface with every feature a host holds at once and the engine under it with its tests and
+as one thread steps it, each no more often than `WIDE_SECS`, the session core with none, and a build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
 one met on main.
 
 The static gates (Layer C0) are judged at every turn of a set of their own (`--plan-gates`), in the few units of
@@ -135,6 +135,18 @@ units bx knows of the set that the tree has no more, as those of a lane another 
 is none of them, and a plan that could not read the whole of its set fails. A question of one unit says none: at an older
 landing a unit is not there yet.
 
+A turn that asks for something has one unit more, `<set>:plan`, which passes: its stamp says what the plan took. bx keeps the
+stamp of an answer that passed and no word of its output, and a plan's standard error stays on the machine that planned, so
+the stamp is where every clone reads it (`--show`, a line a set). It says the seconds of the whole and of its steps:
+
+- `lanes`: the lanes' reader (`lane_digest.py`), and of it `listing` parts, `scanning` sources, `analysing`, `narrowing` and
+  `recording`, as it says them itself
+- `tree`: the forms the tree has; `forms`: those the change asks for; `users`: the legs of the users of what changed;
+  `owed`: since when each build owes an answer
+- `builds` and `gates`: the units of those two sets
+
+and in `MB` what the plan's records take of the disk (`plan_store.py`).
+
 bx keeps a red until the unit is asked again and passes, and one main has no more is never asked: such a red is counted and
 not said to be one (`dropped`).
 
@@ -163,9 +175,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Collection, Iterable, NamedTuple
+from typing import Callable, Collection, Iterable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -176,6 +189,7 @@ import land_preflight as preflight  # noqa: E402
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
+import plan_store  # noqa: E402
 import postsubmit  # noqa: E402
 import preflight_shapes  # noqa: E402
 import queue_forms  # noqa: E402
@@ -195,7 +209,7 @@ SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET,
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
          LONG_SET: "--plan-long", COMPILES_SET: "--plan-compiles"}
 DAY_SECS = 86400.0
-#: How long after an answer of its widest build `COMPILES_SET` asks for the next.
+#: How long after an answer of its widest build, or of one of the engine's, `COMPILES_SET` asks for the next.
 WIDE_SECS = 96 * 60.0
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap")
@@ -295,6 +309,10 @@ UNIT_ENV = "BX_LAND_UNIT"
 FIELDS_ENV, GONE = "BX_PLAN_FIELDS", "gone"
 #: The unit that says a change's derivation came near the budget of the tool that derives it for its author.
 MEMORY_UNIT, MEMORY_TOOL = "postsubmit-forms:memory", "nondefault_legs.py"
+#: What bx takes as a unit's stamp, in bytes (its `STAMP_MOST`).
+STAMP_MOST = 128
+#: The line the lanes' reader says its own seconds in.
+_READER_SPENT = re.compile(r"^lane_digest: spent (\S+)$")
 #: How long a landing of main may be without a turn planned at it or after it, and how far back one is looked for.
 GRACE_SECS = 3600
 CHAIN = 200
@@ -302,7 +320,7 @@ CHAIN = 200
 COLUMNS = "cause | units | last answered at | came in with | landing that changed the file since | ask one again"
 CAUSE_MOST, CAME_NAMED = 200, 3
 #: What stands before a unit's cause in its last line; a last line that is none; and the place a cause names.
-_BEFORE_CAUSE = re.compile(r"^(preflight: first error: |runci_plan: \S+ is red: )")
+_BEFORE_CAUSE = re.compile(r"^(preflight: first error: |runci_plan: \S+ is red(, rows \S+ of \S+)?: )")
 _NO_CAUSE = re.compile(r"run-ci: full log|^nondefault-tests: (build|run|planned)\b")
 _PLACE = re.compile(r"((?:[\w.+-]+/)+[\w.+-]+\.\w+):\d+")
 _COLUMN = re.compile(r"(\.\w+:\d+):\d+\b")
@@ -405,6 +423,7 @@ class Crates:
     def __init__(self, root: Path, tip: str, tree: GitTree) -> None:
         self.root, self.tip = root, tip
         self.spaces = lane_graph.workspaces(tree)
+        self._owners = lane_graph.owners_in(self.spaces)
         self._since: dict[str, frozenset[tuple[str, str]] | None] = {}
         self._first: dict[tuple[str, frozenset[tuple[str, str]]], float] = {}
 
@@ -416,7 +435,7 @@ class Crates:
         if commit not in self._since:
             try:
                 paths = _changed(self.root, commit, self.tip)
-                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in lane_graph.owners(self.spaces, p))
+                self._since[commit] = frozenset(o for p in paths if not p.endswith(".md") for o in self._owners(p))
             except GitError:
                 self._since[commit] = None
         return self._since[commit]
@@ -446,13 +465,14 @@ def legs_of(tree: GitTree) -> dict[str, list[row_table.Leg]]:
             for part, legs in row_table.legs_by_part(row_table.legs(row_table.parse(tree.text(table_) or ""))).items()}
 
 
-def lanes_at(root: Path, tip: str, reader_of: Callable = postsubmit.LaneReader) -> Callable[[list[str]], list[dict]]:
+def lanes_at(root: Path, tip: str, reader_of: Callable | None = None) -> Callable[[list[str]], list[dict]]:
     """The units of the lanes or parts named, at `tip`, each with its digest, as `lane_digest` prints them."""
     def rows(ids: list[str]) -> list[dict]:
         out = []
         for n in range(0, len(ids), NAMED_AT_ONCE):
-            reader = reader_of(root, ids[n:n + NAMED_AT_ONCE])
-            out += [{**lane, "digest": reader.digest(tip, lane["id"])} for lane in reader.lanes(tip)]
+            with step("lanes"):
+                reader = (reader_of or lane_reader)(root, ids[n:n + NAMED_AT_ONCE])
+                out += [{**lane, "digest": reader.digest(tip, lane["id"])} for lane in reader.lanes(tip)]
         return out
     return rows
 
@@ -647,17 +667,20 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
     `places` of them those that owe an answer, `front` how many of those the landings ask for, `tell` is given what it says beside them, and `whole` every unit the
     sets have at `tip`. A change that cannot be read is an error of the turn, which then asked for nothing, so the next one reads the change with its own."""
     tree = GitTree(root, tip)
-    forms = {f.unit_id(): f for f in leg_forms.every_form(tree)}
+    with step("tree"):
+        forms = {f.unit_id(): f for f in leg_forms.every_form(tree)}
     if not forms:
         raise ValueError(f"no form of a package was found in {tip[:12]}, which is a tree not read and no answer that all is judged")
     read = bool(base) and base != tip
-    asked = [form for _, form, _ in report_of(f"{base}..{tip}").part()] if read else []
+    with step("forms"):
+        asked = [form for _, form, _ in report_of(f"{base}..{tip}").part()] if read else []
     uses: set[str] = set()
     if read:
         since = looked_back(root, base, known)
         if LEGS_SET in of:
             for span in (f"{base}..{tip}", *([f"{since}..{base}"] if since != base else [])):
-                users = users_of(span)
+                with step("users"):
+                    users = users_of(span)
                 uses |= {*users.named, *users.others}
         tell(turn_before(root, base, known))
     built = {(f.package, frozenset(f.tokens)) for f in asked}
@@ -682,7 +705,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         crates = Crates(root, tip, tree)
         changed = crates.since(base) or frozenset()
         own = [unit for unit, (leg, *_) in legs.items() if crates.of(leg.package) & changed]
-        owed = crates.owed(legs, {unit: last.commit for unit, last in known.items()})
+        with step("owed"):
+            owed = crates.owed(legs, {unit: last.commit for unit, last in known.items()})
     reached |= set(own) & set(owed)
     for lane in WAITING_LANES if LEGS_SET in of else ():
         packages.update({f"{lane}:{part}": f"{lane}:{part.split('.')[0]}" for part in parts(lane)})
@@ -777,6 +801,80 @@ def units_in(names: Iterable[str], lanes: Iterable[str], parts: Callable[[str], 
 
 def line_alone(tip: str, unit: str, lanes: Callable[[list[str]], list[dict]]) -> list[dict]:
     return [lane_line(row, str(row["digest"])) for row in rows_of(lanes, [unit], tip)]
+
+
+class Steps:
+    """The seconds the steps of a plan took, by `clock`, from when this was made, and the bytes its records take (`held`)."""
+
+    def __init__(self, clock: Callable[[], float], held: Callable[[], int] = plan_store.kept_bytes) -> None:
+        self.clock, self.held, self.began = clock, held, clock()
+        self.secs: dict[str, float] = {}
+
+    def add(self, name: str, secs: float) -> None:
+        self.secs[name] = self.secs.get(name, 0.0) + secs
+
+    def heard(self, line: str) -> None:
+        """Adds what a line of the lanes' reader says it spent."""
+        said = _READER_SPENT.match(line)
+        for name, _, secs in (part.partition("=") for part in said.group(1).split(",")) if said else ():
+            self.add(name, float(secs))
+
+    def said(self) -> str:
+        """The whole and its steps, with the MB of the records, as a stamp may hold them: a step of no second is left out,
+        and the shortest where all are too long."""
+        whole, held = self.clock() - self.began, self.held()
+        steps = sorted(((round(secs), name) for name, secs in self.secs.items() if round(secs)), reverse=True)
+        kept = set(steps)
+        while True:
+            words = [f"total={whole:.0f}", *(f"{name}={round(secs)}" for name, secs in self.secs.items()
+                                                                 if (round(secs), name) in kept), f"MB={held >> 20}"]
+            if len(",".join(words)) <= STAMP_MOST:
+                return ",".join(words)
+            kept.discard(steps.pop())
+
+
+#: The steps of the plan this process makes; None where it says none (a plan asked for by a selftest).
+_STEPS: Steps | None = None
+
+
+@contextlib.contextmanager
+def step(name: str) -> Iterator[None]:
+    """Counts what runs under it as the step `name` of the plan."""
+    steps = _STEPS
+    if steps is None:
+        yield
+        return
+    began = steps.clock()
+    try:
+        yield
+    finally:
+        steps.add(name, steps.clock() - began)
+
+
+def plan_unit(name: str) -> str:
+    """The unit a turn of the set `name` says its plan by."""
+    return f"{name}:plan"
+
+
+def plan_line(name: str, said: str) -> dict:
+    return {"name": plan_unit(name), "argv": ["echo", said], "inputs": ["scripts/lib/postsubmit_forms.py"], "stamp": said}
+
+
+def _ask_reader(argv: list[str]) -> tuple[int, str]:
+    """`argv`'s exit code and output, its standard error passed on as it comes and heard (`Steps.heard`)."""
+    # A file takes the output: of two pipes, one unread would fill and stop the program.
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as out:
+        with subprocess.Popen(argv, stdout=out, stderr=subprocess.PIPE, text=True) as run:
+            for line in run.stderr:  # type: ignore[union-attr]
+                sys.stderr.write(line)
+                if _STEPS is not None:
+                    _STEPS.heard(line.rstrip("\n"))
+        out.seek(0)
+        return run.returncode, out.read()
+
+
+def lane_reader(root: Path, units: list[str]) -> postsubmit.LaneReader:
+    return postsubmit.LaneReader(root, units, _ask_reader)
 
 
 def memory_budget() -> int:
@@ -892,7 +990,8 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
         return [line for line in lines() if line["name"] == unit]
 
     def units(_tip: str, known: dict[str, Last], tell: Callable[[str], None]) -> list[dict]:
-        every = lines()
+        with step("gates"):
+            every = lines()
         whole.update(line["name"] for line in every)
         asked = gate_turn.unanswered(every, lambda name: known.get(name, Last()).stamp)
         tell(f"{len(asked)} of {len(every)} unit(s) of the static gates have no answer at their stamp")
@@ -905,21 +1004,23 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
 
 def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
                   whole: set[str] | None = None, now: float = 0.0) -> list[dict]:
-    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, the barest, and those
+    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, the barest, the engine's, and those
     that are red or got no answer, each where what it is built of moved since its last answer. What the landings changed was compiled before
-    they landed and is not asked for. Unless it is red, the widest is asked for no sooner than `WIDE_SECS` after that: called for by
+    they landed and is not asked for. Unless it is red, the widest, or one of the engine's, is asked for no sooner than `WIDE_SECS` after that: called for by
     what moved and not by the range, so that what a turn put off is asked for by a later one. `whole` is given every
     build the set can ask for."""
-    asked = land_compiles.asked_of(root, "", tip)
-    builds, wide = asked.every(), asked.wide.unit_id()
+    with step("builds"):
+        asked = land_compiles.asked_of(root, "", tip)
+    builds, seldom = asked.every(), [form.unit_id() for form in (asked.wide, *asked.engine)]
     if whole is not None:
         whole.update(builds)
-    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [wide, asked.bare.unit_id()],
-                                           lambda units: {u: asked.stamps[builds[u].key] for u in units}, 0)]
-    last = known.get(wide, Last())
-    if wide in judged and last.at and not last.red and now - last.at < WIDE_SECS:
-        judged.remove(wide)
-        tell(f"{wide} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
+    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [*seldom, asked.bare.unit_id()],
+                                           lambda units: {u: asked.stamp(builds[u]) for u in units}, 0)]
+    for unit in seldom:
+        last = known.get(unit, Last())
+        if unit in judged and last.at and not last.red and now - last.at < WIDE_SECS:
+            judged.remove(unit)
+            tell(f"{unit} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
     return [asked.line(builds[unit]) for unit in judged]
 
 
@@ -958,7 +1059,10 @@ def print_units(name: str, env: dict[str, str],
     """Prints the plan `units` makes of a turn of the set `name`: of its commit, what is known, and what it is told by; or
     `alone`, the line of the one unit bx asks for at that commit, where it gives one. `whole`, asked once `units` answered,
     has every unit of the set there, those named to it at least. The plan `hand` makes where no word
-    of a turn is given; one given a part of them is refused."""
+    of a turn is given; one given a part of them is refused.
+    A turn that asks for something has one unit more, which passes and whose stamp says the seconds of the plan's steps and what
+    its records take (`plan_unit`): of an answer that passed, the account keeps the stamp and no word of its output."""
+    own = plan_unit(name)
     tip, named, unit = env.get(TIP_ENV, ""), env.get(KNOWN_ENV, ""), env.get(UNIT_ENV, "")
     asked = hand if not any(env.get(word) for word in (BASE_ENV, TIP_ENV, KNOWN_ENV, UNIT_ENV)) else None
     if asked is None and not (tip and named):
@@ -969,13 +1073,17 @@ def print_units(name: str, env: dict[str, str],
             made = asked()
         else:
             known = known_units(Path(named).read_text(encoding="utf-8"))
-            made = (alone(tip, unit) if unit else []) or units(tip, known, lambda said: print(f"{name}: {said}", file=sys.stderr))
+            known.pop(own, None)
+            made = ([plan_line(name, "alone")] if unit == own else alone(tip, unit) if unit else []) or units(tip, known, lambda said: print(f"{name}: {said}", file=sys.stderr))
             if GONE in env.get(FIELDS_ENV, "").split() and not unit:
                 gone = sorted(set(known) - set(whole(known)))
                 both = sorted({line["name"] for line in made}.intersection(gone))
                 if both:
                     raise ValueError(f"asked for and no unit of the set: {', '.join(both)}")
-                made = [*made, *([{GONE: gone}] if gone else [])]
+            else:
+                gone = []
+            said = [plan_line(name, _STEPS.said())] if _STEPS is not None and made and not unit else []
+            made = [*made, *said, *([{GONE: gone}] if gone else [])]
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread, ledger.LedgerError) as err:
         print(f"{name}: what the landing asks for could not be planned: {err!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -1291,16 +1399,28 @@ def lately(turns: list[dict], now: float) -> str:
     return said
 
 
+def plans(sets: dict[str, dict]) -> list[str]:
+    """What the last plan of each set said of its seconds, a line a set."""
+    out = []
+    for name in SETS:
+        green = sets.get(name, {}).get("units", {}).get(plan_unit(name), {}).get("green") or {}
+        if green.get("stamp"):
+            out.append(f"the plan of {name} at {green['commit'][:12]}, in seconds: {green['stamp'].replace(',', ' ')}")
+    return out
+
+
 def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None, str]] = queue_here,
                account: Callable[[Path], dict] = account_here) -> int:
     doc, why = queue(root)
     answered: frozenset[str] = frozenset()
     gates: dict[str, dict] = {}
     asked = f"what {COMPILES_SET} asked was not read"
+    planned: list[str] = []
     try:
         kept = account(root)
         asked = lately(kept["turns"], now)
         gates = kept["sets"].get(GATES_SET, {}).get("units", {})
+        planned = plans(kept["sets"])
         waited = waits(root, kept, chain_of(root)[0][0], now)
         answered = frozenset(u for u, marks in kept["sets"].get(LEGS_SET, {}).get("units", {}).items() if answers_of(marks))
     except (GitError, KeyError, TypeError, ValueError) as err:
@@ -1310,7 +1430,7 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
             show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered, gates)
     except (GitError, KeyError, TypeError, ValueError) as err:
         lines = [f"RED: what was judged after main's landings does not read: {err!r}"]
-    lines += [waited, asked]
+    lines += [waited, asked, *planned]
     print("main after its landings:")
     for line in lines:
         print(f"  {line}")
@@ -1318,6 +1438,54 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
 
 
 # -- the selftest -----------------------------------------------------------------------------------
+
+
+def _steps_selftest(steps: Steps, expect: Callable[..., None]) -> None:
+    """What a plan says of itself. `steps` counts five seconds at each look at its clock, and three MB of records."""
+    global _STEPS  # noqa: PLW0603 -- given back below
+    with step("unheard"):
+        pass
+    expect("a plan that says nothing counts nothing", steps.secs == {}, steps.secs)
+    own = plan_unit("s")
+    with Fixture() as fx:
+        known = fx.root / "known"
+        known.write_text(json.dumps({"unit": own, "last": {"verdict": "pass", "commit": "c", "at": 9, "stamp": "total=1"}}) + "\n",
+                         encoding="utf-8")
+        env = {TIP_ENV: "t", KNOWN_ENV: str(known), FIELDS_ENV: GONE}
+
+        def printed(made: list[dict], **more: str) -> tuple[int, list[dict]]:
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                code = print_units("s", {**env, **more}, lambda _tip, of_set, _tell: made + [{"name": n} for n in of_set], lambda _: {"a"})
+            return code, [json.loads(text) for text in out.getvalue().splitlines()]
+
+        expect("nor does it have the unit, and the one bx knows of is not gone", printed([{"name": "a"}]) == (EXIT_OK, [{"name": "a"}]))
+        _STEPS = steps
+        try:
+            with contextlib.suppress(ValueError), step("lanes"):
+                raise ValueError("a step that fails is counted")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                answer = _ask_reader([sys.executable, "-I", "-c", "import sys; print('out'); "
+                                      "print('a word\\nlane_digest: spent listing=7.4,scanning=0.2', file=sys.stderr); sys.exit(3)"])
+            expect("the reader's answer and exit code are its own, and its words are passed on", answer == (3, "out\n")
+                   and err.getvalue() == "a word\nlane_digest: spent listing=7.4,scanning=0.2\n", (answer, err.getvalue()))
+            said = "total=15,lanes=5,listing=7,MB=3"
+            expect("a turn that asks has the unit that says its plan's seconds, a step of none left out",
+                   printed([{"name": "a"}]) == (EXIT_OK, [{"name": "a"}, plan_line("s", said)]))
+            expect("one that asks for nothing has none", printed([]) == (EXIT_OK, []))
+            expect("a question of one unit has none beside it", printed([{"name": "a"}], **{UNIT_ENV: "a"}) == (EXIT_OK, [{"name": "a"}]))
+            expect("and one of it is answered", [u["name"] for u in printed([], **{UNIT_ENV: own})[1]] == [own])
+        finally:
+            _STEPS = None
+    # Red if a plan of many steps is refused by bx, or leaves out a long one before a short one.
+    for n in range(20):
+        steps.add(f"step-{n}", 100.0 + n)
+    said = steps.said()
+    expect("the shortest steps are left out where a stamp cannot hold all", len(said) <= STAMP_MOST and "step-19=119" in said
+           and "step-0=" not in said and "lanes=" not in said and said.startswith("total=") and said.endswith(",MB=3"), said)
+    expect("and it is of the characters a stamp may have", re.fullmatch(r"[A-Za-z0-9._:+/=@,-]+", said))
+    expect("the last plan of each set is told, and nothing of a set that has none",
+           plans({SET: {"units": {plan_unit(SET): {"green": {"commit": "c" * 40, "stamp": "total=9,MB=3"}}}}, LEGS_SET: {"units": {}}})
+           == [f"the plan of {SET} at {'c' * 12}, in seconds: total=9 MB=3"])
 
 
 def selftest() -> int:
@@ -1377,6 +1545,8 @@ def selftest() -> int:
         for said, want in ((f"preflight: first error: error[E1]: no x --> {engine}:3:9", (f"error[E1]: no x --> {engine}:3", engine)),
                            ("error: far --> w/app/src/../../engine/src/lib.rs:3:9", (f"error: far --> {engine}:3", engine)),
                            ("runci_plan: C0 is red: leg a: FAIL two of one name", ("leg a: FAIL two of one name", "")),
+                           # Red if two builds red for one cause are two lines of the table.
+                           ("runci_plan: C1bnl is red, rows 24b1f6a5 of t.toml: leg a: FAIL two of one name", ("leg a: FAIL two of one name", "")),
                            ("run-ci: full log -> run-ci-1.log", ("C0: the run kept no reason", "")),
                            ("nondefault-tests: build a:b -> 17s", ("C0: the run kept no reason", "")), ("", ("C0: the run kept no reason", ""))):
             expect(f"the cause of {said!r}", cause_of(red_of("C0:x", said)) == want, cause_of(red_of("C0:x", said)))
@@ -2207,15 +2377,17 @@ def selftest() -> int:
         base = fx.commit(start)
         tip = fx.commit({"engine/src/lib.rs": "//! one\n", "app/src/lib.rs": "//! two\n"})
         wide, library, bare = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}", "compile:wz-session-core.bare"
+        engine = ["compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"]
         lines = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, tip, {})}
         # Red if what was compiled before the landing is compiled again after it.
-        expect("a turn asks for the widest build and the barest alone", list(lines) == [wide, bare], lines)
+        expect("a turn asks for the widest build, the engine's two and the barest alone", list(lines) == [wide, *engine, bare], lines)
         builds = land_compiles.asked_of(fx.root, "", tip)
-        stamp, wide_at = builds.stamps[builds.every()["compile:app"].key], Last(lines[wide], 5.0)
+        stamp = builds.stamp(builds.every()["compile:app"])
 
         def planned(at: str, known: dict[str, Last], now: float = 5.0 + WIDE_SECS) -> list[str]:
-            """What a turn asks for, the widest build and the barest answered of the files of `tip` unless `known` says else."""
-            return [unit["name"] for unit in plan_compiles(fx.root, at, {wide: wide_at, bare: Last(lines[bare], 5.0), **known}, now=now)]
+            """What a turn asks for, the builds no landing waits for answered of the files of `tip` unless `known` says else."""
+            answered = {unit: Last(lines[unit], 5.0) for unit in (wide, *engine, bare)}
+            return [unit["name"] for unit in plan_compiles(fx.root, at, {**answered, **known}, now=now)]
 
         expect("and not again for the same files", planned(tip, {}) == [])
         # Red if the widest is asked for at every landing.
@@ -2223,10 +2395,15 @@ def selftest() -> int:
         expect("it is asked for once what it is made of moved", planned(tip, stale) == [wide])
         expect("and not before its time is over since its last answer", planned(tip, stale, 4.0 + WIDE_SECS) == [])
         expect("a red one does not wait for that", planned(tip, {wide: Last("s", 5.0, red=True)}, 6.0) == [wide])
+        # Red if either build of the engine is asked for at every landing, by none, or only when the other is.
+        for unit in engine:
+            expect(f"{unit} is asked for once what it is made of moved", planned(tip, {unit: Last("s", 5.0)}) == [unit])
+            expect(f"{unit} not before its time is over since its last answer", planned(tip, {unit: Last("s", 5.0)}, 4.0 + WIDE_SECS) == [])
+            expect(f"{unit} red does not wait for that", planned(tip, {unit: Last("s", 5.0, red=True)}, 6.0) == [unit])
         # Red if the barest, which no landing waits for, is asked for by no turn or waits as the widest does.
         expect("the barest is asked for by the next turn once what it is made of moved", planned(tip, {bare: Last("s", 5.0)}, 6.0) == [bare])
         told: list[str] = []
-        plan_compiles(fx.root, tip, stale, told.append, now=65.0)
+        plan_compiles(fx.root, tip, {**{unit: Last(lines[unit], 5.0) for unit in engine}, **stale}, told.append, now=65.0)
         expect("and what it waits for is said", told == [f"{wide} was answered 1 min ago and is asked for once {_span(WIDE_SECS)} are over"], told)
         expect("a build that passed before is asked for by no turn, whatever moved", planned(tip, {library: Last("s", 4.0), "compile:app": Last("s", 4.0)}) == [])
         expect("one that was asked for and got no answer is", planned(tip, {library: Last("s", 4.0, asked="unanswered")}) == [library])
@@ -2241,7 +2418,7 @@ def selftest() -> int:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), FIELDS_ENV: GONE})
         printed = [json.loads(text) for text in out.getvalue().splitlines()]
         expect("the plan is printed as the other sets' are, with the unit whose package is gone", code == EXIT_OK
-               and [x.get("name", x.get(GONE)) for x in printed] == [wide, bare, ["compile:gone"]], (printed, err.getvalue()))
+               and [x.get("name", x.get(GONE)) for x in printed] == [wide, *engine, bare, ["compile:gone"]], (printed, err.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: "compile:tool"})
         expect("a question of one build gives that one", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, ["compile:tool"]))
@@ -2249,6 +2426,9 @@ def selftest() -> int:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: wide})
         expect("the widest by its name too", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, [wide]))
 
+    ticks = iter(range(0, 1000, 5))
+    steps = Steps(lambda: float(next(ticks)), lambda: 3 << 20)
+    _steps_selftest(steps, expect)
     print(f"postsubmit_forms selftest: {cases} cases pass")
     return 0
 
@@ -2268,6 +2448,8 @@ def main(argv: list[str]) -> int:
     if args.show:
         return print_show(ROOT, time.time())
     account_cargo(os.environ, Path.home())
+    global _STEPS  # noqa: PLW0603 -- one plan a process
+    _STEPS = Steps(time.monotonic)
     if args.plan_gates:
         return print_gates(ROOT, dict(os.environ), names=args.unit)
     if args.plan_compiles:

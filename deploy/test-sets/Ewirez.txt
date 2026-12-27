@@ -1,0 +1,18 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"Ewirez stock-zenoh auth bodies :: wz-integration-tests|tests/it/main.rs|files::zenoh_auth_body_foreign_witness::the_auth_chain_walkers_read_what_a_stock_zenohd_usrpwd_handshake_wrote" = ""
+"Ewirez stock-zenoh close scope :: wz-integration-tests|tests/it/main.rs|files::zenoh_close_scope_foreign_witness::a_stock_zenoh_session_clears_the_close_scope_flag_closing_an_established_session_to_zenohd" = ""
+"Ewirez stock-zenoh ext bodies :: wz-integration-tests|tests/it/main.rs|files::zenoh_ext_body_foreign_witness::the_z64_body_walkers_read_what_a_stock_zenohd_and_queryable_wrote" = ""
+"Ewirez stock-zenoh join qos :: wz-integration-tests|tests/it/main.rs|files::zenoh_join_qos_foreign_witness::the_join_qos_walker_reads_what_a_stock_zenohd_broadcast" = ""
+"Ewirez stock-zenoh join width :: wz-integration-tests|tests/it/main.rs|files::join_sn_resolution_zenohd_differential::a_join_states_the_width_a_stock_zenohd_states_under_zenohs_policy" = ""
+"Ewirez stock-zenoh multicast compression :: wz-integration-tests|tests/it/main.rs|files::zenoh_multicast_compression_foreign_witness::a_stock_zenohd_admits_a_compressing_wz_member_and_not_a_plain_one" = ""
+"Ewirez stock-zenoh multicast compression :: wz-integration-tests|tests/it/main.rs|files::zenoh_multicast_compression_foreign_witness::a_stock_zenohd_admits_plain_wz_members_of_a_plain_group" = ""
+"Ewirez stock-zenoh multicast compression :: wz-integration-tests|tests/it/main.rs|files::zenoh_multicast_compression_foreign_witness::a_stock_zenohd_beacons_a_compressing_group_as_batches" = ""
+"Ewirez stock-zenoh multicast compression :: wz-integration-tests|tests/it/main.rs|files::zenoh_multicast_compression_foreign_witness::a_stock_zenohd_beacons_a_plain_group_as_bare_joins" = ""
+"Ewirez stock-zenoh multicast compression :: wz-integration-tests|tests/it/main.rs|files::zenoh_multicast_compression_foreign_witness::a_stock_zenohd_of_a_plain_group_does_not_admit_a_compressing_wz_member" = ""
+"Ewirez stock-zenoh multilink bodies :: wz-integration-tests|tests/it/main.rs|files::zenoh_multilink_body_foreign_witness::the_multilink_walker_reads_what_a_stock_zenohd_handshake_wrote" = ""
+"Ewirez stock-zenoh shm bodies :: wz-integration-tests|tests/it/main.rs|files::zenoh_shm_body_foreign_witness::the_shm_walker_reads_what_two_stock_zenohd_wrote" = ""
+"Ewirez stock-zenoh timestamp :: wz-integration-tests|tests/it/main.rs|files::zenoh_timestamp_ext_foreign_witness::the_timestamp_walker_reads_what_a_stock_zenohd_stamped" = ""

@@ -594,6 +594,7 @@ sites = [
 ]
 source = "crates/wz-keyexpr-match/src/lib.rs"
 register = []
+allow = "two facts: a key with what matching reads off its text, and the id, rest and mapping a Request named its key by, which its reply turns; neither holds what the other says"
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
@@ -8587,6 +8588,7 @@ sites = [
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
+allow = "two facts: the declaration a call holds, and one it evicted, which is gone; neither is read of the other"
 why = "no copy: one door answers the declaration it made and hands out the other one it evicted to make room, and told is where the first stood as it was held, and whether the second is retracted on the wire"
 
 [[second_form]]

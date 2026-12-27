@@ -578,7 +578,10 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     let wait_us = config
         .tx_queue
         .wait_before_close_us
-        .min(config.keep_alive.lease_left_us(config.lease_ms));
+        .min(config.keep_alive.lease_left_us(
+            config.lease_ms,
+            crate::engine::resolve_policy(&config).keep_alive_pace(),
+        ));
     assert!(2 * u64::from(QUERIES) * wait_us > lease_us, "CONTROL");
     each_seed(|seed| {
         let sim = Sim::new(seed);

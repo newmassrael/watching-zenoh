@@ -1260,6 +1260,10 @@ def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], Non
     return child.returncode
 
 
+#: What bx keeps of the line that gives a unit's reason, in characters.
+LINE_MOST = 240
+
+
 def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
     """Run `argv`, and after a red say why in the last line
     (`leg_words.RedReader`): bx keeps the last line of a unit judged after a landing, and that of
@@ -1267,7 +1271,8 @@ def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
     red = leg_words.RedReader(lane)
     code = call_feeding(argv, env, red.feed)
     if code != 0:
-        print(f"runci_plan: {lane} is red: {red.said() or f'exit {code}, and it printed nothing'}", flush=True)
+        head = f"runci_plan: {lane} is red{red.rows}: "
+        print(head + (red.said(LINE_MOST - len(head)) or f"exit {code}, and it printed nothing"), flush=True)
     return code
 
 
@@ -1907,6 +1912,17 @@ def selftest() -> int:
                               str(Path(__file__).resolve().parent), f"echo 'error: no such file' >&2; echo last; exit {code}"],
                              capture_output=True, text=True, check=False)
         assert (ran.returncode, ran.stdout) == (code, "error: no such file\nlast\n" + last), ran
+    cases += 1
+    # Red if a red of one build of a table of legs does not say where its features stand, that is taken for the reason, or a long
+    # reason after it is cut again by who keeps the line.
+    rows = leg_words.ROWS_SAID.format("24b1f6a5", "t.toml")
+    for says, want in (("error: no", "error: no"), ("", "exit 1, and it printed nothing"), ("error: " + "x" * 400, None)):
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), write_through=True)) as out:
+            call_saying("C9", ["bash", "-c", 'echo "$1"; [[ -z "$2" ]] || echo "$2"; exit 1', "_", rows, says], dict(os.environ))
+            line = out.buffer.getvalue().decode().splitlines()[-1]
+        head = "runci_plan: C9 is red, rows 24b1f6a5 of t.toml: "
+        assert line == head + want if want else line.startswith(head + "error: xx") and len(line) == LINE_MOST \
+            and line.endswith("x [...]"), line
     cases += 1
     # Red if a lane is run on what could not be provisioned, or a provisioning that failed says less than which line and why.
     with tempfile.TemporaryDirectory() as made:

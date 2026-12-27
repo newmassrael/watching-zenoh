@@ -109,7 +109,10 @@ hold as the landing's own build holds them. The head is always built as its tree
 - `compare --label L --diff FILE BASE HEAD`: print the verdict of one image from two receipts,
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
   neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
-  built by machines of different fingerprints.
+  built by machines of different fingerprints. An image whose loader-written data grew
+  (`data.rel.ro` and `data`) has a line of the constants and statics that grew it
+  (`written_line`), whatever the image did: a loaded library pays for them page by page, and one
+  whose code shrank more hides them in its delta.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
   its fingerprint, and print where.
 - `share OWN JUDGED`: the toolchain's share of one image, from OWN, the base's receipt by its own
@@ -148,6 +151,8 @@ ARM_READS = {"--selftest": ("scripts/size-verdict.sh", "scripts/lib/elf_facts.py
 #: The parts flash and RAM are made of, in the order they are printed.
 FLASH = ("text", "rodata", "data.rel.ro", "data")
 RAM = ("data", "bss")
+#: The parts a loader or a start writes from the file: tables of addresses, and data that starts at a value.
+WRITTEN = ("data.rel.ro", "data")
 PARTS = ("text", "rodata", "data.rel.ro", "data", "bss", "other")
 #: The characteristics of a section of a DLL (PE/COFF) its part is read from.
 PE_UNINITIALIZED, PE_DISCARDABLE = 0x00000080, 0x02000000
@@ -323,6 +328,22 @@ def unlike(base: Receipt, head: Receipt) -> list[str]:
                               else base.fingerprint.get(k) != head.fingerprint.get(k))]
 
 
+def written_line(base: Receipt, head: Receipt) -> str | None:
+    """What grew the data a loader writes, by name, largest first, with the bytes no symbol names; `None` for an
+    image whose such data did not grow."""
+    grew = sum(head.parts[p] - base.parts[p] for p in WRITTEN)
+    if grew <= 0:
+        return None
+    moved = [(d, k[2:]) for d, k in moved_symbols(base, head) if k[:2] in ("d ", "D ")]
+    up = [f"{name} {d:+d}" for d, name in moved if d > 0]
+    if len(up) > SHOWN:
+        up[SHOWN:] = [f"{len(up) - SHOWN} more"]
+    unnamed = grew - sum(d for d, _ in moved)
+    if unnamed > 0:
+        up.append(f"no symbol {unnamed:+d}")
+    return f"  {'':<6} written data {grew:+d}: {', '.join(up)}"
+
+
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
     """Whether the image grew, and the lines that say so."""
     def moves(names: tuple[str, ...]) -> str:
@@ -335,6 +356,9 @@ def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
         f"  {'':<6} not judged: other {head.parts['other'] - base.parts['other']:+d}, "
         f"symbols {head.symbol_sum() - base.symbol_sum():+d}",
     ]
+    written = written_line(base, head)
+    if written is not None:
+        lines.append(written)
     return flash > 0 or ram > 0, lines
 
 
@@ -501,6 +525,19 @@ def selftest() -> int:
            and h.ram() - b.ram() == 8)
     grew, b, h = judge({".data.rel.ro": 1040}, {})
     expect("an address table that grew grows flash and not RAM", grew and h.ram() == b.ram())
+    grew, b, h = judge({".text": 3000, ".data.rel.ro": 1096, ".data": 88},
+                       {"d wz::TABLE": 1048, "d wz::NEW": 16, "D wz::CONFIG": 88, "T wz::step": 2900})
+    expect("written data that grew in an image whose flash shrank is named, largest first, with what has no name",
+           h.flash() < b.flash() and written_line(b, h) == "         written data +96: wz::TABLE +48, wz::CONFIG +24, wz::NEW +16, "
+                                              "no symbol +8", (grew, written_line(b, h)))
+    expect("... and the verdict prints it", written_line(b, h) in verdict("x", b, h)[1], verdict("x", b, h)[1])
+    many = {f"d wz::T{i:02}": 8 for i in range(SHOWN + 2)}
+    _, b, h = judge({".data.rel.ro": 1024 + 8 * len(many)}, many)
+    expect("no more names than the line shows", str(written_line(b, h)).endswith(", 2 more"), written_line(b, h))
+    for what, sections in (("held", {}), ("shrank", {".data.rel.ro": 1000}), ("moved between its parts",
+                                                                            {".data.rel.ro": 1000, ".data": 88})):
+        _, b, h = judge(sections, {"d wz::NEW": 8})
+        expect(f"written data that {what} has no line", written_line(b, h) is None, written_line(b, h))
     grew, b, h = judge({".eh_frame": 900, ".rela.dyn": 480}, {})
     expect("unwind and relocation tables are not judged", not grew
            and h.parts["other"] - b.parts["other"] == 628, h.parts)

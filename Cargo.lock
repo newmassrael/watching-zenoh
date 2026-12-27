@@ -2815,38 +2815,24 @@ dependencies = [
 name = "sce-build"
 version = "0.1.0"
 dependencies = [
- "base64ct",
  "clap",
  "dunce",
- "flate2",
  "jobserver",
- "minijinja",
- "minijinja-contrib",
  "object",
  "proc-macro2",
  "prost",
- "quote",
- "regex",
- "roxmltree",
- "rustix",
  "sce-codegen-build",
- "sce-decimal",
- "sce-json-text",
- "sce-rust-crypto",
- "sce-rust-regexp",
- "sce-rust-runtime",
- "sce-tensor-graph-reference",
+ "sce-gen-core",
+ "sce-gen-diagram",
+ "sce-gen-formal",
+ "sce-gen-ttcn3",
  "sce-view-reference",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha2",
- "signal-hook",
  "syn 2.0.117",
- "tar",
  "thiserror",
  "toml 0.8.23",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -2869,6 +2855,76 @@ dependencies = [
  "loom",
  "sce-json-text",
  "sce-portable-bytes",
+]
+
+[[package]]
+name = "sce-gen-core"
+version = "0.1.0"
+dependencies = [
+ "minijinja",
+ "minijinja-contrib",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "roxmltree",
+ "sce-decimal",
+ "sce-json-text",
+ "sce-rust-regexp",
+ "sce-tensor-graph-reference",
+ "sce-view-reference",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "syn 2.0.117",
+ "thiserror",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "sce-gen-diagram"
+version = "0.1.0"
+dependencies = [
+ "sce-gen-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-gen-formal"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "dunce",
+ "flate2",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustix",
+ "sce-gen-core",
+ "sce-rust-crypto",
+ "sce-rust-regexp",
+ "sce-rust-runtime",
+ "sce-view-reference",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "syn 2.0.117",
+ "tar",
+ "thiserror",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "sce-gen-ttcn3"
+version = "0.1.0"
+dependencies = [
+ "minijinja",
+ "sce-gen-core",
+ "sce-rust-runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5960,6 +6016,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "wz-test-panics",
+]
+
+[[package]]
+name = "wz-test-clock"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
  "wz-test-panics",
 ]
 

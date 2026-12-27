@@ -1,0 +1,17 @@
+title = "a session's memory held as its place and its function"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.6"
+status = "branch"
+branch = "memory-values-1226"
+change = "I3fc93390a560c0f88cb9c3377198db0a42eef791"
+families = ["rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Beside the images, read on the shared library at 567ddbfba4d: the two tables of ArenaMemory and
+# the one of LinkQueueMemory are 168 B of its .data.rel.ro, which the step takes off.
+measured = ["nostd=-60", "pdef=-44", "api=-44", "ship=-12"]
+deletes = [
+    "every &'static dyn ArenaMemory and &'static dyn LinkQueueMemory",
+    "the memory of the C ABI's constant of an open",
+]
+after = ["RL-8c"]

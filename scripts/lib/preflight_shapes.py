@@ -3283,7 +3283,6 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
 
 LEGS_GATE = "scripts/lib/nondefault-tests-gate.sh"
 CENSUS_GATE = "scripts/lib/nondefault-tests-census.sh"
-FEATURES_GATE = "scripts/lib/nondefault-features-gate.sh"
 
 
 def leg_rows(text: str) -> list[tuple[str, str, list[str], str]]:
@@ -3335,39 +3334,18 @@ def census_provider(_tree: Tree, _args: list, here: str) -> tuple[list, list]:
                              "a build this reader does not derive")]
 
 
-def clippy_calls(where: str, configs: list[tuple[str, str, list[str]]], zephyr: list[str]) -> list[Call]:
-    """The clippy of each (crate, label, cargo arguments) in crates/, with `-D warnings` and the
-    Zephyr stand-ins, as Layer C1bf and `nondefault-features-gate.sh` run it."""
-    return [Call(f"{where} {crate} ({label})", "crates", list(zephyr),
-                 ["clippy", "-p", crate, *args, "--quiet", "--", "-D", "warnings"])
-            for crate, label, args in configs]
-
-
-#: The label the `allfeat_clippy_plan` gate gives a member's default configuration
-#: (`DEFAULT_LABEL` in tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs), which Layer C1bf
-#: clippies and no set of `doc_feature_sets` is.
-C1BF_DEFAULT_LABEL = "default"
-#: The label it gives a packaged library's build alone (`LIBRARY_LABEL` there), which is C1bf's too.
-C1BF_LIBRARY_LABEL = "library"
-#: The prefix of the label it gives a shape a manifest declares a consumer builds its package in
-#: (`CONSUMER_PREFIX` there), which C1bf builds and links, and no clippy is.
-C1BF_CONSUMER_PREFIX = "consumer-"
-
-
 @dataclass
 class Workspace:
     """What the planners of the feature lanes read of the crates workspace, read once."""
 
     configs: list[tuple[str, str, list[str]]]
-    members: list[tuple[str, str]]
     zephyr: list[str]
 
 
 def read_workspace(root: Path) -> Workspace:
     """The C1bf configurations (the plan of the `allfeat_clippy_plan` gate, one shard of one, as
-    Layer C1bf reads it), the members `nondefault-features-gate.sh --list-members` prints and the
-    Zephyr stand-ins (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`). Runs the gate, which runs
-    cargo metadata, and that script."""
+    Layer C1bf reads it) and the Zephyr stand-ins (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`).
+    Runs the gate, which runs cargo metadata."""
     import no_allocator_link_gate
 
     planned = subprocess.run(["bash", "scripts/wz-verify.sh", "allfeat_clippy_plan", "plan",
@@ -3379,43 +3357,8 @@ def read_workspace(root: Path) -> Workspace:
               (line.split() for line in planned.stdout.splitlines()) if len(parts) >= 2]
     if not listed:
         raise RuntimeError("allfeat_clippy_plan planned no configuration")
-    done = subprocess.run(["bash", FEATURES_GATE, "--list-members"], cwd=root, capture_output=True,
-                          text=True, check=False)
-    if done.returncode != 0:
-        raise RuntimeError(f"{FEATURES_GATE} --list-members failed: {done.stderr.strip()}")
-    members = [tuple(line.split()[:2]) for line in done.stdout.splitlines() if len(line.split()) >= 2]
     zephyr = [f"{k}={v}" for k, v in no_allocator_link_gate.ZEPHYR_BUILD_VALUES]
-    return Workspace([(c, l, list(a)) for c, l, a in listed], members, zephyr)
-
-
-def features_provider(ws: Workspace) -> Provider:
-    """`nondefault-features-gate.sh` with no argument: the clippy of every member it derives, at
-    the set its tier names (the sets with the Zephyr stand-ins, as the gate gives them)."""
-    def provide(tree: Tree, args: list, here: str) -> tuple[list, list]:
-        if args:
-            return [], []
-        by = {}
-        for crate, label, a in ws.configs:
-            # The gate clippies a member's declared sets; its default and library configurations
-            # and its consumer shapes are C1bf's alone.
-            if label not in (C1BF_DEFAULT_LABEL, C1BF_LIBRARY_LABEL) and not label.startswith(C1BF_CONSUMER_PREFIX):
-                by.setdefault(crate, []).append((crate, label, a))
-        calls: list[Call] = []
-        unread: list[Unread] = []
-        for pkg, mode in ws.members:
-            if mode == "excluded":
-                continue
-            if mode == "sets":
-                if pkg not in by:
-                    unread.append(Unread(f"{here} {pkg}", "the gate clippies its declared sets, and "
-                                         "the allfeat_clippy_plan gate gave none for it"))
-                calls += clippy_calls(FEATURES_GATE, by.get(pkg, []), ws.zephyr)
-            elif mode == "lib-only":
-                calls += clippy_calls(FEATURES_GATE, [(pkg, "lib-only", ["--all-features"])], [])
-            else:
-                calls += clippy_calls(FEATURES_GATE, [(pkg, "all", ["--all-features", "--all-targets"])], [])
-        return calls, unread
-    return provide
+    return Workspace([(c, l, list(a)) for c, l, a in listed], zephyr)
 
 
 def c1bf_worlds(ws: Workspace) -> list:
@@ -3920,17 +3863,13 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     providers: dict[str, Provider] = {LEGS_GATE: legs_provider, CENSUS_GATE: census_provider}
     pins: dict[str, list] = {}
     try:
-        ws = read_workspace(root)
-        providers[FEATURES_GATE] = features_provider(ws)
-        pins["C1bf"] = c1bf_worlds(ws)
+        pins["C1bf"] = c1bf_worlds(read_workspace(root))
     except RuntimeError as err:
         pins["C1bf"] = [err]
     lap("workspace")
     queries = Queries(root, tree.commit)
     store = ReadingStore(plan_store.store(READINGS_STORE))
     marks = {LEGS_GATE: "the tree", CENSUS_GATE: "the tree"}
-    if FEATURES_GATE in providers:
-        marks[FEATURES_GATE] = _mark(repr(ws))
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
                                hosted_env=hosted_env, query=queries, store=store, marks=marks)
     lap("lanes")
@@ -4580,18 +4519,6 @@ def selftest() -> int:
     expect("with no argument, the hook rows", len(calls) == 1)
     calls, unread = census_provider(legs_tree, ["--census"], "here")
     expect("the census is said", calls == [] and len(unread) == 1 and unread[0].where == "here", (calls, unread))
-    # Red if the features gate is read as clippying a member's default or library configuration,
-    # or a consumer shape, which only Layer C1bf plans.
-    feats = features_provider(Workspace([("p", "all", ["--all-targets", "--all-features"]),
-                                         ("q", "tokio", ["--lib", "--features", "t"]),
-                                         ("q", C1BF_DEFAULT_LABEL, ["--all-targets"]),
-                                         ("q", C1BF_LIBRARY_LABEL, ["--lib"]),
-                                         ("q", C1BF_CONSUMER_PREFIX + "app", ["--release"])],
-                                        [("p", "all-targets"), ("q", "sets"), ("w", "excluded")], ["Z=1"]))
-    calls, _ = feats(tree, [], "here")
-    expect("the features gate's members at their tiers", [(c.env, c.argv[:4]) for c in calls] == [
-        ([], ["clippy", "-p", "p", "--all-features"]), (["Z=1"], ["clippy", "-p", "q", "--lib"])], calls)
-
     expect("compile environment names", compile_env_names([
         ("a/src/x.rs", 'const N: &str = match option_env!("WZ_N") { _ => "" }; env!( "WZ_M");'),
         ("a/build.rs", 'const K: &str = "WZ_K"; println!("cargo:rerun-if-env-changed=OTHER");'),

@@ -328,6 +328,21 @@ fn extra_public_symbols() -> BTreeSet<String> {
 // one this census reads exports none of them, as the oracle does not.
 const BUILD_GATED_EXTRAS: &[(&str, &str)] = &[
     (
+        "z_cancellation_token_take_from_loaned",
+        "declared by `_Z_OWNED_FUNCTIONS_DEF(cancellation_token)` of `primitives.h`, which `z_take_from_loaned` \
+         names; no build of upstream defines it. wz defines it with the token.",
+    ),
+    (
+        "z_liveliness_token_clone",
+        "declared by `_Z_OWNED_FUNCTIONS_DEF(liveliness_token)` of `liveliness.h`; no build of \
+         upstream defines it. wz's refuses, a token having one owner.",
+    ),
+    (
+        "z_liveliness_token_take_from_loaned",
+        "declared by `_Z_OWNED_FUNCTIONS_DEF(liveliness_token)` of `liveliness.h`; no build of \
+         upstream defines it. wz defines it with the token.",
+    ),
+    (
         "z_scout_options_default",
         "declared in upstream's `primitives.h`; the oracle build omits the body \
          with its scouting configuration. wz defines it on every arm.",
@@ -606,6 +621,51 @@ fn the_default_headers_declare_the_always_exported_door_and_none_left_off() {
     }
 }
 
+/// Whether `exported`, a build of zenoh-pico, leaves out the owned type the door `name` is of: the
+/// type is the longest whose `_drop` the headers declare (`declared`) and whose doors `name` is
+/// spelled as one of (`z_reply_loan` and `z_internal_reply_null` of `z_reply`). A door of no such
+/// type is judged by itself.
+fn switched_off(name: &str, declared: &BTreeSet<String>, exported: &BTreeSet<String>) -> bool {
+    let door = name.replacen("_internal_", "_", 1);
+    let drop = declared
+        .iter()
+        .filter(|of| {
+            of.strip_suffix("_drop")
+                .and_then(|family| door.strip_prefix(family))
+                .is_some_and(|rest| rest.starts_with('_'))
+        })
+        .max_by_key(|of| of.len());
+    !exported.contains(drop.map_or(name, String::as_str))
+}
+
+/// A door upstream's build leaves out alone is no switched-off family, and one whose type it leaves
+/// out whole is; a door of no owned type is read by its own name.
+// wz-proves: none -- the rule of the default surface's gate on sets of its own
+#[test]
+fn a_door_is_switched_off_with_its_whole_type_alone() {
+    let set = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    let declared = set(&[
+        "z_reply_drop",
+        "z_reply_err_drop",
+        "z_reply_err_loan",
+        "z_token_drop",
+        "z_token_clone",
+        "z_internal_token_null",
+        "z_put",
+    ]);
+    let pico = set(&["z_reply_drop", "z_token_drop"]);
+    assert!(!switched_off("z_token_clone", &declared, &pico));
+    assert!(!switched_off("z_internal_token_null", &declared, &pico));
+    assert!(
+        switched_off("z_reply_err_loan", &declared, &pico),
+        "the longer type, which the build lacks, not `z_reply`"
+    );
+    assert!(switched_off("z_put", &declared, &pico));
+    assert!(!switched_off("z_put", &declared, &set(&["z_put"])));
+}
+
 /// THE SURFACE OF THE DEFAULT BUILD: the library exports the names its headers declare and no
 /// other, functions and variables alike.
 ///
@@ -617,9 +677,11 @@ fn the_default_headers_declare_the_always_exported_door_and_none_left_off() {
 /// a capability only to a program whose `config.h` states it on.
 ///
 /// zenoh-pico's own headers and library disagree in places, and wz's headers are zenoh-pico's.
-/// Those places are read, not listed: a name zenoh-pico's own library of the same headers (the
-/// build with no switch passed) lacks too, or exports undeclared too, is upstream's. A door of
-/// wz's (`zext_*`) is never excused as one upstream lacks.
+/// Those places are read, not listed: a name of an owned type whose whole family zenoh-pico's own
+/// library of the same headers (the build with no switch passed) lacks too ([`switched_off`]), or
+/// one it exports undeclared too, is upstream's. A name upstream declares and defines in no build is
+/// not: its type's other doors are there, and a program that calls it links with wz. A door of wz's
+/// (`zext_*`) is never excused.
 ///
 /// The library read is the default form, whatever form the lane states for its other legs: the
 /// claim is about the build that names no feature.
@@ -645,7 +707,7 @@ fn the_default_library_exports_no_door_undeclared_and_lacks_none() {
     }
     let missing: Vec<&str> = declared
         .difference(&wz)
-        .filter(|name| pico.contains(*name) || name.starts_with("zext_"))
+        .filter(|name| name.starts_with("zext_") || !switched_off(name, &declared, &pico))
         .map(String::as_str)
         .collect();
     let undeclared: Vec<&str> = wz

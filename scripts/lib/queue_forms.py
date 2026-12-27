@@ -856,25 +856,16 @@ def selftest() -> int:
         # Who starts a judgment hears that it is loaded, or that it ended before it was.
         slow = Path(scratch) / "slow.py"
         slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport apart\n"
-                        "if 'broken' in sys.argv:\n    sys.exit(3)\nif 'deaf' not in sys.argv:\n    apart.loaded()\n"
+                        "if 'broken' in sys.argv:\n    sys.exit(3)\n"
+                        "if 'killed' in sys.argv:\n    import os\n    os.kill(os.getpid(), 9)\nif 'deaf' not in sys.argv:\n    apart.loaded()\n"
                         "sys.stdin.read()\n", encoding="utf-8")
         log = Path(scratch) / "log"
         # Red if the caller goes on, and moves its tree, before the program has read what it runs.
         expect("a program that loaded is said so", started([str(slow)], root, log) == "")
         expect("one that ended before it is said with its status", "ended 3" in started([str(slow), "broken"], root, log))
         expect("and so is one that never says it", "ended 0" in started([str(slow), "deaf"], root, log))
-        stays, life = Path(scratch) / "stays.py", Path(scratch) / "life"
-        stays.write_text(f"import fcntl, signal\nheld = open({str(life)!r}, 'a')\nfcntl.flock(held, fcntl.LOCK_EX)\nsignal.pause()\n",
-                         encoding="utf-8")
-        said = started([str(stays)], root, log, 1.0, ends=True)
-        with open(life, "a", encoding="utf-8") as held:
-            try:
-                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                gone_too = True
-            except BlockingIOError:
-                gone_too = False
-        # Red if what its caller says never ran goes on, and does it after all.
-        expect("one its caller gave up is ended", "not loaded" in said and gone_too, said)
+        # Red if a program killed as it loads leaves its caller waiting for its word.
+        expect("one that was killed before it is said with the signal", "ended -9" in started([str(slow), "killed"], root, log))
     print(f"queue_forms selftest: {cases} cases pass")
     return 0
 

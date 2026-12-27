@@ -194,7 +194,7 @@ cancellation token's handlers (`BTreeMap<u64, Box<dyn FnOnce>>`), the observer's
 Answering side: every query is held on the cooperative engine (`OwnedQuery`: key, parameters,
 payload, attachment), its Final owed until the hold is dropped; the replies a queryable stages.
 
-- Bound: `MAX_PENDING_QUERIES`, `QUERIER_MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`,
+- Bound: `MAX_PENDING_QUERIES`, `QUERIER_MAX_PENDING_QUERIES`,
   `MAX_PENDING_FINALS` (held queries), `MAX_PENDING_REPLIES`, `MAX_REPLY_PAYLOAD_BYTES`,
   `QUERY_PARAMETERS_MAX_BYTES`, `QUERY_ATTACHMENT_MAX_BYTES`, `MAX_MULTICAST_REPLIES`; a query's
   payload at most `PICO_FRAG_MAX_BYTES`. The three whose 0 is no bound need a finite value
@@ -520,7 +520,7 @@ face     = batch_rx + PICO_TX_QUEUE_SIZE(all priorities) x PICO_UNICAST_BATCH_BY
 entities = sum over each entity table T of count(T) x (row(T) + MAX_KEYEXPR_BYTES)
          + MAX_DECLARED_KEYEXPRS x (row + MAX_KEYEXPR_BYTES)
          + MATCH_MEMO_SLOTS x (row + MATCH_MEMO_KEY_BYTES)
-pending  = MAX_PENDING_QUERIES x row(get) + MAX_PENDING_LIVELINESS_GETS x row(lget)
+pending  = MAX_PENDING_QUERIES x row(get)
          + MAX_PENDING_FINALS x (row(held) + MAX_KEYEXPR_BYTES + QUERY_PARAMETERS_MAX_BYTES
                                  + QUERY_ATTACHMENT_MAX_BYTES + PICO_FRAG_MAX_BYTES)
          + MAX_PENDING_REPLIES x (row(reply) + MAX_REPLY_PAYLOAD_BYTES)
@@ -885,8 +885,7 @@ its own either way, and the build still refuses a document that raises a value (
 | `MAX_QUERIERS` | 16 | 2 | pico's queryable API test, which holds two |
 | `MAX_MATCHING_LISTENERS` | 16 | 1 | one at a time, on the entity under test |
 | `MAX_DECLARED_KEYEXPRS` | 80 | 14 | a key for each entity the preset admits, as the default is |
-| `MAX_PENDING_QUERIES` | 16 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
-| `MAX_PENDING_LIVELINESS_GETS` | 8 | 1 | one at a time |
+| `MAX_PENDING_QUERIES` | 24 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
 | `MAX_PENDING_REPLIES` | 8 | 2 | two queries replied to, in pico's queryable API test |
 | `MAX_PENDING_FINALS` | 8 | 2 | two queries held, in the same test |
 | `DELIVERY_LANE_BYTES` | 65,536 | 4,380 | the least lane the build accepts (`holds_a_read`), below |
@@ -1198,7 +1197,7 @@ its row `peer tables` and its row `pending gets`:
 | part | where | sized by | build's defaults | pico preset |
 |------|-------|----------|-----------------:|------------:|
 | the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 8 rows | 2 |
-| the face's pending gets | arena | `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS` | 16 and 8 rows | 2 and 1 |
+| the face's pending gets | arena | `MAX_PENDING_QUERIES` | 24 rows | 2 |
 | the heads of the peer's aliases, subscribers, queryables, tokens, the two repeats and interests | registry | none: the rows lie in the pools or the face's spans | 7 heads, 44 bytes on every target | the same |
 
 A set is about 7,600 bytes on a 64-bit host at the build's defaults and about 1,400 at the pico

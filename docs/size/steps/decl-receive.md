@@ -1790,3 +1790,130 @@ Bodies deleted: `OwedSend` and its send, `Said`, `Told`, `Beside`, `lend_on`, `s
 `ControlMsg` with its module. No memory changes.
 
 The step itself is not measured.
+
+## 33. A declaration told as it was answered: DRX-36
+
+A declaration found or made its key's declaration, wrote the entity's row, and answered the two rows. Its caller then told
+each by reading the row again: which kind it is, whether it is told to a peer, its key, the declaration that names the key and
+whether the peers hold that, the links it is told on, and once more for the groups. All of it was known where the row was
+written.
+
+`SessionTables::declare` now answers it (`MadeSays`): the declaration of the key by its id and how many bytes of the key it
+covers, and the entity by its id, how its key is named (`KeyShape`, which a plan kept already) and the facts it is told with,
+with the links of both. It holds no text. The key is the caller's own, which the operation's legs carry, so what is told is
+built where it is sent with no look at the tables. A key declared alone answers the same.
+
+Both telling paths read it: the one that sends each change as it is made and the one that tells the rows once the operation
+has decided. A liveliness subscriber handed its history first asks in a later take: it keeps the value, which stays true while
+its row stands, as that row holds the declaration its key is named by. One whose row holds another is left to the reader.
+
+The reader (`declared_as`) stays the one body for what no declaration has just answered: the replay of a new link, a row owed
+to a link that had no room, a key told again, a write filter, an aggregate. Where the operation takes its declaration back
+the value is dropped, so a row that went is told by nobody.
+
+| measured before the step (da8726c649a, one subscriber declared, two sessions, one thread, the full feature set) | instructions | lines run | lines if they lay together |
+|---|---:|---:|---:|
+| `say_declared`, four calls | 586 | 13 | 9.2 |
+| `tell_groups_declared` | 54 | 3 | 0.8 |
+
+The estimate is 7.6 lines: seven tenths of the two bodies, less three lines that write and read the value.
+
+Body deleted: `untold_entity`. In each declaration's call `say_declared`, `entity_as`, `told_on` and `links_of` no longer run for the
+rows it made. No row and no table grows; the value is `MadeSays` on the stack of the declaration and of what tells it.
+
+A test build holds every value told to what its row says, on both paths.
+
+The step itself is not measured.
+
+## 34. A history read by the facts its row keeps: DRX-37
+
+A liveliness subscriber declared with a history is handed the tokens its session knows. The walk that finds them asked each
+token's key against the subscriber's by the two texts alone, and where the two are equal the answer is whether the text is a
+key, so the whole text was scanned again. The subscriber's row was given that answer as it was declared (`KeyFacts`), and a
+sample or a query matched against it already reads it there.
+
+The walk now asks with the row's key and its facts (`EntityKey::asked`), the peers' tokens and the session's own alike. A
+snapshot, whose key no row keeps, asks as before.
+
+| measured before the step (da8726c649a, one liveliness subscriber declared where one token stands, one thread, the default form) | instructions | lines run |
+|---|---:|---:|
+| `KeyFacts::of`, two calls, of which the walk's is one | 260 | 4 |
+| `relate` | 34 | 4 |
+
+The estimate is 150 instructions and the four lines of `relate` where the token is on the subscriber's own key, and nothing
+where no history is asked or the keys differ.
+
+No body is deleted and no memory changes.
+
+The step itself is not measured.
+
+## 35. The refusals of a declaration behind its body: DRX-38
+
+A declaration that succeeds stepped over the code of every way it may be refused, laid out where each is met: a key too
+long, a full table, an id that is spent, a link set the session does not honour, a session that closed, a link that refused
+the message. A line that holds some of both is brought in whole for the part that runs.
+
+| body, one subscriber declared (da8726c649a, two sessions, one thread, the full feature set) | bytes of refusals in the lines that run | lines |
+|---|---:|---:|
+| `declare` | 222 | 3.5 |
+| `write_row` | 191 | 3.0 |
+| the door's own body | 186 | 2.9 |
+| `decided_apart` | 194 | 3.0 |
+| `declare_keyexpr_on` | 268 | 4.2 |
+| `declare_row` | 239 | 3.7 |
+| together | 1,300 | 20.3 |
+
+The bytes are measured; which branch they are of is read from the source. A line that holds nothing that runs costs nothing
+and is not counted.
+
+Each such branch now says it is cold where it is taken (`core::hint::cold_path`), so the compiler lays it past the end of the
+same body. No body is made for it and nothing is handed across a call. A closure handed to `map_err` says nothing of the branch
+of the body it is handed to, so a refusal of the tables is written as a match (`or_refuse!`). The telling of the rows
+(`tell_made`) and the end of an operation say the same of a face that went, a link with no room and a face left owing.
+
+The closed key gate is the one case that is not a refusal. Each declaration read which kind of entity it makes before it asked
+the gate, which an open gate answers alike for every kind. It now asks first whether the gate is closed, and the rest is
+`admit_closed`, out of line.
+
+Left as they lie are the branches some other kind of entity or some other declaration runs, 23.8 lines: said cold, they would
+cost those more than they give here.
+
+The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
+measured.
+
+## 36. A let-go finds the verdicts as they stand where no filter does: DRX-40
+
+A hold that declares a subscriber or a queryable moved the count the write filters' verdicts are kept by, whether or not a
+filter stood to be judged. Its let-go then read every part anew, noted them and left (120 instructions, 8 lines a declaration
+at 7e2d4f33dbc, threads, measured).
+
+The count moves for such a row only while a filter stands now. A filter declared or undeclared moves it whatever stands, so
+one declared after such rows is judged by them, and its plan is made after the move. The question is asked once, where the row
+is written, and the let-go is asked one less: the subscribers' epoch moves with the count wherever a filter could read it, so it
+is compared where the verdicts are written and no more at every let-go.
+
+A session with a publisher asks one word more for each subscriber or queryable it declares and compares one count fewer at each
+let-go. The estimate is 80 instructions and 5 lines for each subscriber or queryable declared or undeclared where no filter
+stands. The step itself is not measured.
+
+## 37. No verdict written before a link came up: DRX-41
+
+A publisher declared before the session's first link moves what the verdicts are read off, so its let-go judged its filter and
+wrote its word. No peer had said anything by then. Where the session refuses a write for want of a link, the word said that
+nothing is held back, which is what a filter with no word is read as.
+
+| the let-go of a publisher's declaration before a link stands (7e2d4f33dbc, code lines, measured) | threads | one thread |
+|---|---:|---:|
+| `write_verdicts_at`, a session with a publisher | 19 | 23 |
+| `write_verdicts_at`, a session with none | 8 | 8 |
+| `keep_words` | 4 | 4 |
+| `transport_under` | 4 | 6 |
+
+The let-go now leaves such a filter with no word, as it leaves a session with no filter. Three things have it judged as
+before. An entity of the session's own may be one the filter counts or a listener that is owed its answer. A port that listens is a transport. A
+session whose policy sends a write whether or not a link is up holds back by the answer. The link that comes up moves the count
+of the links, so its let-go judges every filter.
+
+A put before the first link finds no word and is answered by the take that refuses it, as a put whose filter let it on was.
+
+The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.

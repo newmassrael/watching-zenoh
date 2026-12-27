@@ -1053,12 +1053,10 @@ int main(int argc, char **argv) {
     if (opens) bench_window_open();
     for (unsigned long i = 0; i < count; i++) {
         const uint64_t target = t0 + span * (batched ? i - i % window : i) / count;
-        const uint64_t now = bench_now_ns();
-        if (now < target) {
-            bench_sleep_until_ns(target);
-        } else if (now - target >= late_after) {
-            late++;
-        }
+        late += bench_now_ns() >= target + late_after;
+        // Asked for whatever the time is, a past instant's sleep returning at once: skipped by an operation
+        // that starts late, it would make the instructions counted a matter of how loaded the machine was.
+        if (!batched || i % window == 0) bench_sleep_until_ns(target);
         atomic_store_explicit(&begun, i + 1, memory_order_relaxed);
         const int rc = batched ? put_in_window(i, count, window) : run();
         if (rc == 0) {

@@ -120,6 +120,13 @@ status = "o"
 answer = "support"
 reference = ["B-FRAME-2", "B-INIT-4", "B-SN-1"]
 
+[[item]]
+id = "T-GIVES-UP"
+question = "Does the implementation give up a message of congestion control drop between two of its Fragments when its link has no room for the next?"
+status = "o"
+answer = "support"
+reference = ["B-FRAG-6"]
+
 # ---------------------------------------------------------------------------------------------
 # The network services an implementation takes part in
 

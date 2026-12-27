@@ -1,0 +1,13 @@
+title = "the statics of the library that start at zero"
+design = "docs/size/steps/reloc-free.md"
+section = "3.11"
+status = "branch"
+branch = "library-statics-1227"
+change = "If977e29fc2eac0c93765f3d440c2430cb3bfdd64"
+families = ["links", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at da8726c649a: 96 B of the TLS channel's statics and 96 B of the
+# process's runtime limits in its .data, in .bss after. The images hold neither.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["the process's copy of the build's rows"]

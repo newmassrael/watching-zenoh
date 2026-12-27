@@ -1865,6 +1865,10 @@ fn a_key_declared_again_answers_whether_its_peer_holds_it() {
                 let engine = sim.open_under(config, policy);
                 #[cfg(wz_owes_answers)]
                 if !room {
+                    // A session that waits for room between two asks of its own reaches the end of
+                    // its wait on the world's clock, which nothing else here moves.
+                    #[cfg(wz_told_at_once)]
+                    sim.spend_idle_waits();
                     sim.withhold_datagram_room(STAND_IN_AT);
                 }
                 let first = engine.acquire_keyexpr("demo/again");

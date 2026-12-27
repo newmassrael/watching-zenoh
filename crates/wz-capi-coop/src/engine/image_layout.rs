@@ -384,7 +384,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    #[cfg(not(wz_prepared_puts))]
+    #[cfg(all(feature = "push", not(wz_prepared_puts)))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
     half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -445,6 +445,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ));
     #[cfg(feature = "link-loss-detail")]
     half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
+    #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+    half.push(("other_nodes", offset_of!(Half, other_nodes)));
     #[cfg(feature = "ticker")]
     half.push(("tickers", offset_of!(Half, tickers)));
     half.push(("face_chains", offset_of!(Half, face_chains)));
