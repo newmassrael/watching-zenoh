@@ -3636,10 +3636,6 @@ pub(super) mod test_faces {
             delivery,
             entities: (),
             keys,
-            #[cfg(feature = "shared-key-ids")]
-            key_ids: None,
-            #[cfg(not(feature = "shared-key-ids"))]
-            key_ids: (),
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,
