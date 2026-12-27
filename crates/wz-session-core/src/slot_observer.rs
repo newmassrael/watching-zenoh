@@ -1539,18 +1539,43 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         untaken
     }
 
-    /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
+    /// A key's Declare lent where its frame lies (`LentDeclare::of_key`), for a caller that hands each
+    /// kind of record to its own entry: the subscribers' side binds or unbinds the alias
+    /// (`SubscriberPeer::take_key_declare`), which the records after it resolve through, and no
+    /// plane is handed it: a row keeps the text its key resolved to as it was declared, so an alias
+    /// bound or unbound after it moves no row. What it says beside its body, that the peer answers
+    /// Interests, is read of it as of any Declare, and alone moves what the session reads the
+    /// peer's declarations for.
+    #[inline(always)]
+    #[cfg(all(wz_lent_records, feature = "codec-declare"))]
+    pub fn dispatch_key_declare<T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+    ) -> bool {
+        let mut frame = Default::default();
+        peers.subscribers.take_key_declare(
+            &peers.keys,
+            &mut self.tables,
+            declare,
+            self.room.buffer(&mut frame),
+        );
+        let interest_id = declare.view().interest_id.as_option().copied();
+        peers.remote.interest_named(interest_id)
+    }
+
+    /// A Declare lent where its frame lies, of anything but a key (`Self::dispatch_key_declare`),
+    /// for a caller that matched the record's kind once and
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
-    /// `SubscriberPeer::lend_in_place_apart`): the subscribers' side binds the aliases it declares
-    /// (`SubscriberPeer::take_key_declare`), which the declaration planes after it resolve
-    /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
+    /// `SubscriberPeer::lend_in_place_apart`): handed to the declaration planes
+    /// (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
     /// session reads the peer's declarations for: a declaration or an
     /// undeclaration whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
-    /// first declarations, nor a key's own record, which no plane is handed. Beside it, whether the
-    /// rows of the subscribers or the queryables refused the declaration.
+    /// first declarations. Beside it, whether the rows of the subscribers or the queryables refused
+    /// the declaration.
     // Written into its caller: an engine hands a Declare in at one place, so a frame between that
     // one and this is a call and its arguments again for every declaration received.
     #[inline(always)]
@@ -1564,22 +1589,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         others: &O,
         taken: TakenAhead,
     ) -> crate::declare::remote::DeclareCame {
-        // A key's own record is the aliases' alone: a row keeps the text its key resolved to as it
-        // was declared, so an alias bound or unbound after it moves no row. What it says beside
-        // its body, that the peer answers Interests, is read of it as of any Declare.
-        if declare.of_key() {
-            let mut frame = Default::default();
-            peers.subscribers.take_key_declare(
-                &peers.keys,
-                &mut self.tables,
-                declare,
-                self.room.buffer(&mut frame),
-            );
-            let interest_id = declare.view().interest_id.as_option().copied();
-            return crate::declare::remote::DeclareCame::moving(
-                peers.remote.interest_named(interest_id),
-            );
-        }
+        debug_assert!(!declare.of_key(), "a key's record has an entry of its own");
         self.declarations_of_record(
             cx,
             peers,
@@ -3430,12 +3440,16 @@ mod tests {
                     0,
                     crate::qos::Priority::DEFAULT,
                 );
+                let lent = record.lent_declare().expect("a Declare");
+                if lent.of_key() {
+                    return observer.dispatch_key_declare(&mut peers, lent);
+                }
                 observer
                     .dispatch_declare_record(
                         &mut HandleLog::default(),
                         &mut peers,
                         &mut requesters,
-                        record.lent_declare().expect("a Declare"),
+                        lent,
                         &NoOtherPeers,
                         TakenAhead::default(),
                     )
@@ -3777,17 +3791,9 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut log = HandleLog::default();
-        observer.dispatch_declare_record(
-            &mut log,
-            &mut peers,
-            &mut requesters,
-            record.lent_declare().expect("a Declare"),
-            &NoOtherPeers,
-            TakenAhead::default(),
-        );
         assert!(
-            log.0.is_empty(),
-            "no sample of the record reaches the context"
+            !observer.dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
+            "a key that answers no Interest moves nothing"
         );
         let aliased = Push {
             keyexpr: Wireexpr {
@@ -5123,14 +5129,19 @@ mod placed_tests {
                 0,
                 crate::qos::Priority::DEFAULT,
             );
-            observer.dispatch_declare_record(
-                &mut (),
-                peers,
-                &mut requesters,
-                record.lent_declare().expect("a Declare"),
-                &NoOtherPeers,
-                TakenAhead::default(),
-            );
+            let lent = record.lent_declare().expect("a Declare");
+            if lent.of_key() {
+                observer.dispatch_key_declare(peers, lent);
+            } else {
+                observer.dispatch_declare_record(
+                    &mut (),
+                    peers,
+                    &mut requesters,
+                    lent,
+                    &NoOtherPeers,
+                    TakenAhead::default(),
+                );
+            }
             observer
                 .room
                 .buffer(&mut Default::default())

@@ -1773,10 +1773,10 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         let _ = (self.decl_watches, face);
     }
 
-    /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
-    /// hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
+    /// A Declare of face `face` lent where its frame lies, of anything but a key
+    /// (`Self::dispatch_key_declare`), which the one dispatch's Declare arm hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
     /// the room a token's record alone is handed with, one a pending liveliness get claims going to
-    /// that get alone, then the declaration to the subscribers' aliases and the declaration planes
+    /// that get alone, then the declaration to the declaration planes
     /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
     /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
     /// no token. Whether the face's rows refused the declaration.
@@ -1857,6 +1857,29 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             was_final,
         );
         came.refused()
+    }
+
+    /// A key's Declare of face `face` lent where its frame lies (`LentDeclare::of_key`), under one
+    /// lookup of the face: bound to or taken out of its peer's aliases
+    /// (`SlotObserverOf::dispatch_key_declare`). It is no token, ends no snapshot's leg and no
+    /// peer's initial declarations, and no watch is told of one, so nothing of those is read. A
+    /// face the face table no longer holds hears nothing.
+    pub(super) fn dispatch_key_declare(
+        &mut self,
+        face: HeldFace,
+        declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    ) {
+        #[cfg(all(test, feature = "std"))]
+        {
+            self.delivery.counts.face_lookups += 1;
+        }
+        let Some(set) = self.faces.set_mut(face) else {
+            core::hint::cold_path();
+            return;
+        };
+        if self.app.dispatch_key_declare(&mut set.peer, declare) {
+            self.matching.wrote();
+        }
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a

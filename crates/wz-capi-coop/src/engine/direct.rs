@@ -1908,14 +1908,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = &mut taken else {
             return false;
         };
-        #[cfg(feature = "liveliness")]
-        if token {
-            self.declare_token(&mut taken, declare);
+        if declare.of_key() {
+            self.declare_key(&mut held.0, declare);
         } else {
-            self.declare(&mut held.0, declare, None);
+            #[cfg(feature = "liveliness")]
+            if token {
+                self.declare_token(&mut taken, declare);
+            } else {
+                self.declare(&mut held.0, declare, None);
+            }
+            #[cfg(not(feature = "liveliness"))]
+            self.declare(&mut held.0, declare);
         }
-        #[cfg(not(feature = "liveliness"))]
-        self.declare(&mut held.0, declare);
         if let Some(held) = taken {
             self.end_declare(held);
         }
@@ -2556,6 +2560,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 declare,
             );
         }
+    }
+
+    /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
+    /// (`ControlParts::dispatch_key_declare`). No plane and no watch reads one, and the rows refuse
+    /// none that is told, so nothing `Self::declare` reads for them is read.
+    #[inline(never)]
+    fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
+        self.begin_declare();
+        #[cfg(test)]
+        self.engine.takes.record_entries[RecordKind::Declare as usize]
+            .fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "tracing-spans")]
+        let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
+        core.hand()
+            .control()
+            .dispatch_key_declare(self.records.face, declare);
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
