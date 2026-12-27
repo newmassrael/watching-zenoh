@@ -5567,149 +5567,186 @@ pub mod common {
         }
     }
 
-    /// Spawn a zenoh-pico `z_sub` as a CLIENT of a router
-    /// (`-e <endpoint> -m client`), returned once its session is OPEN and the
-    /// subscriber DECLARED (`"Press CTRL-C to quit..."`, which `z_sub.c` prints
-    /// once `z_declare_subscriber` has returned). `stdbuf -oL -eL`
-    /// forces line buffering (pico's CLI block-buffers non-TTY stdout, else its
-    /// `Received` line never reaches the file); the 6-attempt retry absorbs
-    /// pico's non-self-retrying one-shot open transient
-    /// (`"Unable to open session!"`) — robustness for a FOREIGN binary, not a
-    /// wz workaround. `router_label` names the dial target in the give-up panic;
-    /// `mk_stderr` is the per-attempt stdout tempfile factory (the caller owns
-    /// the dev-dependency `tempfile::tempfile()` call, once per attempt).
+    /// What a program started by [`start_once`] opens its session at.
+    #[derive(Clone, Copy)]
+    pub enum Door<'a> {
+        /// It dials this endpoint of this host, `<scheme>/<address>:<port>`: another program's door,
+        /// open before the program is started.
+        Dials(&'a str),
+        /// Its own, a listener or a group it joins: it dials nobody.
+        ItsOwn,
+    }
+
+    impl std::fmt::Display for Door<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Dials(endpoint) => write!(f, "{endpoint}, which was open"),
+                Self::ItsOwn => f.write_str("a door of its own"),
+            }
+        }
+    }
+
+    /// Wait until a socket of this host is open at the port of `endpoint`,
+    /// `<scheme>/<address>:<port>`. Read from the kernel's tables and with no connect, as the
+    /// listener would take a probe for a peer of its own. A connection made from then on is held by
+    /// the listener's backlog until its program takes it.
+    #[track_caller]
+    pub fn until_open(endpoint: &str) {
+        let (scheme, at) = endpoint
+            .split_once('/')
+            .unwrap_or_else(|| panic!("{endpoint:?} is no <scheme>/<address>:<port>"));
+        let port: u16 = at
+            .split(['?', '#'])
+            .next()
+            .and_then(|address| address.rsplit_once(':'))
+            .and_then(|(_, port)| port.parse().ok())
+            .unwrap_or_else(|| panic!("{endpoint:?} names no port of this host"));
+        let datagrams = matches!(scheme, "udp" | "quic" | "quic-datagram");
+        wz_host_test_support::stall::until(format!("a socket open at {endpoint}"), || {
+            socket_open(port, datagrams)
+        });
+    }
+
+    /// Whether the kernel lists a socket that takes what comes to `port`: a listening one, or for
+    /// `datagrams` a bound one.
+    #[cfg(target_os = "linux")]
+    fn socket_open(port: u16, datagrams: bool) -> bool {
+        // The states `/proc/net` writes: TCP_LISTEN, and TCP_CLOSE for a datagram socket that is
+        // connected to nobody.
+        let (tables, state) = if datagrams {
+            (["udp", "udp6"], "07")
+        } else {
+            (["tcp", "tcp6"], "0A")
+        };
+        tables.iter().any(|table| {
+            std::fs::read_to_string(format!("/proc/net/{table}"))
+                .is_ok_and(|text| holds_socket(&text, port, state))
+        })
+    }
+
+    /// Whether `table`, one of `/proc/net`, lists a socket at the local port `port` in `state`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn holds_socket(table: &str, port: u16, state: &str) -> bool {
+        let wanted = format!(":{port:04X}");
+        table.lines().skip(1).any(|line| {
+            let mut columns = line.split_whitespace().skip(1);
+            let local = columns.next();
+            let _remote = columns.next();
+            local.is_some_and(|local| local.ends_with(&wanted)) && columns.next() == Some(state)
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn socket_open(port: u16, datagrams: bool) -> bool {
+        // No table to read: a connect stands in, and nothing answers one to a datagram socket.
+        datagrams || TcpStream::connect(("127.0.0.1", port)).is_ok()
+    }
+
+    /// Start a foreign program that opens its session once, and hand it back once it said `ready`,
+    /// with a reader of all it writes (`capture`).
     ///
-    /// Why the retry, honestly (R311pf / R311pi): the pico open transient was NOT
-    /// reproduced synthetically (~200+ opens under 5x CPU oversubscription produced
-    /// zero failures), so the mechanism is a HYPOTHESIS — scheduler starvation of the
-    /// handshake window under full-run-ci load — not a verified fact; a router-side
-    /// handshake stall is not excludable (the symptom `z_open() < 0` is reported on
-    /// the pico side and would look identical either way). Callers should gate their
-    /// router's cold-start where they can (the zenohd caller drives a wz handshake to
-    /// Established first); this retry is the residual client-side safety net for a
-    /// foreign one-shot that cannot self-retry.
-    ///
-    /// R311y138 — lifted from the ~95%-identical
-    /// `wz_to_zenohd_router::spawn_subscribed_zsub` +
-    /// `wz_router_hat_pico_interop::spawn_subscribed_pico_zsub` into one SSOT.
-    /// (R311y439 re-attached the prose above, which R311y438 had stranded on
-    /// `frag_payload` by inserting that helper mid-doc-comment.)
+    /// Such a program gives its one open ten seconds and ends where it failed. Started again until
+    /// one open went through, a leg says nothing of the opens that did not, whatever lost them: so
+    /// it is started once, and what makes the one open answerable is known before, the door it dials
+    /// open ([`Door`]). It runs through `stdbuf`, as its C library keeps back what it writes to a
+    /// file. The wait has no time of its own: it ends at `ready`, or fails with what the program
+    /// wrote where it ended without it.
+    #[track_caller]
+    pub fn start_once(
+        program: &str,
+        binary: &Path,
+        args: &[&str],
+        door: Door<'_>,
+        ready: &str,
+        capture: File,
+    ) -> (ChildGuard, File) {
+        if let Door::Dials(endpoint) = door {
+            until_open(endpoint);
+        }
+        let writer = capture.try_clone().expect("dup the capture for stdout");
+        let errors = capture.try_clone().expect("dup the capture for stderr");
+        let held = capture.try_clone().expect("dup the capture for its guard");
+        let mut reader = capture;
+        let mut child = ChildGuard::wrap(
+            program,
+            Command::new("stdbuf")
+                .args(["-oL", "-eL"])
+                .arg(binary)
+                .args(args)
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::from(errors))
+                .spawn()
+                .unwrap_or_else(|why| panic!("start {program}: {why}")),
+        )
+        .holding(held);
+        wz_host_test_support::stall::until(format!("{program} to say {ready:?}"), || {
+            // Asked before the capture is read: what a program that ended wrote is all there by then.
+            let ended = child
+                .child_mut()
+                .try_wait()
+                .expect("a child of this process is asked how it stands");
+            let said = read_captured(&mut reader);
+            if said.contains(ready) {
+                return true;
+            }
+            if let Some(status) = ended {
+                panic!(
+                    "{program} ended ({status}) and never said {ready:?}, its one open made at \
+                     {door}; it wrote:\n{said}"
+                );
+            }
+            false
+        });
+        (child, reader)
+    }
+
+    /// Start a zenoh-pico `z_sub` as a CLIENT of a router (`-e <endpoint> -m client`), returned
+    /// once its session is open and the subscriber declared (`"Press CTRL-C to quit..."`, which
+    /// `z_sub.c` prints once `z_declare_subscriber` has returned; the line it prints before the
+    /// call, "Declaring Subscriber on", says nothing of the declaration). `router_label` names what
+    /// it dials to a reader of a failure, and `mk_stderr` makes the file its output goes to, as
+    /// this crate has `tempfile` in its tests alone.
     pub fn spawn_subscribed_zsub(
         z_sub: &Path,
         sub_key: &str,
         endpoint: &str,
         router_label: &str,
-        mut mk_stderr: impl FnMut() -> File,
+        mk_stderr: impl FnOnce() -> File,
     ) -> (ChildGuard, File) {
-        const ATTEMPTS: usize = 6;
-        // Every attempt's guard is held to the end: when none subscribed, the panic below
-        // prints and keeps what each attempt wrote.
-        let mut failed_attempts = Vec::with_capacity(ATTEMPTS);
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stderr();
-            let out_writer = out.try_clone().expect("dup z_sub stdout handle");
-            let held = out.try_clone().expect("dup z_sub capture for its guard");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_sub client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_sub)
-                    .args(["-k", sub_key, "-e", endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_sub via stdbuf"),
-            )
-            .holding(held);
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                // The line `z_sub.c` prints before the call, "Declaring Subscriber
-                // on", says nothing of the declaration.
-                if cap.contains("Press CTRL-C to quit...") {
-                    return (child, out_reader); // session open + subscriber declared
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!("z_sub open attempt {attempt}/{ATTEMPTS} did not subscribe; retrying");
-            failed_attempts.push(child);
-        }
-        panic!(
-            "pico z_sub failed to open a session to {router_label} after {} attempts",
-            failed_attempts.len()
-        );
+        start_once(
+            &format!("z_sub client of {router_label} (zenoh-pico)"),
+            z_sub,
+            &["-k", sub_key, "-e", endpoint, "-m", "client"],
+            Door::Dials(endpoint),
+            "Press CTRL-C to quit...",
+            mk_stderr(),
+        )
     }
 
-    /// Spawn a zenoh-pico `z_pub` against a router (`-e <endpoint> -m client`)
-    /// and return it once it has opened a session, declared its publisher, and
-    /// begun putting (stdout `"Putting Data"`). Publishes `-n 30` times with a
-    /// `z_sleep_s(1)` before each Put, so the burst spans ~30s — the caller
-    /// spawns this only AFTER the matching subscription has propagated to the
-    /// router, so every Put in the burst lands on an already-installed route
-    /// (no one-shot drop to race). Like [`spawn_subscribed_zsub`], the 6-attempt
-    /// retry absorbs pico's non-self-retrying one-shot open transient
-    /// (`"Unable to open session!"`) — robustness for a FOREIGN binary, not a wz
-    /// workaround. `router_label` names the dial target in the give-up panic;
-    /// `mk_stdout` is the per-attempt stdout tempfile factory (the caller owns
-    /// the dev-dependency `tempfile::tempfile()` call, once per attempt, since
-    /// the lib crate cannot depend on the dev-only `tempfile`).
-    ///
-    /// R311y140 — lifted from `wz_to_zenohd_router::spawn_publishing_zpub` into
-    /// this SSOT when the wz-router-hat <-> zenohd router-tier interop test
-    /// (`wz_router_hat_zenohd_interop`) became its second consumer, the same
-    /// second-user trigger that lifted [`spawn_subscribed_zsub`] in R311y138.
+    /// Start a zenoh-pico `z_pub` against a router (`-e <endpoint> -m client`), returned once its
+    /// session is open, its publisher declared and it began to put (`"Putting Data"`). It puts 30
+    /// times with a `z_sleep_s(1)` before each, about 30 s in all; the caller starts it once the
+    /// matching subscription is at the router, so every put lands on a route that stands.
+    /// `router_label` and `mk_stdout` as [`spawn_subscribed_zsub`] has them.
     pub fn spawn_publishing_zpub(
         z_pub: &Path,
         key: &str,
         value: &str,
         endpoint: &str,
         router_label: &str,
-        mut mk_stdout: impl FnMut() -> File,
+        mk_stdout: impl FnOnce() -> File,
     ) -> ChildGuard {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stdout();
-            let out_writer = out.try_clone().expect("dup z_pub stdout handle");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_pub client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_pub)
-                    .args([
-                        "-k", key, "-v", value, "-e", endpoint, "-m", "client", "-n", "30",
-                    ])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_pub via stdbuf"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                if cap.contains("Putting Data") {
-                    return child; // session open + publisher declared + publishing
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!("z_pub open attempt {attempt}/{ATTEMPTS} did not start publishing; retrying");
-        }
-        panic!("pico z_pub failed to open a session to {router_label} after {ATTEMPTS} attempts");
+        start_once(
+            &format!("z_pub client of {router_label} (zenoh-pico)"),
+            z_pub,
+            &[
+                "-k", key, "-v", value, "-e", endpoint, "-m", "client", "-n", "30",
+            ],
+            Door::Dials(endpoint),
+            "Putting Data",
+            mk_stdout(),
+        )
+        .0
     }
 
     /// R2200 (open-debt item 558) — spawn the CORE zenoh `z_pub` example as a
@@ -5739,11 +5776,9 @@ pub mod common {
     /// here, and a key that could close the string would silently produce a
     /// DIFFERENT rule rather than an error.
     ///
-    /// No retry loop, unlike the pico helper: that one absorbs a foreign
-    /// one-shot's open transient (`"Unable to open session!"`, which pico does
-    /// not self-retry). This binary is the Rust session, which retries its own
-    /// connect, so a retry here would only mask a real failure to reach the
-    /// router.
+    /// It is started once, as every program here is ([`start_once`]): the Rust
+    /// session dials again by itself, so a second start would only hide a real
+    /// failure to reach the router.
     /// R2226 (open-debt item 575) — a genuine `z_pub` that names
     /// `congestion_control: "drop"`, for a leg whose subject is what the ROUTER
     /// does when its pipeline runs dry.
@@ -5869,139 +5904,62 @@ pub mod common {
         }
     }
 
-    /// Spawn a zenoh-pico `z_queryable` against a router (`-e <endpoint> -m
-    /// client`) and return it once it has opened a session and declared its
-    /// queryable (stdout `"Creating Queryable on"` — the pico example's
-    /// pre-declare line; there is no "Declaring Queryable" string). Answers every
-    /// matching query with a single Put-form reply carrying `value`. Like
-    /// [`spawn_subscribed_zsub`], the 6-attempt retry absorbs pico's
-    /// non-self-retrying one-shot open transient (`"Unable to open session!"`) —
-    /// robustness for a FOREIGN binary, not a wz workaround. `router_label` names
-    /// the dial target in the give-up panic; `mk_stdout` is the per-attempt
-    /// stdout tempfile factory (the caller owns the dev-dependency
-    /// `tempfile::tempfile()` call, since the lib crate cannot depend on the
-    /// dev-only `tempfile`). Returns `(ChildGuard, File)` — the `File` is the
-    /// stdout reader so a caller can later assert the foreign-side
-    /// `"[Queryable handler] Received Query"` witness.
+    /// Start a zenoh-pico `z_queryable` against a router (`-e <endpoint> -m client`), returned once
+    /// its session is open and it is at its declaration (`"Creating Queryable on"`, the line the
+    /// example prints before the declaring call; it prints none after). It answers every matching
+    /// query with one Put-form reply carrying `value`. `router_label` and `mk_stdout` as
+    /// [`spawn_subscribed_zsub`] has them; the `File` reads its output, where a caller finds
+    /// `"[Queryable handler] Received Query"`.
     pub fn spawn_answering_zqueryable(
         z_queryable: &Path,
         key: &str,
         value: &str,
         endpoint: &str,
         router_label: &str,
-        mut mk_stdout: impl FnMut() -> File,
+        mk_stdout: impl FnOnce() -> File,
     ) -> (ChildGuard, File) {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stdout();
-            let out_writer = out.try_clone().expect("dup z_queryable stdout handle");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_queryable client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_queryable)
-                    .args(["-k", key, "-v", value, "-e", endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_queryable via stdbuf"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                if cap.contains("Creating Queryable on") {
-                    return (child, out_reader); // session open + queryable declared
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!("z_queryable open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-        }
-        panic!(
-            "pico z_queryable failed to open a session to {router_label} after {ATTEMPTS} attempts"
-        );
+        start_once(
+            &format!("z_queryable client of {router_label} (zenoh-pico)"),
+            z_queryable,
+            &["-k", key, "-v", value, "-e", endpoint, "-m", "client"],
+            Door::Dials(endpoint),
+            "Creating Queryable on",
+            mk_stdout(),
+        )
     }
 
-    /// Spawn a zenoh-pico `z_querier` (the PERSISTENT querier — the only pico CLI
-    /// that installs a querier write-filter, unlike the one-shot `z_get`) against
-    /// a router (`-e <endpoint> -m client`) and return it once it has opened a
-    /// session and declared its querier (stdout `"Declaring Querier on"`). Issues
-    /// an `-n 30` get burst (one `z_querier_get` per second) so delivery is
-    /// self-healing across the route install, mirroring [`spawn_publishing_zpub`].
-    /// `-t 3000` overrides pico's 10 s `Z_GET_TIMEOUT_DEFAULT` so an unanswered
-    /// query (sent into a not-yet-installed reverse route) retries on a ~3 s
-    /// cadence instead of stalling ~10 s — restoring parity with the 1/s put
-    /// burst. Selector is passed via `-s` (NOT `-k`, which z_querier does not
-    /// accept). The 6-attempt retry absorbs pico's non-self-retrying one-shot
-    /// open transient, as for [`spawn_subscribed_zsub`]. Returns
-    /// `(ChildGuard, File)` — the `File` is the stdout reader on which the caller
-    /// asserts the reply witness `">> Received ('"`.
+    /// Start a zenoh-pico `z_querier` (the persistent querier, the one pico program that installs a
+    /// querier write filter, unlike the one-shot `z_get`) against a router (`-e <endpoint> -m
+    /// client`), returned once its session is open and it declares its querier (`"Declaring Querier
+    /// on"`). It asks 30 times, one `z_querier_get` a second, and `-t 3000` ends an unanswered one
+    /// after 3 s rather than pico's 10 s `Z_GET_TIMEOUT_DEFAULT`. The selector goes in `-s`:
+    /// `z_querier` takes no `-k`. The `File` reads its output, where a caller finds the reply,
+    /// `">> Received ('"`.
     ///
-    /// `matching` adds `-a` (a background matching listener): the querier then also
-    /// prints `"Querier has matching queryable."` on write-filter DEACTIVATION and
-    /// `"Querier has NO MORE matching queryables."` on RE-ARM — the pico-side
-    /// positive observables of the wz future-push / undeclare-re-arm. Pass `false`
-    /// for the plain reply-witness legs.
+    /// `matching` adds `-a`, a background matching listener: the querier then also prints
+    /// `"Querier has matching queryable."` as its write filter is let go of and `"Querier has NO
+    /// MORE matching queryables."` as it is set again, which is how a leg sees a future push and an
+    /// undeclare at pico's side.
     pub fn spawn_querying_zquerier(
         z_querier: &Path,
         selector: &str,
         endpoint: &str,
         router_label: &str,
         matching: bool,
-        mut mk_stdout: impl FnMut() -> File,
+        mk_stdout: impl FnOnce() -> File,
     ) -> (ChildGuard, File) {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stdout();
-            let out_writer = out.try_clone().expect("dup z_querier stdout handle");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_querier client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_querier)
-                    .args([
-                        "-s", selector, "-e", endpoint, "-m", "client", "-n", "30", "-t", "3000",
-                    ])
-                    // `matching` adds `-a`: z_querier declares a background matching
-                    // listener that prints "Querier has matching queryable." when its
-                    // write-filter DEACTIVATES (a queryable matched) and "Querier has
-                    // NO MORE matching queryables." when it RE-ARMS (all withdrawn) —
-                    // the positive cross-impl observables of the y150 future-push and
-                    // the y151 undeclare-re-arm on the pico querier's OWN filter state.
-                    .args(matching.then_some("-a"))
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_querier via stdbuf"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                if cap.contains("Declaring Querier on") {
-                    return (child, out_reader); // session open + querier declared
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!("z_querier open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-        }
-        panic!(
-            "pico z_querier failed to open a session to {router_label} after {ATTEMPTS} attempts"
-        );
+        let mut args = vec![
+            "-s", selector, "-e", endpoint, "-m", "client", "-n", "30", "-t", "3000",
+        ];
+        args.extend(matching.then_some("-a"));
+        start_once(
+            &format!("z_querier client of {router_label} (zenoh-pico)"),
+            z_querier,
+            &args,
+            Door::Dials(endpoint),
+            "Declaring Querier on",
+            mk_stdout(),
+        )
     }
 
     /// Ask a foreign one-shot querier once, and hand it back alive at its reply.
@@ -6035,114 +5993,48 @@ pub mod common {
             .map(|said| (child, reader, said))
     }
 
-    /// Spawn a zenoh-pico `z_liveliness` (a client + liveliness-TOKEN declarer)
-    /// against `endpoint`, blocking until it has declared its token (the
-    /// `Declaring liveliness token '<keyexpr>'...` readiness line). No `-t` is
-    /// passed, so the token is held for the process's whole lifetime — z_liveliness
-    /// undeclares only on exit / socket close, so killing the child triggers the
-    /// UndeclareToken flood the undeclare half of the token cross-impl leg observes.
-    /// The liveliness-token twin of [`spawn_answering_zqueryable`], with the same
-    /// 6-attempt foreign-one-shot open-retry.
+    /// Start a zenoh-pico `z_liveliness` (a client that declares a liveliness TOKEN) against
+    /// `endpoint`, returned once it is at its declaration (`"Declaring liveliness token"`). No `-t`
+    /// is passed, so it holds the token for as long as it runs: it undeclares only as it ends, so
+    /// killing it is what sends the undeclare a leg looks for.
     pub fn spawn_liveliness_token(
         z_liveliness: &Path,
         keyexpr: &str,
         endpoint: &str,
         router_label: &str,
-        mut mk_stdout: impl FnMut() -> File,
+        mk_stdout: impl FnOnce() -> File,
     ) -> (ChildGuard, File) {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stdout();
-            let out_writer = out.try_clone().expect("dup z_liveliness stdout handle");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_liveliness client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_liveliness)
-                    .args(["-k", keyexpr, "-e", endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_liveliness via stdbuf"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                if cap.contains("Declaring liveliness token") {
-                    return (child, out_reader); // session open + token declared
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!("z_liveliness open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-        }
-        panic!(
-            "pico z_liveliness failed to open a session to {router_label} after {ATTEMPTS} attempts"
-        );
+        start_once(
+            &format!("z_liveliness client of {router_label} (zenoh-pico)"),
+            z_liveliness,
+            &["-k", keyexpr, "-e", endpoint, "-m", "client"],
+            Door::Dials(endpoint),
+            "Declaring liveliness token",
+            mk_stdout(),
+        )
     }
 
-    /// Spawn a zenoh-pico `z_sub_liveliness` (a client + liveliness SUBSCRIBER)
-    /// against `endpoint`, blocking until it has declared its subscriber (the
-    /// `Declaring liveliness subscriber on '<keyexpr>'...` readiness line). No `-h`
-    /// is passed, so the subscriber's token interest is FUTURE-only (no
-    /// CURRENT/history bit, pico `src/net/liveliness.c` `mode = FUTURE`) — a token
-    /// therefore reaches it ONLY via the router's proactive future push, making the
-    /// router's `future_token_pushes_seen()` a deterministic discriminator (no
-    /// CURRENT dump to race). Its handler prints `New alive token ('<ke>')` on a
-    /// token declaration and `Dropped token ('<ke>')` on an undeclare. Same
-    /// 6-attempt open-retry as the other pico client helpers.
+    /// Start a zenoh-pico `z_sub_liveliness` (a client that declares a liveliness SUBSCRIBER) against
+    /// `endpoint`, returned once it is at its declaration (`"Declaring liveliness subscriber on"`).
+    /// No `-h` is passed, so its interest is for future tokens alone (pico `src/net/liveliness.c`,
+    /// `mode = FUTURE`): a token reaches it only by what the router pushes as one is declared, and
+    /// the router's `future_token_pushes_seen()` tells the push from a dump of what stands. It
+    /// prints `New alive token ('<ke>')` as a token comes and `Dropped token ('<ke>')` as it goes.
     pub fn spawn_liveliness_subscriber(
         z_sub_liveliness: &Path,
         keyexpr: &str,
         endpoint: &str,
         router_label: &str,
-        mut mk_stdout: impl FnMut() -> File,
+        mk_stdout: impl FnOnce() -> File,
     ) -> (ChildGuard, File) {
-        const ATTEMPTS: usize = 6;
-        for attempt in 1..=ATTEMPTS {
-            let out = mk_stdout();
-            let out_writer = out.try_clone().expect("dup z_sub_liveliness stdout handle");
-            let mut out_reader = out;
-            let mut child = ChildGuard::wrap(
-                "z_sub_liveliness client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(z_sub_liveliness)
-                    .args(["-k", keyexpr, "-e", endpoint, "-m", "client"])
-                    .stderr(Stdio::from(
-                        out_writer.try_clone().expect("dup stderr handle"),
-                    ))
-                    .stdout(Stdio::from(out_writer))
-                    .spawn()
-                    .expect("spawn z_sub_liveliness via stdbuf"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                let cap = read_captured(&mut out_reader);
-                if cap.contains("Declaring liveliness subscriber on") {
-                    return (child, out_reader); // session open + subscriber declared
-                }
-                if cap.contains("Unable to open session") || Instant::now() >= deadline {
-                    break; // transient open failure / timeout -> respawn
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            let _ = child.child_mut().kill();
-            let _ = child.child_mut().wait();
-            eprintln!(
-                "z_sub_liveliness open attempt {attempt}/{ATTEMPTS} did not declare; retrying"
-            );
-        }
-        panic!(
-            "pico z_sub_liveliness failed to open a session to {router_label} after {ATTEMPTS} attempts"
-        );
+        start_once(
+            &format!("z_sub_liveliness client of {router_label} (zenoh-pico)"),
+            z_sub_liveliness,
+            &["-k", keyexpr, "-e", endpoint, "-m", "client"],
+            Door::Dials(endpoint),
+            "Declaring liveliness subscriber on",
+            mk_stdout(),
+        )
     }
 
     /// Spawn a zenohd router on the given `-l` listener locators and block until
@@ -8522,6 +8414,77 @@ pub mod common {
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::capture_tail;
+
+    /// A port is open where the kernel lists a socket in the state asked for at it as its LOCAL
+    /// address. Turned red by a look that reads the remote column, or any state.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_is_open_where_a_listening_socket_has_it() {
+        use super::common::holds_socket;
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue\n   \
+                     0: 0100007F:1D17 00000000:0000 0A 00000000:00000000\n   \
+                     1: 0100007F:1D18 0100007F:1D19 01 00000000:00000000\n";
+        assert!(holds_socket(table, 0x1D17, "0A"), "the listener");
+        assert!(
+            !holds_socket(table, 0x1D17, "07"),
+            "it is no datagram socket"
+        );
+        assert!(!holds_socket(table, 0x1D18, "0A"), "a connection's own end");
+        assert!(!holds_socket(table, 0x1D19, "0A"), "a connection's far end");
+    }
+
+    /// The door of a listener of this process is seen open, over a stream and over datagrams.
+    #[test]
+    fn the_door_of_a_bound_listener_is_seen_open() {
+        use super::common::until_open;
+        let stream = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+        until_open(&format!("tcp/{}", stream.local_addr().expect("bound")));
+        let datagrams = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        until_open(&format!(
+            "udp/{}#iface=lo",
+            datagrams.local_addr().expect("bound")
+        ));
+    }
+
+    /// Start `script` as a program that dials nobody and is ready once it said "up".
+    fn started(script: &str) -> (super::common::ChildGuard, std::fs::File) {
+        use super::common::{start_once, Door};
+        start_once(
+            "a program of the shell",
+            std::path::Path::new("sh"),
+            &["-c", script],
+            Door::ItsOwn,
+            "up",
+            tempfile::tempfile().expect("a capture"),
+        )
+    }
+
+    /// A program is handed back once it said it is ready, whether it runs on or ended by then, with
+    /// what it wrote read back. Turned red by an end read before what the program wrote.
+    #[test]
+    fn a_program_started_once_is_handed_back_as_it_says_it_is_ready() {
+        for script in ["echo up; exec sleep 3600", "echo up"] {
+            let (_child, mut reader) = started(script);
+            assert_eq!(
+                super::common::read_captured(&mut reader),
+                "up\n",
+                "{script}"
+            );
+        }
+    }
+
+    /// A program that ended without saying so fails its start at once, by its status and its own
+    /// words, and is not started again. Turned red by a second start, whose words would be there
+    /// twice.
+    #[test]
+    fn a_program_that_ended_before_it_was_ready_fails_its_one_start() {
+        let failed = std::panic::catch_unwind(|| started("echo no session; exit 3"))
+            .err()
+            .expect("the start fails");
+        let said = failed.downcast_ref::<String>().expect("a message");
+        assert!(said.contains("exit status: 3"), "{said}");
+        assert!(said.ends_with("it wrote:\nno session\n"), "{said}");
+    }
 
     /// The zenohd readiness probe dials with the demo form whose link reaches the locator: the
     /// default build for tcp, and the demo's own link feature for every other scheme a listener

@@ -257,16 +257,10 @@ fn capi_put_then_close(pico: crate::drop_in::PicoLib, relay_port: u16) {
     std::thread::spawn(move || {
         // SAFETY: each export is called as the C API states; the session is let go of once.
         unsafe {
-            let mut session = None;
-            for _ in 0..250 {
-                session = pico.open_session(Z_CONFIG_CONNECT_KEY, &connect);
-                if session.is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let mut session =
-                session.expect("wz-capi-pico z_open never succeeded through the relay");
+            // The relay's socket was bound before its port was known, so the one open is enough.
+            let mut session = pico
+                .open_session(Z_CONFIG_CONNECT_KEY, &connect)
+                .expect("wz-capi-pico z_open succeeds through the relay");
 
             let payload = b"measuring-capi-teardown";
             let ke = pico.keyexpr(c"demo/closeframe");
