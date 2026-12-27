@@ -62,8 +62,8 @@ use std::process::{Command, Output};
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
-    zenoh_pico_shared_library,
+    compile_pico_source, zenoh_pico_integration_library_dir, zenoh_pico_library_dir,
+    zenoh_pico_shared_library, PicoHeaderArm,
 };
 
 /// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
@@ -452,6 +452,10 @@ const SESSIONS: [&str; 105] = [
     "zp_stop_read_task",
 ];
 
+/// The two calls of zenoh-pico's admin space, which its library has where it is built with
+/// `Z_FEATURE_ADMIN_SPACE`: run on the arm of upstream's integration workflow.
+const ADMIN_SPACE: [&str; 2] = ["zp_start_admin_space", "zp_stop_admin_space"];
+
 /// A function whose cells run in every program: a canon key is canon on the reference, so a run that
 /// does not say so is of no cell.
 const CONTROL: &str = "z_keyexpr_is_canon";
@@ -474,9 +478,14 @@ fn differential(args: &[&OsStr]) -> Output {
         .unwrap_or_else(|e| panic!("python3 could not be started: {e}"))
 }
 
-/// The cell program of `functions` and [`CONTROL`], compiled once and linked twice, both run: the two
-/// stdouts.
-fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
+/// The cell program of `functions` and [`CONTROL`], compiled once against `headers` and linked twice, to
+/// wz's build of that arm and to the real library in `ref_libdir`, both run: the two stdouts.
+fn run_both_arms(
+    dir: &Path,
+    headers: PicoHeaderArm,
+    ref_libdir: &Path,
+    functions: &[&str],
+) -> (String, String) {
     let src = dir.join("pico_cells.c");
     let mut args = vec![OsStr::new("--program"), src.as_os_str()];
     let others = functions.iter().filter(|name| **name != CONTROL);
@@ -488,24 +497,16 @@ fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
         String::from_utf8_lossy(&written.stderr)
     );
 
-    let includes = zenoh_pico_include_dirs();
-    let cdylib = wz_capi_pico_cdylib();
+    let includes = headers.include_dirs();
+    let cdylib = headers.wz_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent").to_path_buf();
     let on_wz = compile_pico_source(&src, dir, &includes, &wz_libdir, "wz_capi_pico")
         .unwrap_or_else(|diag| {
             panic!("the cell program does not link against wz's pico cdylib:\n{diag}")
         });
-    // Through the registered resolver, not a path join: Layer A4 reads a file's foreign class
-    // off the resolver functions it names.
-    let reference = zenoh_pico_shared_library();
-    assert!(
-        reference.is_file(),
-        "the reference libzenohpico.so vanished between resolution and use"
-    );
-    let ref_libdir = zenoh_pico_library_dir();
     let ref_dir = dir.join("reference");
     std::fs::create_dir_all(&ref_dir).expect("reference build dir");
-    let on_ref = compile_pico_source(&src, &ref_dir, &includes, &ref_libdir, "zenohpico")
+    let on_ref = compile_pico_source(&src, &ref_dir, &includes, ref_libdir, "zenohpico")
         .unwrap_or_else(|diag| {
             panic!("the cell program does not link against the REAL libzenohpico.so:\n{diag}")
         });
@@ -520,7 +521,7 @@ fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
             String::from_utf8_lossy(&out.stdout).into_owned(),
         )
     };
-    let (ref_ok, ref_stdout) = run(&on_ref, &ref_libdir);
+    let (ref_ok, ref_stdout) = run(&on_ref, ref_libdir);
     let (wz_ok, wz_stdout) = run(&on_wz, &wz_libdir);
     // A cell that crashes ends its own child; the program itself ends 0 on both arms.
     assert!(
@@ -538,9 +539,24 @@ fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
 /// of the cells no row names yet are told. A group of functions is a list and a test that hands it
 /// here, so the groups are run beside each other and a red one names its own.
 fn functions_hold_their_rows(functions: &[&str]) {
-    zenoh_pico_shared_library();
+    // Through the registered resolver, not a path join: Layer A4 reads a file's foreign class
+    // off the resolver functions it names.
+    let reference = zenoh_pico_shared_library();
+    assert!(
+        reference.is_file(),
+        "the reference libzenohpico.so vanished between resolution and use"
+    );
+    hold_their_rows_on(
+        PicoHeaderArm::MultiThreaded,
+        &zenoh_pico_library_dir(),
+        functions,
+    );
+}
+
+/// [`functions_hold_their_rows`] on the arm `headers`, whose real library is in `ref_libdir`.
+fn hold_their_rows_on(headers: PicoHeaderArm, ref_libdir: &Path, functions: &[&str]) {
     let dir = tempfile::tempdir().expect("tempdir for the cell program");
-    let (ref_stdout, wz_stdout) = run_both_arms(dir.path(), functions);
+    let (ref_stdout, wz_stdout) = run_both_arms(dir.path(), headers, ref_libdir, functions);
 
     // Before the judgement: a canon key is canon on the reference, so the cells ran and their
     // records are read. Two empty runs would otherwise agree on every cell.
@@ -584,4 +600,16 @@ fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_lib
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico() {
     functions_hold_their_rows(&SESSIONS);
+}
+
+/// The gate of the cells of `ADMIN_SPACE`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_admin_spaces_functions_hold_their_rows_against_real_libzenohpico() {
+    hold_their_rows_on(
+        PicoHeaderArm::Integration,
+        &zenoh_pico_integration_library_dir(),
+        &ADMIN_SPACE,
+    );
 }
