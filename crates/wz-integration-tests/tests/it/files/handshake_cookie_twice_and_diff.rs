@@ -248,7 +248,6 @@ impl Dialled {
     /// Ends the link and the program; what the program printed, which only a failure shows.
     fn end(mut self) -> String {
         drop(self.stream);
-        std::thread::sleep(Duration::from_millis(200));
         drop(self.program);
         read_captured(&mut self.printed)
     }
