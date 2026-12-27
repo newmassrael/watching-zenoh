@@ -7821,6 +7821,113 @@
         "replay's tell of owed faces drops its answer, and a lease turn's is asked again at the next turn: read, not changed",
         "a send that waits for its links' room looks again with no wait while another holder has the link: its own item"
       ]
+    },
+    "Round 8154": {
+      "decision_summary": "A walk over a table of a peer's rows reads nothing of the pool past the last row, and finds the rows of the table's run in the slots that follow one another without reading a link. Whether the rows hang in a tree is asked only where a row follows past the run. A table of one row had paid for that question and for a link that led nowhere at each of its walks.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: RawWalk counts the run and keeps no flag beside it; what follows a link or a tree is a body of its own, past_run"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib --all-features -- row_pool peer_tables id_map pubsub: exit 0, 300 passed",
+        "cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0",
+        "cargo clippy -p wz-session-core --all-features --all-targets -- -D warnings: exit 0",
+        "land_preflight.py --tip: exit 0",
+        "not run when this was written: the size verdict, the instruction count of the declaration cell"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8155": {
+      "decision_summary": "An endpoint a peer connected besides its first is dialled again once its link is lost, as upstream dials again the endpoints of a session that closed",
+      "changes_bullets": [
+        "A peer or a router that states several endpoints dialled the first again once lost, and each of the others once: a neighbour that came back stayed unheld until it dialled itself. Upstream dials each configured endpoint of a closed session again, whichever it was.",
+        "The face of such an endpoint now stays where the session redials at all: lost, it dials its own endpoint again at the reconnect pace. Where another face holds the endpoint's node it stands by, and dials once that node is held no more, so two peers that dial each other dial nothing while one link stands.",
+        "An endpoint a face stood by for is dialled past the open's retry, as a lost one is.",
+        "A session that dials no lost peer again, zenoh-pico's peer, is as it was: the face goes with its link."
+      ],
+      "verification_bullets": [
+        "The life of a face, driven alone: an added endpoint of a session that redials is dialled again once lost, one of a session that does not goes with its link, and a node stood by for is dialled past the open's retry once it is free (link_life, 64 tests in the form with every feature it reads).",
+        "Three peers over the engine: a peer that loses one of the two it dialled dials that endpoint again and no node it holds, and holds each endpoint it dialled again once its node is back.",
+        "Clippy passes on the three crates in the forms that carry the change and in one that carries no reconnect pace. The static gates and the landing preflight pass on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The connect list of a session cannot be changed while it runs: an endpoint added or removed after the open is dialled or let go by no one (debt-coop-engine-changes-no-rule-while-it-runs)."
+      ]
+    },
+    "Round 8156": {
+      "decision_summary": "A piped link of the cooperative engine keeps the order a control message is a barrier in\n\nA session raises a fence on its link before each control message (a declaration, its retraction), and the contract is that what it handed over before leaves first. The lanes of a stream link under `link-pipeline`, which the zenoh-c preset carries, served their priorities in strict order and implemented no fence, so a retraction passed the puts a full stream had kept, and the peer read them on a key it no longer knew. The lanes now hold the fence themselves. The reach was read and is the stream links' declarations and retractions alone: a datagram link, a group's JOIN with it, writes each frame as it is handed over, and a link whose records are one ring writes in the order lent.",
+      "changes_bullets": [
+        "wz-session-core link/lanes.rs: a record is numbered as it is published, the book holds the fence, and while a record below it is unwritten the control lane and the others leave in the order they were published in. link/records.rs passes it on.",
+        "wz-runtime-coop link_body.rs and stream_link.rs: the link forwards tx_fence, under link-pipeline alone.",
+        "docs/design/link-buffer-supply.md 4.3 states the barrier; docs/design/tokio-engine-exit.md 3.12 lists tx_staged and set_idle_flush as going with the tokio engine and tx_fence as staying."
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop, link-pipeline, filter a_piped_link: on the test commit 6 passed and 1 failed, the new test, the peer reading the retraction before the two puts; on the fix 7 passed, 0 failed.",
+        "wz-session-core, link-pipeline and codec-declare, filters link::lanes, lease::tests and room_wait: 39 passed, 0 failed.",
+        "clippy -D warnings, --all-targets: wz-session-core (link-pipeline, codec-declare) and wz-runtime-coop (link-pipeline), rc 0 each.",
+        "size nostd: flash +0, RAM +0 against the merge base.",
+        "NOT RUN: whole suites, a run against upstream's programs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "BlockFirst under the zenoh-c preset waits as Block does on the cooperative engine; upstream keeps one waiting message a priority and drops the next past its own wait. Its own item, next."
+      ]
+    },
+    "Round 8157": {
+      "decision_summary": "A liveliness get asks the members of a group\n\nA session that had joined a group and held no link asked nobody when it was asked which tokens are alive, and its get ended with none. zenoh-pico's members answer such a get: the asker sends the Interest over whatever transport the session has (vendor/zenoh-pico/src/net/liveliness.c @ `z_result_t _z_liveliness_query(`), and each member that hears it sends its tokens and then a DeclareFinal (vendor/zenoh-pico/src/session/interest.c @ `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). The Interest now goes to each group the session joined as zenoh-pico joins one, and the get ends when each member that owes a DeclareFinal sent it, or at its timeout.\n\nEvery session drew the ids of its Interests alike and a group hands each member the answers to every other's, which name nothing but that id. A member's answer to another's Interest could therefore end or fill this session's own. An Interest asked of a group is named by an id of the session's own, as a get's Request is since the round before, and a snapshot asked of links alone takes no group's answer.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: a liveliness get is asked of each group joined as zenoh-pico joins one, and waits for the DeclareFinal of each member heard there",
+        "The Interest carries an id turned by the session's zid on a group, and what answers it is read back before any look at the gets' rows",
+        "A snapshot asked of a link reads who sent an answer before it reads the id, so a member's answer to another's Interest is not taken for it",
+        "A group joined as zenoh joins one is not asked, and neither is one whose rules deny the key"
+      ],
+      "verification_bullets": [
+        "On 248c1e50a55: the two legs the change widens, cargo test -p wz-capi-coop --lib, tests::group:: with app-transport, group, liveliness-get, multicast-declarations, query and queryable, 133 ran, none failed; tests::group_rules:: with the access rules, liveliness-get, query and queryable, 11 ran, none failed",
+        "On 1896e2a6473, whose sources 248c1e50a55 holds unchanged: the named tests of the area, cargo test -p wz-capi-coop --lib, all features, 557 ran, none failed; a build without the default features and with group, listen and liveliness-get, 48 ran, none failed; cargo test -p wz-capi-port --lib group, 4 ran, none failed; cargo test -p wz-session-core --lib wire_id:: with tx-lend-only, 11 ran, none failed",
+        "On 1896e2a6473: clippy --all-targets with warnings denied, exit 0: wz-capi-coop with all features and in the build without the default features; wz-session-core, wz-capi-port and wz-capi-pico in their default forms",
+        "Red before the change: the five new tests on the sources without the fix, all features, 5 ran, 0 passed, 5 failed (one snapshot leg of two, group.rs and group_rules.rs asked nobody where one leg was due)",
+        "On 248c1e50a55: the static gates and the landing preflight, exit 0",
+        "Not run: the image size of 248c1e50a55; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A liveliness get addressed to one node asks no group",
+        "In the router's role the members' subscribers are kept and not their tokens, so a group is asked there too"
+      ]
+    },
+    "Round 8158": {
+      "decision_summary": "An open asks a configuration only what the configuration states. One reading says whether any of the open's questions has something to judge: an endpoint that is not over tcp, a listener, a role that is not a client's, a group, a link set, a catalogue, a TLS key, a document that asks for the program's transport where none is handed, or a policy whose value a question reads. A configuration that states none of them takes the constant answers, with the key ids it states admitted and its key-wire form judged; every other goes through the one body that holds the questions, in the order and with the codes they had.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: the questions of the open's reading are one cold body, a configuration that states nothing they judge takes a plain way past it, and one function admits the tables on both ways",
+        "crates/wz-capi-pico/src/config.rs, config_policy.rs, session_groups.rs: whether a configuration, its document and its groups state something the open judges, each field and each table named",
+        "crates/wz-capi-pico/src/tls_config.rs: the material a configuration states, and the answer for one that states none, are read by the open",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step SF1 and its register row; the measured sizes of OD-21"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico with the profile features: the tests of the open's reading, the configuration, its policies, its TLS keys and the policy document, 334 passed, 0 failed, 3 ignored, on the sources before the default form's unused parameters were named so",
+        "cargo check of wz-capi-pico in its default form: passes on the tip, after two unused parameters of that form were named so",
+        "clippy was not run on this item; the lanes that judge a landing run it",
+        "the static gates and the landing preflight: pass on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes were not read when this was handed over; they are filed in the step's row by the next step",
+        "the lines and instructions of a prepare are not measured yet; the estimate is about 24 code lines of every session's prepare",
+        "a build without the program's transport asks its questions of every configuration as before"
+      ]
     }
   },
   "inventory_entries": {
