@@ -2670,6 +2670,7 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
 /// which the link takes. Turned red by a reply answered `Ok` whatever became of its write
 /// (`Session::send_reply` past `AnswerReply::first`).
 #[cfg(feature = "queryable")]
+#[cfg(not(all(wz_send_lock, wz_in_place)))]
 #[test]
 fn a_reply_no_link_was_lent_to_is_refused_to_its_caller() {
     each_seed(|seed| {

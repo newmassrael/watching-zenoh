@@ -106,7 +106,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::empty_parts_or_next`], by a caller that may not hold the face's read.
-    #[cfg(any(wz_joins_apart, all(test, feature = "std", feature = "queryable")))]
+    #[cfg(any(
+        wz_joins_apart,
+        all(
+            test,
+            feature = "std",
+            feature = "queryable",
+            not(all(wz_send_lock, wz_in_place))
+        )
+    ))]
     #[inline(always)]
     pub(super) fn empty_parts_under(&self, _key: PlaceKey<'_>) {
         self.0.empty_parts_or_next();

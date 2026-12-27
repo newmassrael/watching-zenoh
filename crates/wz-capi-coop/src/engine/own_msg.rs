@@ -176,6 +176,7 @@ where
     /// after one its program was told went and that was lost is refused: the first write reads the
     /// loss as the reply read its row (`RowAnswer::short`), and a write again, on a later pass,
     /// reads it again.
+    #[cfg(not(all(wz_send_lock, wz_in_place)))]
     pub(super) first: Cell<bool>,
 }
 
@@ -220,7 +221,7 @@ where
         let whole = !answer.short && !actions.replies_lost();
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
         let whole = true;
-        #[cfg(not(wz_owes_answers))]
+        #[cfg(not(any(wz_owes_answers, all(wz_send_lock, wz_in_place))))]
         self.first.set(false);
         #[cfg(not(wz_owes_answers))]
         let went = if whole {
@@ -245,6 +246,7 @@ where
     /// row's send place. A group holds no reply back for its Final.
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        #[cfg(not(all(wz_send_lock, wz_in_place)))]
         self.first.set(false);
         if let Err(refusal) = push.reply(self.parts) {
             self.refused.set(Some(refusal));

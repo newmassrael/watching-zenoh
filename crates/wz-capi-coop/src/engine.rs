@@ -23329,6 +23329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             refused: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
+            #[cfg(not(all(wz_send_lock, wz_in_place)))]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
@@ -23347,13 +23348,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             raised.set(true);
         }
         // The place the take found was not lent to the reply: another holder had it, or it holds no
-        // link any more. It was written nowhere and is held nowhere, so its caller is told.
-        let unwritten = stale == Some(false) && reply.first.get();
-        match reply.refused.take() {
-            None if unwritten => Err(ReplyError::NoRoom),
-            None => Ok(()),
-            Some(refusal) => Err(refusal),
+        // link any more. It was written nowhere and is held nowhere, so its caller is told. The form
+        // that writes it in the call under the send lock the faces share finds there the link the
+        // take found (`Self::write_at_query_place`), and asks nothing.
+        #[cfg(not(all(wz_send_lock, wz_in_place)))]
+        if stale == Some(false) && reply.first.get() && reply.refused.get().is_none() {
+            return Err(ReplyError::NoRoom);
         }
+        reply.refused.take().map_or(Ok(()), Err)
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
