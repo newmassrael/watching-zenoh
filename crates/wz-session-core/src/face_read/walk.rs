@@ -315,7 +315,7 @@ impl<R, B> FaceRead<R, B> {
 
 /// A walk whose hand is made beside its receive (`FaceRead::walk_beside`). A step ends at a record
 /// the hand left in a place of its own ([`Self::stopped`]): whoever made the walk lets go of its frame
-/// with the hand in it, has the record handed and walks on from there ([`Self::on_from`]), so what the
+/// with the hand in it, has the record handed and walks on from there ([`Self::go_on`]), so what the
 /// program does in it runs over none of the walk, the deepest of a read. A walk that ends at none
 /// keeps nothing outside its own frame.
 pub struct WalkBeside<'s, X, H> {
@@ -326,21 +326,22 @@ pub struct WalkBeside<'s, X, H> {
 }
 
 impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
-    /// The walk goes on from `at`, where one before it over the same receive ended at a record handed
-    /// since; from its beginning for `None`.
+    /// Have the walk go on from `at`, where one before it over the same receive ended at a record handed
+    /// since, its own receive given by `rx` what that one held. A walk begins at its beginning otherwise,
+    /// and is told nothing: most do, and a place kept for where they do not would be written for each.
     #[inline(always)]
-    pub fn on_from(mut self, at: Option<StoppedAt>) -> Self {
-        self.left = at;
-        self
+    pub fn go_on(&mut self, at: StoppedAt, rx: impl FnOnce(&mut X)) {
+        self.left = Some(at);
+        rx(&mut self.rx);
     }
 
     /// Where the step ended at a record its hand left, and the receive that holds the unit it lies in:
     /// what the next walk goes on by once the record is handed. `None` for a step that came to the
-    /// walk's end. The hand is let go of.
+    /// walk's end.
     #[inline(always)]
-    pub fn stopped(self) -> Option<(StoppedAt, X)> {
-        let Self { rx, left, .. } = self;
-        left.map(|at| (at, rx))
+    pub fn stopped(&mut self) -> Option<(StoppedAt, &mut X)> {
+        let at = self.left?;
+        Some((at, &mut self.rx))
     }
 
     /// `input` walked at `now_ms`, or on from the record the last step ended at: an input of the
@@ -382,7 +383,7 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
 }
 
 /// Where a walk ended at a record its hand left (`run_rx`), for the one that goes on from there
-/// ([`WalkBeside::on_from`]).
+/// ([`WalkBeside::go_on`]).
 #[derive(Clone, Copy)]
 pub struct StoppedAt {
     /// The units the walk took.
@@ -1010,9 +1011,10 @@ mod tests {
         );
         let mut at = None;
         let walked = loop {
-            let mut walk = read
-                .walk_beside(|rx| rx, |()| Some(Handing(&told, true)))
-                .on_from(at);
+            let mut walk = read.walk_beside(|rx| rx, |()| Some(Handing(&told, true)));
+            if let Some(at) = at {
+                walk.go_on(at, |_| ());
+            }
             let walked = walk.step(ThroughInput::Walk(ReadInput::Due), 0);
             at = walk.stopped().map(|(at, _)| at);
             told.borrow_mut().push("out");
