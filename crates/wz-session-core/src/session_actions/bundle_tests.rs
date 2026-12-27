@@ -1414,7 +1414,8 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
-/// stop of a window that holds one, an interest asked once and one that stands.
+/// stop of a window that holds one, an interest asked once and one that stands. And the ids of the
+/// interests its replay then holds for the next link, none in a build that keeps no replay.
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1424,7 +1425,10 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 fn failed_writes(
     whatami: WhatAmI,
     value: crate::policy::SendWithoutLink,
-) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+) -> (
+    [Result<(), crate::send_wire_error::SendWireError>; 5],
+    vec::Vec<u64>,
+) {
     let link = Arc::new(CountingLink::default());
     let mut params = params();
     params.whatami = whatami;
@@ -1453,15 +1457,25 @@ fn failed_writes(
     let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
     let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
     let put = actions.send_push_literal("a/b", b"x", true);
-    [put, flushed, stopped, asked, stood]
+    let replayed = actions
+        .declaration_cache_snapshot()
+        .iter()
+        .filter_map(crate::reconnect::CachedDeclaration::interest_id)
+        .collect();
+    ([put, flushed, stopped, asked, stood], replayed)
 }
 
 /// A client under `refuse` answers each write its link failed whose caller waits for the answer,
-/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
-/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
-/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
-/// Turned red by a failure read off the link's gate, which stays open here, by one that is
-/// swallowed, or by one answered outside a client under `refuse`.
+/// the link left open by the failure: a put, a flush, the end of a window, an interest asked once
+/// and one that stands. Neither interest is kept for the link that comes next, so the peer of that
+/// one is asked nothing the caller was told failed: zenoh-pico answers a liveliness subscriber's
+/// failed Interest so and lets go of the subscriber (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and keeps for its reconnect what was sent alone
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent
+/// and keep both interests. Turned red by a failure read off the link's gate, which stays open
+/// here, by one that is swallowed, by one answered outside a client under `refuse`, or by a
+/// refused interest its replay keeps (`SessionLinkActions::record_and_send`).
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1475,15 +1489,20 @@ fn a_client_answers_each_write_its_link_failed() {
     let failed = Err(SendWireError::TransportUnavailable);
     assert_eq!(
         failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
-        [failed, failed, failed, failed, Ok(())]
+        ([failed; 5], vec![])
     );
+    let kept = if cfg!(feature = "session-reconnect") {
+        vec![1, 2]
+    } else {
+        vec![]
+    };
     for (whatami, value) in [
         (WhatAmI::Client, SendWithoutLink::Accept),
         (WhatAmI::Peer, SendWithoutLink::Refuse),
     ] {
         assert_eq!(
             failed_writes(whatami, value),
-            [Ok(()); 5],
+            ([Ok(()); 5], kept.clone()),
             "CONTROL: {whatami:?} under {value:?}"
         );
     }
