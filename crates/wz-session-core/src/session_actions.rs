@@ -11908,23 +11908,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// How the handshake of the session's link ended, read off the one record of why its link
     /// ended (`Self::note_end`): as the end was told, its link lost where it was told a cause
-    /// alone, and unanswered where nothing was told, as nothing ended it before the deadline it was
-    /// given up at.
-    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+    /// alone; `None` where nothing was told.
+    pub fn handshake_loss(&self) -> Option<crate::transport_refusal::HandshakeLoss> {
         use crate::transport_refusal::HandshakeLoss;
         const CLOSED_BY_PEER: u8 = HandshakeLoss::ClosedByPeer as u8;
         const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
+        const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
+        const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
-            return HandshakeLoss::Unanswered;
+            return None;
         }
-        match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
-            CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
-            SIZES_REFUSED => HandshakeLoss::SizesRefused,
-            MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
-            _ => HandshakeLoss::LinkLost,
-        }
+        Some(
+            match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
+                CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
+                UNANSWERED => HandshakeLoss::Unanswered,
+                SIZES_REFUSED => HandshakeLoss::SizesRefused,
+                MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
+                PATCH_REFUSED => HandshakeLoss::PatchRefused,
+                _ => HandshakeLoss::LinkLost,
+            },
+        )
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the

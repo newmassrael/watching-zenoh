@@ -928,8 +928,8 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
-/// the reason of its Close does not say apart: an InitAck past the sizes offered, and a message out
-/// of its step. Told before the machine is handed the end, whose own cause then finds it told; any
+/// the reason of its Close does not say apart: an InitAck past the sizes or the patch offered, and a
+/// message out of its step. Told before the machine is handed the end, whose own cause then finds it told; any
 /// other outcome tells nothing here.
 #[cfg(feature = "codec-frame")]
 fn note_refused<R: SessionRuntime, T: TimeSource>(
@@ -941,6 +941,8 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
         DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        #[cfg(feature = "codec-init-body")]
+        DriverLoopOutcome::InitAckPatchRejected => HandshakeLoss::PatchRefused,
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
         _ => return,
     };
@@ -3959,9 +3961,10 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
-/// a cause of their own: the peer's Close, and a message this side refused,
-/// which it closes the link for; and how a handshake it ends ended, which tells the peer's Close
-/// apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// a cause of their own: the peer's Close, a message this side refused,
+/// which it closes the link for, and a deadline of the dialled handshake that passed; and how a handshake it
+/// ends ended, which tells the peer's Close apart from a link its peer let go of
+/// (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
@@ -3976,6 +3979,9 @@ fn end_cause_of(
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
         E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
+        E::InitAckTimeout | E::OpenAckTimeout => {
+            (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
+        }
         _ => return None,
     };
     Some((LinkCause::new(kind, 0), how))
@@ -4711,8 +4717,9 @@ mod end_cause_tests {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::transport_refusal::HandshakeLoss;
 
-    /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
-    /// side refused as another failure; an event that ends nothing of its own tells no cause, a
+    /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
+    /// side refused as another failure, and a deadline of the dialled handshake as a time run out
+    /// that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -4731,6 +4738,16 @@ mod end_cause_tests {
                 HandshakeLoss::LinkLost
             ))
         );
+        for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
+            assert_eq!(
+                end_cause_of(deadline),
+                Some((
+                    LinkCause::new(LinkCauseKind::Timeout, 0),
+                    HandshakeLoss::Unanswered
+                )),
+                "{deadline:?}"
+            );
+        }
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);
     }

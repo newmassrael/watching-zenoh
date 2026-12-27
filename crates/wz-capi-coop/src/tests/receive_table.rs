@@ -478,7 +478,7 @@ fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
 #[test]
 fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
     each_seed(|seed| {
-        let [(_, wider), _] = wider_init_acks();
+        let [(_, wider), (_, newer)] = wider_init_acks();
         for (name, answer, end) in [
             (
                 "a Put",
@@ -489,6 +489,11 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 "a wider InitAck",
                 Some(wider),
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
+                "an InitAck of a newer patch",
+                Some(newer),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             ),
             (
                 "CONTROL: nobody",

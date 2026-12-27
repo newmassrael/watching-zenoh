@@ -90,7 +90,7 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
                 );
                 assert_eq!(
                     actions.handshake_loss(),
-                    HandshakeLoss::MessageRefused,
+                    Some(HandshakeLoss::MessageRefused),
                     "fail: told as the message refused"
                 );
             }
@@ -101,7 +101,7 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
                 );
                 assert_eq!(
                     actions.handshake_loss(),
-                    HandshakeLoss::Unanswered,
+                    None,
                     "ignore: a dropped message ends nothing"
                 );
                 assert_eq!(

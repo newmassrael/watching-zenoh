@@ -1712,7 +1712,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 #[cfg(feature = "push")]
                 if matches!(event, IterationEvent::Poll(_))
                     && closing.handshake_loss()
-                        == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
+                        == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer)
                 {
                     counted.lock().unwrap().read_a_close = true;
                 }

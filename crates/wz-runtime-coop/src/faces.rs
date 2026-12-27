@@ -5863,24 +5863,31 @@ impl<
         Some(node)
     }
 
-    /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// answer this end refused where `loss` names it, else the Close this end staged for it, else
-    /// `loss`, how its session's one record of the end reads
-    /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
-    /// its task's end included. The link's task is told to end once it is read, and the face holds
-    /// no link after. A face that holds no link ended with it.
+    /// End the handshake of the face at `at` that is over, say why, and let go of its link: `loss`,
+    /// how its session's one record of the end reads (`SessionLinkActions::handshake_loss`), where
+    /// it says more than the Close this end staged for it
+    /// ([`HandshakeLoss::says_more_than_its_close`]), else that Close, else `loss`, and unanswered
+    /// where the record was told nothing, as nothing ended it before the deadline it was given up
+    /// at. A face's view of its link holds nothing of the record, its task's end included. The
+    /// link's task is told to end once it is read, and the face holds no link after. A face that
+    /// holds no link ended with it.
     pub fn end_handshake<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        loss: HandshakeLoss,
+        loss: Option<HandshakeLoss>,
     ) -> HandshakeEnd {
         // Read before the link is let go. Its task is ended and its link let go of through the
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
-            Some(_) if loss.is_refusal() => (None, loss),
-            Some(wire) => (wire.close_reason(), loss),
+            Some(wire) => match loss {
+                Some(told) if told.says_more_than_its_close() => (None, told),
+                told => (
+                    wire.close_reason(),
+                    told.unwrap_or(HandshakeLoss::Unanswered),
+                ),
+            },
             None => (None, HandshakeLoss::LinkLost),
         };
         self.abort_link(faces, at);
@@ -6755,7 +6762,7 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn end_handshake(&mut self, at: usize, loss: HandshakeLoss) -> HandshakeEnd {
+        fn end_handshake(&mut self, at: usize, loss: Option<HandshakeLoss>) -> HandshakeEnd {
             self.links.end_handshake(&mut self.table, at, loss)
         }
 
@@ -14706,11 +14713,12 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the answer this end refused, else the Close this end staged
-    /// over how its session's record says it ended, else how that record says it, its task's end
-    /// read as nothing of it, and leaves its face holding no link. Turned red by a refused answer
-    /// read as its Close's reason, a record's loss read over the Close this end staged, a loss
-    /// read as another, a task's end read as a loss of its own, or a link left in its face.
+    /// A handshake that ended names the answer this end refused or that none came, else the Close
+    /// this end staged over how its session's record says it ended, else how that record says it,
+    /// unanswered where it says nothing, its task's end read as nothing of it, and leaves its face
+    /// holding no link. Turned red by a refused answer or a deadline's end read as its Close's
+    /// reason, another loss read over the Close this end staged, a loss read as another, a task's
+    /// end read as a loss of its own, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14723,20 +14731,37 @@ mod tests {
         };
         let mut faces = supervisor(opening(closed), 1);
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::ClosedByPeer),
+            faces.end_handshake(0, Some(HandshakeLoss::ClosedByPeer)),
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
-        for refused in [HandshakeLoss::SizesRefused, HandshakeLoss::MessageRefused] {
+        faces.put_link(
+            0,
+            opening(Session {
+                closed: Some(CloseReason::Generic),
+                ..session(false, None)
+            }),
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
+            HandshakeEnd::Closed(CloseReason::Generic),
+            "a Close of a session told no end"
+        );
+        for refused in [
+            HandshakeLoss::SizesRefused,
+            HandshakeLoss::MessageRefused,
+            HandshakeLoss::PatchRefused,
+            HandshakeLoss::Unanswered,
+        ] {
             let closed = Session {
                 closed: Some(CloseReason::Invalid),
                 ..session(false, None)
             };
             faces.put_link(0, opening(closed));
             assert_eq!(
-                faces.end_handshake(0, refused),
+                faces.end_handshake(0, Some(refused)),
                 HandshakeEnd::Ended(refused),
-                "what this end refused over the reason its Close carries"
+                "what this end refused, or waited out, over the reason its Close carries"
             );
         }
         for loss in [
@@ -14745,21 +14770,30 @@ mod tests {
             HandshakeLoss::Unanswered,
         ] {
             faces.put_link(0, opening(session(false, None)));
-            assert_eq!(faces.end_handshake(0, loss), HandshakeEnd::Ended(loss));
+            assert_eq!(
+                faces.end_handshake(0, Some(loss)),
+                HandshakeEnd::Ended(loss)
+            );
             faces.put_link(0, ended(session(false, None)));
             assert_eq!(
-                faces.end_handshake(0, loss),
+                faces.end_handshake(0, Some(loss)),
                 HandshakeEnd::Ended(loss),
                 "a task that ended says nothing of how"
             );
         }
+        faces.put_link(0, opening(session(false, None)));
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::Unanswered),
+            faces.end_handshake(0, None),
+            HandshakeEnd::Ended(HandshakeLoss::Unanswered),
+            "given up with nothing told"
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "the face holds no link once its handshake ended"
         );
         assert_eq!(
-            faces.end_handshake(9, HandshakeLoss::Unanswered),
+            faces.end_handshake(9, Some(HandshakeLoss::Unanswered)),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "past the table"
         );

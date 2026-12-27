@@ -1,0 +1,10 @@
+summary = '''
+z_open to a peer that never answers answers _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED (-120) whichever
+bound of the handshake gave it up; it answered _Z_ERR_TRANSPORT_OPEN_FAILED (-102) where the
+endpoint's init_phase_ms or open_phase_ms did. z_open answers _Z_ERR_GENERIC (-128), as zenoh-pico's
+does, for a peer whose InitAck states a newer patch than it was offered; it answered -102, and it
+dials that peer no more within its open.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises that an open whose handshake did not complete answers as zenoh-pico's does, and that no answer within its bound is told as that.'''
+approved_by = "the owner, 2026-12-26"

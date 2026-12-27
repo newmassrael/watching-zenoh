@@ -2071,6 +2071,11 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
              INVALID arm)"
         );
         assert_eq!(
+            actions.handshake_loss(),
+            Some(HandshakeLoss::PatchRefused),
+            "{failure:?}: which the reason does not say apart"
+        );
+        assert_eq!(
             close_reason_byte(&recorder),
             close_the_peer_reads(failure, CloseReason::Generic),
             "{failure:?}: the byte the peer reads must be GENERIC(0), not INVALID(1)"
@@ -2108,7 +2113,7 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::SizesRefused,
+            Some(HandshakeLoss::SizesRefused),
             "{failure:?}: which the reason does not say apart"
         );
         assert_eq!(
@@ -2148,7 +2153,7 @@ fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::LinkLost,
+            Some(HandshakeLoss::LinkLost),
             "CONTROL: INVALID for bytes that do not read, no answer this end refused"
         );
         assert_eq!(

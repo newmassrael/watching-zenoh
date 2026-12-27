@@ -7996,6 +7996,43 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
     }
 }
 
+/// An open whose handshake no one answers is told so whichever bound gives it up: the Init's or the
+/// Open's, which closes the link with a Close of its own, as the whole handshake's or the open's
+/// (the CONTROL), which closes it with none. Turned red by an exchange's bound that names no end of
+/// its own (`wz_session_core::drive`'s `end_cause_of`), the open then told of the Close.
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_is_told_no_one_answered_whichever_bound_gave_it_up() {
+    use wz_session_core::link_settings::LinkSettings;
+    use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, HandshakeLoss, Refusal};
+
+    let bare = LinkSettings::default();
+    for (stated, answers_init, bound) in [
+        (bare.with_init_phase_ms(Some(40)), false, "the Init's"),
+        (bare.with_open_phase_ms(Some(40)), true, "the Open's"),
+        (bare.with_handshake_ms(Some(40)), false, "the whole's"),
+        (bare, false, "CONTROL: the open's"),
+    ] {
+        let sim = Sim::new(0x5eed_d1a7);
+        let router = sim.stand_in(CatchAll::None);
+        if answers_init {
+            router.freeze_after_an_answer();
+        } else {
+            router.freeze();
+        }
+        let (opened, took_ms, dials) = opened_stating(&sim, DialPlan::Made, stated);
+        assert_eq!(
+            opened.err(),
+            Some(crate::OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+            ))),
+            "{bound}: after {took_ms} ms and {} dial(s)",
+            dials.count()
+        );
+    }
+}
+
 /// A session whose link was lost and whose dials are refused tries its endpoint again at the waits
 /// the endpoint states, growing to the longest of them and holding there. The CONTROL is the same
 /// endpoint with no statement, dialled once in the same time, the session's own wait being far
