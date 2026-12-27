@@ -1,0 +1,23 @@
+summary = '''
+A function of a key expression, an encoding or a timestamp names what it was handed.
+z_keyexpr_from_str, z_keyexpr_from_substr and their _autocanonize forms answer Z_EINVAL (-75) for a
+text that is not UTF-8, as the view functions do; they answered Z_ERR_NULL (-127), which is left for a
+NULL.
+z_keyexpr_clone and z_keyexpr_take_from_loaned answer 0 for a key that holds no text, the copy holding
+none; they answered Z_ERR_NULL (-127), which is left for a NULL.
+z_keyexpr_concat and z_keyexpr_join read a key that holds no text as the empty text: joined it is an
+empty chunk, Z_KEYEXPR_CANON_EMPTY_CHUNK (-4), and appended to it a text is the key; they answered
+Z_ERR_NULL (-127). z_keyexpr_concat answers Z_EINVAL (-75) for a NULL suffix whose length is not 0; it
+answered 0 and made the key of the left alone.
+z_keyexpr_canonize_null_terminated answers Z_KEYEXPR_CANON_EMPTY_CHUNK (-4) for a NULL; it answered
+Z_ERR_NULL (-127). The functions that canonize a text where it lies write nothing to one in canon form
+already.
+z_encoding_clone, z_encoding_to_string and z_encoding_set_schema_from_str answer Z_ERR_NULL (-127) for
+a NULL encoding or a NULL schema; they answered 0. z_encoding_set_schema_from_substr answers Z_EINVAL
+(-75) for a NULL schema whose length is not 0; it answered 0 and took the schema away.
+z_timestamp_new answers Z_EINVAL (-75) for a NULL timestamp, a NULL session and a loan of no session;
+it answered Z_ERR_NULL (-127).
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a function names what it was handed the way the rest of the interface does, and as zenoh-pico does where zenoh-pico answers at all.'''
+approved_by = "the owner, 2026-12-26"
