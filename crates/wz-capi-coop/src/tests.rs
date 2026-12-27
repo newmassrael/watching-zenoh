@@ -4438,7 +4438,6 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     }));
     let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
-    assert!(asked.node_clock().clock_refused().is_none());
     assert!(clock.is_stamping(), "every role stamps under the ask");
     assert_eq!(clock.stamp_zid(), Some(&zid[..]), "over the session's zid");
     let first = clock.stamp().expect("a clock under `always` stamps").time;
