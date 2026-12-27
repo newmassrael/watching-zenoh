@@ -3494,7 +3494,9 @@ impl HeldTable<'_> {
         if link.kind.is_listener() || link.state() != AppLinkState::Open || link.calls_out > 0 {
             return link.send_held(waker);
         }
-        link.calls_out = 1;
+        link.calls_out = CALL_OF_ITS_SESSION;
+        link.caller.is(caller);
+        link.calls_at.begin();
         link.writable_since_send = false;
         // Kept now, so a writable that comes while the program's answer is on its way wakes this
         // writer.
@@ -3513,6 +3515,7 @@ impl HeldTable<'_> {
         if let ProgramSend::Wrote(written @ 1..) = answer {
             if let Some(link) = self.link_mut(ticket.handle) {
                 if written <= offered && !link.is_gone() {
+                    link.calls_at.end();
                     return (SendStep::Wrote(written), link.call_ended());
                 }
             }

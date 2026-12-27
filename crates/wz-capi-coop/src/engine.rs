@@ -3133,7 +3133,7 @@ pub struct Session<
     /// (`QuietKept::stir`).
     #[cfg(any(feature = "listen", feature = "group"))]
     quiet: direct::SessionQuiet,
-    closed: CloseMark,
+    standing: Standing,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Session::settle_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.

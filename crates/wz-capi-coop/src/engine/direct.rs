@@ -146,9 +146,11 @@ use wz_session_core::driver_loop::LentDeclare;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
-use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
-use wz_session_core::face_read::{FaceMarks, RowKind};
+use wz_session_core::face_read::FaceMarks;
+#[cfg(any(feature = "listen", feature = "group", wz_close_waits_place))]
+use wz_session_core::face_read::RowKind;
+use wz_session_core::face_read::ThroughInput;
 use wz_session_core::face_read::{
     FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
 };
@@ -10382,7 +10384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn open_first(&self) {
-        if self.is_closing() || self.closed.load(Ordering::Acquire) {
+        if self.is_closing() || self.shut().is_some() {
             return;
         }
         self.links_held.store(held::OPENING, Ordering::Release);
@@ -12320,7 +12322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     fn let_go_after_the_close(&self) {
         crate::atomic::fence(Ordering::SeqCst);
-        if !self.closed.released(Ordering::Acquire) {
+        if !self.standing.released() {
             return;
         }
         #[cfg(feature = "driven-reader")]
@@ -12335,7 +12337,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the row is closed once it is given back (`Self::let_go_after_the_close`).
     #[cfg(wz_owners)]
     fn owned_past_the_close(&self, at: usize) -> bool {
-        self.closed.released(Ordering::Acquire) && self.owners.owner_of(at).is_some()
+        self.standing.released() && self.owners.owner_of(at).is_some()
     }
 
     /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
@@ -13049,7 +13051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return ControlFlow::Break(Err(SessionClosed));
         }
         let ready: &ReadyRows = ready;
@@ -13182,7 +13184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pass = match pass {
             Some(pass) => pass,
             None => {
-                if self.closed.load(Ordering::Acquire) {
+                if self.shut().is_some() {
                     return Err(SessionClosed);
                 }
                 made = self.pass_at(self.due.now_us(), false, false).with(ready);
@@ -13839,7 +13841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = wait;
         // Read before the places are taken too, so a close under way finds none of them held here.
         #[cfg(wz_close_waits_place)]
-        if self.closed.closes(Ordering::Acquire) {
+        if self.standing.closes() {
             return false;
         }
         #[cfg(wz_close_waits_place)]
@@ -14061,8 +14063,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A turn that reads the peer out ends the link's stream, so it is made once the Close is
             // written; the places are let go of before it, as it may wait.
             #[cfg(all(wz_close_waits_place, any(feature = "listen", feature = "group")))]
-            if !self.closed.closes(Ordering::Acquire) && Self::places_to_close(face, wait).is_none()
-            {
+            if !self.standing.closes() && Self::places_to_close(face, wait).is_none() {
                 continue;
             }
             if !keeps(&held.0) {
@@ -16018,7 +16019,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(links),
             );
         }
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return (u32::MAX, None);
         }
         let now_us = read.now_us;
@@ -20450,7 +20451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = match held.as_mut() {
                 None => on.call(at, self.no_group_part(row)),
                 Some(held) => {
-                    let closed = self.closed.load(Ordering::Acquire);
+                    let closed = self.shut().is_some();
                     let part = held.tx().and_then(|tx| tx.group()).filter(|_| !closed);
                     on.call(at, part.ok_or(Ok(LegRoom::Absent)))
                 }

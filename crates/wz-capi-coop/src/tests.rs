@@ -6637,10 +6637,11 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
     assert_eq!(counts, [1, publishers]);
     assert_eq!(lent, publishers);
 
-    let (own, at) = placed.with_places((), |places, ()| {
+    let at = placed.with_places((), |places, ()| {
         let place = places.lent.claim().expect("a publisher's place");
         (places.session, place.raw().0.cast_const())
     });
+    let (own, at) = at.expect("no call of the links' is out");
     assert_eq!(own.len(), 40);
     assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");

@@ -1588,7 +1588,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         // A close that took the session first is seen under it, as `Self::live` sees it.
-        if let Some(core) = core.filter(|_| !self.closed.load(Ordering::Acquire)) {
+        if let Some(core) = core.filter(|_| self.shut().is_none()) {
             core.0.judge_first(self.published(), filter);
         }
         true

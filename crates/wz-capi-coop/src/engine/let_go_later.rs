@@ -86,7 +86,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .waits()
             .between_calls(&mut || self.standing.0.leave());
         #[cfg(any(feature = "listen", feature = "group"))]
-        self.stirred.stir();
+        self.look_moved();
         #[cfg(feature = "threads")]
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
