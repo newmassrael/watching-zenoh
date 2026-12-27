@@ -1868,14 +1868,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-    ) -> bool {
+    ) -> wz_session_core::declare::remote::DeclareCame {
         #[cfg(all(test, feature = "std"))]
         {
             self.delivery.counts.face_lookups += 1;
         }
         let Some(set) = self.faces.set_mut(face) else {
             core::hint::cold_path();
-            return false;
+            return wz_session_core::declare::remote::DeclareCame::NOTHING;
         };
         let came = self.app.dispatch_key_declare(&mut set.peer, declare);
         if came.moved() {

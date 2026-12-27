@@ -2655,7 +2655,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
-        self.tell_refused(core, declare, refused);
+        self.tell_refused(core, declare, came.refused());
+        came.moved()
     }
 
     /// Tell the log of a declaration the face's rows `refused`.
@@ -2668,7 +2669,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         refused: bool,
     ) {
         // Asked here and not in the callee, so a build that writes no log makes no call.
-        if wz_session_core::dropped::DroppedLog::WRITES && came.refused() {
+        if wz_session_core::dropped::DroppedLog::WRITES && refused {
             cold_path();
             super::dropped::tell_refused(
                 core,
@@ -2678,7 +2679,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 declare,
             );
         }
-        came.moved()
     }
 
     /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
@@ -2698,7 +2698,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
         let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
-        let refused = core
+        let came = core
             .hand()
             .control()
             .dispatch_key_declare(self.records.face, declare);
