@@ -155,7 +155,6 @@ wz-platform = { path = "../wz-platform", default-features = false }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "alloc",
     "session-matching",
-    "declare-interest",
 ] }
 
 # The ownership kernel's reach of a parent that counts nothing (`Under`), which a child that lies
