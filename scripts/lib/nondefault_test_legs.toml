@@ -1059,11 +1059,11 @@
 
 # A session that only puts (`tests/no_declare.rs`): the crate's unit tests declare, so the form
 # without `declare` has its test in a file of its own, over a fed link (`runtime-plan`).
-"wz-capi-coop:--test=no_declare:6cca4515" = "wz-capi-coop|lane|--test=no_declare|"
-"wz-capi-coop:--test=no_declare:6cca4515 -default" = ""
-"wz-capi-coop:--test=no_declare:6cca4515 push" = ""
-"wz-capi-coop:--test=no_declare:6cca4515 runtime-plan" = ""
-"wz-capi-coop:--test=no_declare:6cca4515 std" = ""
+"wz-capi-coop:--test=no_declare:31b13078" = "wz-capi-coop|lane|--test=no_declare|"
+"wz-capi-coop:--test=no_declare:31b13078 -default" = ""
+"wz-capi-coop:--test=no_declare:31b13078 push" = ""
+"wz-capi-coop:--test=no_declare:31b13078 runtime-plan" = ""
+"wz-capi-coop:--test=no_declare:31b13078 std" = ""
 
 # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
 # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no

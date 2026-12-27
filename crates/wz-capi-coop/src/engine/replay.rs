@@ -2899,17 +2899,10 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             .send_interest(id, InterestAsk::FINAL, 0, None, beside)
             .is_ok(),
         Delta::Unnamed => false,
-        #[cfg(feature = "declare")]
         Delta::Keyexpr(..)
         | Delta::KeyexprGone(_)
         | Delta::Entity { .. }
         | Delta::EntityGone { .. } => write_declaration(change, beside, push_id, actions),
-        // A build that declares nothing holds no declaration to tell a link of.
-        #[cfg(not(feature = "declare"))]
-        _ => {
-            let _ = push_id;
-            false
-        }
     }
 }
 
@@ -2917,7 +2910,6 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// whether the link took it. `false` for an interest, which is no declaration.
 // Out of line: the parts a declaration is written from lie in no frame an interest is sent under,
 // whose send is the deeper of the two.
-#[cfg(feature = "declare")]
 #[inline(never)]
 fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: &Delta<'_>,
@@ -2925,10 +2917,14 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
     push_id: PushId,
     actions: &LinkActions<C, D>,
 ) -> bool {
+    // A build that declares nothing holds no entity to tell a link of.
+    #[cfg(not(feature = "declare"))]
+    let _ = beside;
     match *change {
         Delta::Keyexpr(id, key) => actions
             .send_declare_keyexpr_in(id, key, push_id.get())
             .is_ok(),
+        #[cfg(feature = "declare")]
         Delta::Entity {
             kind,
             id,
@@ -2946,6 +2942,7 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
             )
             .is_ok(),
         Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
+        #[cfg(feature = "declare")]
         Delta::EntityGone {
             kind,
             id,
