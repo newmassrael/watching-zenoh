@@ -3702,6 +3702,7 @@ impl Standing {
     }
 
     /// The stage the close came to, whatever calls are out beside it.
+    #[inline]
     fn stage(&self) -> u8 {
         let word = self.0.load(Ordering::Acquire);
         #[cfg(feature = "app-transport")]
