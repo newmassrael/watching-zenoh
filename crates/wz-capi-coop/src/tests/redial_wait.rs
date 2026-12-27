@@ -199,7 +199,7 @@ fn a_step_before_the_time_to_dial_again_turns_no_row_and_holds_nothing() {
 /// others (`every_schedule`).
 #[cfg(all(wz_leaders, feature = "model"))]
 mod searches {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use wz_capi_port::SessionDrive;
@@ -229,19 +229,21 @@ mod searches {
         );
     }
 
-    /// A dial one read begins while another sleeps in the seat is answered to the sleeping read:
-    /// it gathered its wait with the face's row lent to the read that dials, so its wait holds no
-    /// entry of the dial, and the row given back wakes it to put one (`Session::back_off_seat`). The
-    /// session then stands on its link again with no wait's bound spent, in every order of the two
-    /// reads. CONTROL: in some schedule the dial was begun with the other read asleep. Turned red
-    /// by a row given back that wakes only for a link's own entry, whose dial's answer nobody
-    /// waits for until the sleeping read's bound is over.
+    /// A dial one read begins while another waits in the seat is answered to the read that waits: it
+    /// gathered its wait with the face's row lent to the read that dials, so its wait holds no
+    /// entry of the dial. The row given back wakes it (`Session::back_off_seat`), and it puts the
+    /// session's entries anew, that dial's among them (`LinkSupervisor::dial_answers`). The session
+    /// then stands on its link again with no wait's bound spent, in every order of the two reads.
+    /// CONTROL: in some schedule the read slept with the dial begun and its row not given back.
+    /// Turned red by a row given back that wakes a wait only for a link's own entry, and by a wait
+    /// that keeps the entries it put while the row was lent: the dial's answer is then nobody's
+    /// until the read's bound is over.
     #[test]
-    fn a_dial_one_read_begins_is_answered_to_the_read_that_sleeps_beside_it() {
+    fn a_dial_one_read_begins_is_answered_to_the_read_that_waits_beside_it() {
         /// More steps than losing the link and dialling it again take.
         const STEPS: usize = 8;
-        let beside_a_sleep = Arc::new(AtomicUsize::new(0));
-        let seen = beside_a_sleep.clone();
+        let beside_a_dial = Arc::new(AtomicUsize::new(0));
+        let seen = beside_a_dial.clone();
         every_schedule(move |sim| {
             let dials = Dials::new();
             let router = sim.stand_in(CatchAll::None);
@@ -260,16 +262,17 @@ mod searches {
             let _router = sim.stand_in(CatchAll::None);
             sim.waits_block();
             let (stepping, stepped) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let gave_back = Arc::new(AtomicBool::new(false));
             {
                 let (stepped, dials, seen) = (stepped.clone(), dials.clone(), seen.clone());
+                let gave_back = gave_back.clone();
                 sim.beside_idle_wait(
                     || true,
                     move || {
-                        let before = dials.count();
-                        stepped.park();
-                        if before == 0 && dials.count() > 0 {
+                        if dials.count() > 0 && !gave_back.load(Ordering::SeqCst) {
                             seen.fetch_add(1, Ordering::SeqCst);
                         }
+                        stepped.park();
                         answer_dials_past(0, dials);
                     },
                 );
@@ -286,6 +289,7 @@ mod searches {
                         }
                         let _ = SessionDrive::step_once(&*engine, 0);
                     }
+                    gave_back.store(true, Ordering::SeqCst);
                     stepped.unpark();
                 });
                 stepping.park();
@@ -301,8 +305,8 @@ mod searches {
             });
         });
         assert!(
-            beside_a_sleep.load(Ordering::SeqCst) > 0,
-            "CONTROL: a schedule in which the dial was begun with the other read asleep"
+            beside_a_dial.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept before the dial's row came back"
         );
     }
 }
