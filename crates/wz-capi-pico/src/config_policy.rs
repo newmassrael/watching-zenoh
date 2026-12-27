@@ -586,7 +586,7 @@ impl PolicyStatements {
     /// layer is judged by the row of each policy it states, so the statement is judged alone
     /// ([`StatedPolicies::admit`]), and what the config stated before stays.
     pub(crate) fn state_policy(&mut self, policy: &[u8], value: &[u8]) -> Result<(), ZResult> {
-        if self.stated.admit(policy, value) {
+        if self.stated.admit(&OPENING_POLICY, policy, value) {
             Ok(())
         } else {
             Err(Z_ERR_CONFIG_INVALID_VALUE)
@@ -1490,7 +1490,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
                 let DocumentOf::Session(stated) = &mut self.of else {
                     return Err(Refused);
                 };
-                if !stated.admit_of_document(id.as_bytes(), value.as_bytes()) {
+                if !stated.admit_of_document(&OPENING_POLICY, id.as_bytes(), value.as_bytes()) {
                     return Err(Refused);
                 }
             }
