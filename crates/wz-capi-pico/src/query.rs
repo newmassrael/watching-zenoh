@@ -210,28 +210,20 @@ fn door_answer<'a, R>(
 /// staged or refused: `Z_ERR_GENERIC` for a query no call or keep answers by its row, `_Z_ERR_KEYEXPR_NOT_MATCH` for a reply keyed outside the query, which the
 /// responder judges in the dialect the pico ABI opens its sessions in, zenoh-pico's
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERR_KEYEXPR_NOT_MATCH`), so the door judges no
-/// key itself. The responder's other refusals are a bound it holds the reply to, which pico's
-/// `_z_send_reply` has no answer of its own for: a debug build stops on one rather than
-/// answering `Z_OK` for a reply nobody receives.
+/// key itself. Every other refusal is a reply that went to nobody, answered as pico's
+/// `_z_send_reply` answers a send that failed (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`):
+/// its link had no room for it once its wait was spent, or none for one the thread that reads the
+/// links made, which may not wait, past the replies the session holds for that link; its own bytes
+/// cannot be written; or it is past a bound of the build.
 fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZResult {
     match staged {
         Ok(()) => Z_OK,
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
-        // A reply the thread that reads the links made with no room on the query's link, which it
-        // may not wait for, past the replies the session holds for that link: told as pico's put
-        // tells a send its held transmit lock dropped. One whose own bytes cannot be written
-        // fails pico's send in its encoding.
-        Err(
-            wz_session_core::query_sink::ReplyError::NoRoom
-            | wz_session_core::query_sink::ReplyError::Unwritable,
-        ) => Z_ERR_TRANSPORT_TX_FAILED,
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
         Err(wz_session_core::query_sink::ReplyError::NoQuery) => crate::result::Z_ERR_GENERIC,
-        Err(refused) => {
-            debug_assert!(false, "the session's responder refused a reply: {refused}");
-            Z_OK
-        }
+        Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -1770,13 +1762,18 @@ pub(crate) mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::query_sink::ReplyOut;
 
-    /// A reply the thread that reads the links made with no room on the query's link, or one whose
-    /// own bytes cannot be written, answers pico's transmit failure, and one keyed outside the query
-    /// its key refusal. Turned red by a reply with no room answered `Z_OK`, which tells the program of a reply nobody receives.
+    /// A reply that went to nobody answers pico's transmit failure whatever refused it, and one
+    /// keyed outside the query its key refusal. Turned red by one answered `Z_OK`, which tells the
+    /// program of a reply nobody receives.
     #[test]
     fn a_reply_with_no_room_answers_the_transmit_failure() {
         use wz_session_core::query_sink::ReplyError;
-        for failed in [ReplyError::NoRoom, ReplyError::Unwritable] {
+        for failed in [
+            ReplyError::NoRoom,
+            ReplyError::Unwritable,
+            ReplyError::PayloadTooLarge,
+            ReplyError::StagingFull,
+        ] {
             assert_eq!(reply_code(Err(failed)), Z_ERR_TRANSPORT_TX_FAILED);
         }
         assert_eq!(

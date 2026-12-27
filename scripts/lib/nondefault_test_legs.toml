@@ -3977,6 +3977,15 @@
 "wz-capi-coop:tests::queryable:::15014106 std" = ""
 "wz-capi-coop:tests::queryable:::15014106 threads" = ""
 
+# The answers where each face sends under a place of its own and a put names its nodes: the form
+# whose reply waits in the call for its link's room, and is told of a link lost in that wait.
+"wz-capi-coop:tests::queryable:::c91acd12" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::c91acd12 face-send-places" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 listen" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 publish-targets" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 query" = ""
+"wz-capi-coop:tests::queryable:::c91acd12 queryable" = ""
+
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
 "wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"
