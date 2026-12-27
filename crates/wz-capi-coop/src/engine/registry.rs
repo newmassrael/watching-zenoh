@@ -3232,14 +3232,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// told to `finals`, for one no queryable is handed, and for a face the face table no longer
     /// holds.
     #[cfg(feature = "queryable")]
-    pub(super) fn pin_owned_query<'q>(
-        &'q mut self,
+    pub(super) fn pin_owned_query<'s, 'q: 's>(
+        &'s mut self,
         face: HeldFace,
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
         asked: &'q mut Option<wz_session_core::query::pinned::AskedQuery<'q>>,
         finals: &mut impl RequestFinals,
-    ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
+    ) -> Option<wz_session_core::query::pinned::PinnedQuery<'s>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,

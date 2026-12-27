@@ -2560,8 +2560,9 @@ static void @_link_event(z_owned_link_event_t *v, int going) {
     @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
     memcpy(v, &@_taken_link_event, sizeof *v);
 }
-// A node that answers each Scout it hears with one Hello of the first 'locators' of its two.
-static void @_answers(int s, int locators) {
+// A node that answers each Scout it hears with one Hello of the first 'locators' of its two, and tells
+// the cell by a byte to 'answered' once it has.
+static void @_answers(int s, int locators, int answered) {
     static const char *const at[] = {"tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"};
     static const uint8_t hello[] = {0x02, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3};
     uint8_t n = (uint8_t)locators;
@@ -2574,9 +2575,18 @@ static void @_answers(int s, int locators) {
     }
     for (int i = 0; i < locators; i++) @_text_of(at[i]);
     alarm(@SECONDS);
-    while (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
+    while (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0) {
         sendto(s, @_tells.said, @_tells.n, 0, (struct sockaddr *)&from, len);
+        if (write(answered, "", 1) != 1) break;
+    }
     _exit(0);
+}
+// What the record of a cell its alarm ends says of the Scouts asked: how many the node had answered.
+static char @_unheard[160];
+static void @_ends_unheard(int by) {
+    if (write(STDOUT_FILENO, @_unheard, strlen(@_unheard)) < 0) _exit(1);
+    signal(by, SIG_DFL);
+    raise(by);
 }
 static void @_hello(z_owned_hello_t *v, int locators) {
     struct sockaddr_in at;
@@ -2587,21 +2597,28 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (bind(s, (struct sockaddr *)&at, sizeof at) != 0 || getsockname(s, (struct sockaddr *)&at, &n) != 0)
         @_no_world("no-port", s);
+    int answered[2];
+    if (pipe(answered) != 0) @_no_world("no-node", -1);
     pid_t node = fork();
-    if (node == 0) @_answers(s, locators);
+    if (node == 0) @_answers(s, locators, answered[1]);
     if (node < 0) @_no_world("no-node", (int)node);
     close(s);
+    close(answered[1]);
     char where[48];
     snprintf(where, sizeof where, "udp/127.0.0.1:%u#iface=lo", (unsigned)ntohs(at.sin_port));
     z_scout_options_t o;
     memset(&o, 0, sizeof o);
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
-    o.timeout_ms = 100;
-    // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
-    // is taken; the cell's alarm ends one that never is. A cell compares values: that one Scout takes
+    // A scout ends by its clock and the node answers when it is run, so the cell scouts again once the
+    // node has answered, for twice as long, until a Hello is taken. What the cell's alarm ends says
+    // whether the node had answered: Hellos sent and none taken, or no Scout heard. A cell compares
+    // values: that one Scout takes
     // the Hello that answers it is judged on a clock of the test's own, by
     // a_scout_reads_what_arrives_while_it_waits_to_the_end_of_its_budget (wz-capi-coop).
-    for (;;) {
+    int heard = 0;
+    signal(SIGALRM, @_ends_unheard);
+    for (o.timeout_ms = 100;; o.timeout_ms *= 2) {
+        snprintf(@_unheard, sizeof @_unheard, "%s\tscouts.answered=%d\n", @_running, heard);
         z_owned_config_t c;
         z_config_default(&c);
         zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
@@ -2611,7 +2628,12 @@ static void @_hello(z_owned_hello_t *v, int locators) {
         if (told != @NONE_CAME) @_no_world("no-hello", told);
         close(@_asked[--@_askings].told[0]);
         close(@_asked[@_askings].told[1]);
+        char one;
+        if (read(answered[0], &one, 1) != 1) @_no_world("no-node", 0);
+        heard++;
     }
+    signal(SIGALRM, SIG_DFL);
+    close(answered[0]);
     kill(node, SIGKILL);
     memcpy(v, &@_taken_hello, sizeof *v);
 }
@@ -3571,6 +3593,8 @@ def _runner_selftest() -> list[str]:
         (".said[1] = sn++;", "each frame the peer says has a number of its own"),
         ("0x7c, rid++, 0x00}", "each query the peer asks has a number of its own"),
         (f"if (told != {NONE_CAME}) {_P}_no_world(\"no-hello\", told);", "a node is scouted again until it answers"),
+        (f"if (read(answered[0], &one, 1) != 1) {_P}_no_world(\"no-node\", 0);", "a node is scouted again once it has answered"),
+        (f"signal(SIGALRM, {_P}_ends_unheard);", "a Hello never taken is told apart from a Scout never answered"),
         (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
         (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
