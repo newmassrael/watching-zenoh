@@ -1259,13 +1259,13 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
-pub(crate) unsafe fn queryable_order(
+pub(crate) unsafe fn queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-    place: crate::door::OrderPlace<'_>,
-) -> Result<crate::door::OrderWritten<'_>, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1505,13 +1505,13 @@ pub(crate) const HISTORY_QUERYABLE_MOVES: crate::door::Moves =
 /// # Safety
 /// [`queryable_order`]'s.
 #[cfg(feature = "replay-cache")]
-pub(crate) unsafe fn history_queryable_order(
+pub(crate) unsafe fn history_queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-    place: crate::door::OrderPlace<'_>,
-) -> Result<crate::door::OrderWritten<'_>, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's, which are `queryable_order`'s.
     let mut order = unsafe { queryable_order(callback, options, engine, then, place) }?;
     if let Some(asked) = order.take() {

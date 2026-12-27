@@ -1254,13 +1254,13 @@ mod tests {
     };
 
     /// The order of a kind no session of these tests reaches.
-    unsafe fn unreached_order(
+    unsafe fn unreached_order<'p>(
         _callback: *mut c_void,
         _options: *const c_void,
         _engine: &EngineHold,
         _then: Option<LetGo>,
-        _place: OrderPlace<'_>,
-    ) -> Result<OrderWritten<'_>, crate::locality::FieldRefusal> {
+        _place: OrderPlace<'p>,
+    ) -> Result<OrderWritten<'p>, crate::locality::FieldRefusal> {
         unreachable!("a refused session asks the kind for no order")
     }
 
