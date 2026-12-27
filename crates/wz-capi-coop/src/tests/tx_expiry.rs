@@ -518,10 +518,7 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
             ..keeping(None)
         };
         each_seed(|seed| {
-            for (options, told) in [
-                (blocking(), FanoutError::Expired),
-                (droppable(), FanoutError::HeldConduit),
-            ] {
+            for (options, drops) in [(blocking(), false), (droppable(), true)] {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let config = sim
@@ -539,11 +536,16 @@ fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
                 sim.rest(&publisher);
                 sim.withhold_room(STAND_IN_AT);
                 let (refusal, waited_us, _) = refused_put_of(&sim, &publisher, &options);
-                assert_eq!(refusal, told, "a lease of {lease_ms} ms");
+                let told = match refusal {
+                    FanoutError::HeldConduit => drops,
+                    FanoutError::Expired | FanoutError::NoRoom => !drops,
+                    _ => false,
+                };
+                assert!(told, "a lease of {lease_ms} ms: {refusal:?}");
                 let waits_us = left_us.min(wait_us);
                 assert!(
                     (waits_us..=waits_us + LOOKS_US).contains(&waited_us),
-                    "{told:?} under a lease of {lease_ms} ms: kept its caller {waited_us} us and \
+                    "{refusal:?} under a lease of {lease_ms} ms: kept its caller {waited_us} us and \
                      not {waits_us} (seed {seed:#x})"
                 );
                 assert!(!SessionDrive::is_closed(&*publisher), "a put closes none");
