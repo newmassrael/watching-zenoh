@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A first link of a session writes the front of six rows that lie far apart, and where in a page each front fell was the sum of whatever the plan laid out before it, so rows grown by about a kilobyte took two pages that held no new byte. The plan now chooses the place: the peers' pools and the first link's receive buffer and transmit slot meet on one page, the engine's rows and the first program link's queue on another, whatever lies ahead of them. A room of a page less one span lies ahead of each run and the run is moved back into it once every row is laid out. The first page is shared by the batch: the slot lies on it whole where the pools keep 256 bytes beside it, and else by room for a Put of 1500 payload bytes, so the first record a link sends writes no page more. Of a listener's two receive buffers the second lies past the transmit slots. The process's dictionary of key ids starts on the page of its pools' marks, where it took two of its own. The compiler counts the pages an open and its first link write past the session's image, and a row that would push one over a page's end fails the build. AO-warm-pages, a step of the structural replacement AO-one-place.
+'''
+changes = '''
+- crates/wz-capi-coop/src/arena.rs: ArenaPlan::place_on_pages places the two runs, TransportRows::meeting shares the first page by the batch and LaidPlan::opened_pages counts them; ArenaPart::EngineRowRoom is new, LinkBufferRoom lies ahead of the peers' pools; place_link_buffers, which placed a dialling session's buffers alone, is deleted
+- crates/wz-capi-coop/src/engine.rs, engine/open/region.rs: Session::OPEN_PAGES is the count, held to OPEN_PAGES_MOST as the open is compiled
+- crates/wz-capi-coop/src/engine/table_rows.rs: PAGE_END says where in a page the engine's rows end
+- crates/wz-session-core/src/bounded.rs, byte_cells.rs, link/records.rs: At::ahead, and counted cells that lie apart (CountedByteCells::apart, LinkRows::laid_apart)
+- crates/wz-capi-pico/src/process_pool.rs: the dictionary starts on the page of the pools' marks
+- crates/wz-capi-pico/tests/system/files/region_pages.rs: two joined sessions are held to their pages in all and apart from their bodies; the dialler's count apart is 2 where it was 1, its pages in all the same 6
+- docs/size/steps/listener-face-at-open.md 8.23, deploy/size-steps/register/AO-warm-pages.toml: the step
+'''
+verification = '''
+- cargo test -p wz-capi-coop with host-pages, app-transport and the single-threaded form's features, --lib arena:: table_rows image_layout a_gets_first_rows print_the_words_the_opens: exit 0, 138 passed
+- cargo test -p wz-capi-pico --test wz_capi_pico_system two_sessions_hold_no_more_pages, in two forms of the program's transport: exit 0, 1 passed in each. Read off the page map, listener and dialler hold 8 and 6 pages once joined and 10 and 7 once running, where the form of one of them held 9 and 6, and 13 and 8, before
+- the static gates of scripts/lib and wz-verify, and land_preflight --tip: exit 0
+'''
+carry = '''
+- The pages of the release build have not been read; those of the test build have
+- At a batch of 2048 the slot and the receive buffer are longer than a page, so a record past 1564 bytes writes one page more
+- Where each link has a receive buffer of its own and a session holds more than two, the rings lie past the buffers and not on the first page
+- A session's fixed pages, where two large arrays meet, are not lowered by this step; they are the heads-first steps' to take
+- Where the memory commits its pages in parts, the two rooms are committed at the open and not written
+'''
