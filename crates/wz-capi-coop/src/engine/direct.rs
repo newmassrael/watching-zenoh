@@ -12794,7 +12794,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         let left_us = core.left_us(faces_due_us).min(most_us);
         // Such a session listens on no port, so no port's stack keeps a timer of its own.
-        let (session_us, _, beside, left_out) = core.own_waits(rows, lent);
+        let (session_us, _, beside, left_out, _) = core.own_waits(rows, lent);
         drop((held, waiting));
         let bound_us = left_us.min(session_us);
         if bound_us == 0 {
@@ -14261,17 +14261,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // put.
             #[cfg(feature = "listen")]
             core.hold_ports_while_handshaking();
-            let faces = own.room.len();
-            let (session_us, ports_stack_us, beside, mut look) =
+            let (session_us, ports_stack_us, beside, mut look, dials) =
                 core.own_waits(&mut own.room, lent);
-            // A dial's answer is the one entry of the session's half that names a face's row and
-            // waits for no input.
-            let dials = Self::DIALS_ANSWER
-                && own
-                    .room
-                    .iter()
-                    .skip(faces)
-                    .any(|entry| !entry.input && entry.face_row().is_some());
             // The session's wake is an entry as its ports' are, kept with them. One left out for
             // want of room bounds the wait at a look where rows are lent, whose give-back the wake
             // tells.
@@ -14279,7 +14270,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             look |= beside.is_some() && !wakes && !lent.none();
             // Kept for the waits after this one where each of them would be put again as it is: no
             // group's input, no dial's answer, no port asked at each step or timed by its stack, and a wake
-            // to end the wait at a change.
+            // to end the wait at a change. The answer of a dial whose row is lent is left out, and no
+            // move of the links tells the row's coming back.
             // With one thread nothing moves them while the read waits, so no wake is needed;
             // a wait bounded at a look for want of one is put anew.
             #[cfg(not(feature = "threads"))]
@@ -14294,7 +14286,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(feature = "group")]
             let keeps = keeps && !self.joins_groups;
-            own.waits.set(SessionWaits::DIALS_NAMED, keeps && dials);
+            own.waits
+                .set(SessionWaits::DIALS_NAMED, keeps && dials && lent.none());
             own.waits.set(SessionWaits::KEPT, keeps && !dials);
             // A look beside held input lasts no time, and a read that makes one goes on to its pass.
             if looks {

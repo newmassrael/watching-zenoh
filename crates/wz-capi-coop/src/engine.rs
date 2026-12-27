@@ -14393,13 +14393,14 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// wait lasts for the session's sake (the config's bound of a wait for input, a group's tick
     /// where a group's stack gives no wait), the time left on the earliest timer a port's stack
     /// keeps of its own (`u64::MAX` where none does), the session's wake waited on beside the
-    /// entries, and whether an entry was left out for want of room or a port gives no wait, which
-    /// bounds the wait at a look. Under the session's lock, by the reader in the seat.
+    /// entries, whether an entry was left out for want of room or a port gives no wait, which
+    /// bounds the wait at a look, and whether a dial under way names its answer, one whose row is
+    /// `lent` and whose entry is left out among them. Under the session's lock, by the reader in the seat.
     fn own_waits(
         &mut self,
         rows: &mut WaitRows,
         lent: impl RowsLent,
-    ) -> (u64, u64, Option<LinkWait>, bool);
+    ) -> (u64, u64, Option<LinkWait>, bool, bool);
 
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
@@ -14583,7 +14584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         rows: &mut WaitRows,
         lent: impl RowsLent,
-    ) -> (u64, u64, Option<LinkWait>, bool) {
+    ) -> (u64, u64, Option<LinkWait>, bool, bool) {
         let bound = u64::from(self.engine.config.idle_wait_ms).saturating_mul(1_000);
         // A group whose stack gives no wait for its input is looked at on its tick.
         #[cfg(feature = "group")]
@@ -14610,13 +14611,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .as_ref()
                 .and_then(crate::scout_answer::ScoutAnswer::input),
         );
-        let (look, stack_us) = self.engine.transport.links.put_session_waits(
+        let (look, stack_us, dialling) = self.engine.transport.links.put_session_waits(
             rows,
             WaitedFaces::beside(&self.faces, lent),
             others,
             beside.is_some(),
         );
-        (most_us, stack_us, beside, look)
+        (most_us, stack_us, beside, look, dialling)
     }
 
     #[cfg(feature = "group")]
