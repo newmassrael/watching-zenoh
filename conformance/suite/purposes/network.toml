@@ -91,6 +91,30 @@ when = "The LT sends a Push on a key of b whose last chunk is three characters, 
 then = "The UT indicates a sample on the key of the first, and the LT reads a Push whose wire expression stands for the key of the second, of the same bytes."
 
 [[purpose]]
+id = "TP-PUSH-7"
+asks = [
+    { of = "B-NET-5", words = ["The timestamp extension ... M = 0.", "Its bytes are ... that many bytes."] },
+    { of = "B-PUSH-1", words = ["timestamp 0x2,", "timestamp stack 0x7 a byte sequence with M = 0"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b that has the extensions QoS, timestamp and timestamp stack."
+then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-PUSH-8"
+asks = [
+    { of = "B-NET-6", words = ["The node id extension ... that sends it."] },
+    { of = "B-PUSH-1", words = ["node id 0x3,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b that has the node id extension (id 0x3, M set) of the value 0."
+then = "The UT indicates the sample of the Push."
+
+[[purpose]]
 id = "TP-ZENC-1"
 asks = [
     { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
@@ -280,6 +304,30 @@ when = "lt1 closes its session, and once its link has ended lt2 establishes one 
 then = "The next sample the UT indicates is on c/b."
 
 [[purpose]]
+id = "TP-DECL-14"
+asks = [
+    { of = "B-DECL-4", words = ["token declaration: ... the wire expression"] },
+    { of = "B-DECL-2", words = ["token 0x06 and 0x07"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "A session is established."
+when = "The UT declares 20 liveliness tokens, on a/b, a/a/b and so on, each a chunk longer than that before it, and undeclares none."
+then = "The LT reads a Declare of each token, on its key and under another entity id than the first and than the one before it."
+
+[[purpose]]
+id = "TP-DECL-15"
+asks = [
+    { of = "B-DECL-1", words = ["(QoS 0x1, timestamp 0x2, node id 0x3)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under the expression id 7, in a Declare that has the extensions QoS, timestamp and node id, the last of the value 0; then it sends a Push whose key scope is 7, M set, and whose suffix is /b, and one on a/b written whole."
+then = "The UT indicates the sample of the first Push, then that of the second."
+
+[[purpose]]
 id = "TP-REQ-1"
 asks = [
     { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
@@ -465,6 +513,43 @@ when = "The LT sends the Requests 1 to 20 on a/b, each once the UT is indicated 
 then = "The UT indicates a query of each Request, and of each the LT reads one Response and then one ResponseFinal, and nothing of a Request before its query is answered or after it is ended."
 
 [[purpose]]
+id = "TP-REQ-16"
+asks = [
+    { of = "B-RESP-4", words = ["A Response ... different ids."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b 30 times, each once the LT has read the Request of the get before; the LT then answers the last Request with one Response and one ResponseFinal of its id, and after it the first."
+then = "The LT reads a Request of each get, the last of another id than the first, and the UT indicates the reply and the end of the last get, then those of the first."
+
+[[purpose]]
+id = "TP-REQ-17"
+asks = [
+    { of = "B-REQ-1", words = ["QoS 0x1, timestamp 0x2,", "budget id 0x5 a 64-bit integer", "timestamp stack 0x7"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b that has the extensions QoS, timestamp, budget and timestamp stack."
+then = "The UT indicates the query."
+
+[[purpose]]
+id = "TP-REQ-18"
+asks = [
+    { of = "B-NET-6", words = ["The node id extension ... that sends it."] },
+    { of = "B-REQ-1", words = ["node id 0x3"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b that has the node id extension (id 0x3, M set) of the value 0."
+then = "The UT indicates the query."
+
+[[purpose]]
 id = "TP-QUERY-1"
 asks = [
     { of = "B-QUERY-1", words = ["P (bit 6, parameters follow)", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
@@ -512,6 +597,18 @@ primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "GET"]
 with = "A session is established, and the UT has declared a queryable on c/d."
 when = "The LT sends a Request on c/d whose Query has a body of the encoding id 0 and a payload. The UT then gets a/b with a body, and the LT sends the bytes of the body it reads in a Request on c/d."
 then = "The UT indicates the first query with the payload of the LT and the second one with the body it gave its get."
+
+[[purpose]]
+id = "TP-QUERY-5"
+asks = [
+    { of = "B-QUERY-1", words = ["source info id 0x1 byte sequence,", "and attachment id 0x5 byte sequence,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b whose Query has a source info and an attachment."
+then = "The UT indicates the query."
 
 [[purpose]]
 id = "TP-REPLY-1"
@@ -565,6 +662,44 @@ when = "The UT gets a/* and each link brings a Request of it; lt1 answers its ow
 then = "The UT indicates the reply on a/b, then that on a/c, and then the end of the get."
 
 [[purpose]]
+id = "TP-REPLY-5"
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established whose batch size has room for 2000 bytes and more, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with request id 5; the UT replies to the query it is indicated with 2000 bytes, then ends it."
+then = "The LT reads one Response of request id 5 that holds the 2000 bytes, then one ResponseFinal of request id 5."
+
+[[purpose]]
+id = "TP-REPLY-6"
+asks = [
+    { of = "B-RESP-4", words = ["A Response or a ResponseFinal is of the query whose Request had its id"] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose Put is of 2000 bytes, and one ResponseFinal of its id."
+then = "The UT indicates one reply of the 2000 bytes, and then the end of the get."
+
+[[purpose]]
+id = "TP-REPLY-7"
+asks = [
+    { of = "B-RESP-1", words = ["(QoS 0x1 ... timestamp stack 0x7)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/b."
+when = "The LT answers the Request it reads with one Response that has the extensions QoS, timestamp, responder id and timestamp stack, and with one ResponseFinal of its id."
+then = "The UT indicates the reply, then the end of the get."
+
+[[purpose]]
 id = "TP-NOAM-1"
 asks = [
     { of = "B-NOAM-1", words = ["A network OAM: ... and flag Z.", "Then the OAM id ... by its encoding."] },
@@ -575,6 +710,23 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends one Frame of three network OAMs of the id 0x7000 and a Push on a/b, the bodies of the OAMs a unit, a 64-bit integer and a byte sequence, and the last with an extension."
 then = "The first sample the UT indicates is that of the Push."
+
+[[purpose]]
+id = "TP-RSV-1"
+asks = [
+    { of = "B-FRAME-1", words = ["bit 6 reserved"] },
+    { of = "B-DECL-1", words = ["bit 6 reserved"] },
+    { of = "B-RESP-2", words = ["bits 6 and 5 reserved"] },
+    { of = "B-REPLY-1", words = ["bit 6 reserved."] },
+    { of = "B-DEL-1", words = ["bit 6 reserved."] },
+    { of = "B-ERR-1", words = ["bit 5 reserved."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, the UT has declared a queryable on a/b, and it has been indicated the query of a Request on a/b."
+when = "The UT replies to the query with a value, with a Del and with an error, and ends it; the LT then sends a Request on e/f."
+then = "The LT reads a Declare, a Reply, a Del, an Err and a ResponseFinal, and in none of them, nor in a Frame, is a reserved bit set."
 
 [[purpose]]
 id = "TP-ERR-1"

@@ -771,6 +771,36 @@ An address passed to at a refusal is still begun under `step_dial`: a host of se
 keeps the old depth there. The target of the second session's open is below 3,096 bytes; it is
 not measured yet.
 
+### 8.15 DL-4: a link's session is built before it is begun
+
+With DL-3 in, the deepest call of that open is the InitSyn's **M** (`eeb0180ee93`, 3,160 bytes, the second session):
+`place_link_session` lies under the frame's making and sending with 752 bytes. The frame was sent from inside the building:
+the session's record was written in its place and its machine stepped into its role in one body
+(`LinkSession::init_in`), under everything the link is built from.
+
+| what the 752 bytes hold | who reads it once the InitSyn leaves |
+|---|---|
+| the row, its slot, the hold of its place | the caller, which has them |
+| the link the dial made, the endpoint and the node it was made for, the parameters' place | the building |
+| the calls the link's session is given, its bounds, the words its row lends it | the building |
+| the record's fields on their way to their places, the waits and the halves handed back | the building, and the row, which keeps them |
+
+Nothing in it is wanted under that send, so nothing in it is moved to another place: the building returns, and the
+caller begins the session after it.
+
+| what | how |
+|---|---|
+| a session built | `LinkSession::init_in`: the machine initialised, in no role, nothing sent |
+| a session begun | `LinkSession::begin`, by the owner of the record: `begin_handshake` once the row holds the link whole |
+| a pump | builds and begins in one call, as before: its loop owns the record |
+| the build whose first step begins the session | the same body, `activate`, at that step |
+| deleted | the role handed to the building, the machine's steps in it, `PlacedWire::record` |
+
+What the building tells the session's tables of the link, and the gates it closes until the link's Open, now stand
+before the link's first frame leaves, not after it. A link the building refuses has sent nothing.
+
+Estimated at 2,400 to 2,500 bytes for this chain. The peak is then another's, at about 3,000; neither is measured yet.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

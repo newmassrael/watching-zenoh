@@ -3382,3 +3382,23 @@ change = "Ia38bbc36b9e5dd54e353b9db98399b2926263000"
 [[landed]]
 step = "DRX-64"
 change = "I477e187651425067de90799ef79ca08e8804c9f6"
+
+[[landed]]
+step = "TL-3b"
+change = "I5627ac9b890dc9d958ad522e1b721d37b09bbb9c"
+
+[[landed]]
+step = "DRX-71"
+change = "I092cee0ca43306336b75acb90d95bb16a48a2962"
+
+[[landed]]
+step = "DL-4"
+change = "Ic40a4d2005544a37516dee664542622bf07456eb"
+
+[[landed]]
+step = "DR-5"
+change = "I6e90baa3b61e9c73afa2820bda2368ae140375da"
+
+[[landed]]
+step = "EO-1"
+change = "I9ada1a3c9fdffc40337714af3948b4bffa2c7446"

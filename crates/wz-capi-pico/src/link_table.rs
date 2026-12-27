@@ -34,10 +34,9 @@ use wz_session_core::key_catalogue::EntityId;
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
+use crate::config::{stating, ConfigState};
 use crate::link_sets::{restriction_of, zext_link_set_t};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 
 /// How many sets a table numbers: a number is a byte, 0 naming none.
 pub(crate) const MOST_SETS: usize = u8::MAX as usize;
@@ -268,35 +267,32 @@ pub unsafe extern "C" fn zext_config_set_link_sets(
     sets: *const zext_link_set_t,
     count: usize,
 ) -> ZResult {
-    guarded(|| {
-        // SAFETY: the caller's: `config` is null or a live loaned config.
-        if config.is_null() || unsafe { (*config).handle.is_null() } {
-            return Z_ERR_NULL;
-        }
-        // SAFETY: as above, and not null here.
-        let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
+    let change = |state: &mut ConfigState| {
         if count == 0 {
             state.link_sets = LinkSets::EMPTY;
-            return Z_OK;
+            return Ok(());
         }
         if sets.is_null() {
-            return Z_ERR_NULL;
+            return Err(Z_ERR_NULL);
         }
         if count > MOST_SETS
             || lent(sets, count)
                 .iter()
                 .any(|set| restriction_of(set).is_err())
         {
-            return Z_EINVAL;
+            return Err(Z_EINVAL);
         }
         state.link_sets = LinkSets::Lent { sets, count };
-        Z_OK
-    })
+        Ok(())
+    };
+    // SAFETY: the caller's: `config` is null or a live loaned config.
+    unsafe { stating(config, change) }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::result::Z_OK;
 
     /// `state` as the loaned config the door is handed.
     fn loaned(state: &mut ConfigState) -> z_loaned_config_t {

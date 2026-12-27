@@ -1,0 +1,409 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-REPLY-5, in CF-UC-IUT-DIALS: it does as TP-REQ-1's, with a reply of 2000
+  bytes, which the batch size it states has room for.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-component" name="tp_reply_5_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_close.scxml" as="SendClose"/>
+  <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
+  <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
+  <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
+  <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/confirm_ok_of.scxml" as="ConfirmOkOf"/>
+  <sce:import kind="test-template" src="../templates/observations_lost.scxml" as="ObservationsLost"/>
+  <sce:import kind="test-template" src="../templates/send_queryable_declare.scxml" as="SendQueryableDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_request.scxml" as="SendRequest"/>
+  <sce:import kind="test-template" src="../templates/query_of.scxml" as="QueryOf"/>
+  <sce:import kind="test-template" src="../templates/send_query_reply.scxml" as="SendQueryReply"/>
+  <sce:import kind="test-template" src="../templates/send_query_end.scxml" as="SendQueryEnd"/>
+  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="WirePort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_LT_LOCATORS" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_BATCH_UNICAST" sce:type="uint16" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="close_reason" sce:type="uint8" expr="0"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="queryable" sce:type="uint64" expr="2"/>
+    <data id="query" sce:type="uint64" expr="3"/>
+    <data id="next_query" sce:type="uint64" expr="4"/>
+    <data id="sn" sce:type="uint64" expr="1"/>
+    <data id="request_id" sce:type="uint32" expr="5"/>
+    <data id="next_request_id" sce:type="uint32" expr="6"/>
+    <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
+    <data id="key" sce:type="string[256]" expr="'a/b'"/>
+    <data id="selector" sce:type="string[255]" expr="'a/b'"/>
+    <data id="payload" sce:type="bytes[4096]" expr="'0000-0001-0002-0003-0004-0005-0006-0007-0008-0009-0010-0011-0012-0013-0014-0015-0016-0017-0018-0019-0020-0021-0022-0023-0024-0025-0026-0027-0028-0029-0030-0031-0032-0033-0034-0035-0036-0037-0038-0039-0040-0041-0042-0043-0044-0045-0046-0047-0048-0049-0050-0051-0052-0053-0054-0055-0056-0057-0058-0059-0060-0061-0062-0063-0064-0065-0066-0067-0068-0069-0070-0071-0072-0073-0074-0075-0076-0077-0078-0079-0080-0081-0082-0083-0084-0085-0086-0087-0088-0089-0090-0091-0092-0093-0094-0095-0096-0097-0098-0099-0100-0101-0102-0103-0104-0105-0106-0107-0108-0109-0110-0111-0112-0113-0114-0115-0116-0117-0118-0119-0120-0121-0122-0123-0124-0125-0126-0127-0128-0129-0130-0131-0132-0133-0134-0135-0136-0137-0138-0139-0140-0141-0142-0143-0144-0145-0146-0147-0148-0149-0150-0151-0152-0153-0154-0155-0156-0157-0158-0159-0160-0161-0162-0163-0164-0165-0166-0167-0168-0169-0170-0171-0172-0173-0174-0175-0176-0177-0178-0179-0180-0181-0182-0183-0184-0185-0186-0187-0188-0189-0190-0191-0192-0193-0194-0195-0196-0197-0198-0199-0200-0201-0202-0203-0204-0205-0206-0207-0208-0209-0210-0211-0212-0213-0214-0215-0216-0217-0218-0219-0220-0221-0222-0223-0224-0225-0226-0227-0228-0229-0230-0231-0232-0233-0234-0235-0236-0237-0238-0239-0240-0241-0242-0243-0244-0245-0246-0247-0248-0249-0250-0251-0252-0253-0254-0255-0256-0257-0258-0259-0260-0261-0262-0263-0264-0265-0266-0267-0268-0269-0270-0271-0272-0273-0274-0275-0276-0277-0278-0279-0280-0281-0282-0283-0284-0285-0286-0287-0288-0289-0290-0291-0292-0293-0294-0295-0296-0297-0298-0299-0300-0301-0302-0303-0304-0305-0306-0307-0308-0309-0310-0311-0312-0313-0314-0315-0316-0317-0318-0319-0320-0321-0322-0323-0324-0325-0326-0327-0328-0329-0330-0331-0332-0333-0334-0335-0336-0337-0338-0339-0340-0341-0342-0343-0344-0345-0346-0347-0348-0349-0350-0351-0352-0353-0354-0355-0356-0357-0358-0359-0360-0361-0362-0363-0364-0365-0366-0367-0368-0369-0370-0371-0372-0373-0374-0375-0376-0377-0378-0379-0380-0381-0382-0383-0384-0385-0386-0387-0388-0389-0390-0391-0392-0393-0394-0395-0396-0397-0398-0399-'"/>
+    <data id="responses" sce:type="uint32" expr="0"/>
+    <data id="finals" sce:type="uint32" expr="0"/>
+    <data id="intact" sce:type="bool" expr="false"/>
+    <data id="late" sce:type="bool" expr="false"/>
+    <data id="stray" sce:type="bool" expr="false"/>
+    <data id="ended" sce:type="bool" expr="false"/>
+    <data id="expressions" sce:type="uint32" expr="0"/>
+    <data id="expr_id" sce:type="uint16" expr="0"/>
+    <data id="expr_text" sce:type="string[256]" expr="''"/>
+    <data id="stands" sce:type="string[512]" expr="''"/>
+  </datamodel>
+  <state id="greeting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="done">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="done">
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
+    </transition>
+  </state>
+  <state id="opening">
+    <onentry>
+      <assign location="seq" expr="1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenClient"
+            sce:template-args="seq X_LT_LOCATORS"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="link" sce:test-template="InitSyn" target="acking">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" target="closing">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the link opened with no InitSyn'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester answered the open before the link carried a batch'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive" reason="'no batch on the link'"/>
+    </transition>
+  </state>
+  <state id="acking">
+    <onentry>
+      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendInitAck"
+            sce:template-args="resolution T_BATCH_UNICAST"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="link" sce:test-template="OpenSynAny" target="accepting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" target="closing">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the message after the InitAck is no OpenSyn'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open ended with no OpenSyn'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'no OpenSyn followed the InitAck'"/>
+    </transition>
+  </state>
+  <state id="accepting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAck"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session"
+                target="declaring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'the open did not end after the OpenAck'"/>
+    </transition>
+  </state>
+  <state id="declaring">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryableDeclare"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq queryable"
+                target="requesting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no queryable'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="requesting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendRequest"
+            sce:template-args="sn request_id key"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="QueryOf" sce:template-args="queryable query selector"
+                target="replying">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the indication is not that of the query on a/b'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="fail" reason="'no indication of the query'"/>
+    </transition>
+  </state>
+  <state id="replying">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryReply"
+            sce:template-args="seq query keyexpr payload"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="ending">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not reply'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="ending">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryEnd"
+            sce:template-args="seq query"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="following">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not end the query'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="following">
+    <onentry>
+      <assign location="sn" expr="sn + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendRequest"
+            sce:template-args="sn next_request_id key"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="QueryOf" sce:template-args="queryable next_query selector"
+                target="finishing">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the indication is not that of the second query'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no indication of the second query'"/>
+    </transition>
+  </state>
+  <state id="finishing">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryEnd"
+            sce:template-args="seq next_query"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
+                target="reading">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not end the second query'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="reading">
+    <onentry>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="ended &amp;&amp; stray" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'a Response or a ResponseFinal of an id with none to send'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; late" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'a Response of the id 5 came after its ResponseFinal'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; responses !== 1" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the Request 5 was not answered with one Response'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; finals !== 1" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the Request 5 was not ended with one ResponseFinal'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; stands === '' &amp;&amp; expressions > 1" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'its key names one of several declared expressions, which the case does not hold'"/>
+    </transition>
+    <transition cond="ended &amp;&amp; stands === 'a/b' &amp;&amp; intact" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition cond="ended" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail" reason="'the Response does not carry the reply on a/b'"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_keyexpr">
+                <assign location="expressions" expr="expressions + 1"/>
+                <if cond="network.arm.declaration.arm.key.scope === 0 &amp;&amp; network.arm.declaration.arm.key.suffix !== null">
+                  <assign location="expr_id" expr="network.arm.declaration.arm.expr_id"/>
+                  <assign location="expr_text" expr="network.arm.declaration.arm.key.suffix.value"/>
+                </if>
+              </if>
+            </if>
+            <if cond="network.arm.arm === network_message_arm_tag.response">
+              <if cond="network.arm.request_id === request_id">
+                <assign location="responses" expr="responses + 1"/>
+                <if cond="finals > 0">
+                  <assign location="late" expr="true"/>
+                </if>
+                <assign location="stands" expr="''"/>
+                <if cond="network.arm.key.scope === 0 &amp;&amp; network.arm.key.suffix !== null">
+                  <assign location="stands" expr="network.arm.key.suffix.value"/>
+                </if>
+                <if cond="network.arm.header_m &amp;&amp; network.arm.key.scope !== 0 &amp;&amp; network.arm.key.scope === expr_id">
+                  <assign location="stands" expr="expr_text"/>
+                  <if cond="network.arm.key.suffix !== null">
+                    <assign location="stands" expr="expr_text + network.arm.key.suffix.value"/>
+                  </if>
+                </if>
+                <if cond="network.arm.body.arm.arm === response_body_arm_tag.reply">
+                  <if cond="network.arm.body.arm.body.arm.arm === data_body_arm_tag.put">
+                    <assign location="intact" expr="network.arm.body.arm.body.arm.payload === payload"/>
+                  </if>
+                </if>
+              </if>
+              <if cond="network.arm.request_id !== request_id">
+                <assign location="stray" expr="true"/>
+              </if>
+            </if>
+            <if cond="network.arm.arm === network_message_arm_tag.response_final">
+              <if cond="network.arm.request_id === request_id">
+                <assign location="finals" expr="finals + 1"/>
+              </if>
+              <if cond="network.arm.request_id === next_request_id">
+                <assign location="ended" expr="true"/>
+              </if>
+              <if cond="network.arm.request_id !== request_id &amp;&amp; network.arm.request_id !== next_request_id">
+                <assign location="stray" expr="true"/>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="fail" reason="'no ResponseFinal of the second Request'"/>
+    </transition>
+  </state>
+  <state id="closing">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendClose"
+            sce:template-args="close_reason"/>
+      <sce:start-timer timer="t_settle"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="resetting">
+      <sce:stop-timer timer="t_settle"/>
+    </transition>
+    <transition sce:timeout="t_settle" target="done"/>
+  </state>
+  <state id="settling">
+    <onentry>
+      <sce:start-timer timer="t_settle"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="resetting">
+      <sce:stop-timer timer="t_settle"/>
+    </transition>
+    <transition sce:timeout="t_settle" target="done"/>
+  </state>
+  <state id="resetting">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
+            sce:template-args="seq"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
+                target="done">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut"/>
+    <transition sce:timeout="t_answer" target="done"/>
+  </state>
+  <final id="done"/>
+</scxml>
