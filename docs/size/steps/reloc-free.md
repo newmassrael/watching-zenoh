@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF5)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF2b, SF5, RP-1)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1575,6 +1575,22 @@ the whole line is gone.
   | `TablesAtOpen::admit` | 880 | about 300 |
   | the deepest question under it | 56 to 200 | the same |
 
+- **SF2b, the engine prepared under no assembly's frame.** The assembly moved all an open states
+  into its own frame and prepared the engine beneath it, so the two deepest frames stood at once:
+  `prepare_over` 912 and `assemble_stated` 992 (M, `892e2b20e2e`). What the engine is made of now
+  lies apart from what the session states, each in the open's room; the engine is prepared in a
+  frame that returns before the assembly's stands. The deepest chain of a first session in one
+  thread was 3,000 B with a watch and 3,096 of a composed one, and a second session's 3,000 with a
+  listed set (M, `eeb0180ee93`); 2,840, 2,936 and 2,840 are left (M, `65297e2cefd`), the new
+  frame being 832.
+  An open whose endpoints are all tcp, with one listener at most and nothing stated that an open
+  judges, asks the gossip of its role and its tables alone, and no longer enters `read_asked`:
+  17 lines and 176 instructions (M, `eeb0180ee93`), about 13 and 150 of them saved (E).
+- **RP-1, a paced replay's next turn is its face's alone.** The turn's instant lay in the face's row
+  and again in the session's ledger, so each paced turn was preceded by a look that found nothing
+  and followed by a bookkeeping that had none to do. The face's row now takes its own turn at its
+  own instant, and the ledger falls due by the gets alone. A turn that spent its burst moves no
+  link's count. About 130 to 300 data lines of a second session that settles (E, not measured).
 - **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
   by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
   text was read twice. One loop now asks before each value whether the text is the last row's: it
