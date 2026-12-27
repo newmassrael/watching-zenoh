@@ -4,13 +4,13 @@ is spoken on within the smaller of the two leases. A dialled link held its peer 
 so a peer that spoke by its own longer lease and sent nothing else was let go while it was alive, and
 an accepted link was spoken on by the peer's lease whichever was smaller. A group's member is held for
 the lease its JOIN stated, past the group's own. Two ends that state one lease see no change; a peer
-that states a longer one and dies is let go after the lease it stated. The session policy `link-lease`
-is retired, and its values `dialler-adopts` and `peers` with it: a program that states it by name,
-through zext_config_set_policy or in a config document, is answered as for any policy the library does
-not know, Z_ERR_CONFIG_INVALID_VALUE, and its name is never given to another policy.
+that states a longer one and dies is let go after the lease it stated. The session policy
+`link-lease` is retired, and its values `dialler-adopts` and `peers` with it: a program that states it
+by name, through zext_config_set_policy or in a config document, is answered as for any policy the
+library does not know, Z_ERR_CONFIG_INVALID_VALUE, and its name is never given to another policy.
 '''
 change = "meaning"
 reason = '''
-the owner ruled that a defect of zenoh-pico is not to be followed (2026-12-24) and that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note (2026-12-26). A lease states how long its sender may stay silent, so a receiver that holds the sender for less ends a live link.
+the owner's word, 2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해», which is of putting the public ABI that already exists into the right structure. The lease a link is held for follows the lease its peer said, link by link, so nothing is left to choose.
 '''
 approved_by = "the owner, 2026-12-26"
