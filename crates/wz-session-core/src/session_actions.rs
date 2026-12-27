@@ -15103,26 +15103,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.write_wire(out)
             }
         };
-        // One message for the pair and for `message` alone, so the frame holds one.
+        // One message for the pair and for `message` alone, the caller's with its body changed where
+        // it is a pair: a message made of the other's fields is a copy of each of them.
         #[cfg(wz_key_beside)]
-        let message = crate::transport_tx::OutboundMessage {
-            outbound: crate::transport_tx::Outbound {
-                #[cfg(feature = "link-loss-count")]
-                conduit: crate::transport_tx::Conduit {
-                    rides: match beside {
-                        Some(_) => crate::send_place::Rides::Pair,
-                        None => message.outbound.conduit.rides,
-                    },
-                    ..message.outbound.conduit
-                },
-                ..message.outbound
-            },
-            body: match beside {
-                Some(_) => crate::tx_buf::WireWriter::new(&both),
-                None => alone,
-            },
-            ..message
-        };
+        let mut message = message;
+        #[cfg(wz_key_beside)]
+        if beside.is_some() {
+            #[cfg(feature = "link-loss-count")]
+            {
+                message.outbound.conduit.rides = crate::send_place::Rides::Pair;
+            }
+            message.body = crate::tx_buf::WireWriter::new(&both);
+        }
         #[cfg(not(wz_key_beside))]
         let _ = beside;
         let sent = self.dispatch_network_message_of(DispatchStage::FRESH, &message);
@@ -16727,6 +16719,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "declare-queryable",
         feature = "declare-token"
     ))]
+    // In its caller, which writes one declaration: a frame of its own would hold the parts again.
+    #[inline(always)]
     pub fn send_declare_entity_in(
         &self,
         kind: DeclaredKind,

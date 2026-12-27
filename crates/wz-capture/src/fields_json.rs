@@ -4640,7 +4640,9 @@ fn push_payload_block<W: DocOut>(
 /// meanings that send a reader to opposite places, and this document could not
 /// tell them apart: the message referenced an id nothing in its session ever
 /// declared (`no_declaration`), or this capture never saw the flow's handshake
-/// so the declaration may be one link over (`no_session`). That split is the
+/// so the declaration may be one link over (`no_session`). (A third since field
+/// revision 106, `declaration_let_go`: the declaration went with a row that is gone,
+/// and the byte ceiling took it.) That split is the
 /// acceptance the consumer who filed item 702 derived; the census document has
 /// carried it since R2457 and this is the document a consumer walking MESSAGES
 /// reads.

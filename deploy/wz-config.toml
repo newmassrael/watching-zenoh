@@ -4814,7 +4814,7 @@ kconfig = "WZ_LIMIT_KEY_ARENA_BYTES"
 kind = "parameter"
 range = [1, 4294967291]
 on_heap = "quota"
-default = 11984
+default = 4194304
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -4830,8 +4830,11 @@ peer declares to it. A key takes 8 bytes and its length, rounded up to 4, and
 rows that name the same key share its block. It is a budget of key text, not a
 block for each row: a declaration of the session whose key finds no room is
 refused with an out-of-memory error, as one that finds its table full is; one a
-peer sends is dropped and counted. A key given back is taken again. It must be
-at least 1.
+peer sends is dropped and counted. A key given back is taken again. An open
+reserves the arena's addresses and writes none of it: a page is taken as keys
+first reach it. On Windows, which charges memory as it is committed, the bytes
+past the first 11,984 are committed only then, and a key whose page the system
+refuses is refused as one that finds no room. It must be at least 1.
 '''
 
 [limit.pico]
@@ -4840,7 +4843,11 @@ reason = "zenoh-pico keeps the text of each key expression on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds a key of about 40 bytes for each of the 65,535 ids a peer may name a key expression by on the wire, in blocks of 64 bytes on a 64-bit host, and an open writes none of it."
+
+[limit.no_os]
+value = 11984
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"
@@ -4864,7 +4871,9 @@ system out of memory. The rest of a table, up to its own limit, is committed a
 chunk at a time as rows past these are first used, and one whose chunk the
 system refuses is refused with an out-of-memory error. The default guarantees
 every row. A page a guaranteed row shares with the rows after it is committed
-with it.
+with it. Whatever the count, the bytes of KEY_ARENA_BYTES past its first 11,984
+are committed as keys first reach them, a key whose page the system refuses
+being refused as one that finds no room.
 '''
 
 [limit.pico]

@@ -224,6 +224,9 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The hash a text is placed by, one body for every table of texts.
+mod text_hash;
+
 // The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
 // own), and the one door an engine offers it for holding, sharing and letting go of a block.
 #[cfg(feature = "alloc")]

@@ -51,9 +51,9 @@ use std::time::Duration;
 use wz_capture::Dissection;
 use wz_codecs::response::ResponseOwnedVariant;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, run_query_until_answered,
+    ask_once, assert_demo_binary_newer_than_sources, read_captured,
     spawn_zenohd_dialer_on_ephemeral_tcp, wait_for_substring, wz_ap_demo_binary,
-    zenoh_core_example_binary, zenohd_binary, ChildGuard, QueryAttempts,
+    zenoh_core_example_binary, zenohd_binary, ChildGuard,
 };
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_proxy, Recording, Side};
 use wz_session_core::declare_ext_qos::QOS_EXT_HEADER;
@@ -63,6 +63,8 @@ use wz_session_core::inbound::InboundFrame;
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage, WireStorage};
 use wz_session_core::passive::Direction;
 use wz_session_core::sample::QosLevel;
+
+use super::router_events::{until_ended, until_queryable};
 
 /// The synthesised endpoint ports. They decide which half is `Direction::A`
 /// (`FlowKey` orders endpoints by `(addr, port)` on one address), so the
@@ -79,10 +81,6 @@ const QABL_KEY: &str = "demo/reply-qos/answer";
 const GET_RECEIVED: &str = ">> Received (";
 const GET_TIMEOUT_MS: &str = "3000";
 const GET_WALL_CLOCK: Duration = Duration::from_secs(15);
-
-/// The declaration-propagation window, on `zenoh_ext_body_foreign_witness.rs`'s
-/// budget: an attempt that missed the route costs milliseconds.
-const GET_ATTEMPTS: usize = 6;
 
 /// Who answers the query from behind the tap.
 #[derive(Clone, Copy, Debug)]
@@ -274,9 +272,13 @@ fn run_leg(answerer: Answerer) -> Answers {
     let (tap_port, recording) = tap_proxy(zenohd_port);
     let (mut answering, mut answer_reader) = spawn_answerer(answerer, tap_port);
 
-    let answered = run_query_until_answered(
-        "stock z_get straight at zenohd",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    until_queryable(
+        &format!("tcp/127.0.0.1:{zenohd_port}"),
+        QABL_KEY,
+        &mut [&mut zenohd, &mut answering],
+    );
+    let answered = ask_once(
+        "zenohd routes queries to the answerer",
         GET_RECEIVED,
         GET_WALL_CLOCK,
         || spawn_zget(zenohd_port),
@@ -284,15 +286,12 @@ fn run_leg(answerer: Answerer) -> Answers {
     let answerer_out = read_captured(&mut answer_reader);
     let (mut get_child, _get_reader, _get_out) = answered.unwrap_or_else(|captured| {
         panic!(
-            "{answerer:?}: the stock querier got no reply in {GET_ATTEMPTS} attempts, so no \
-             Response crossed the tap.\n--- z_get ---\n{captured}\n--- answerer ---\n{answerer_out}"
+            "{answerer:?}: the stock querier got no reply, so no Response crossed the tap.\n\
+             --- z_get ---\n{captured}\n--- answerer ---\n{answerer_out}"
         )
     });
-    let _ = get_child.child_mut().kill();
-    let _ = get_child.child_mut().wait();
-    // The final follows the reply; give the tap time to relay it before the
-    // answerer dies.
-    std::thread::sleep(Duration::from_millis(300));
+    // The querier ends at the final, which reached it past the tap.
+    until_ended(&mut get_child);
     let _ = answering.child_mut().kill();
     let _ = answering.child_mut().wait();
     let _ = zenohd.child_mut().kill();
