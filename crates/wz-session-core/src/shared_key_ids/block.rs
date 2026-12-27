@@ -25,7 +25,7 @@ use crate::kept_text;
 pub const BLOCK_ALIGN: usize = align_of::<Head>();
 
 /// What a [`BlockDoor`] is asked.
-pub enum BlockAsk {
+pub enum DoorAsk {
     /// A block of at least this many bytes.
     Take(usize),
     /// To take the block back that lies here and has this many bytes.
@@ -36,18 +36,18 @@ pub enum BlockAsk {
 /// they have no place for is taken of: one body for the taking and the giving back, so a door is an
 /// address its reader names in code and no table a loader writes.
 #[derive(Clone, Copy)]
-pub struct BlockDoor(unsafe fn(BlockAsk) -> Option<(NonNull<u8>, usize)>);
+pub struct BlockDoor(unsafe fn(DoorAsk) -> Option<(NonNull<u8>, usize)>);
 
 impl BlockDoor {
-    /// The door `answer` is: a block and how many bytes it has for [`BlockAsk::Take`], or `None`
-    /// where it has none; and for [`BlockAsk::Give`] `None`, or the block again where it is none of
+    /// The door `answer` is: a block and how many bytes it has for [`DoorAsk::Take`], or `None`
+    /// where it has none; and for [`DoorAsk::Give`] `None`, or the block again where it is none of
     /// its own.
     ///
     /// # Safety
     /// A block it answers is aligned to [`BLOCK_ALIGN`], and its bytes are valid for reads and
     /// writes from any thread and nothing else's until it is handed back. Asking it to take back such
     /// a block, once, or one of the heap, from any thread, is sound.
-    pub const unsafe fn new(answer: unsafe fn(BlockAsk) -> Option<(NonNull<u8>, usize)>) -> Self {
+    pub const unsafe fn new(answer: unsafe fn(DoorAsk) -> Option<(NonNull<u8>, usize)>) -> Self {
         Self(answer)
     }
 
@@ -55,7 +55,7 @@ impl BlockDoor {
     /// heap, and how many it has.
     fn take(door: Option<Self>, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         // SAFETY: a door is asked for a block at any time.
-        door.and_then(|door| unsafe { (door.0)(BlockAsk::Take(bytes)) })
+        door.and_then(|door| unsafe { (door.0)(DoorAsk::Take(bytes)) })
             .or_else(|| heap_block(bytes))
     }
 
@@ -67,7 +67,7 @@ impl BlockDoor {
     unsafe fn give(door: Option<Self>, at: NonNull<u8>, bytes: usize) {
         let block = match door {
             // SAFETY: the caller's: the door's own, or the heap's.
-            Some(door) => unsafe { (door.0)(BlockAsk::Give(at, bytes)) },
+            Some(door) => unsafe { (door.0)(DoorAsk::Give(at, bytes)) },
             None => Some((at, bytes)),
         };
         if let Some((at, bytes)) = block {
@@ -550,14 +550,14 @@ mod tests {
         static OUT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     }
 
-    unsafe fn counted(ask: BlockAsk) -> Option<(NonNull<u8>, usize)> {
+    unsafe fn counted(ask: DoorAsk) -> Option<(NonNull<u8>, usize)> {
         match ask {
-            BlockAsk::Take(bytes) => {
+            DoorAsk::Take(bytes) => {
                 let taken = heap_block(bytes)?;
                 OUT.with(|out| out.set((out.get().0 + bytes, out.get().1 + 1)));
                 Some(taken)
             }
-            BlockAsk::Give(at, bytes) => {
+            DoorAsk::Give(at, bytes) => {
                 OUT.with(|out| out.set((out.get().0 - bytes, out.get().1)));
                 // SAFETY: the caller's contract, of a block taken of the heap above.
                 unsafe { give_heap_block(at, bytes) };
@@ -572,13 +572,13 @@ mod tests {
     /// A place of its own size, whatever is asked of it within that.
     const PLACE: usize = 512;
 
-    unsafe fn place(ask: BlockAsk) -> Option<(NonNull<u8>, usize)> {
+    unsafe fn place(ask: DoorAsk) -> Option<(NonNull<u8>, usize)> {
         // SAFETY: the caller's contract, of a block of the place's bytes.
         match ask {
-            BlockAsk::Take(bytes) if bytes <= PLACE => unsafe { counted(BlockAsk::Take(PLACE)) },
-            BlockAsk::Take(_) => None,
-            BlockAsk::Give(at, PLACE) => unsafe { counted(BlockAsk::Give(at, PLACE)) },
-            BlockAsk::Give(at, bytes) => Some((at, bytes)),
+            DoorAsk::Take(bytes) if bytes <= PLACE => unsafe { counted(DoorAsk::Take(PLACE)) },
+            DoorAsk::Take(_) => None,
+            DoorAsk::Give(at, PLACE) => unsafe { counted(DoorAsk::Give(at, PLACE)) },
+            DoorAsk::Give(at, bytes) => Some((at, bytes)),
         }
     }
 

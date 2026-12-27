@@ -1613,3 +1613,28 @@ An ask says whether its body was read (`said`), and hands no body before. `Publi
 answers the body where it wrote it, for a reply and for a publication alike. The library's asking
 loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
 stay in the arms (estimated).
+
+### 9.29 S2K-4: a change is sent over the parts of its own kind alone
+
+The look above a handshake stood at 400 bytes after 9.27: the turn of a replay was not what filled
+it. Where one thread reads, what a look tells a group was laid out in the look of a link, with the
+hold of a send place it takes. The same reading of the declaration's chain, 3,368 bytes of session 1
+where the reference takes 2,840 (measured at 67b87cca43bb), finds two bodies that hold what the send
+under them does not read.
+
+| what lies over the send of an interest | before | after |
+|---|---|---|
+| what a look tells a group | in `Session::look` where one thread reads | `tell_group`, a call in every build |
+| the parts a declaration and its retraction are written from | in `Reach::send` with the interest's | `write_declaration`, a call of its own |
+| the message of a key and its entity in one frame | a second message beside the one it wraps | the one message, its body the two |
+| the key's declaration | made in the sender's frame | made as the frame is written |
+| the key's message handed on | copied at each of five calls | made once and lent |
+
+| frame | before (measured) | target (estimated) |
+|---|---|---|
+| `Session::look` | 400 | 100 |
+| `Reach::send` and what it runs | 384 | 200 |
+| `SessionLinkActions::send_interest` | 352 | 220 |
+
+The write of a pair makes the key's declaration under the send place's hold, where the chain is
+not at its deepest.

@@ -432,7 +432,7 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `link_lease` (`link-admission`) | `install_placed_link_admission` at the placement; `decide_admitted`; `link_admission_node` in the read's tell and the look's `read_node` | the open or the look, the read's step | the read slot |
 | `transport_deletion_taken` | `peer_deleted_transport`, `check_out_of_band`; the pump's `owes_out_of_band` (`direct.rs`); `reset_for_reopen` | the read's step, the life's look | the read slot |
 | `declaration_cache`, `declaration_sync` (`session_actions.rs` @ `declaration_cache:`) | `record_and_send`, `retract_and_send`, `note_interest_sent` (a declaration told to a face, written by whichever thread holds its send place); `send_owed_retractions` (the keep-alives' turn, `drive.rs` `check_keepalive_deadline`); `replay_one`, `replay_turn`; `note_declare_finals_in`; `reset_for_reopen` | a leg, an operation, the keep-alives' turn beside the read, the read's step, the life's look | a lock of its own |
-| `node_ids` | `alloc_next_token_id`, `alloc_next_entity_id`, `alloc_next_interest_id` (`share_node_ids` has no caller) | an operation | the session's lock |
+| `node_ids` | `alloc_next_token_id`, `alloc_next_entity_id`, `alloc_next_interest_id` | an operation | the session's lock |
 | `egress_reply_gate` | `reply_egress_verdict`, `send_declare`, `send_declare_from_parts` (`set_egress_reply_gate` has no caller in the build) | a send | the face's send place |
 | `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
 | `fragment_credit` | `take_fragment_credit` in a chain (the host's budget calls have no caller in the build) | a send | the face's send place |

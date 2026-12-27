@@ -105,7 +105,7 @@ mod block;
 #[cfg(all(feature = "shared-key-ids", feature = "process-runtime"))]
 use block::live;
 #[cfg(feature = "shared-key-ids")]
-pub use block::{BlockAsk, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
+pub use block::{BlockDoor, DoorAsk, BLOCK_ALIGN, PLACE_BYTES};
 #[cfg(feature = "shared-key-ids")]
 use block::{IdsBlock, Making};
 
@@ -3810,25 +3810,25 @@ mod document_tests {
     const PLACE: usize = 2048;
 
     #[cfg(feature = "process-runtime")]
-    unsafe fn place(ask: BlockAsk) -> Option<(core::ptr::NonNull<u8>, usize)> {
+    unsafe fn place(ask: DoorAsk) -> Option<(core::ptr::NonNull<u8>, usize)> {
         /// The bytes of a place, on a block's alignment.
         #[repr(C, align(16))]
         struct Place([u8; PLACE]);
         const _: () = assert!(core::mem::align_of::<Place>() >= BLOCK_ALIGN);
         match ask {
-            BlockAsk::Take(bytes) => (bytes <= PLACE).then(|| {
+            DoorAsk::Take(bytes) => (bytes <= PLACE).then(|| {
                 let place = std::boxed::Box::new(Place([0; PLACE]));
                 (
                     core::ptr::NonNull::from(std::boxed::Box::leak(place)).cast(),
                     PLACE,
                 )
             }),
-            BlockAsk::Give(at, PLACE) => {
+            DoorAsk::Give(at, PLACE) => {
                 // SAFETY: the caller's: a block of the place's bytes is one leaked above.
                 drop(unsafe { std::boxed::Box::from_raw(at.cast::<Place>().as_ptr()) });
                 None
             }
-            BlockAsk::Give(at, bytes) => Some((at, bytes)),
+            DoorAsk::Give(at, bytes) => Some((at, bytes)),
         }
     }
 

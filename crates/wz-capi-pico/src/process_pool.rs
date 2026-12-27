@@ -111,7 +111,7 @@ use wz_session_core::limits::SessionLimits;
     feature = "os-host",
     any(unix, windows)
 ))]
-use wz_session_core::shared_key_ids::{BlockAsk, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
+use wz_session_core::shared_key_ids::{BlockDoor, DoorAsk, BLOCK_ALIGN, PLACE_BYTES};
 
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -639,10 +639,10 @@ const _: () = assert!(BLOCK_ALIGN <= SLOT_ALIGN);
     feature = "os-host",
     any(unix, windows)
 ))]
-unsafe fn dictionary_door(ask: BlockAsk) -> Option<(NonNull<u8>, usize)> {
+unsafe fn dictionary_door(ask: DoorAsk) -> Option<(NonNull<u8>, usize)> {
     match ask {
-        BlockAsk::Take(bytes) => dictionary_place(&RESERVED, bytes),
-        BlockAsk::Give(at, bytes) => (!give_back(at)).then_some((at, bytes)),
+        DoorAsk::Take(bytes) => dictionary_place(&RESERVED, bytes),
+        DoorAsk::Give(at, bytes) => (!give_back(at)).then_some((at, bytes)),
     }
 }
 

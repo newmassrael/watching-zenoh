@@ -37,27 +37,12 @@ use super::*;
 pub struct LivelinessOptions {
     /// Whether the retraction names the key the token was declared on.
     retraction_names_the_key: bool,
-    /// The links the entity is limited to: see [`Self::with_links`].
-    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl LivelinessOptions {
     /// Default options — no key handed to the retraction.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Limit the token to the links `links` admits: a session that several faces open over one
-    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
-    /// ([`crate::session::Session::set_face_link`]). Every link by default.
-    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
-        self.links = links;
-        self
-    }
-
-    /// The links the token is limited to ([`Self::with_links`]).
-    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
-        self.links
     }
 
     /// Hand the token's `UndeclareToken` the key it was declared on, in the
@@ -650,137 +635,6 @@ pub(super) fn token_declare_error(e: SendDeclareError) -> LivelinessAliasError {
     }
 }
 
-/// A liveliness token's row in the application half its session reaches, apart from what any
-/// link was told of it ([`LivelinessTokenAnnouncement`]): the faces of one node that share a half
-/// hold one row for a token and tell each link of it on their own. Made by
-/// [`Session::register_token_row`], under the id the node issued the token.
-///
-/// Dropping the row takes the token out of the held-token registry, so that no interest is
-/// answered with it from then on; it sends nothing. A holder drops the row before the
-/// announcements made of it: a link's drive loop resolves an interest reply against the registry
-/// and sends it under the declaration order the retraction waits for, so a reply resolved before
-/// the row went leaves ahead of the retraction and one resolved after finds nothing.
-#[must_use = "a token row is taken out of the registry when it is dropped"]
-#[non_exhaustive]
-pub struct LivelinessTokenRow<R: SessionRuntime = TokioRuntime> {
-    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-    id: wz_session_core::wire_id::EntityId,
-    keyexpr: String,
-    options: LivelinessOptions,
-}
-
-impl<R: SessionRuntime> LivelinessTokenRow<R> {
-    #[cfg(feature = "liveliness-token")]
-    pub(super) fn new(
-        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-        id: wz_session_core::wire_id::EntityId,
-        keyexpr: String,
-        options: LivelinessOptions,
-    ) -> Self {
-        Self {
-            observer,
-            id,
-            keyexpr,
-            options,
-        }
-    }
-
-    /// The id the node issued the token, which every link is told it under.
-    pub fn id(&self) -> wz_session_core::wire_id::EntityId {
-        self.id
-    }
-
-    /// The literal key the token is held on.
-    pub fn keyexpr(&self) -> &str {
-        &self.keyexpr
-    }
-
-    /// The options the token was registered with.
-    pub fn options(&self) -> &LivelinessOptions {
-        &self.options
-    }
-}
-
-impl<R: SessionRuntime> Drop for LivelinessTokenRow<R> {
-    fn drop(&mut self) {
-        #[cfg(feature = "liveliness-token")]
-        R::with_mutex_mut(&*self.observer, |observer| {
-            observer.with_app(|app| app.local_tokens.unregister(u64::from(self.id)));
-        });
-        // No row is made without the feature; the field is read here as the registry is above.
-        #[cfg(not(feature = "liveliness-token"))]
-        let _ = &self.observer;
-    }
-}
-
-/// What one link was told of a [`LivelinessTokenRow`]: dropping it sends the link the token's
-/// retraction, under the declaration order of the session that told it, and leaves the row
-/// registered. It holds that session weakly, as a [`LivelinessToken`] does: once the session is
-/// gone its peer has seen it close, which ended the presence the token asserted, and nothing is
-/// sent. Made by [`Session::announce_token_row`].
-#[must_use = "a token announcement retracts the token from its link when it is dropped"]
-#[non_exhaustive]
-pub struct LivelinessTokenAnnouncement<R: SessionRuntime = TokioRuntime, T: TimeSource = TokioTime>
-{
-    session: WeakSession<R, T, Unicast>,
-    id: wz_session_core::wire_id::EntityId,
-    declared_on: (wz_session_core::wire_id::ExprId, String),
-    retraction_names_the_key: bool,
-}
-
-impl<R: SessionRuntime, T: TimeSource> LivelinessTokenAnnouncement<R, T> {
-    #[cfg(feature = "liveliness-token")]
-    pub(super) fn new(
-        session: WeakSession<R, T, Unicast>,
-        id: wz_session_core::wire_id::EntityId,
-        declared_on: (wz_session_core::wire_id::ExprId, String),
-        retraction_names_the_key: bool,
-    ) -> Self {
-        Self {
-            session,
-            id,
-            declared_on,
-            retraction_names_the_key,
-        }
-    }
-}
-
-impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessTokenAnnouncement<R, T> {
-    fn drop(&mut self) {
-        #[cfg(feature = "liveliness-token")]
-        {
-            let Some(session) = self.session.upgrade() else {
-                return;
-            };
-            let sent = R::with_mutex_mut(&*session.declaration_order, |_owed| {
-                send_token_retraction(
-                    &session,
-                    u64::from(self.id),
-                    &self.declared_on,
-                    self.retraction_names_the_key,
-                )
-            });
-            // As a token's drop does: nowhere to return the verdict to, so it is said.
-            if let Err(error) = sent {
-                log::error!(
-                    "wz: a liveliness token's retraction did not reach its link \
-                     (token id {}): {error:?}. The peer will hold this node as alive \
-                     until the lease expires.",
-                    self.id
-                );
-            }
-        }
-        // No announcement is made without the feature.
-        #[cfg(not(feature = "liveliness-token"))]
-        let _ = (
-            &self.session,
-            self.id,
-            &self.declared_on,
-            self.retraction_names_the_key,
-        );
-    }
-}
-
 /// R248 — typed error returned by [`Session::declare_token`] /
 /// [`Session::declare_token_aliased`]. Mirror of
 /// [`SubscribeAliasError`] / [`QueryableAliasError`] /
@@ -955,8 +809,6 @@ pub struct LivelinessSubscriberOptions {
     /// `true` to request a current-state replay from the peer at
     /// declare time, `false` to subscribe only to future events.
     pub history: bool,
-    /// The links the entity is limited to: see [`Self::with_links`].
-    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl LivelinessSubscriberOptions {
@@ -964,19 +816,6 @@ impl LivelinessSubscriberOptions {
     /// `z_liveliness_subscriber_options_default`.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Limit the liveliness subscriber to the links `links` admits: a session that several faces open over one
-    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
-    /// ([`crate::session::Session::set_face_link`]). Every link by default.
-    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
-        self.links = links;
-        self
-    }
-
-    /// The links the liveliness subscriber is limited to ([`Self::with_links`]).
-    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
-        self.links
     }
 
     /// Builder — set the `history` flag explicitly.
@@ -1353,134 +1192,6 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriber<R, T> {
         // `undeclare`, so this frees the owned fields without emitting a
         // duplicate Interest(Final).
         self.teardown();
-    }
-}
-
-/// A liveliness subscriber's row in the application half its session reaches, apart from what
-/// any link was asked for it ([`LivelinessSubscriberAnnouncement`]): the faces of one node that
-/// share a half hold one row for a subscriber and ask each link on their own. Made by
-/// [`Session::register_liveliness_subscriber_row`], under the id the node issued it.
-///
-/// A token's news reaches the row by its key, from whichever link it came; each link's
-/// `Interest` is under the row's id, so a link's `DeclFinal` names the row and marks its
-/// `history_complete`.
-///
-/// Dropping the row kills its callback cell first, so a sample staged and not yet drained is
-/// suppressed, and then takes the row out of the table; it sends nothing. A holder drops the row
-/// before the announcements made of it, so that no sample is delivered after the subscriber was
-/// retracted from any link.
-#[must_use = "a liveliness subscriber row is taken out of the table when it is dropped"]
-#[non_exhaustive]
-pub struct LivelinessSubscriberRow<R: SessionRuntime = TokioRuntime> {
-    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-    id: wz_session_core::wire_id::EntityId,
-    keyexpr: String,
-    options: LivelinessSubscriberOptions,
-    #[cfg(feature = "liveliness-subscriber")]
-    cell: LivelinessSampleCell<R>,
-}
-
-impl<R: SessionRuntime> LivelinessSubscriberRow<R> {
-    #[cfg(feature = "liveliness-subscriber")]
-    pub(super) fn new(
-        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-        id: wz_session_core::wire_id::EntityId,
-        keyexpr: String,
-        options: LivelinessSubscriberOptions,
-        cell: LivelinessSampleCell<R>,
-    ) -> Self {
-        Self {
-            observer,
-            id,
-            keyexpr,
-            options,
-            cell,
-        }
-    }
-
-    /// The id the node issued the subscriber, which the table holds the row by.
-    pub fn id(&self) -> wz_session_core::wire_id::EntityId {
-        self.id
-    }
-
-    /// The pattern the row matches tokens with.
-    pub fn keyexpr(&self) -> &str {
-        &self.keyexpr
-    }
-
-    /// The options the row was registered with.
-    pub fn options(&self) -> &LivelinessSubscriberOptions {
-        &self.options
-    }
-}
-
-impl<R: SessionRuntime> Drop for LivelinessSubscriberRow<R> {
-    fn drop(&mut self) {
-        #[cfg(feature = "liveliness-subscriber")]
-        {
-            self.cell.kill();
-            R::with_mutex_mut(&*self.observer, |observer| {
-                observer.with_app(|app| app.liveliness_subscribers.unregister(u64::from(self.id)));
-            });
-        }
-        // No row is made without the feature; the field is read here as the table is above.
-        #[cfg(not(feature = "liveliness-subscriber"))]
-        let _ = &self.observer;
-    }
-}
-
-/// What one link was asked for a [`LivelinessSubscriberRow`]: an `Interest` under the row's id,
-/// whose drop sends the link its `Interest(Final)` and leaves the row registered. It
-/// holds its session weakly: once the session is gone its peer has seen it close, which ended
-/// the interest, and nothing is sent. Made by [`Session::announce_liveliness_subscriber_row`].
-#[must_use = "a liveliness subscriber announcement ends its interest when it is dropped"]
-#[non_exhaustive]
-pub struct LivelinessSubscriberAnnouncement<
-    R: SessionRuntime = TokioRuntime,
-    T: TimeSource = TokioTime,
-> {
-    session: WeakSession<R, T, Unicast>,
-    interest_id: u64,
-}
-
-impl<R: SessionRuntime, T: TimeSource> LivelinessSubscriberAnnouncement<R, T> {
-    #[cfg(feature = "liveliness-subscriber")]
-    pub(super) fn new(session: WeakSession<R, T, Unicast>, interest_id: u64) -> Self {
-        Self {
-            session,
-            interest_id,
-        }
-    }
-
-    /// The id of the `Interest` the link was sent, which the link's `DeclFinal` names.
-    pub fn interest_id(&self) -> u64 {
-        self.interest_id
-    }
-}
-
-impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriberAnnouncement<R, T> {
-    fn drop(&mut self) {
-        #[cfg(all(feature = "liveliness-subscriber", feature = "declare-interest"))]
-        {
-            let Some(session) = self.session.upgrade() else {
-                return;
-            };
-            let interest = wz_session_core::interest_build::build_interest_final(self.interest_id);
-            // As the subscriber's teardown: the replay-cache entry is removed and the final sent
-            // as one step, and an interest a paced replay had not yet reached is sent no final.
-            let _ = session
-                .actions()
-                .retract_interest_recorded(self.interest_id, || {
-                    session.send_network_message(
-                        wz_session_core::network_message::NetworkMessage::Interest(interest),
-                        /*reliable=*/ true,
-                        /*express=*/ false,
-                    )
-                });
-        }
-        // No announcement is made without the feature.
-        #[cfg(not(all(feature = "liveliness-subscriber", feature = "declare-interest")))]
-        let _ = (&self.session, self.interest_id);
     }
 }
 

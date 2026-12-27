@@ -36,7 +36,9 @@ pub use walk::HandedRx;
     feature = "storage-profile",
     any(feature = "session-unicast", feature = "session-multicast")
 ))]
-pub use walk::{FaceRead, FaceRx, ReadInput, ThroughInput, Walked, WALKS_OF_A_BUFFER};
+pub use walk::{
+    FaceRead, FaceRx, ReadInput, TakeEnd, ThroughInput, WalkBeside, Walked, WALKS_OF_A_BUFFER,
+};
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
