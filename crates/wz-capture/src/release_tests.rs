@@ -6,7 +6,8 @@
 //! The messages of a container that is gone were read when they arrived. Letting go
 //! of them reads again only what the rows after them are read by, the keys they
 //! declared: the cost is held here by how often the container is asked for its
-//! bytes, which a message read again does once.
+//! bytes, which a message read again does once. A ceiling that takes messages as new
+//! ones arrive is held to the same.
 
 use alloc::format;
 use alloc::string::String;
@@ -18,7 +19,7 @@ use crate::datagram_tests::{frame_carrying, push, sender_space, tcp_packet, udp_
 use crate::exchange::tests::declare_kexpr;
 use crate::link::LINKTYPE_ETHERNET;
 use crate::selection_since_tests::framed;
-use crate::{CaptureCursor, Dissection, LentCapture};
+use crate::{CaptureCursor, Dissection, DissectionLimits, LentCapture};
 
 /// A container that counts how often it is asked for its bytes.
 #[derive(Debug)]
@@ -46,6 +47,19 @@ const LINKS: [Link; 2] = [Link::Datagrams, Link::Stream];
 /// A capture of `messages` on `link`, one to a packet, read out of containers
 /// that count and hold `each` packets.
 fn read(link: Link, messages: &[Vec<u8>], each: usize) -> (Dissection, Vec<Arc<Counted>>) {
+    let (d, containers) = read_within(DissectionLimits::default(), link, messages, each);
+    let held: usize = d.message_lists().map(|(_, list)| list.len()).sum();
+    assert_eq!(held, messages.len(), "{link:?}: a message to a packet");
+    (d, containers)
+}
+
+/// [`read`] into a dissection held to `limits`.
+fn read_within(
+    limits: DissectionLimits,
+    link: Link,
+    messages: &[Vec<u8>],
+    each: usize,
+) -> (Dissection, Vec<Arc<Counted>>) {
     let mut seq = 1_000;
     let packets: Vec<Vec<u8>> = messages
         .iter()
@@ -64,7 +78,7 @@ fn read(link: Link, messages: &[Vec<u8>], each: usize) -> (Dissection, Vec<Arc<C
         .zip(0..)
         .map(|(packet, micros)| (1, micros, packet.as_slice()))
         .collect();
-    let mut d = Dissection::new();
+    let mut d = Dissection::with_limits(limits);
     let mut cursor = CaptureCursor::new();
     let mut containers = Vec::new();
     for held in packets.chunks(each) {
@@ -81,8 +95,6 @@ fn read(link: Link, messages: &[Vec<u8>], each: usize) -> (Dissection, Vec<Arc<C
         assert_eq!(read, held.len(), "{link:?}");
         containers.push(container);
     }
-    let held: usize = d.message_lists().map(|(_, list)| list.len()).sum();
-    assert_eq!(held, messages.len(), "{link:?}: a message to a packet");
     (d, containers)
 }
 
@@ -160,6 +172,49 @@ fn letting_go_step_by_step_leaves_what_one_call_leaves() {
             let held = rows(&at_once);
             assert_eq!(held.len(), sent.len() - last * EACH, "{what}");
             assert_eq!(rows(&in_steps), held, "{what}");
+        }
+    }
+}
+
+/// A ceiling that takes the oldest message as each new one arrives reads again the
+/// messages that declared, a packet of several once, and counts what it took by kind.
+#[test]
+fn a_ceiling_reads_the_messages_that_declared_and_no_other() {
+    let total = DissectionLimits {
+        frames_total: Some(1),
+        ..DissectionLimits::default()
+    };
+    let per_flow = DissectionLimits {
+        frames_per_flow: Some(1),
+        ..DissectionLimits::default()
+    };
+    let several: Vec<Vec<u8>> = messages(180, 1)
+        .chunks(3)
+        .map(|three| three.concat())
+        .collect();
+    for link in LINKS {
+        for (name, sent, rows, read_again) in [
+            ("publications", messages(600, 1_000), 600, 1),
+            ("one in ten", messages(600, 10), 600, 60),
+            ("three declarations to a packet", several.clone(), 180, 60),
+        ] {
+            let (_, whole) = read_within(DissectionLimits::default(), link, &sent, sent.len());
+            let to_read = whole[0].asked.load(Ordering::Relaxed);
+            for limits in [total, per_flow] {
+                let (d, containers) = read_within(limits, link, &sent, sent.len());
+                let what = format!("{link:?}: {name}");
+                let held: usize = d.message_lists().map(|(_, list)| list.len()).sum();
+                assert_eq!(held, 1, "{what}");
+                assert_eq!(d.drops().frames, rows - 1, "{what}");
+                let census = d.dropped_frame_census();
+                assert_eq!(
+                    (census.frame(), census.total()),
+                    (rows - 1, rows - 1),
+                    "{what}"
+                );
+                let asked = containers[0].asked.load(Ordering::Relaxed) - to_read;
+                assert_eq!(asked, read_again, "{what}");
+            }
         }
     }
 }
