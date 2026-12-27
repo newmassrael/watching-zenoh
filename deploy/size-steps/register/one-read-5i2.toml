@@ -1,0 +1,16 @@
+title = "one read, step 5i2: a step of a walk holds what it reads, and one body walks and serves"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-single-1227"
+change = "Ie42b00aa26d421c947090f763baacbc635eb5de3"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# It takes back what one-read-5i cost: 18 instructions of a unit received with threads, which lost the gathered express
+# put to the reference by 23 (24,040 to 24,017). Read of the machine code, not measured: the unit held, the marks of a
+# record and two pointers went through the caller's frame for each unit.
+deletes = ["face_read::walk::serve_rx", "face_read::walk::through_rx"]
+adds = ["Session::walk_link"]
+after = ["one-read-5i"]
