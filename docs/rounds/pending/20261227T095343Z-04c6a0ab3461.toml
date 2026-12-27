@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Close or a KeepAlive for which the link lent no record was not counted among a lend-only session's refusals where the session writes its own messages in the record of its link's ring: the send answered false to a caller that drops the answer, so a program read nothing of a Close that never reached the wire. Every record a link refuses to lend is now counted in the one body that asks for it, whatever message the record was for, and a program reads it as the refusal of any other send (SessionLinkActions::tx_refusals).
+'''
+changes = '''
+- transport_tx.rs: TxRoute::send_lent_on counts the refusal of a record the ring did not lend, or lent too short; its callers count none
+- bundle_tests.rs: a Close too long for its slot is expected to be counted
+- network_message.rs: LentBody::plain is built where codec-response is, whose reply is its one caller; a test build without that codec had it unused and did not build
+'''
+verification = '''
+- cargo test -p wz-session-lwip --features session-unicast-open,session-unicast-accept,pubsub-put,transport-keepalive,codec-close,tx-lend-only --test tx_allocations: 4 passed
+- cargo test -p wz-session-core --lib -- session_actions::bundle_tests::, in the lend-only form with batching and no codec-response: 155 passed; the form did not build before
+'''
+carry = '''
+- None.
+'''
