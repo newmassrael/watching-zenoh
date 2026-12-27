@@ -21515,8 +21515,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The entity's own declaration told again is one of them: a client's link that refuses it
             // fails the declaration at its key.
             let again = made.again.filter(|_| heard);
-            let refused_again =
-                again.is_some_and(|again| core.announce_again(DeclaredRow::of(again), true, legs));
+            let refused_again = again.is_some_and(|again| {
+                cold_path();
+                core.announce_again(DeclaredRow::of(again), true, legs)
+            });
             let key_first = made.made || again.is_some();
             // From here a token of the session's own is news to a subscriber.
             #[cfg(feature = "liveliness-to-self")]

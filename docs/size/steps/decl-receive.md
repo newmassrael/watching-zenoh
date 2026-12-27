@@ -1981,3 +1981,31 @@ A listener told as it is declared is followed by a walk only where the same chan
 
 The estimate is 273 instructions less for each status told, with the walk's share of the table's steps in it. The step itself
 is not measured.
+
+## 40. The arms no declaration of the scenes runs: DRX-44
+
+A publisher declared with a matching listener on a link that is up misses 34 lines more than the reference library does. The
+bytes that run in its lines would lie in 304 of the 505 lines it touches, and four bodies hold most of what does not run beside
+what does (6217813ccf0, threads, profile build, one declaration, measured):
+
+| body | lines that run | lines if they lay together |
+|---|---:|---:|
+| `SessionTables::declare` | 40 | 23 |
+| `decided_apart` | 21 | 13 |
+| `declare_row` | 21 | 15 |
+| `declare_keyexpr_on` | 19 | 12 |
+
+Most of what lies between is run by another kind of entity, and stays as section 35 left it. The step takes the arms that none of
+the five declarations read line by line runs (a subscriber, a queryable, a token, a liveliness subscriber, a publisher with a
+listener):
+
+- a declaration found by its name, for an entity whose caller holds its key declared, was laid out twice in `declare`. It is one
+  body, `named_row`;
+- a key held back for a peer's match, a key told again, and an id passed over are said cold where they are branched to;
+- a token handed to the session's own liveliness subscribers was laid out in the declaration of every kind and in the
+  undeclaration. It is one body.
+
+No value is kept and no order changes. The arms are about 600 bytes, nine or ten lines. The one step of this kind whose lines were
+measured gave three tenths of its paper, so three lines are looked for here and twelve if all four bodies closed up. Neither
+is the 34, and the step of section 39 gives this scene nothing: its listener is told nothing as it is declared, so no
+walk for a verdict runs in it. The step itself is not measured.

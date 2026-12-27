@@ -6279,6 +6279,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A peer's declaration is read against the held-back keys too
         // ([`Self::held_back_reached`]).
         if self.keyexpr_rules.waits_for_match() {
+            cold_path();
             self.filter_moves.moved();
         }
         let (_, row) = KeyexprRow::of((handle, row, head));
@@ -6730,6 +6731,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     in_dictionary: false,
                 });
             }
+            cold_path();
         }
         None
     }

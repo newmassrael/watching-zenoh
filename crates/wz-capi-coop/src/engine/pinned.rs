@@ -267,7 +267,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nobody, and in a session told of keys a row that hears the key alive through another of its
     /// holders is passed over. A session with a router
     /// counts its own tokens with the router's instead (`Self::counts_own_token`).
+    // Out of line: the declaration of every kind and the undeclaration each inlined its walk.
     #[cfg(feature = "liveliness-to-self")]
+    #[inline(never)]
     pub(super) fn hand_own_token(&self, kind: LivelinessSampleKind, key: &str, token: OwnToken) {
         let sample = LivelinessSample {
             kind,
