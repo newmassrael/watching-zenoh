@@ -1038,12 +1038,11 @@ mod tests {
     #[cfg(feature = "client-core")]
     #[test]
     fn a_reply_its_codec_refuses_leaves_as_the_err_in_its_place() {
-        use wz_session_core::byte_run::ReplyRun;
         use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplySink};
         use wz_session_core::policy::{ErrForm, UnwritableReply};
         use wz_session_core::policy_binding::PolicyValue as _;
         use wz_session_core::reply_stage::{
-            EncodingParts, PartsBody, PartsKind, ReplyEncoding, ReplyParts,
+            AnswerParts, EncodingParts, ErrParts, PartsKind, ReplyParts,
         };
         use wz_session_core::response_sink::ResponseSink as _;
         use wz_session_core::sample::QosLevel;
@@ -1066,20 +1065,22 @@ mod tests {
         }
 
         let schema = [b's'; 300];
+        let answer = AnswerParts::keyed_encoded(
+            "demo/stage",
+            b"answer",
+            Some(EncodingParts {
+                packed_id: (5 << 1) | 1,
+                schema: Some(&schema),
+            }),
+        );
         let refused = ReplyParts::new(
             5,
             "demo/stage",
             Some((&[1, 2, 3, 4], 5)),
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(ReplyRun::of(b"answer")),
-                encoding: Some(ReplyEncoding::of(EncodingParts {
-                    packed_id: (5 << 1) | 1,
-                    schema: Some(&schema),
-                })),
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
         );
         let answered = |parts: ReplyParts<'_>, unwritable| {
@@ -1097,8 +1098,10 @@ mod tests {
         };
         let err = ReplyParts {
             kind: PartsKind::Err {
-                encoding: None,
-                payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                error: &ErrParts {
+                    encoding: None,
+                    payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                },
             },
             ..refused
         };

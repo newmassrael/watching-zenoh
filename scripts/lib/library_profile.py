@@ -49,7 +49,17 @@ NAMED = ("crates", "locked", "configs")
 #: The list of scenes a record is made from, beside the records.
 SCENES = "scenes.toml"
 #: What a refusal ends with: how the record is made again.
-AGAIN = "record the library's scenes again and commit the record with its key"
+def again(name: str) -> str:
+    """How the record `name`, by the name of either of its files, is made again."""
+    return f"record it again (the action {action(name)} of bx.toml) and commit the record with its key"
+
+
+def action(name: str) -> str:
+    """The action of a workspace's bx.toml that makes the record `name`, by the name of either of its files
+    (docs/design/release-profile.md section 6.1): an action's name holds no underscore, which a target's does."""
+    return "library-profile-" + pathlib.PurePath(name).stem.replace("_", "-")
+
+
 #: The directories of a crate that hold no source of the library.
 BESIDE_THE_LIBRARY = ("tests", "benches", "examples", "target")
 #: A target whose library a release compiles by a record.
@@ -188,7 +198,7 @@ def read_key(text: str, name: str) -> dict:
     except ValueError as err:
         raise Refusal(f"{name} is no key: {err}") from err
     if not isinstance(stated, dict) or stated.get("schema") != SCHEMA:
-        raise Refusal(f"{name} is a key of another form, not {SCHEMA}: {AGAIN}")
+        raise Refusal(f"{name} is a key of another form, not {SCHEMA}: {again(name)}")
     key = {field: value for field, value in stated.items() if field != "schema"}
     odd = sorted(set(key) ^ set(FIELDS))
     if odd:
@@ -222,7 +232,7 @@ def hold(record: pathlib.Path, stated: Mapping, actual: Mapping) -> None:
     """Refuse the record `record`, whose key is `stated`, unless it is of the library `actual` names."""
     found = differences(stated, actual)
     if found:
-        raise Refusal("\n    ".join([f"the record {record.name} is not of this library", *found, AGAIN]))
+        raise Refusal("\n    ".join([f"the record {record.name} is not of this library", *found, again(record.name)]))
 
 
 def target_refusal(target: str) -> str | None:
@@ -376,7 +386,10 @@ def selftest() -> int:
                and set(by_field) | {"crates"} == set(FIELDS))
         expect("a record of another library is refused with every field that moved and how it is made again",
                refused(lambda: hold(top / "x.profdata", first, key(build="b1", profdata=b"q")), "x.profdata",
-                       "build: ", "profdata: ", AGAIN))
+                       "build: ", "profdata: ", again("x.json")))
+        expect("the action that makes a record is named by the record's name, with no underscore",
+               action("x86_64-unknown-linux-gnu-mt.profdata") == "library-profile-x86-64-unknown-linux-gnu-mt"
+               == action("x86_64-unknown-linux-gnu-mt.json"))
         expect("a package the metadata does not hold and one the lock holds no checksum of are refused",
                refused(lambda: key(graph=[("z", "1.0.0", False)]), "z 1.0.0", "not in its metadata")
                and refused(lambda: key(lock=""), "no checksum of r 1.0.0"))
@@ -404,7 +417,7 @@ def selftest() -> int:
         without = {field: value for field, value in first.items() if field != "build"}
         expect("a key that is none, of another form, short of a field, or with a field of another kind is refused",
                refused(lambda: read_key("{", "k"), "is no key")
-               and refused(lambda: read_key(json.dumps({"schema": 0, **first}), "k"), "another form", AGAIN)
+               and refused(lambda: read_key(json.dumps({"schema": 0, **first}), "k"), "another form", again("k"))
                and refused(lambda: read_key(json.dumps({"schema": SCHEMA, **without}), "k"), "build")
                and refused(lambda: read_key(json.dumps({"schema": SCHEMA, **first, "crates": "x"}), "k"),
                            "its crates is no table"))

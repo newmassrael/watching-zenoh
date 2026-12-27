@@ -193,12 +193,10 @@ def own_kinds() -> frozenset[str]:
 
 
 #: Host-restricted wz-runtime-tokio features that are not links -> (feature, its
-#: `pub mod`, the upstream crate it mirrors). A DECLARED list, because "this wz
+#: `pub mod`, the upstream crate it mirrors). No row: wz builds none of them now. A DECLARED list, because "this wz
 #: feature mirrors that upstream crate" is knowledge no manifest states; what
 #: keeps it honest is arm 1, which reads the crate's own gates at the pin.
-RUNTIME_FEATURES: dict[str, tuple[str, str, str]] = {
-    "Uring": ("runtime-tokio-uring", "uring", "commons/zenoh-uring"),
-}
+RUNTIME_FEATURES: dict[str, tuple[str, str, str]] = {}
 
 #: (surface, host) where upstream serves it and wz does not -> (open-debt item,
 #: why). Each row is a debt, never a design decision.

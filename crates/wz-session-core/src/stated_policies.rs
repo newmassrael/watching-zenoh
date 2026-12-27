@@ -144,18 +144,24 @@ impl StatedPolicies {
 
     /// `value` stated for the policy whose id's bytes are `policy` by a door of the caller, in
     /// place of an earlier statement of the policy: `false`, and nothing written, for one the build
-    /// refuses (`admitted_place`).
-    pub fn admit(&mut self, policy: &[u8], value: &[u8]) -> bool {
+    /// refuses (`admitted_place`). `opening` is the snapshot the caller's sessions open under where
+    /// nothing is stated: the values start as its own, and no open reads one no layer states.
+    pub fn admit(&mut self, opening: &SessionPolicy, policy: &[u8], value: &[u8]) -> bool {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
         self.doors.state(place);
-        entry.select_place(self.values.get_or_insert(SessionPolicy::defaults()), at)
+        entry.select_place(self.values.get_or_insert(*opening), at)
     }
 
     /// [`Self::admit`] of the document, which states each policy once: `false` for a second
     /// statement of one too. What a door states of the policy stays over it.
-    pub fn admit_of_document(&mut self, policy: &[u8], value: &[u8]) -> bool {
+    pub fn admit_of_document(
+        &mut self,
+        opening: &SessionPolicy,
+        policy: &[u8],
+        value: &[u8],
+    ) -> bool {
         let Some((place, entry, at)) = admitted_place(policy, value) else {
             return false;
         };
@@ -163,8 +169,7 @@ impl StatedPolicies {
             return false;
         }
         self.document.state(place);
-        self.doors.states(place)
-            || entry.select_place(self.values.get_or_insert(SessionPolicy::defaults()), at)
+        self.doors.states(place) || entry.select_place(self.values.get_or_insert(*opening), at)
     }
 
     /// What the document states with nothing of the caller's doors, for [`Self::state_document`] to
@@ -232,6 +237,9 @@ mod tests {
     };
     use std::vec::Vec;
 
+    /// The snapshot the tests' configs open under where they state nothing.
+    static OPENING: SessionPolicy = SessionPolicy::defaults();
+
     /// Each policy a config may state at two values of the build, and those two.
     fn movable() -> Vec<(&'static PolicyEntry, &'static str, &'static str)> {
         POLICIES
@@ -298,11 +306,11 @@ mod tests {
         for profile in PROFILES.iter().filter(|profile| profile.composes()) {
             let base = profile.over(unstated);
             let door = |stated: &mut StatedPolicies| {
-                assert!(stated.admit(both.id().as_bytes(), high.as_bytes()));
+                assert!(stated.admit(&OPENING, both.id().as_bytes(), high.as_bytes()));
             };
             let document = |stated: &mut StatedPolicies| {
-                assert!(stated.admit_of_document(both.id().as_bytes(), low.as_bytes()));
-                assert!(stated.admit_of_document(alone.id().as_bytes(), own.as_bytes()));
+                assert!(stated.admit_of_document(&OPENING, both.id().as_bytes(), low.as_bytes()));
+                assert!(stated.admit_of_document(&OPENING, alone.id().as_bytes(), own.as_bytes()));
             };
             let mut last = StatedPolicies::new();
             document(&mut last);
@@ -343,13 +351,17 @@ mod tests {
         let doors = |stated: &[(&PolicyEntry, &str)]| {
             let mut config = StatedPolicies::new();
             for (entry, value) in stated {
-                assert!(config.admit(entry.id().as_bytes(), value.as_bytes()));
+                assert!(config.admit(&OPENING, entry.id().as_bytes(), value.as_bytes()));
             }
             config
         };
         let read = |mut config: StatedPolicies| {
             for (entry, value) in [(both, low), (alone, own)] {
-                assert!(config.admit_of_document(entry.id().as_bytes(), value.as_bytes()));
+                assert!(config.admit_of_document(
+                    &OPENING,
+                    entry.id().as_bytes(),
+                    value.as_bytes()
+                ));
             }
             config
         };
@@ -387,13 +399,13 @@ mod tests {
         let mut stated = StatedPolicies::new();
         assert_eq!(stated.over(&unstated), None);
         assert!(!stated.document_states());
-        assert!(stated.admit_of_document(document.id().as_bytes(), own.as_bytes()));
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
         assert!(stated.document_states());
         stated.leave_document();
         assert!(!stated.document_states());
         assert_eq!(stated.over(&unstated), None);
-        assert!(stated.admit_of_document(document.id().as_bytes(), own.as_bytes()));
-        assert!(stated.admit(doors.id().as_bytes(), high.as_bytes()));
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
+        assert!(stated.admit(&OPENING, doors.id().as_bytes(), high.as_bytes()));
         stated.leave_document();
         let mut expected = unstated;
         doors
@@ -401,7 +413,7 @@ mod tests {
             .expect("a value the build allows");
         assert_eq!(stated.over(&unstated), Some(expected));
         // Let go, the document may state the policy again.
-        assert!(stated.admit_of_document(document.id().as_bytes(), own.as_bytes()));
+        assert!(stated.admit_of_document(&OPENING, document.id().as_bytes(), own.as_bytes()));
     }
 
     /// A statement the build refuses writes nothing, of either layer: a policy only the build
@@ -416,11 +428,19 @@ mod tests {
                 let admits = entry.binding() != Binding::Build && entry.domain().contains(value);
                 let (policy, bytes) = (entry.id().as_bytes(), value.as_bytes());
                 let (mut doors, mut document) = (StatedPolicies::new(), StatedPolicies::new());
-                assert_eq!(doors.admit(policy, bytes), admits, "{}", entry.id());
-                assert_eq!(document.admit_of_document(policy, bytes), admits);
+                assert_eq!(
+                    doors.admit(&OPENING, policy, bytes),
+                    admits,
+                    "{}",
+                    entry.id()
+                );
+                assert_eq!(document.admit_of_document(&OPENING, policy, bytes), admits);
                 assert_eq!(doors.of_doors().len(), usize::from(admits));
                 assert_eq!(document.document_states(), admits);
-                assert!(!document.admit_of_document(policy, bytes), "twice");
+                assert!(
+                    !document.admit_of_document(&OPENING, policy, bytes),
+                    "twice"
+                );
                 for stated in [doors.over(&unstated), document.over(&unstated)] {
                     let held = stated.as_ref().map(|stated| entry.value_in(stated));
                     assert_eq!(held, admits.then_some(value), "{}", entry.id());
@@ -431,8 +451,8 @@ mod tests {
         assert!(refused > 0, "CONTROL: the build refuses a statement");
         let mut none = StatedPolicies::new();
         for (policy, value) in [("no-such-policy", "on"), ("key-set", "ajar"), ("", "")] {
-            assert!(!none.admit(policy.as_bytes(), value.as_bytes()));
-            assert!(!none.admit_of_document(policy.as_bytes(), value.as_bytes()));
+            assert!(!none.admit(&OPENING, policy.as_bytes(), value.as_bytes()));
+            assert!(!none.admit_of_document(&OPENING, policy.as_bytes(), value.as_bytes()));
         }
         assert!(none.of_doors().is_empty() && !none.document_states());
     }

@@ -42,19 +42,19 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 /// Release what a token holds, not its storage (pico `_z_cancellation_token_clear`).
 ///
 /// `ct` is a token's slot 0. In pico the rc code frees that storage after the clear
-/// (`z_free(p->_val)`); here the slot holds this crate's handle, and releasing its reference to
-/// the shared state is the clear. A null `ct` is nothing to clear.
+/// (`z_free(p->_val)`); here the slot holds a count of the token, and letting go of that count is
+/// the clear. A null `ct` is nothing to clear.
 ///
 /// # Safety
-/// `ct` must be null or slot 0 of a token this crate produced and that nothing else releases.
+/// `ct` must be null or what slot 0 of a token this crate produced holds, which nothing else
+/// releases.
 #[cfg(feature = "query")]
 #[no_mangle]
 pub unsafe extern "C" fn _z_cancellation_token_clear(ct: *mut c_void) {
     let _ = crate::ffi::guarded(|| {
         if !ct.is_null() {
-            core::ptr::drop_in_place(
-                ct as *mut alloc::sync::Arc<crate::cancellation::CancellationToken>,
-            );
+            // SAFETY: the caller's: a live handle's count, given up here.
+            crate::cancellation::release_token(ct);
         }
         Z_OK
     });

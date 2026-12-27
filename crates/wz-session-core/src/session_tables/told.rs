@@ -428,7 +428,7 @@ impl<const ROWS: usize> MadeRows<ROWS> {
     }
 }
 
-/// What the rows one declaration made or found are told as ([`super::own_key::Made::says`]), kept
+/// What the rows one declaration made or found are told as ([`SessionTables::declare`]), kept
 /// apart from the tables: what their one reader ([`SessionTables::declared_as`]) says of them told as
 /// they are made ([`Telling::AsMade`]) and the links it says it on ([`SessionTables::told_on`]), for as
 /// long as they stand, so whoever tells them looks for no row again. It holds no text: the key it

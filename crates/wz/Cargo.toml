@@ -74,9 +74,10 @@ zenoh-transport-quic-datagram = "upstream: the forward to zenoh's own feature of
 #
 # `refused` names the features no set can hold because they ARE a refused combination: an
 # aggregate that turns on both C ABIs, or two RTOS platforms. No build can enable one, and its
-# members are documented in the sets above. The lane checks the list both ways.
+# members are documented in the sets above; `runtime-tokio-uring` is refused by `build.rs`, since
+# nothing stands behind the name. The lane checks the list both ways.
 [package.metadata.wz-docs]
-refused = ["domain-api", "domain-platform"]
+refused = ["domain-api", "domain-platform", "runtime-tokio-uring"]
 # The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
 # (`wz-runtime-tokio`'s guards): the AP sets give up the slot profile, the MCU sets the Rust API
 # and every other door to the zenoh crate, whose sessions the heap engine `wz-capi-coop` opens (`zenoh-engine-coop`, which the
@@ -85,13 +86,13 @@ refused = ["domain-api", "domain-platform"]
 # runtime and the Rust API, and the MCU sets give the C library up.
 feature-sets = [
     # The AP profile with the zenoh-pico C ABI.
-    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed", "runtime-tokio", "api-compat-rust"] },
+    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed", "runtime-tokio", "api-compat-rust", "runtime-tokio-uring"] },
     # The AP profile with the zenoh-c C ABI.
-    { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
+    { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed", "runtime-tokio-uring"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge", "runtime-tokio-uring"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "runtime-coop-host", "rest-http-bridge", "runtime-tokio-uring"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
@@ -827,10 +828,10 @@ runtime-tokio = [
     "wz-runtime-tokio/interest-answer",
     "wz-runtime-tokio/zenoh-session-rules",
 ]
-# A name that turns nothing on: it does not forward to `wz-runtime-tokio/runtime-tokio-uring`, so a
-# build that asks for it, the presets included, reads its links as one that does not. Recorded as
-# `debt-facade-io-uring-feature-turns-nothing-on`.
-runtime-tokio-uring = ["runtime-tokio"]
+# Not built: no engine of wz reads a link through io_uring. The name is declared so that a build that
+# asks for it is told so by the build script (`NOT_BUILT`), and no bundle or preset names it. The
+# capability is owed by `debt-coop-engine-has-no-io-uring-read`.
+runtime-tokio-uring = []
 # R311y589 — no longer `[]`. Weak-forwards to the tokio host's pooled
 # reassembly arena, which is the first consumer any `sce:kind="buffer-pool"`
 # emit has had. Weak (`?/`) like its `reassembly` neighbour so selecting it in a
@@ -1753,7 +1754,6 @@ domain-runtime = [
     "runtime-coop",
     "runtime-no-std",
     "runtime-tokio",
-    "runtime-tokio-uring",
     "runtime-zero-copy",
 ]
 domain-scouting = [
@@ -2194,7 +2194,6 @@ preset-ap-router = [
 preset-ap-full = [
     "platform-linux",
     "runtime-tokio",
-    "runtime-tokio-uring",
     "runtime-zero-copy",
     "transport-link-tcp",
     "transport-link-tls",
@@ -2745,6 +2744,10 @@ says = "needs a form of the task pool"
 when = ["platform-zephyr-fixed"]
 one-of = ["wz-runtime-zephyr/session-slot", "platform-zephyr"]
 says = "needs a form of the task pool"
+
+[[package.metadata.wz.each-feature.refused]]
+features = ["runtime-tokio-uring"]
+says = "the feature `runtime-tokio-uring` is not built"
 
 [[package.metadata.wz.each-feature.excludes]]
 together = ["platform-freertos", "platform-zephyr"]
