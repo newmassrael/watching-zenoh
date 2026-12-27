@@ -479,8 +479,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// `_z_write_filter_active`): every filter of a closed session, which reaches no peer.
     fn write_filter_active(&self, id: FilterId) -> bool;
 
-    /// Whether filter `id` holds a write back on this session: it says nothing matches and the
-    /// session has no group a write must reach regardless.
+    /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
+    /// still to say it told all it holds, and the session has no group a write must reach regardless.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.

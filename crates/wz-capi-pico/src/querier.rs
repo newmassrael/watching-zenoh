@@ -272,8 +272,9 @@ impl FilterHandle {
     /// The hold of the session a get through the querier is asked on. pico checks the session
     /// first, then the write filter, and on either refusal runs the closure's `drop`
     /// (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
-    /// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches SENDS
-    /// NOTHING and the call still answers `Z_OK`, the refusal's code here.
+    /// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches, once the
+    /// peers told all they hold, SENDS NOTHING and the call still answers `Z_OK`, the refusal's
+    /// code here. Before that the get is sent, where pico refuses it so.
     pub(crate) fn asked(&self) -> Result<EngineHold, ZResult> {
         let engine = self.engine().ok_or(Z_ERR_SESSION_CLOSED)?;
         if engine.is_closed() {
