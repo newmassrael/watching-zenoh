@@ -25,7 +25,7 @@ use core::mem::{size_of, ManuallyDrop};
 use core::ptr::NonNull;
 
 use crate::abi::z_loaned_string_t;
-use crate::bytes::{Block, NoRoom};
+use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::result::ZResult;
 
 /// One string-array entry of `bytes` as the program gave them, UTF-8 or not, in one block of the
@@ -605,9 +605,10 @@ unsafe fn string_array_push(
     // A null string is one of no bytes, as zenoh-pico pushes it; bytes counted at no start are none.
     let bytes = value.as_ref().and_then(|view| {
         let start = NonNull::new(view._start.cast_mut());
-        // SAFETY: the bytes of a live string, or none at a start that is not null.
+        // SAFETY: the bytes of a live string, or none at the library's terminator, which an entry by
+        // alias starts at.
         (start.is_some() || view._len == 0).then(|| unsafe {
-            core::slice::from_raw_parts(start.unwrap_or(NonNull::dangling()).as_ptr(), view._len)
+            core::slice::from_raw_parts(start.unwrap_or(ByteBuf::EMPTY_TEXT).as_ptr(), view._len)
         })
     });
     let (Some(bytes), false) = (bytes, state.is_lent()) else {
