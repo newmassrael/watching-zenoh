@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A client can be asked whether it keeps what a peer writes together with the OpenAck
+'''
+changes = '''
+- join-next-write, a fourth message of the lower tester's control port: the adapter holds the next message of a test link and writes it together with those after it, in one write. A join of nothing, a join on a multicast group, another control message while messages are held, and a link that ends with messages still held are dynamic errors.
+- TP-OPEN-3 asks B-BATCH-1 and B-DECL-3 of it: the peer writes the OpenAck and the declaration of a key expression at once, and a later Push names that key by its expression id. The first sample indicated must be that of this Push.
+- The made client LosesBehindOpen, which drops what came in one write behind the OpenAck, fails the case.
+'''
+verification = '''
+- The live run over the six libraries passed, and TP-OPEN-3 passes on each. It ran on 143da9ea64e, before a test of the lower tester was tidied, the two records were added and main was merged in; that merge changed no file of the suite or of its three crates.
+- On that same commit wz-conformance-run passed 90 unit tests and wz-conformance-lt 52. Its 30 system tests passed again after the tidying.
+- After the merge of main: 8 file tests of wz-conformance-run, which replay the two new records, and 171 tests of wz-conformance-suite passed.
+'''
+carry = '''
+- TP-OPEN-3 does not judge that a subscriber declared right after the open receives what was sent behind the OpenAck: the upper tester opens with the read task already running, so it cannot order the two. A test of the library guards that.
+'''
