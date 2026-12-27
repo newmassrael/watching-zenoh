@@ -200,10 +200,8 @@ pub mod keyexpr {
 
 /// The versioned extension interface (`crate::ext_interface`).
 pub mod ext_interface {
-    /// The major version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
-    /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 12;
+    // The version these doors are built against, which the core's file states for both libraries.
+    pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -262,13 +260,14 @@ pub mod ext_interface {
 
     /// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
     #[cfg(feature = "replay-cache")]
-    pub const ZEXT_AFTER_ANSWER_OVER: u32 = 0;
+    pub const ZEXT_AFTER_ANSWER_OVER: u32 = wz_session_core::after_answer::Awaited::Over as u32;
     /// `awaits` of `zext_after_answer_t`: room to go on with an answer.
     #[cfg(feature = "replay-cache")]
-    pub const ZEXT_AFTER_ANSWER_ROOM: u32 = 1;
+    pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_session_core::after_answer::Awaited::Room as u32;
     /// `awaits` of `zext_after_answer_t`: the end of an answer left short, sent no final.
     #[cfg(feature = "replay-cache")]
-    pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = 2;
+    pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
+        wz_session_core::after_answer::Awaited::OverShort as u32;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
@@ -738,12 +737,6 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An error reply's options (pico `z_query_reply_err_options_t`), only pointed at.
-    #[repr(C)]
-    pub struct z_query_reply_err_options_t {
-        _opaque: [u8; 0],
-    }
-
     /// An owned query closure (pico `z_owned_closure_query_t`), three words of the core's.
     #[repr(C)]
     pub struct z_owned_closure_query_t {
@@ -812,10 +805,11 @@ pub mod query {
                 payload: *mut super::abi::z_moved_bytes_t,
                 options: *const z_query_reply_options_t,
             ) -> crate::result::ZResult;
+            // The doors give no options, so the view states no type of them.
             pub fn z_query_reply_err(
                 query: *const z_loaned_query_t,
                 payload: *mut super::abi::z_moved_bytes_t,
-                options: *const z_query_reply_err_options_t,
+                options: *const core::ffi::c_void,
             ) -> crate::result::ZResult;
             pub fn z_query_clone(
                 dst: *mut z_owned_query_t,

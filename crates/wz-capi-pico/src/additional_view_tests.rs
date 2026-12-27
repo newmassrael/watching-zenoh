@@ -140,7 +140,6 @@ mod replay_types {
         view::query::z_query_reply_options_t => crate::query::z_query_reply_options_t,
         view::query::z_owned_query_t => crate::query::z_owned_query_t,
         view::query::z_moved_query_t => crate::query::z_moved_query_t,
-        view::query::z_query_reply_err_options_t => crate::query::z_query_reply_err_options_t,
         view::get::z_loaned_reply_t => crate::get::z_loaned_reply_t,
         view::get::z_owned_closure_reply_t => crate::get::z_owned_closure_reply_t,
         view::get::z_moved_closure_reply_t => crate::get::z_moved_closure_reply_t,
@@ -302,6 +301,15 @@ where
 {
 }
 
+/// [`same`], for a function whose last argument is options the doors never give: the view names no
+/// type for them.
+#[cfg(feature = "replay-cache")]
+fn same_but_options<A: InCore, B: InCore, Options, R: InCore>(
+    _view: unsafe extern "C" fn(A, B, *const core::ffi::c_void) -> R,
+    _core: unsafe extern "C" fn(A::Core, B::Core, *const Options) -> R::Core,
+) {
+}
+
 /// The view's import of `$module::$name` and the core's export of it, as function pointers of the
 /// arity the underscores give, held to one signature.
 macro_rules! same_fn {
@@ -393,7 +401,10 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(query::z_declare_queryable(_, _, _, _, _));
     same_fn!(query::z_query_keyexpr(_));
     same_fn!(query::z_query_reply(_, _, _, _));
-    same_fn!(query::z_query_reply_err(_, _, _));
+    same_but_options(
+        view::query::z_query_reply_err,
+        crate::query::z_query_reply_err,
+    );
     same_fn!(query::z_query_clone(_, _));
     same_fn!(query::z_query_loan(_));
     same_fn!(query::z_query_move(_));
@@ -873,14 +884,6 @@ fn every_constant_the_view_states_is_the_core_s() {
     use crate::ext_interface as core_ext;
     use view::ext_interface as view_ext;
 
-    assert_eq!(
-        view_ext::ZEXT_INTERFACE_MAJOR,
-        core_ext::ZEXT_INTERFACE_MAJOR
-    );
-    assert_eq!(
-        view_ext::ZEXT_INTERFACE_MINOR,
-        core_ext::ZEXT_INTERFACE_MINOR
-    );
     assert_eq!(
         view_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
         core_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE

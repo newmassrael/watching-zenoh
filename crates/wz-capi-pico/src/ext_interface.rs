@@ -48,10 +48,7 @@ use crate::session::{session_handle, z_loaned_session_t};
 #[cfg(feature = "query")]
 use wz_session_core::limit_binding::Quota;
 
-/// The major version of this interface.
-pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
-/// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 12;
+pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
