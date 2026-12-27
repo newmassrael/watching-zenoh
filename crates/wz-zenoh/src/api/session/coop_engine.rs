@@ -354,8 +354,7 @@ fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTu
 fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
-    drive
-        .start_read_task()
+    wz_capi_port::ReadTaskStartRefused::of_an_open(drive.start_read_task())
         .map_err(|refused| zerror!("the session's read task did not start: {refused:?}"))?;
     drive
         .start_lease_task()

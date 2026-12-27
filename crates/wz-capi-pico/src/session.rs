@@ -8289,10 +8289,10 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
 unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
     #[cfg(feature = "multi-thread")]
     if opening.start_read_task && !opening.starts_later() {
-        let code = read_task_start_code(
+        let code = read_task_start_code(ReadTaskStartRefused::of_an_open(
             session_handle(z_session_loan_mut(zs))
                 .map_or(Ok(()), |handle| handle.drive.start_read_task()),
-        );
+        ));
         if code != Z_OK {
             return code;
         }
@@ -9675,8 +9675,8 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // accept tasks together. `zp_start_read_task` and `zp_stop_read_task` start and
 // stop it (`vendor/zenoh-pico/src/api/api.c` @
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
-// stopped the session reads nothing and sends no keep-alive; the lease pair is a
-// literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
+// stopped the session reads nothing and sends no keep-alive; the lease pair starts
+// and stops nothing (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
 // The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
@@ -9692,7 +9692,8 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. The task of a session whose open returned before its links
+/// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
+/// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links
 /// (`link-activation` `at-first-run`) opens them on its own thread, and the
 /// start does not wait for them: a refusal of them closes the session.
 #[cfg(feature = "multi-thread")]
@@ -9749,6 +9750,7 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
     match started {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
+        Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
@@ -9804,15 +9806,23 @@ pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResu
     }
 }
 
-/// pico `zp_start_lease_task` — a no-op in pico 1.10.1 too: the lease is checked
-/// by the executor `zp_start_read_task` starts.
+/// pico `zp_start_lease_task`: starts nothing, as pico's does not, the lease being checked by the
+/// executor `zp_start_read_task` starts. No session, and a closed one, are refused as that start
+/// refuses them (cell `zp_start_lease_task 1 live-empty`).
+///
+/// # Safety
+/// `zs` must be null or a live loaned session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_lease_task(
-    _zs: *mut z_loaned_session_t,
+    zs: *mut z_loaned_session_t,
     _options: *const c_void,
 ) -> ZResult {
-    Z_OK
+    match session_of(zs) {
+        Ok(handle) if handle.drive.is_closed() => Z_ERR_SESSION_CLOSED,
+        Ok(_) => Z_OK,
+        Err(refused) => refused,
+    }
 }
 
 /// pico `zp_stop_lease_task` — a no-op in pico 1.10.1 too.
@@ -11426,6 +11436,7 @@ mod read_task_start_codes {
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
         );
+        assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::Closed)), -73);
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
         #[cfg(feature = "task-deadlines")]
         assert_eq!(
@@ -11878,6 +11889,50 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut copy));
             assert!(copy._val.is_null(), "dropping the copy lets go of nothing");
             drop(engine);
+        }
+    }
+
+    /// A task of a closed session is refused as closed by the read task's start and by the lease
+    /// task's, and runs in neither's sight; no session is refused by the lease task's as by every
+    /// other door. The CONTROL is each start on the open session. Turned red by a start that answers
+    /// 0 for a task that does not run.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_session_starts_no_task_and_says_so() {
+        // SAFETY: the session is live and owned by this frame, and let go of once at the end.
+        unsafe {
+            let starts = [
+                zp_start_read_task
+                    as unsafe extern "C" fn(*mut z_loaned_session_t, *const c_void) -> ZResult,
+                zp_start_lease_task,
+            ];
+            let mut session = listening_on_loopback();
+            for start in starts {
+                assert_eq!(
+                    start(z_session_loan_mut(&mut session), core::ptr::null()),
+                    Z_OK,
+                    "CONTROL"
+                );
+            }
+            assert!(zp_read_task_is_running(z_session_loan(&session)), "CONTROL");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            for start in starts {
+                assert_eq!(
+                    start(z_session_loan_mut(&mut session), core::ptr::null()),
+                    Z_ERR_SESSION_CLOSED
+                );
+                assert_eq!(start(core::ptr::null_mut(), core::ptr::null()), Z_ERR_NULL);
+            }
+            assert!(!zp_read_task_is_running(z_session_loan(&session)));
+            z_session_drop(z_session_move(&mut session));
         }
     }
 
