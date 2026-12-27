@@ -1476,7 +1476,9 @@ the whole line is gone.
   memory is added but the word. A document past 1,024 B with its record, or of a config whose values
   reach there, is not kept. The record is written and read back by the one body the dictionary's
   place uses (`kept_text`). 2,070 instructions of the plain cell (E); a build whose cells hand no
-  document gains nothing.
+  document gains nothing. What is kept is stated, and what is to be kept composed, in frames of
+  their own, which a document's reading does not lie over: in its frame they cost 64 B of the
+  first session's stack in one thread and 32 B in several (M).
 - **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
   pass: it searched the text for the list its reader had just read, moved the place of each key, and
   wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a
