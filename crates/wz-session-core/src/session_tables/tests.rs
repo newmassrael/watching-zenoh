@@ -87,6 +87,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             owner,
             false,
             Some(GetsOwner::of_filter(owner)),
+            &[],
             #[cfg(feature = "pubsub-ts-stack")]
             None,
         )
@@ -2540,8 +2541,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     let mut tables = of_build::<Calls>();
     let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let declared = tables.declared_epoch();
     tables.set_key_gate(KeyGate::of_build());
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
+    assert_ne!(tables.declared_epoch(), declared);
 }
 
 /// A subscriber declared and one undeclared each move the subscribers' epoch once; a declaration
@@ -3297,14 +3300,17 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     }
 }
 
-/// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
-/// once: a filter that counts the session's own entities reads them anew after any of them. A
-/// token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
+/// Every write filter, and while one stands every subscriber and queryable, declared or undeclared,
+/// moves the declared epoch once: a filter that counts the session's own entities reads them anew
+/// after any of them. While none stands a subscriber and a queryable move nothing, as no verdict is
+/// kept of them, and the filter declared next moves the epoch past them. A token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
 /// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
 /// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
 /// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
-/// where it was, by a kind none reads that moves it (`ListenerKind::judges_writes`), or by a filter
-/// declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+/// where it was while a filter stands, or moves it while none does
+/// (`SessionTables::count_declared`), by a kind none reads that moves it
+/// (`ListenerKind::judges_writes`), or by a filter declared or undeclared without it (`put_filter`,
+/// `undeclare_write_filter`).
 #[test]
 fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
@@ -3318,16 +3324,13 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         assert_eq!(tables.declared_epoch(), at.wrapping_add(by), "{what}");
         at = tables.declared_epoch();
     };
-    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
-    moved(&tables, "a subscriber declared", 1);
-    assert!(tables
-        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
-        .is_err());
-    moved(&tables, "a refusal moves nothing", 0);
-    let queryable = tables
+    let early = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert!(tables.undeclare_subscriber(early.handle).is_some());
+    let early = tables
         .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
         .unwrap();
-    moved(&tables, "a queryable declared", 1);
+    assert!(tables.undeclare_queryable(early.handle).is_some());
+    moved(&tables, "each declared and gone while no filter stands", 0);
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", true)
         .unwrap()
@@ -3339,6 +3342,16 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         filters,
         "and moves the filters' count"
     );
+    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
+    moved(&tables, "a subscriber declared", 1);
+    assert!(tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .is_err());
+    moved(&tables, "a refusal moves nothing", 0);
+    let queryable = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
+        .unwrap();
+    moved(&tables, "a queryable declared", 1);
     assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());
@@ -4718,6 +4731,9 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
     assert_ne!(begun.handle, reserved.handle, "at its next generation");
 }
 
+/// A get's row is begun as its reservation named it, owing a Final of each face its caller states:
+/// the Final of the one face ends it. Turned red by a `fill` that begins the row owing nothing,
+/// whose Final would be a stray one.
 #[test]
 fn a_filled_get_is_the_row_its_request_finds() {
     let mut tables = of_build::<Calls>();
@@ -4735,6 +4751,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         7,
         false,
         None,
+        &[1 << 3],
         #[cfg(feature = "pubsub-ts-stack")]
         None,
     );
@@ -4751,7 +4768,9 @@ fn a_filled_get_is_the_row_its_request_finds() {
         (kept.gate(), kept.mode()),
         (Some("k"), ConsolidationMode::Latest)
     );
+    assert_eq!(owed_finals(kept.owed()), 1);
     assert_eq!(tables.next_get_deadline(), Some(100));
+    assert_eq!(tables.answer_leg(begun.handle, 3), Some(LegEnded::Over));
 }
 
 #[test]
@@ -7040,40 +7059,39 @@ fn gets_of_both_kinds_share_one_bound() {
     }
 }
 
-/// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
-/// whatever queries lie around it, the latest first, whichever of them is retired. The CONTROL is the
-/// queries, which no Interest's id names. Turned red by a retired snapshot that takes those asked
-/// before it along, or that is found still.
+/// Each snapshot a table of many gets holds is found by its Interest's id whatever queries lie around
+/// it, whichever snapshot was named last and whichever of them is retired. The CONTROL is the
+/// queries, which no Interest's id names. Turned red by a lookup that reads the row named last
+/// alone, or that answers a retired snapshot's id.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn snapshots_are_found_by_themselves_whichever_is_retired() {
+fn snapshots_are_found_whichever_was_named_last_or_is_retired() {
     let mut tables = of_build::<Calls>();
     let mut held = Vec::new();
     for callback in 0..4 {
         begun_get(&mut tables, GetKind::Query, callback);
         held.push(begun_get(&mut tables, GetKind::Snapshot, callback).handle);
     }
-    let found = |tables: &Tables| tables.snapshots().map(|(get, _)| get).collect::<Vec<_>>();
     // One in the middle, the latest, the first, and the one left.
     for retired in [1, 2, 0, 0] {
-        assert_eq!(
-            found(&tables),
-            held.iter().rev().copied().collect::<Vec<_>>()
-        );
         for get in &held {
             let id = tables.snapshot_interest(*get).expect("a snapshot's id");
-            assert_eq!(tables.snapshot_get(id), Some(*get));
+            // Twice: named last, it is the row read first.
+            for _ in 0..2 {
+                assert_eq!(tables.snapshot_get(id), Some(*get));
+            }
         }
-        assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
+        let gone = held.remove(retired);
+        let id = tables.snapshot_interest(gone).expect("a snapshot's id");
+        assert!(tables.cancel_get(gone, |_| {}).is_some());
+        assert_eq!(tables.snapshot_get(id), None, "retired");
     }
-    assert_eq!(found(&tables), []);
+    assert_eq!(tables.snapshot_get(0), None, "a query is asked under none");
     assert_eq!(
         tables.pending_gets_table().map(|gets| gets.len()),
         Some(4),
         "CONTROL: the queries stand"
     );
-    let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
-    assert_eq!(found(&tables), [next]);
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine

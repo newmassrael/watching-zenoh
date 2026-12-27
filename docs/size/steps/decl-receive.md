@@ -1881,6 +1881,43 @@ cost those more than they give here.
 The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
 measured.
 
+## 36. A let-go finds the verdicts as they stand where no filter does: DRX-40
+
+A hold that declares a subscriber or a queryable moved the count the write filters' verdicts are kept by, whether or not a
+filter stood to be judged. Its let-go then read every part anew, noted them and left (120 instructions, 8 lines a declaration
+at 7e2d4f33dbc, threads, measured).
+
+The count moves for such a row only while a filter stands now. A filter declared or undeclared moves it whatever stands, so
+one declared after such rows is judged by them, and its plan is made after the move. The question is asked once, where the row
+is written, and the let-go is asked one less: the subscribers' epoch moves with the count wherever a filter could read it, so it
+is compared where the verdicts are written and no more at every let-go.
+
+A session with a publisher asks one word more for each subscriber or queryable it declares and compares one count fewer at each
+let-go. The estimate is 80 instructions and 5 lines for each subscriber or queryable declared or undeclared where no filter
+stands. The step itself is not measured.
+
+## 37. No verdict written before a link came up: DRX-41
+
+A publisher declared before the session's first link moves what the verdicts are read off, so its let-go judged its filter and
+wrote its word. No peer had said anything by then. Where the session refuses a write for want of a link, the word said that
+nothing is held back, which is what a filter with no word is read as.
+
+| the let-go of a publisher's declaration before a link stands (7e2d4f33dbc, code lines, measured) | threads | one thread |
+|---|---:|---:|
+| `write_verdicts_at`, a session with a publisher | 19 | 23 |
+| `write_verdicts_at`, a session with none | 8 | 8 |
+| `keep_words` | 4 | 4 |
+| `transport_under` | 4 | 6 |
+
+The let-go now leaves such a filter with no word, as it leaves a session with no filter. Three things have it judged as
+before. An entity of the session's own may be one the filter counts or a listener that is owed its answer. A port that listens is a transport. A
+session whose policy sends a write whether or not a link is up holds back by the answer. The link that comes up moves the count
+of the links, so its let-go judges every filter.
+
+A put before the first link finds no word and is answered by the take that refuses it, as a put whose filter let it on was.
+
+The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.
+
 ## 41. A retraction reads nothing of what a declaration answered: DRX-45
 
 Section 33 gave the walk of an operation's rows (`tell_made`) what its declaration answered, and the answer was read inside

@@ -45,21 +45,24 @@ fn transports_to(session: &Session, other: &Session) -> Vec<bool> {
 
 /// A member of the group at `port` whose peers let go of it by its silence only after an hour, so one
 /// that leaves sooner left by its Close; a TCP endpoint stands beside the group, as zenoh's runtime
-/// holds both.
-fn member(port: u16) -> Session {
+/// holds both. Its configuration states each key of `stated` beside those.
+fn member(port: u16, stated: &[(&str, &str)]) -> Session {
     let group = format!("udp/{GROUP}:{port}#iface=127.0.0.1");
     let mut config = peer(&["tcp/127.0.0.1:0", &group], &[]);
-    config
-        .insert_json5("transport/link/tx/lease", "3600000")
-        .expect("a key zenoh reads");
+    for (key, value) in [("transport/link/tx/lease", "3600000")]
+        .iter()
+        .chain(stated)
+    {
+        config.insert_json5(key, value).expect("a key zenoh reads");
+    }
     opened(config)
 }
 
 /// Two members of a group of its own that hold each other as a multicast transport each, on a host seen
-/// to carry one on its loopback (`loopback_group`, the CONTROL).
-fn two_members() -> [Session; 2] {
+/// to carry one on its loopback (`loopback_group`, the CONTROL). The first states `stated`.
+fn two_members_with(stated: &[(&str, &str)]) -> [Session; 2] {
     let _carried = loopback_group(GROUP);
-    let first = member(0);
+    let first = member(0, stated);
     let locators = first.info().locators().wait();
     let given = locators
         .iter()
@@ -69,7 +72,7 @@ fn two_members() -> [Session; 2] {
         })
         .unwrap_or_else(|| panic!("the port of the group it joined: {locators:?}"));
     assert_ne!(given, 0, "the port it was given");
-    let second = member(given);
+    let second = member(given, &[]);
     for (one, other) in [(&first, &second), (&second, &first)] {
         until("a member hearing the other's beacon", || {
             !transports_to(one, other).is_empty()
@@ -77,6 +80,10 @@ fn two_members() -> [Session; 2] {
         assert_eq!(transports_to(one, other), [true], "a multicast transport");
     }
     [first, second]
+}
+
+fn two_members() -> [Session; 2] {
+    two_members_with(&[])
 }
 
 /// A put of one datagram and one of many each reach the other member of a group joined on port 0, whose
@@ -122,4 +129,40 @@ fn a_member_is_a_multicast_transport_from_its_beacon_until_its_close() {
         "the member that closed leaving the other's transports",
         || transports_to(&first, &second).is_empty(),
     );
+}
+
+/// A member that states the `govern-multicast` policy on puts nothing on the group its access rules
+/// deny, and one that leaves it at zenoh's value puts it: upstream installs no interceptor on a
+/// multicast transport (`zenoh/src/net/routing/interceptor/access_control.rs` @
+/// `Transport Multicast is disabled in interceptor`), so its rules say nothing of a group. The put after the denied one, on a key no rule names, is heard first by the
+/// other member of the governed group, and the rules of both members are the same (the CONTROL).
+/// Turned red by a build whose groups no rule judges, which reads the policy at `off` alone.
+#[cfg(feature = "govern-multicast")]
+#[test]
+fn a_governed_group_carries_no_put_its_members_rules_deny() {
+    let denying = r#"{
+        enabled: true, default_permission: "allow",
+        rules: [{ id: "kept", messages: ["put"], flows: ["egress"], permission: "deny",
+                  key_exprs: ["lab/group/kept"] }],
+        subjects: [{ id: "anyone" }],
+        policies: [{ rules: ["kept"], subjects: ["anyone"] }] }"#;
+    let first_heard = |governs: &str| {
+        let [ruled, other] = two_members_with(&[
+            ("access_control", denying),
+            ("zext/policies/govern-multicast", governs),
+        ]);
+        let heard = other.declare_subscriber("lab/group/*").wait();
+        let heard = heard.expect("declares");
+        for key in ["lab/group/kept", "lab/group/told"] {
+            ruled
+                .put(key, "p")
+                .congestion_control(CongestionControl::Block)
+                .wait()
+                .expect("puts");
+        }
+        let sample = heard.recv().expect("the subscriber stands");
+        sample.key_expr().to_string()
+    };
+    assert_eq!(first_heard(r#""off""#), "lab/group/kept", "CONTROL");
+    assert_eq!(first_heard(r#""on""#), "lab/group/told");
 }

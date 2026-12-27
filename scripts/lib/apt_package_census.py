@@ -1011,14 +1011,14 @@ CMAKE_INVOCATION = re.compile(
 #   * a script that offers `--list-members` is run with it, and the members it
 #     prints (minus any it marks `excluded`) are what it reaches. That is how a
 #     FILTERED enumeration is told apart from a full one:
-#     `nondefault-features-gate.sh` reads the same metadata and keeps 20 crates,
-#     neither of the two cmake consumers among them.
+#     `nondefault-members.sh` reads the same metadata and keeps the crates with a
+#     feature their default build leaves off.
 #   * any other reached text that lists `cargo metadata --no-deps` packages
 #     reaches EVERY member, which is what an unfiltered listing is.
 # A script that cannot answer is a FAIL (RuntimeError), not an empty set.
 LIST_MEMBERS_FLAG = "--list-members"
 # OFFERING the flag is parsing it. `nondefault-tests-gate.sh` CALLS
-# `nondefault-features-gate.sh --list-members`, and running the caller with the
+# `nondefault-members.sh --list-members`, and running the caller with the
 # flag would do whatever its own argument handling does with a stranger.
 OFFERS_LIST_MEMBERS = re.compile(r'==\s*"--list-members"')
 METADATA_LISTING = re.compile(r"cargo metadata[^\n]*--no-deps")

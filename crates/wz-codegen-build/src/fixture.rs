@@ -21,6 +21,10 @@ use crate::checkout_root;
 /// The program that keeps the fixtures, relative to the checkout.
 pub const FIXTURES_PROGRAM: &str = "scripts/lib/fixtures.py";
 
+/// The variable that hands a child the fixtures this process made for it: a line for each, its name,
+/// a tab and its store entry.
+const MADE: &str = "WZ_MADE_FIXTURES";
+
 /// What `fixtures.py` prints in front of the reason when it cannot make a fixture.
 const FAIL_MARK: &str = "fixtures: FAIL ";
 
@@ -66,6 +70,21 @@ fn ensure_command(checkout: &Path, name: &str, vars: &[(&str, &str)]) -> Command
     command
 }
 
+/// The store entry of `name` among those the lines of [`MADE`] hand on.
+fn made_by_the_parent(made: Option<&str>, name: &str) -> Option<PathBuf> {
+    let mut lines = made?.lines().filter_map(|line| line.split_once('\t'));
+    lines.find_map(|(made, entry)| (made == name).then(|| PathBuf::from(entry)))
+}
+
+/// Make each of `fixtures` and hand it on to the process `command` starts, which asks for it by the
+/// same [`ensure_fixture`] and runs nothing for the answer. For a child whose processes are what
+/// its verdict is about, where a build beside them has no place.
+pub(crate) fn hand_on(command: &mut Command, fixtures: &[&str]) {
+    let made = |name: &&str| format!("{name}\t{}", ensure_fixture(name).display());
+    let made: Vec<String> = fixtures.iter().map(made).collect();
+    command.env(MADE, made.join("\n"));
+}
+
 /// Make fixture `name` present in this tree: its products are linked at the tree paths their
 /// resolvers read. Returns its store entry, or why it could not be made. Asked once per process
 /// and name; a second caller waits for the first and gets its answer.
@@ -77,6 +96,10 @@ pub fn try_ensure_fixture(name: &str) -> Result<PathBuf, String> {
 /// locate command, so one fixture keeps a product per form (a package built with a set of
 /// features, `WZ_FIXTURE_FEATURES`). Asked once per process, name and form.
 pub fn try_ensure_fixture_with(name: &str, vars: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let made = std::env::var(MADE).ok();
+    if let Some(entry) = made_by_the_parent(made.as_deref(), name).filter(|_| vars.is_empty()) {
+        return Ok(entry);
+    }
     static ASKED: OnceLock<Mutex<HashMap<String, Result<PathBuf, String>>>> = OnceLock::new();
     let mut asked = ASKED
         .get_or_init(Default::default)
@@ -145,6 +168,17 @@ mod tests {
     fn a_failure_without_a_reason_is_still_a_failure() {
         let why = answer(sh("exit 3")).expect_err("a failed ensure was taken for an entry");
         assert!(why.contains("gave no reason"), "{why}");
+    }
+
+    /// Turned red by a fixture taken for another whose name begins as its own does.
+    #[test]
+    fn a_fixture_the_parent_made_is_found_by_its_whole_name() {
+        let made = Some("tester-pico\t/store/a b\ntester\t/store/c");
+        let found = |name: &str| made_by_the_parent(made, name);
+        assert_eq!(found("tester"), Some(PathBuf::from("/store/c")));
+        assert_eq!(found("tester-pico"), Some(PathBuf::from("/store/a b")));
+        assert_eq!(found("test"), None);
+        assert_eq!(made_by_the_parent(None, "tester"), None);
     }
 
     #[test]

@@ -4805,6 +4805,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.nodes_dropped_whole(droppable) {
             return NodesPass::Held(true);
         }
+        #[cfg(not(wz_drops_whole))]
+        let _ = droppable;
         let mut held = Some(core);
         // How many faces the first pass found, under the take that judged the set.
         let mut found = None;
