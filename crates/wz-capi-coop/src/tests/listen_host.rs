@@ -5517,3 +5517,384 @@ fn two_sessions_putting_to_each_other_at_once_each_drain_their_link_without_a_si
         );
     }
 }
+
+/// What a thread has of all that a program may state of one, read back on the thread itself.
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThreadHas {
+    /// Its name, NUL-ended.
+    name: [u8; crate::THREAD_NAME_BYTES],
+    /// Its own nice value.
+    nice: i32,
+    /// The first 64 CPUs it may run on.
+    cpus: u64,
+    /// Its stack in MiB, to the nearest: the host counts its guard in some versions.
+    stack_mib: usize,
+}
+
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+impl ThreadHas {
+    /// What the calling thread has.
+    fn here() -> Self {
+        let mut name = [0u8; crate::THREAD_NAME_BYTES];
+        // SAFETY: the calling thread's own handle and a buffer of the length passed.
+        let read =
+            unsafe { libc::pthread_getname_np(libc::pthread_self(), name.as_mut_ptr().cast(), 16) };
+        assert_eq!(read, 0, "the thread's name is read");
+        // SAFETY: no memory; the calling thread's own number.
+        let nice = unsafe {
+            let thread = libc::syscall(libc::SYS_gettid);
+            libc::getpriority(libc::PRIO_PROCESS, thread as libc::id_t)
+        };
+        // SAFETY: a zeroed set is a valid one, which the call writes for the calling thread.
+        let cpus = unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            let read = libc::sched_getaffinity(0, core::mem::size_of_val(&set), &mut set);
+            assert_eq!(read, 0, "the thread's CPUs are read");
+            (0..64usize)
+                .filter(|&cpu| libc::CPU_ISSET(cpu, &set))
+                .fold(0, |mask, cpu| mask | (1u64 << cpu))
+        };
+        // SAFETY: the call makes the attribute object of the calling thread, which is read once
+        // and destroyed.
+        let stack = unsafe {
+            let mut attributes: libc::pthread_attr_t = core::mem::zeroed();
+            let read = libc::pthread_getattr_np(libc::pthread_self(), &mut attributes);
+            assert_eq!(read, 0, "the thread's attributes are read");
+            let mut stack = 0usize;
+            libc::pthread_attr_getstacksize(&attributes, &mut stack);
+            libc::pthread_attr_destroy(&mut attributes);
+            stack
+        };
+        Self {
+            name,
+            nice,
+            cpus,
+            stack_mib: (stack + (1 << 19)) >> 20,
+        }
+    }
+
+    /// The attributes that state all four of it.
+    fn stated(&self) -> crate::ThreadAttributes {
+        let end = self.name.iter().position(|&byte| byte == 0);
+        crate::ThreadAttributes {
+            stack_bytes: self.stack_mib << 20,
+            affinity: self.cpus,
+            priority: Some(crate::ThreadPriority {
+                policy: crate::SchedulingPolicy::System,
+                level: self.nice,
+            }),
+            name: crate::ThreadName::new(&self.name[..end.expect("a NUL ends the name")])
+                .expect("printable and short"),
+        }
+    }
+
+    /// Whether each of `threads` has what this one names: a stack of its size or a larger one, as
+    /// the host may give a thread the stack an ended one left.
+    fn is_had_by(&self, threads: &[Self]) -> bool {
+        threads.iter().all(|has| {
+            has.stack_mib >= self.stack_mib
+                && Self {
+                    stack_mib: self.stack_mib,
+                    ..*has
+                } == *self
+        })
+    }
+
+    /// This one with another name, `nicer` nice levels lower a priority, the CPUs `cpus`, and a
+    /// stack of `stack_mib`.
+    fn but(&self, name: &[u8], nicer: i32, cpus: u64, stack_mib: usize) -> Self {
+        let mut named = [0u8; crate::THREAD_NAME_BYTES];
+        named[..name.len()].copy_from_slice(name);
+        Self {
+            name: named,
+            nice: (self.nice + nicer).min(19),
+            cpus,
+            stack_mib,
+        }
+    }
+}
+
+/// The callbacks of a subscriber of one session, each of which notes what its thread has and
+/// returns once as many as the test asked for are in one at once: so each of them runs on a
+/// thread of its own.
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[derive(Default)]
+struct CallsAtOnce {
+    entered: AtomicUsize,
+    returned: AtomicUsize,
+    goal: AtomicUsize,
+    had: std::sync::Mutex<Vec<ThreadHas>>,
+}
+
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+impl CallsAtOnce {
+    /// Those of a subscriber of `session`'s on `key`.
+    fn on(session: &Engine, key: &str) -> Arc<Self> {
+        let calls = Arc::new(Self::default());
+        let called = calls.clone();
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        called.had.lock().unwrap().push(ThreadHas::here());
+                        called.entered.fetch_add(1, Ordering::SeqCst);
+                        until("the other callbacks begun", || {
+                            called.entered.load(Ordering::SeqCst)
+                                >= called.goal.load(Ordering::SeqCst)
+                        });
+                        called.returned.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        calls
+    }
+
+    /// What the threads had that the callbacks of one put on `key` from each of `peers` ran on,
+    /// all of them in one at once.
+    fn of_a_put_each(&self, peers: &[Stepped], key: &str) -> Vec<ThreadHas> {
+        self.had.lock().unwrap().clear();
+        let goal = self.goal.load(Ordering::SeqCst) + peers.len();
+        self.goal.store(goal, Ordering::SeqCst);
+        for peer in peers {
+            put_on(peer, key);
+        }
+        until("every peer's put heard", || {
+            self.returned.load(Ordering::SeqCst) == goal
+        });
+        self.had.lock().unwrap().clone()
+    }
+}
+
+/// `session`'s read task started again as the program states it from here on.
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+fn restarted_with(session: &Engine, attributes: crate::ThreadAttributes) {
+    SessionDrive::stop_read_task(session).expect("the read task stops");
+    session
+        .set_read_task_attributes(attributes)
+        .expect("the host takes what is stated");
+    SessionDrive::start_read_task(session).expect("the host starts the threads stated");
+}
+
+/// Every thread that runs a session's callbacks has all that the program stated of its read task,
+/// whatever another session states: two peers' callbacks are in one at once, each on a thread of
+/// the name, the nice value, the CPU and the stack stated, on two sessions that state each
+/// otherwise and beside one that states nothing, whose callbacks run on the process's owners. A
+/// session stopped, told other attributes and started again runs its callbacks with those, and
+/// one told the host's gives its faces to the owners again, those it left ended meanwhile.
+/// CONTROL: the sessions gave their faces to the owners before anything was stated. Turned red by a
+/// session that states attributes and gives its faces to the pool (`Session::start_reader`,
+/// `Session::give_owner`), or that keeps the pool's owners for a read it makes itself
+/// (`OwnerPool::close_owners` at its start).
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[test]
+fn stated_attributes_are_those_of_every_thread_that_runs_a_callback() {
+    let here = ThreadHas::here();
+    let (low, high) = (
+        1u64 << here.cpus.trailing_zeros(),
+        1u64 << (63 - here.cpus.leading_zeros()),
+    );
+    // Stacks past the host's default, which a thread left at it has not.
+    let one = here.but(b"wz-one", 5, low, here.stack_mib.max(8) * 2);
+    let two = here.but(b"wz-two", 7, high, here.stack_mib.max(8) * 3);
+    let sessions = [0xa1u8, 0xa2, 0xa3].map(|id| {
+        let (listener, endpoint) = listening_to_own(|config| {
+            config.zid = config_zid(id);
+            config.lease_ms = 60_000;
+        });
+        let pool = pool_of(2);
+        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+        listener.use_pool(pool);
+        SessionDrive::start_read_task(&*listener).expect("the read task starts");
+        let calls = CallsAtOnce::on(&listener, QUIET);
+        let peers = [client(&endpoint, id + 0x10), client(&endpoint, id + 0x20)];
+        for peer in &peers {
+            until_known(peer);
+        }
+        (listener, pool, calls, peers)
+    });
+    let had = |at: usize| {
+        let (_, _, calls, peers) = &sessions[at];
+        calls.of_a_put_each(peers, QUIET)
+    };
+    let by_its_own = |at: usize, stated: &ThreadHas, when: &str| {
+        let had = had(at);
+        assert_eq!(had.len(), 2, "{when}");
+        assert!(stated.is_had_by(&had), "{when}: {had:?} for {stated:?}");
+    };
+    let by_owners = |had: &[ThreadHas], when: &str| {
+        assert_eq!(had.len(), 2, "{when}");
+        for has in had {
+            assert!(has.name.starts_with(b"zext-owner"), "{when}: {has:?}");
+            assert_eq!(has.nice, here.nice, "{when}");
+            assert_eq!(has.cpus, here.cpus, "{when}");
+        }
+    };
+    for (at, (listener, pool, ..)) in sessions.iter().enumerate() {
+        until("CONTROL: the session's faces owned", || {
+            listener.owners_holding() == 2
+        });
+        assert_eq!(pool.owners_now(), 2);
+        by_owners(&had(at), "CONTROL: nothing stated");
+    }
+
+    restarted_with(&sessions[0].0, one.stated());
+    restarted_with(&sessions[1].0, two.stated());
+    by_its_own(0, &one, "the first session's");
+    by_its_own(1, &two, "the second session's");
+    by_owners(&had(2), "a session that states nothing");
+    for (listener, pool, ..) in &sessions[..2] {
+        assert_eq!(listener.owners_holding(), 0, "no face is an owner's");
+        until("the owners the session left ended", || {
+            pool.owners_now() == 0
+        });
+    }
+
+    restarted_with(&sessions[0].0, two.stated());
+    restarted_with(&sessions[1].0, crate::ThreadAttributes::HOST);
+    by_its_own(0, &two, "what was stated last");
+    let (listener, pool, ..) = &sessions[1];
+    until("the faces owned again", || listener.owners_holding() == 2);
+    assert_eq!(pool.owners_now(), 2);
+    by_owners(&had(1), "the host's stated again");
+    by_its_own(0, &two, "beside the other's owners");
+}
+
+/// A path's receive task runs beside a read task that reads with threads of its own: the path's
+/// face goes to its task, with what was stated of that task, and a face outside the path is read
+/// by the read task's threads, with what was stated of them, neither by an owner of the pool.
+/// Turned red by a path's face kept from its task where the read task's attributes are stated
+/// (`Session::give_owner`), or a face outside it given to the pool.
+#[cfg(all(
+    wz_owners,
+    feature = "link-tasks",
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[test]
+fn stated_attributes_of_a_paths_task_and_the_read_tasks_stand_side_by_side() {
+    let here = ThreadHas::here();
+    let read = here.but(b"wz-read", 5, here.cpus, 16);
+    let path = here.but(b"wz-path", 7, here.cpus, 24);
+    let (other, other_endpoint) = listening_to_own(|config| {
+        config.zid = config_zid(0xb1);
+        config.lease_ms = 60_000;
+    });
+    let (listener, endpoint) = listening_on_a_path(RECEIVE, |config| {
+        config.lease_ms = 60_000;
+        config.set_dial(vec![other_endpoint.clone()]);
+    });
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    listener
+        .set_read_task_attributes(read.stated())
+        .expect("the host takes the read task's");
+    listener
+        .set_path_task_attributes(0, path.stated())
+        .expect("the host takes the path's task's");
+    SessionDrive::start_read_task(&*listener).expect("the host starts the threads stated");
+    let (outside, inside) = (
+        CallsAtOnce::on(&listener, BLOCKING),
+        CallsAtOnce::on(&listener, QUIET),
+    );
+    let peers = [client_to_own(&endpoint, 0xc1)];
+    until_known(&peers[0]);
+    until_known_on(&other, BLOCKING);
+    // The read hands the path's face to its task once it is up and quiet.
+    until("the path's face owned by its task", || {
+        inside.of_a_put_each(&peers, QUIET);
+        listener.rows_of_path_task(0) == 1
+    });
+    let had = inside.of_a_put_each(&peers, QUIET);
+    assert!(path.is_had_by(&had), "the path's: {had:?} for {path:?}");
+    let had = outside.of_a_put_each(&[other], BLOCKING);
+    assert!(
+        read.is_had_by(&had),
+        "the face outside the path: {had:?} for {read:?}"
+    );
+    assert_eq!(listener.owners_holding(), 0, "no face is an owner's");
+}
+
+/// An attribute the host refuses as the thread sets it on itself refuses the start, which leaves no
+/// read task running, and a start once the attribute is taken back starts one: a nice value under
+/// the maker's own, which a process without the privilege may not set, answered as the host answers
+/// a thread of the test's given the same. Turned red by a start that drops the refusal
+/// (`Session::start_reader`).
+#[cfg(all(
+    wz_owners,
+    feature = "task-attributes",
+    target_os = "linux",
+    target_env = "gnu"
+))]
+#[test]
+fn stated_attributes_the_host_refuses_refuse_the_start() {
+    use wz_capi_port::{AttributeRefusal, ReadTaskStartRefused};
+
+    let (listener, _) = listening_to_own(|_| {});
+    let stated = crate::ThreadAttributes {
+        priority: Some(crate::ThreadPriority {
+            policy: crate::SchedulingPolicy::System,
+            level: -20,
+        }),
+        ..crate::ThreadAttributes::HOST
+    };
+    let host = wz_platform::os::spawn_attributed(None, &stated, || {});
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    listener
+        .set_read_task_attributes(stated)
+        .expect("a level of the host's scale");
+    let started = SessionDrive::start_read_task(&*listener);
+    match host {
+        Ok((thread, _)) => {
+            thread.join();
+            assert_eq!(started, Ok(()), "a process with the privilege");
+        }
+        Err(refused) => {
+            assert_eq!(refused, crate::AttributeRefused::NotPermitted);
+            assert_eq!(
+                started,
+                Err(ReadTaskStartRefused::AttributesRefused(
+                    AttributeRefusal::NotPermitted
+                ))
+            );
+            assert!(!SessionDrive::read_task_is_running(&*listener));
+        }
+    }
+    restarted_with(&listener, crate::ThreadAttributes::HOST);
+    assert!(SessionDrive::read_task_is_running(&*listener));
+}

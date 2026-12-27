@@ -2476,6 +2476,18 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# A driven team of a session that stated attributes of its read task's threads
+# (`task-attributes`), none of whose faces go to the pool's owners. One build with
+# `tests::listen_host::stated_attributes` below.
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655" = "wz-capi-coop|hook|tests::driven_host::a_driven_team_of_stated_attributes|"
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 driven-reader" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 link-tasks" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 listen" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 query" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 queryable" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 task-attributes" = ""
+"wz-capi-coop:tests::driven_host::a_driven_team_of_stated_attributes:8b76c655 wz-session-core/limits-zenoh" = ""
+
 # The sends of a build without `reader-never-waits`, each of which ends in the call that makes it
 # (docs/design/reader-stops-for-room.md, section 7): beside a read task, the faces under the
 # session's send lock, as zenoh-pico's locks.
@@ -3552,6 +3564,19 @@
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb query" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb wz-session-core/limits-zenoh" = ""
+
+# What a program states of the read task's threads (`task-attributes`) read back from each
+# thread that runs a callback, over loopback: on two sessions that state each otherwise, beside
+# one that states nothing, and beside a path's receive task (`link-tasks`); and a start the host
+# refuses.
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655" = "wz-capi-coop|hook|tests::listen_host::stated_attributes|"
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 driven-reader" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 link-tasks" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 listen" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 query" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 queryable" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 task-attributes" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 wz-session-core/limits-zenoh" = ""
 
 # The locators a listening session's ports are reached at through the engine (`host-locators`,
 # `SessionApi::listen_locators`), whose module only that feature compiles
