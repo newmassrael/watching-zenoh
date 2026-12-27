@@ -675,10 +675,12 @@ impl<S: ZeroEmpty> ImageState<S> {
     }
 
     /// How far the slots of the arena its taker left waiting are committed, for the tables that
-    /// take them while the block stands: `None` for a block committed whole.
+    /// take them while the block stands: `None` where none of them waits.
     #[cfg(wz_rows_late)]
     pub(crate) fn pools_late(&self) -> Option<LateRows> {
-        self.parts().map(|parts| parts.column)
+        self.parts()
+            .map(|parts| parts.column)
+            .filter(|column| column.waiting() > 0)
     }
 
     /// The bytes of the block that wait, not committed yet.

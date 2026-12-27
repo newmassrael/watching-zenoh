@@ -23,7 +23,7 @@ use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
 use crate::arena::{
-    AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom, RegionSet,
+    AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom, RegionSet, ROWS_BESIDE,
 };
 use crate::{EngineHold, OpenError};
 
@@ -181,8 +181,12 @@ fn reserved(engine: &IpEngine) -> usize {
 }
 
 /// The bytes of the rows a session under `limits` shares among its peers past those kept for each,
-/// none where its faces keep their rows themselves.
+/// which its open leaves waiting: none where its faces keep their rows themselves, or where its
+/// block is not the host's pages and the pools lie one after another, committed whole.
 fn shared(sim: &Sim, limits: SessionLimits) -> usize {
+    if !ROWS_BESIDE {
+        return 0;
+    }
     let config = sim.config().under(limits);
     let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
     let region = regions.region_at(0).expect("the limits lay a region out");
