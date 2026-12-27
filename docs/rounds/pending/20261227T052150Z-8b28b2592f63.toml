@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document a config read is kept with nothing of the keeping in the reader's way. What compares a document with the kept one, and what keeps it, are bodies of their own, so the reading of a session's first document lies over none of their frames. What a config that states no dictionary keeps lies last in the page its values end in, or in the next where that one is short for it, and one word names the place: a document that finds room beside the values takes no page of its own. The place is worked out from the end of the values, and assertions of the build hold that it lies past them, within the text and in one page. The policies a kept document states are walked a word of marks at a time.
+'''
+changes = '''
+- crates/wz-capi-pico/src/config_policy/kept.rs: comparing a document with the kept one and keeping it are out of the reading's frame; what is kept is Copy, which says it holds no dictionary
+- crates/wz-capi-pico/src/config.rs: the kept document lies in the page the config's values end in, worked out by a constant function its assertions hold, and one word names its address
+- crates/wz-session-core/src/kept_text.rs, policy_document.rs, shared_key_ids.rs, stated_policies.rs: how many bytes a kept text takes is asked before it is written, a dictionary is named with or without what is kept beside it, and the stated policies are walked by words
+- docs/size/steps/reloc-free.md: where a kept document lies and whose frame it is stated in
+'''
+verification = '''
+- wz-capi-pico with the profile features: the tests of the open's reading, the configuration, its policies, its kept documents and its tables, 200 passed, 0 failed, before one of them was taken out and the place's arithmetic was written with checked operations
+- wz-session-core with every feature: the tests of the stated policies, the kept text, the policy document and the key dictionary, 162 passed, 0 failed
+- clippy of wz-capi-pico with the profile features and every target, warnings denied: passes on the commit handed over
+- cargo check of wz-capi-pico in its default form: passes
+- the static gates and the landing preflight: pass
+'''
+carry = '''
+- the image sizes, the stack of a first session's open and the memory cells were not read when this was handed over; the frame of the document's reading was read off a release build before the place was changed, 80 bytes with what it saves
+- a document that finds no room beside its configuration's values in their page still takes the next page
+- clippy of wz-session-core and of wz-capi-pico in its default form was not run
+'''
