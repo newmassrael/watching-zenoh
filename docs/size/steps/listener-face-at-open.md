@@ -1661,3 +1661,32 @@ the least build and in the one of every feature, and 5 and at most 4 once each d
 That the first query's row and the first reply's lie on one page is a test
 (`a_gets_first_rows_lie_in_one_page`) and not an assertion of the build: a build sets the tables'
 limits, and with rows long enough no place serves, where the rows lie as before.
+
+### 8.23 What a first link writes, on pages of a count
+
+A session's first link writes the front of six rows that lie far apart: its peers' pools, its receive
+buffer, its transmit slot, the engine's rows, the program's first queue, and its face's row. Where in
+a page each front fell was the sum of what the plan laid out before it, so a field added anywhere
+ahead could push one over a page's end, and it did: rows grown by 1,104 B took two pages that held no
+new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of inheriting it.
+
+| the run | what meets in it | where it lies |
+|---|---|---|
+| the peers and the links | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet 512 B into a page |
+| the engine and the program | the engine's rows, whose end the first prepared put takes; the first program link's queue, up | the rows end 1,024 B before the page does |
+
+- A room of a page less one span lies ahead of each run (`ArenaPart::LinkBufferRoom`,
+  `ArenaPart::EngineRowRoom`), and `ArenaPlan::place_on_pages` moves the run back into it once every
+  row is laid out. No open writes the room.
+- Of a listener's two receive buffers the second lies past the transmit slots, so the first buffer
+  and the first slot lie side by side in every session (`LinkRows::laid_apart`).
+- The process's dictionary of key ids starts on the page of the pools' marks, where it took two of
+  its own.
+- `Session::OPEN_PAGES` counts the pages from the layout as the compiler reads it, and
+  `OPEN_PAGES_MOST` holds the count, so a row that would push a front over a page's end fails the
+  build and not a measurement.
+
+The count is of what the open and its first link write, in a session of one face; what the state and
+the engine fill before the arena is their build's features', and is counted apart. Where the memory
+commits its pages in parts, the rooms lie in the runs that are committed whole at the open: they cost
+such a system less than two pages a session of memory committed and not written.

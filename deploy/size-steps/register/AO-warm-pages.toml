@@ -1,0 +1,19 @@
+title = "what a first link writes past its face's row, on pages the build counts"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.23"
+status = "branch"
+branch = "ao-warm-pages-1227"
+change = "I935860ec90999c1546e38a3fd3f0205652ac3c19"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place, of pages and not of bytes. The peers' pools and the first link's buffers
+# meet on one page, the engine's rows and the first program link's queue on another, wherever the
+# rows ahead of them end, and the process's dictionary lies on the page of its pools' marks. The
+# rows gain a room of a page less one span ahead of each of the two runs, which no open writes.
+# The build counts the pages the open and its first link write (Session::OPEN_PAGES). Reckoned off
+# the layout: a session that listens writes one page fewer at its open, the process two; the page
+# map of the release build has not been read.
+estimate = [0, 0]
+deletes = ["the placing of a dialling session's buffers alone (place_link_buffers)", "the room past them"]
+after = ["AO-first-rows"]
