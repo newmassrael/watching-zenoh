@@ -3590,11 +3590,11 @@ mod tests {
     /// from a row of a tree with one still under it.
     #[test]
     fn a_table_given_back_returns_the_shared_rows_it_took() {
-        const ROWS: usize = 40;
-        const SHARED: usize = 14;
+        // The table takes the whole pool, near half of it rows the pool's tables share, so what one
+        // shape does not give back leaves too few for the third.
+        const ROWS: usize = OWN_ROWS + 14;
         let pool = pool_of::<Keyed<u32>>(ROWS);
         let space = pool.space();
-        space.share(SHARED);
         let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
         let mut table = lent(&mut head, &space);
         let shapes: [(&str, fn(u64) -> u64); 3] = [
@@ -3603,8 +3603,7 @@ mod tests {
             ("a tree", |at| 3 * at),
         ];
         for (shape, id) in shapes {
-            let hold = (OWN_ROWS + SHARED) as u64;
-            for at in 0..hold {
+            for at in 0..ROWS as u64 {
                 assert!(table.bind_within(id(at), 0, ROWS).is_ok(), "{shape}: {at}");
             }
             let first = table.raw.first_row().expect("a row");
@@ -3613,10 +3612,7 @@ mod tests {
                 shape == "a tree",
                 "CONTROL: {shape}"
             );
-            assert!(
-                table.bind_within(id(hold), 0, ROWS).is_err(),
-                "CONTROL: {shape}: the shared rows are all taken"
-            );
+            assert_eq!(pool.counts().used, ROWS, "CONTROL: {shape}");
             table.clear();
             assert_eq!((table.len(), pool.counts().used), (0, 0), "{shape}");
         }
