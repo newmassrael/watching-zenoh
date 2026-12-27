@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A node's admin space answered its metadata in the spelling of its document: the keys in the order written and the numbers as spelled. Upstream reads the document into a serde_json value and writes that, so its answer has the keys sorted, the last of a repeated key and the numbers as json5 reads them. The cooperative engine's admin space now writes the same text, by the converter the reader already had. It was found while pairing the tokio engine's config tests, whose metadata test asserted upstream's text.
+'''
+changes = '''
+- metadata_json_of of wz-open-plan writes the metadata as upstream's value does, where it handed on the document's own text
+- a number that upstream's reader refuses leaves the metadata null
+- one new test holds the text on both ways an open takes a document, and the refused number
+'''
+verification = '''
+- the new test on the commit before the fix: 1 failed, with the document's own text as the answer
+- cargo test of wz-open-plan with open-plan, the admin_space tests by name: 4 passed, 0 failed
+- cargo clippy of wz-open-plan with warnings denied, default and open-plan forms: clean
+- the static gates, the four gates of wz-verify and the door's judgement of the merged tip: all pass
+'''
+carry = '''
+- config.rs and advanced_subscriber.rs of the tokio engine, 101 tests, are the next to be paired
+'''
