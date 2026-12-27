@@ -15665,6 +15665,19 @@ enum PreparedRows {
     Walked(LaidFrom),
 }
 
+/// What the settings of a prepared session say of every declaration made into it
+/// ([`Session::prepared_rules`]), read once for all an open declares.
+#[derive(Clone, Copy)]
+pub struct PreparedRules {
+    /// The bytes of the longest key.
+    longest: wz_session_core::limit_binding::Quota,
+    /// Whether a subscriber sees the timestamps the session does (`entity-timestamp-opt-in`).
+    exposed: bool,
+    /// Whether an entity limited to a set of links is refused: no router speaks for the session
+    /// yet, so its policy alone says it (`Session::refuses_links`).
+    refuses_sets: bool,
+}
+
 /// A session its open has prepared ([`Session::prepare_at`]): all it may be refused for is taken
 /// and none of its tables is made but the application's, which what the open declares is put in
 /// ([`Session::declare_prepared`]). [`Self::build`] makes them. One let go of unbuilt is built first,
@@ -22022,20 +22035,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok((word, entity.loan))
     }
 
+    /// What every declaration into the session `prepared` holds is made under
+    /// ([`Self::declare_prepared`]), which stands until its engine is made.
+    ///
+    /// # Safety
+    /// As [`Self::declare_prepared`]'s for `prepared`.
+    #[inline]
+    pub unsafe fn prepared_rules(prepared: &EngineHold<Self>) -> PreparedRules {
+        // SAFETY: the caller's: the prepare wrote the settings' holds in the engine's place, and
+        // nothing else reaches them during the call.
+        let (limits, policy) = unsafe {
+            let at = Self::state_place(EngineHold::address(prepared)).as_ptr();
+            ((*at).engine.limits, (*at).engine.policy)
+        };
+        PreparedRules {
+            longest: limits.max_keyexpr_bytes(),
+            exposed: exposed_by(&policy),
+            refuses_sets: cfg!(not(feature = "link-sets")) || !policy.entity_link_restriction(),
+        }
+    }
+
     /// [`Self::declare_row`] into a session whose engine is still to be made ([`Prepared`]), which
     /// no other thread reaches: the row is put in the session's tables, and that is the whole declaration.
     /// No lock is taken and no peer, group, router or matching listener told, as the session has none
     /// yet: each hears of the row where it hears of every other one that stands as it comes up, a
     /// face at its replay, the router as it is made. Refused as that one refuses, the callback of a
-    /// refused listener left in its place.
+    /// refused listener left in its place. `rules` is what [`Self::prepared_rules`] answered of it.
     ///
     /// # Safety
     /// `prepared` is what [`Prepared::first_holder`] answered, and [`Prepared::build_held`] was not
     /// handed it; nothing else reaches the session's memory during the call.
-    // Out of line: the declarations of an open's every element are this one call.
-    #[inline(never)]
+    // In the frame of the one loop that declares an open's elements.
+    #[inline]
     pub unsafe fn declare_prepared<'k>(
         prepared: &EngineHold<Self>,
+        rules: PreparedRules,
         key: &'k str,
         stated: KeyStated,
         links: EntityLinks,
@@ -22049,24 +22083,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         // SAFETY: the caller's: the engine's place holds the state's parts the prepare wrote.
         let at = unsafe { Self::state_place(EngineHold::address(prepared)) }.as_ptr();
-        // SAFETY: the prepare wrote the settings' holds and the application's tables, and nothing
-        // else reaches them during the call; the tables are borrowed apart from the rest.
-        let (limits, policy, app) = unsafe {
-            (
-                (*at).engine.limits,
-                (*at).engine.policy,
-                &mut *addr_of_mut!((*at).app),
-            )
-        };
-        let longest = limits.max_keyexpr_bytes();
+        // SAFETY: the prepare wrote the application's tables, and nothing else reaches them during
+        // the call; they are borrowed apart from the rest.
+        let app = unsafe { &mut *addr_of_mut!((*at).app) };
+        let PreparedRules {
+            longest,
+            exposed,
+            refuses_sets,
+        } = rules;
         let not_taken = |why| stated.refused(key, longest, why);
         filter_admitted(&entity, not_taken)?;
-        // No router speaks for the session yet, so its policy alone says whether it honours a set
-        // (`Self::refuses_links`).
-        #[cfg(feature = "link-sets")]
-        let refuses_sets = !policy.entity_link_restriction();
-        #[cfg(not(feature = "link-sets"))]
-        let refuses_sets = true;
         if (links.is_restricted() && refuses_sets) || link_sets::refuses_rule(links) {
             cold_path();
             return Err(not_taken(Declined::NotHonoured(
@@ -22092,7 +22118,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        let exposed = exposed_by(&policy);
         // Let go of as this call ends, as a refused row and a declaration no peer was told of.
         let (mut evicted, mut refused) = (None, None);
         let made = tables_mut(app).declare(

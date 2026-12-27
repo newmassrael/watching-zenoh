@@ -253,7 +253,10 @@ fn a_prepared_session_asks_its_gate_as_an_opened_one_does() {
         let before = asks.map(|(key, kind)| {
             declared_by(kind, |stated, ask| {
                 // SAFETY: the session is prepared, its engine not made, and nothing else reaches it.
-                unsafe { SimEngine::declare_prepared(&engine, key, stated, EntityLinks::ANY, ask) }
+                unsafe {
+                    let rules = SimEngine::prepared_rules(&engine);
+                    SimEngine::declare_prepared(&engine, rules, key, stated, EntityLinks::ANY, ask)
+                }
             })
         });
         // SAFETY: what this session answered, handed once.

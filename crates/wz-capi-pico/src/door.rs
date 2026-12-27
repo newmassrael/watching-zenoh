@@ -649,7 +649,39 @@ unsafe fn declare_entity(
     Ok(())
 }
 
-/// Declare an entity into the session of `handle`, which its open prepared and whose engine is not
+/// A session its open prepared, whose engine is not made yet, and what every entity declared into
+/// it is declared by, read once for all of them.
+#[cfg(feature = "open-declared")]
+pub(crate) struct PreparedSession<'a> {
+    handle: &'a PicoSessionHandle,
+    engine: &'a EngineHold,
+    keys: EntityKeys,
+    role: WhatAmI,
+    rules: wz_capi_coop::PreparedRules,
+}
+
+#[cfg(feature = "open-declared")]
+impl<'a> PreparedSession<'a> {
+    /// The session of `handle`.
+    ///
+    /// # Safety
+    /// The session is prepared (`crate::session::BeforeLinks`) and nothing else reaches it while
+    /// the answer is used.
+    pub(crate) unsafe fn of(handle: &'a PicoSessionHandle) -> Self {
+        let engine = crate::session::engine_held(handle);
+        Self {
+            handle,
+            engine,
+            keys: handle.ext.entity_keys(),
+            role: crate::write_filter::session_mode(handle),
+            // SAFETY: the caller's: the handle holds the first holder of a session prepared and
+            // not made.
+            rules: unsafe { crate::session::Engine::prepared_rules(engine) },
+        }
+    }
+}
+
+/// Declare an entity into the session `into`, which its open prepared and whose engine is not
 /// made yet, as [`declare`] declares one of the same facts into an open session: the entity's row
 /// is put in the session's tables, which the engine is then made with, and no lock, link or router
 /// is met. States no set of links and no node; the set the entity's own row of the closed key set
@@ -657,14 +689,15 @@ unsafe fn declare_entity(
 /// written once the entity is declared.
 ///
 /// # Safety
-/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it;
+/// `into` is still prepared, as [`PreparedSession::of`] read it, and nothing else reaches it;
 /// `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a kind
 /// that takes none), `options` null or valid options of it, `out` a writable owned block of it.
+// In the frame of the one loop that declares an open's elements, as the engine's half is.
 #[cfg(feature = "open-declared")]
-#[inline(never)]
+#[inline]
 pub(crate) unsafe fn declare_prepared(
     (facts, moves): (&EntityFacts, Moves),
-    handle: &PicoSessionHandle,
+    into: &PreparedSession<'_>,
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
@@ -684,7 +717,13 @@ pub(crate) unsafe fn declare_prepared(
             return Err(code);
         }
     };
-    let engine = crate::session::engine_held(handle);
+    let &PreparedSession {
+        handle,
+        engine,
+        keys,
+        role,
+        rules,
+    } = into;
     let links = EntityLinks::ANY;
     #[cfg(feature = "entity-link-table")]
     let links = links.with_set(handle.ext.link_sets.entity_set(links.set(), || {
@@ -714,9 +753,7 @@ pub(crate) unsafe fn declare_prepared(
         #[cfg(any(feature = "connectivity", test))]
         Moves::Written(_) => return Err(Z_ERR_GENERIC),
     };
-    let keys = handle.ext.entity_keys();
-    let role = Some(crate::write_filter::session_mode(handle));
-    let Some(retracts) = facts.retraction.names_key(role) else {
+    let Some(retracts) = facts.retraction.names_key(Some(role)) else {
         cold_path();
         return Err(Z_ERR_GENERIC);
     };
@@ -731,7 +768,7 @@ pub(crate) unsafe fn declare_prepared(
     );
     // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
     let declared =
-        unsafe { crate::session::Engine::declare_prepared(engine, key, stated, links, ask) };
+        unsafe { crate::session::Engine::declare_prepared(engine, rules, key, stated, links, ask) };
     let declared = match declared {
         Ok(declared) => declared,
         Err(refused) => {
