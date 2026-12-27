@@ -514,7 +514,10 @@ mod tests {
             into + first.over <= After::PAGE,
             "the reply's row ends past it"
         );
-        assert!(After::MEET >= first.beside, "and the first declaration's");
+        // A difference: in a build whose tables lie apart the place is 0, which every length is at
+        // or past.
+        let left = After::MEET.checked_sub(first.beside);
+        assert!(left.is_some(), "and the first declaration's");
     }
 
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
