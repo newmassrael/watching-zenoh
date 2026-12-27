@@ -17,6 +17,7 @@ a NULL encoding or a NULL schema; they answered 0. z_encoding_set_schema_from_su
 (-75) for a NULL schema whose length is not 0; it answered 0 and took the schema away.
 z_timestamp_new answers Z_EINVAL (-75) for a NULL timestamp, a NULL session and a loan of no session;
 it answered Z_ERR_NULL (-127).
+z_whatami_to_view_string answers Z_ERR_NULL (-127) for a NULL view; it answered Z_EINVAL (-75).
 '''
 change = "meaning"
 reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a function names what it was handed the way the rest of the interface does, and as zenoh-pico does where zenoh-pico answers at all.'''
