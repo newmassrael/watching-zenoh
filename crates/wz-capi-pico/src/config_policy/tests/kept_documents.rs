@@ -170,7 +170,10 @@ fn a_kept_document_goes_with_its_last_holder() {
     let (read, again) = known_again(&text, |_| {});
     drop(read);
     drop(again);
-    assert!(kept::again(&mut PolicyStatements::none(), text.as_bytes()).is_err());
+    // Another test's reader may hold the live dictionary while it compares its own document.
+    wz_host_test_support::stall::until("the document's last reader to let it go", || {
+        kept::again(&mut PolicyStatements::none(), text.as_bytes()).is_err()
+    });
 }
 
 /// A document kept by a config whose doors state another policy, or name a profile, states none of

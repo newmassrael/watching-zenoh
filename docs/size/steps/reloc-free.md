@@ -1470,11 +1470,12 @@ the whole line is gone.
   a profile. A first session pays for the keeping, about 35 code lines.
 - **OD-21, a document with no dictionary is known by its config's place.** A config's place goes back
   to its pool with a text room past its values, and the next config takes the place given back last,
-  the same one. The document and OD-22's record lie at a fixed place of that room, 512 B in, and one
-  word names the slot that holds them. Only the config in a slot reads or writes the word for it: it
+  the same one. The document and OD-22's record lie last in the page the config's values end in, or
+  in the next where that one is short for them, and one word names their place. So a document that
+  finds room beside the values takes no page of its own, and the values still to come have the most
+  room before it; constants hold both. Only the config in a slot reads or writes the word for it: it
   is taken out before a value, or a copy's values, reach that far, and when the pools are given up. No
-  memory is added but the word. A document past 1,024 B with its record, or of a config whose values
-  reach there, is not kept. The record is written and read back by the one body the dictionary's
+  memory is added but the word. A document past 1,024 B with its record is not kept. The record is written and read back by the one body the dictionary's
   place uses (`kept_text`). 2,070 instructions of the plain cell (E); a build whose cells hand no
   document gains nothing. What is kept is stated, and what is to be kept composed, in frames of
   their own, which a document's reading does not lie over: in its frame they cost 64 B of the
