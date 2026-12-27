@@ -2933,8 +2933,7 @@ impl<C: CellFlag> RxHalf<C> {
 /// What a receive found behind the bytes it spent, for what asks before the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
-    /// Not read, or read as what no receive goes on from: a length past the buffer, or the peer's
-    /// end inside the framing.
+    /// Not read.
     Unread,
     /// The part of a unit, or nothing.
     Part,
@@ -2943,7 +2942,8 @@ enum Behind {
     /// read, as an edge-triggered wait is consumed); a read short of its room, or one that found
     /// nothing, says the stack held no more.
     PartMore,
-    /// A whole batch, an empty one included: the next receive hands it over with no read.
+    /// What the next receive takes with no read: a whole batch, an empty one included, or what
+    /// ends the link, a length past the buffer or the peer's end inside the framing.
     Whole,
     /// As `Whole`, and the stack may hold more, as for `PartMore`.
     WholeMore,
@@ -2954,11 +2954,11 @@ impl Behind {
     /// `None` when it leaves the front to be read again.
     fn after(last: Option<Front>, more: bool) -> Self {
         match last {
-            Some(Front::Batch { .. } | Front::Skip(_)) if more => Self::WholeMore,
-            Some(Front::Batch { .. } | Front::Skip(_)) => Self::Whole,
             Some(Front::Partial { .. }) if more => Self::PartMore,
             Some(Front::Partial { .. }) => Self::Part,
-            Some(Front::TooLong | Front::Closed | Front::Refused) | None => Self::Unread,
+            Some(_) if more => Self::WholeMore,
+            Some(_) => Self::Whole,
+            None => Self::Unread,
         }
     }
 
@@ -3753,9 +3753,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.stream().is_some_and(|state| state.lost.gone())
     }
 
-    /// Whether the link writes nothing more: it is gone, or its socket failed a write or a read.
+    /// Whether the link writes nothing more: it is gone, or its socket failed a write or a read. One
+    /// that ended on a unit it could not read writes on until its session lets it go: its peer reads
+    /// still, and the Close that tells it of the end goes over the link
+    /// (`LostCause::may_tell_peer`).
     fn unwritable(&self) -> bool {
-        self.gone() || self.error.held()
+        self.error.held()
+            || self
+                .stream()
+                .and_then(|state| state.lost.get())
+                .is_some_and(|cause| cause != LostCause::Unreadable)
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -4026,9 +4033,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 }
                 // A handshake message longer than the buffer is read through, what the session
                 // does not run passed over; any other unit is answered as the framing answers a
-                // unit it cannot read.
+                // unit it cannot read. A link its session has shaped is past its handshake, so
+                // there the length alone says it, with no byte of the unit waited for.
                 #[cfg(feature = "handshake-sieve")]
-                Front::TooLong if self.stream().is_some_and(|state| state.reads_through) => {
+                Front::TooLong
+                    if self
+                        .stream()
+                        .is_some_and(|state| state.reads_through && state.close_wait_us() == 0) =>
+                {
                     cold_path();
                     match self.through_from(bytes, start, held) {
                         Ok(now) => held = now,
@@ -4417,13 +4429,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         return Err(false);
                     }
                 }
-                return self.receive_placed().ok_or_else(|| self.input_held());
+                return self.receive_placed().ok_or_else(|| self.none_after());
             }
         }
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
-        self.next_unit().ok_or_else(|| self.input_held())
+        self.next_unit().ok_or_else(|| self.none_after())
+    }
+
+    /// What a receive behind a unit that handed none says of the link: it holds input, or it ended
+    /// in that receive, which its session is told of at the next one (`Self::next_unit` handing
+    /// none, and `SessionDatagramLink::lost` why), so that one waits for nothing either.
+    fn none_after(&self) -> bool {
+        self.input_held() || self.gone()
     }
 
     /// What a read of the socket takes, where no receive holds it and the session no unit: a posted
@@ -7253,7 +7272,10 @@ mod tests {
 
     /// The queue an established session shapes a link's records into: `qos`, every lane two
     /// batches of 64 bytes, made at the shape.
-    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[cfg(any(
+        feature = "handshake-sieve",
+        all(feature = "link-pipeline", not(feature = "session-slot"))
+    ))]
     fn shaped_queue(qos: bool) -> wz_session_core::link::TxQueueShape {
         use wz_session_core::link::{QueueAllocation, TxPipeline, TxQueueShape};
         TxQueueShape {
@@ -7798,6 +7820,24 @@ mod tests {
         queue(&link, &batch(&frame));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    }
+
+    /// A link its session shaped, whose handshake is over, ends on a length past its buffer as that
+    /// length comes, with no byte behind it. CONTROL: one still in its handshake waits for the
+    /// message's header, which says whether the unit is read through. Turned red by an
+    /// established link that waits for it too.
+    #[cfg(feature = "handshake-sieve")]
+    #[test]
+    fn a_length_past_the_buffer_alone_ends_a_link_past_its_handshake() {
+        for (established, lost) in [(false, None), (true, Some(LostCause::Unreadable))] {
+            let link = link();
+            if established {
+                link.shape_tx_queue(shaped_queue(false));
+            }
+            queue(&link, &[0xff, 0xff]);
+            assert_eq!(received(&link), None);
+            assert_eq!(link.lost(), lost, "established {established}");
+        }
     }
 
     /// A receive of a batch that fits the buffer, whole or in parts, reads nothing of the state of
@@ -9903,9 +9943,11 @@ mod tests {
 
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
     /// front that follows the lend: an empty batch is one (the next receive passes it over), a
-    /// batch kept is one (lent again), and a length past the buffer is none, the link ending at
-    /// the receive that reads that length and the first byte of a unit that is no handshake
-    /// message, which no link reads through, and not at the one before it.
+    /// batch kept is one (lent again), and a length past the buffer is input the next receive takes
+    /// with no read, the link ending at the receive that reads that length and the first byte of a
+    /// unit that is no handshake message, which no link reads through, and not at the one before
+    /// it. Turned red by such a length left as no input, whose link then stands until its session
+    /// is turned for something else.
     #[test]
     fn a_receive_says_whether_a_whole_batch_lies_behind_what_it_lent() {
         let empty = link();
@@ -9927,7 +9969,7 @@ mod tests {
         wire.extend([0xff, 0x00, 0x05]);
         queue(&long, &wire);
         assert_eq!(received(&long).as_deref(), Some(&b"one"[..]));
-        assert!(!long.holds_input(), "a length past the buffer is no batch");
+        assert!(long.holds_input(), "a length past the buffer ends the link");
         assert_eq!(
             long.lost(),
             None,
@@ -9935,6 +9977,31 @@ mod tests {
         );
         assert_eq!(received(&long), None);
         assert_eq!(long.lost(), Some(LostCause::Unreadable));
+        assert!(!long.holds_input(), "nothing is read of a link that ended");
+    }
+
+    /// A link that ends in the receive behind a unit says so where the session asked for the next
+    /// one, so the session reads on and finds the link lost, with no input to wait for. CONTROL: a
+    /// link with nothing behind its unit says it holds none. Turned red by an answer that is what
+    /// the link's buffer holds alone.
+    #[test]
+    fn a_link_ended_behind_a_unit_has_its_session_read_on_to_the_end() {
+        for (behind, answer, lost) in [
+            (&[][..], Err(false), None),
+            (
+                &[0xff, 0x00, 0x05][..],
+                Err(true),
+                Some(LostCause::Unreadable),
+            ),
+        ] {
+            let link = link();
+            let mut wire = batch(b"one");
+            wire.extend(behind);
+            queue(&link, &wire);
+            let unit = link.next_unit().expect("the batch before it");
+            assert_eq!(link.unit_after(unit).map(|_| ()), answer);
+            assert_eq!(link.lost(), lost);
+        }
     }
 
     /// A receive reads the front of its buffer before it reads the stream and once more for the
@@ -9994,11 +10061,11 @@ mod tests {
         );
     }
 
-    /// A receive that ends on a whole unit leaves it whole for the next, one that ends on the part
-    /// of one leaves a part, and one that ends on any other front, or on none, leaves the front to
-    /// be read again; whether the stack may hold more is kept with a whole unit and a part, and
-    /// with neither else. Turned red by a unit passed over left as unread, a length past the buffer
-    /// left as a whole batch, or the stack's `more` dropped from what is left.
+    /// A receive that ends on a whole unit leaves it whole for the next, as it leaves a front that
+    /// ends the link, which the next receive takes with no read either; one that ends on the part
+    /// of one leaves a part, and one that ends on none leaves the front to be read again; whether
+    /// the stack may hold more is kept with each but the last. Turned red by a unit passed over or
+    /// a length past the buffer left as unread, or the stack's `more` dropped from what is left.
     #[test]
     fn a_receive_leaves_what_the_front_it_read_last_says() {
         let batch = Front::Batch {
@@ -10015,9 +10082,9 @@ mod tests {
             assert_eq!(Behind::after(Some(Front::Skip(2)), more), whole);
             assert_eq!(Behind::after(Some(Front::Partial { need: 9 }), more), part);
             assert_eq!((whole.more(), part.more()), (more, more));
-            assert_eq!(Behind::after(Some(Front::TooLong), more), Behind::Unread);
-            assert_eq!(Behind::after(Some(Front::Closed), more), Behind::Unread);
-            assert_eq!(Behind::after(Some(Front::Refused), more), Behind::Unread);
+            assert_eq!(Behind::after(Some(Front::TooLong), more), whole);
+            assert_eq!(Behind::after(Some(Front::Closed), more), whole);
+            assert_eq!(Behind::after(Some(Front::Refused), more), whole);
             assert_eq!(Behind::after(None, more), Behind::Unread);
         }
     }
@@ -10384,6 +10451,28 @@ mod tests {
         queue(&link, &batch(&[7u8; 33]));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    }
+
+    /// A link ended on a unit it cannot read takes its Close still, whose peer reads on: the Close
+    /// is written, and the link's close ends the stream behind it. CONTROL: one its peer ended
+    /// takes none. Turned red by an end that has the link write nothing more whatever its cause
+    /// (`StreamFlow::unwritable`).
+    #[test]
+    fn a_link_ended_on_a_unit_it_cannot_read_writes_its_close() {
+        let close = [0x03, 0x05];
+        let link = link();
+        queue(&link, &[0xff, 0xff, 0x05]);
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
+        assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
+        assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
+        link.close(wz_session_core::link::CloseWait::Room);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable), "the first cause");
+
+        let ended = self::link();
+        ended.end(LostCause::PeerClosed);
+        assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
+        assert!(ended.pipe().writes.borrow().is_empty(), "CONTROL");
     }
 
     /// A failed read ends the link with the host's number its stream gave, which is what a face's
