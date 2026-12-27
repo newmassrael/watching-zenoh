@@ -61,7 +61,16 @@ host, and its pass is replayed there. `WZ_VALIDATE_CACHE` (an absolute path) nam
 `$XDG_CACHE_HOME/wz-validate-cache`, else `~/.cache/wz-validate-cache`; with none of those
 known, the clone's git common directory.
 
-Exit status: the validator's, recorded or run.
+## A commit that stages none of it (`--commit`)
+
+pre-commit Check 4 asks with `--commit`, and the validator is not asked where nothing the commit stages is
+read by it (`unread_commit`): of such a commit a finding is the tree's it stands on, which its own commit was asked
+for, and the queue's judgement (pre-push gate 2, with no `--commit`) asks the state that lands. Keyed as any other,
+a round descriptor on a branch that had just merged main ran the validator again, since the store at HEAD and
+HEAD~1 is another by the merge: of the 343 such commits in the 32 hours to 2026-12-27, 105 took 12 s or more, a median of 33 s. One path the
+validator reads among them, a link or a submodule, or a reading that does not hold, and it is asked as before.
+
+Exit status: the validator's, recorded or run; 0 for a commit it is not asked for.
 """
 
 from __future__ import annotations
@@ -503,6 +512,21 @@ def gather(top: Path, cli: str) -> dict[str, str]:
     return facts
 
 
+def unread_commit(top: Path) -> int | None:
+    """How many paths the commit about to be made stages, where the validator reads none of them; None where it reads one, or
+    where that cannot be told."""
+    try:
+        roots, _ = citation_roots(_git(top, "cat-file", "blob", f":{CONFIG}").decode("utf-8", "replace"), dict(os.environ))
+        staged = _names(_git(top, "diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", "HEAD", "--"))
+    except (Unaddressable, OSError):
+        return None
+    # `:<mode> <mode> <id> <id> <status>`, then the path.
+    for said, path in zip(staged[::2], staged[1::2]):
+        if is_read(path, roots) or {"120000", "160000"} & set(said.lstrip(":").split()[:2]):
+            return None
+    return len(staged) // 2
+
+
 def _run_cli(top: Path, cli: str, why: str):
     def run() -> tuple[int, bytes, bytes]:
         print(f"validate-once: {why}; running {CLI} validate-workspace", file=sys.stderr)
@@ -516,10 +540,13 @@ def _run_cli(top: Path, cli: str, why: str):
 def main(argv: list[str]) -> int:
     if "--selftest" in argv:
         return selftest()
-    if argv:
+    if argv not in ([], ["--commit"]):
         print(f"validate-once: unknown argument {argv[0]!r} (see this script's docstring)",
               file=sys.stderr)
         return 2
+    if argv and (count := unread_commit(Path.cwd())) is not None:
+        print(f"validate-once: the validator reads none of the {count} path(s) this commit stages; not asked for it", file=sys.stderr)
+        return 0
     cli = shutil.which(CLI)
     if cli is None:
         print(f"validate-once: {CLI} is not on PATH", file=sys.stderr)
@@ -744,8 +771,44 @@ def selftest() -> int:
                             "-a", "-m", "docs: x (R12)"], cwd=fx.root, check=True, capture_output=True)
             check("a subject that names a round misses",
                   gather(fx.root, sys.executable)["rounds named"] == "12" != base_facts["rounds named"])
+            # Red if a commit that stages a file the validator reads goes past it, or one that stages none is asked for.
+            fx.commit({"docs/a.md": "e\n"})
+
+            def asked(files: dict[str, str | None]) -> int | None:
+                """`unread_commit` of a commit that stages `files`, None a file it deletes."""
+                for path, text in files.items():
+                    target = fx.root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.unlink() if text is None else target.write_text(text, encoding="utf-8")
+                subprocess.run(["git", "add", "-A"], cwd=fx.root, check=True, capture_output=True)
+                (fx.root / "crates/unstaged.txt").write_text("x", encoding="utf-8")
+                said = unread_commit(fx.root)
+                subprocess.run(["git", "reset", "-q", "--hard"], cwd=fx.root, check=True, capture_output=True)
+                subprocess.run(["git", "clean", "-fdxq"], cwd=fx.root, check=True, capture_output=True)
+                return said
+
+            descriptor = {"docs/rounds/pending/x.toml": "x"}
+            check("a commit of a round's descriptor is not asked for, whatever else the folder holds", asked(descriptor) == 1)
+            check("nor one that takes a document away", asked({"docs/a.md": None, **descriptor}) == 2)
+            for name, files in (("a scanned file", {"crates/a.txt": "b"}), ("a scanned file it deletes", {"crates/a.txt": None}),
+                                ("a new file of the scan", {"deploy/x": "x"}), ("the store", {SIDECAR: "{ }"}),
+                                ("a Rust source outside the scan", {"docs/x.rs": "x"}), ("an ignore rule", {"docs/.gitignore": "x"}),
+                                ("the configuration", {CONFIG: declared + "# x\n"})):
+                check(f"one that also stages {name} is", asked({**descriptor, **files}) is None)
+            (fx.root / "docs/l").symlink_to("a.md")
+            check("one that also stages a link is", asked(descriptor) is None)
+            os.environ["MNEMOSYNE_PIN_SKIP"] = "1"
+            check("one judged by another build's reading is", asked(descriptor) is None)
+            del os.environ["MNEMOSYNE_PIN_SKIP"]
+            fx.commit({CONFIG: declared + "[census]\nreport = 'x'\n"})
+            check("one of a configuration the reading does not cover is", asked(descriptor) is None)
         finally:
             os.environ.update(held)
+    # Red if the hook of a commit stops saying it is one, or the judgement of a landing comes to say so.
+    hooks = Path(__file__).resolve().parents[2] / ".githooks"
+    called = {name: re.findall(r"^[^#\n]*validate_once\.py(.*)$", (hooks / name).read_text(encoding="utf-8"), re.M)
+              for name in ("pre-commit", "pre-push")}
+    check("a commit's hook alone asks for a commit", called == {"pre-commit": [" --commit"], "pre-push": ["; then"]})
     def entry(mode: str, path: str) -> bytes:
         return f"{mode} {'0' * 40} 0\t{path}\0".encode()
 

@@ -829,16 +829,59 @@ const _: () = {
 #[cfg(wz_place_loss)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BatchLoss {
-    /// `Some(more)` where the batch is a fragment of a chain: whether fragments follow it.
-    fragment: Option<bool>,
-    /// Whether a fragment of the chain being sent was lost, which loses its message.
-    chain_lost: bool,
+    chain: ChainLoss,
     /// Whether the message being written adds one to `data`, which a control message does not.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     writes_data: bool,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
+}
+
+/// Which fragment of a chain the batch is, and whether the chain being sent lost one already: in
+/// one byte, which is what a place that counts no data apart has left of the line its hot words
+/// lie in ([`PlaceState`]).
+#[cfg(wz_place_loss)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ChainLoss(u8);
+
+#[cfg(wz_place_loss)]
+impl ChainLoss {
+    /// The batch is a fragment.
+    const FRAGMENT: u8 = 1;
+    /// Fragments follow the one the batch is.
+    const MORE: u8 = 1 << 1;
+    /// A fragment of the chain being sent was lost, which loses its message.
+    const LOST: u8 = 1 << 2;
+
+    /// The batch is a fragment, followed by more where `more` says so.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    fn is_fragment(&mut self, more: bool) {
+        let more = if more { Self::MORE } else { 0 };
+        self.0 = self.0 & Self::LOST | Self::FRAGMENT | more;
+    }
+
+    /// The batch is no fragment from here on: `Some(more)` where it was one, and whether
+    /// fragments follow it.
+    fn take_fragment(&mut self) -> Option<bool> {
+        let was = self.0;
+        self.0 = was & Self::LOST;
+        (was & Self::FRAGMENT != 0).then_some(was & Self::MORE != 0)
+    }
+
+    /// Whether the chain being sent lost a fragment.
+    fn lost(self) -> bool {
+        self.0 & Self::LOST != 0
+    }
+
+    /// Say whether the chain being sent lost a fragment.
+    fn set_lost(&mut self, lost: bool) {
+        self.0 = self.0 & !Self::LOST | if lost { Self::LOST } else { 0 };
+    }
 }
 
 #[cfg(wz_place_loss)]
@@ -853,7 +896,7 @@ impl BatchLoss {
     /// The batch is a frame.
     #[cfg(wz_data_send)]
     fn opened(&mut self) {
-        self.fragment = None;
+        self.chain.take_fragment();
         #[cfg(feature = "link-loss-detail")]
         {
             self.data = u32::from(self.writes_data);
@@ -876,13 +919,13 @@ impl BatchLoss {
     ))]
     fn fragment(&mut self, first: bool, more: bool) {
         if first {
-            self.chain_lost = false;
+            self.chain.set_lost(false);
             #[cfg(feature = "link-loss-detail")]
             {
                 self.data = u32::from(self.writes_data);
             }
         }
-        self.fragment = Some(more);
+        self.chain.is_fragment(more);
     }
 
     /// The batch, its frame holding `messages`, was given up for want of room, and the push that
@@ -891,8 +934,8 @@ impl BatchLoss {
     /// it was written is. A fragment's chain is that message whole.
     #[cfg(wz_data_send)]
     fn answered(&mut self, messages: u32, own: u32) -> u32 {
-        if self.fragment.take().is_some() {
-            self.chain_lost = false;
+        if self.chain.take_fragment().is_some() {
+            self.chain.set_lost(false);
             return 0;
         }
         #[cfg(feature = "link-loss-detail")]
@@ -905,16 +948,16 @@ impl BatchLoss {
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
     /// that loses, none counted twice, `data` of them data where any is.
     fn settled(&mut self, sent: bool, messages: u32) -> u32 {
-        match self.fragment.take() {
+        match self.chain.take_fragment() {
             None if sent => 0,
             None => messages,
             Some(true) => {
-                self.chain_lost |= !sent;
+                self.chain.set_lost(self.chain.lost() || !sent);
                 0
             }
             Some(false) => {
-                let lost = !sent || self.chain_lost;
-                self.chain_lost = false;
+                let lost = !sent || self.chain.lost();
+                self.chain.set_lost(false);
                 u32::from(lost)
             }
         }
@@ -6484,6 +6527,34 @@ mod tests {
             PushOutcome::Congested
         );
         assert_eq!(socket.lost.get(), 0, "its sender's to count");
+    }
+
+    /// Which fragment the batch is and whether its chain lost one are kept apart in their byte:
+    /// each is read back as it was said, whatever the other says.
+    #[cfg(all(
+        wz_place_loss,
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    #[test]
+    fn a_chains_loss_and_its_batchs_fragment_are_kept_apart() {
+        for lost in [false, true] {
+            let mut chain = super::ChainLoss::default();
+            chain.set_lost(lost);
+            assert_eq!(chain.take_fragment(), None);
+            for more in [true, false] {
+                chain.is_fragment(!more);
+                chain.is_fragment(more);
+                assert_eq!(chain.lost(), lost);
+                assert_eq!(chain.take_fragment(), Some(more));
+                assert_eq!(chain.take_fragment(), None);
+                assert_eq!(chain.lost(), lost);
+            }
+            chain.is_fragment(true);
+            chain.set_lost(!lost);
+            assert_eq!((chain.take_fragment(), chain.lost()), (Some(true), !lost));
+        }
     }
 
     /// A message sent as a chain of fragments is lost once a fragment of it is, and counted once

@@ -378,6 +378,12 @@ fn main() {
     if takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
     }
+    // Whether a row says what it holds (`FaceMarks`): a session of the dial role's face alone has
+    // one row, which holds a face, and keeps no word of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_marks)");
+    if takes_faces {
+        println!("cargo:rustc-cfg=wz_row_marks");
+    }
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
     // Read whatever the target, so a word the script refuses is refused on every build.
     let withheld = withheld();
@@ -642,6 +648,19 @@ fn main() {
     let send_waits = (send_legs || plans) && !in_place;
     if send_waits {
         println!("cargo:rustc-cfg=wz_send_waits");
+    }
+    // A face's link lent with its place waited for (`DirectRow::lend_actions`): by a send written
+    // after its take, a plan or the router, and by an order to close and a reading of the counts.
+    println!("cargo:rustc-check-cfg=cfg(wz_lends_actions)");
+    let sends_lend = (send_waits || in_place)
+        && (set("CARGO_FEATURE_ROUTER")
+            || plans
+            || (send_lock && (send_legs || set("CARGO_FEATURE_QUERYABLE"))));
+    if sends_lend
+        || set("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
+        || set("CARGO_FEATURE_TRANSPORT_STATS")
+    {
+        println!("cargo:rustc-cfg=wz_lends_actions");
     }
     // A pass of such a send asks of a face it finds by its place whether another send's wait stands
     // ahead there (`Session::passes_over`). A put's walk over the faces' own places reads what the

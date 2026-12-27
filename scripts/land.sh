@@ -113,7 +113,8 @@
 # Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
 # git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
 # machine it is submitted from is measured, step by step, not estimated
-# (docs/design/land-submit-side.md, 6), and a submission prints its own steps' seconds in one line.
+# (docs/design/land-submit-side.md, 6), and a submission prints its own steps' seconds in one line. With
+# each stands the machine's load as it ended, and with a preflight that took no item the names of what refused it.
 # A line that cannot be kept is said and changes nothing.
 #
 # ## Usage
@@ -259,14 +260,21 @@ steps_us=0
 step_begin() {
     step_at="${EPOCHREALTIME//[!0-9]/}"
 }
-# step_end <name> <exit status>: keep the step begun last.
+# step_end <name> <exit status> [<what refused>...]: keep the step begun last, with the load of the machine as it ended
+# and what refused the item in it.
 step_end() {
-    local now="${EPOCHREALTIME//[!0-9]/}" us
+    local now="${EPOCHREALTIME//[!0-9]/}" us load="" more="" by
+    [[ ! -r /proc/loadavg ]] || read -r load _ </proc/loadavg
+    [[ -z "$load" ]] || more=",\"load\":$load"
+    if [[ $# -gt 2 ]]; then
+        printf -v by ',"%s"' "${@:3}"
+        more+=",\"by\":[${by:1}]"
+    fi
     us=$((now - step_at))
     steps_us=$((steps_us + us))
     steps_said+="${steps_said:+, }$1 $((us / 1000000)).$((us / 100000 % 10))"
-    printf '{"v":1,"run":"%s","head":"%s","step":"%s","secs":%d.%06d,"rc":%d,"at":%d}\n' \
-        "$steps_run" "$steps_head" "$1" $((us / 1000000)) $((us % 1000000)) "$2" $((now / 1000000)) \
+    printf '{"v":1,"run":"%s","head":"%s","step":"%s","secs":%d.%06d,"rc":%d,"at":%d%s}\n' \
+        "$steps_run" "$steps_head" "$1" $((us / 1000000)) $((us % 1000000)) "$2" $((now / 1000000)) "$more" \
         2>/dev/null >>"$steps_file" || echo "land: the time of step $1 could not be kept in $steps_file" >&2
 }
 steps_took() {
@@ -488,16 +496,9 @@ step_end fetch "$step_rc"
 [[ $step_rc -eq 0 ]] || exit "$step_rc"
 main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 
-# The round's descriptor is written first, and validated beside the preflight: the hook of its
-# commit validates the state that commit makes, which takes most of that commit's time, and
-# validate_once.py there replays the pass this call records. The state is the index with the file in
-# it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
-# records nothing, and the hook runs its own and says why.
 door=""
 door_made=""
 descriptor=""
-validating=""
-validated_index=""
 staged=0
 readings=()
 left=()
@@ -505,9 +506,6 @@ ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
     [[ -z "$door_made" ]] || rm -rf -- "$door_made"
-    # The validator reads the file, and a pass it records has to be of a tree that held it.
-    [[ -z "$validating" ]] || wait "$validating" || true
-    [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
     # Staged and not committed: a folder left so is refused by every landing after this one.
     if [[ $staged -eq 1 ]]; then
         git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} || true
@@ -645,12 +643,6 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         [[ $step_rc -ne 3 ]] || read_no_more
         [[ $step_rc -eq 0 ]] || echo "land: the tests main's runs ran were not all read (above); a later landing carries them" >&2
     fi
-    validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
-    if cp -- "$(git rev-parse --git-path index)" "$validated_index" \
-        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"}; then
-        GIT_INDEX_FILE="$validated_index" python3 -I scripts/lib/validate_once.py >/dev/null 2>&1 &
-        validating=$!
-    fi
 fi
 
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
@@ -663,8 +655,13 @@ for round in ${left[@]+"${left[@]}"}; do
     preflight_args+=(--left "$round")
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
-python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
-step_end preflight "$preflight_rc"
+# What refused it comes back by its names on a descriptor of its own, and all it says goes on as it is said. A preflight
+# of a main that does not know the word says none.
+{
+    by="$(WZ_LAND_REFUSED_FD=3 python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" 3>&1 >&4)" || preflight_rc=$?
+} 4>&1
+read -r -a refused_by <<<"$by"
+step_end preflight "$preflight_rc" ${refused_by[@]+"${refused_by[@]}"}
 [[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in
 0) ;;
@@ -685,7 +682,6 @@ if [[ -n "$descriptor" ]]; then
     git add -- "$descriptor" ${readings[@]+"${readings[@]}"}
     step_rc=0
     step_begin
-    [[ -z "$validating" ]] || wait "$validating" || true
     printf '%s\n' "docs: Carry the ledger round of this landing" \
         | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} || step_rc=$?
     step_end descriptor-commit "$step_rc"
