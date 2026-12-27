@@ -107,15 +107,16 @@ fn prepared_in(
     walked: bool,
 ) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
     let policy = wz_session_core::policy::SessionPolicy::defaults();
-    prepared_under(sim, memory, walked, &policy)
+    prepared_under(sim, memory, walked, &policy, crate::OpenKeyIds::none())
 }
 
-/// [`prepared_in`] under `policy`.
-fn prepared_under(
+/// [`prepared_in`] under `policy`, with `key_ids`.
+pub(super) fn prepared_under(
     sim: &Sim,
     memory: AnyMemory,
     walked: bool,
     policy: &wz_session_core::policy::SessionPolicy,
+    key_ids: crate::OpenKeyIds,
 ) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
     use crate::open_source::OpenSource;
 
@@ -136,7 +137,7 @@ fn prepared_under(
                 sim.entropy(),
                 input.written_at(&mut core::mem::MaybeUninit::uninit()),
                 policy,
-                crate::OpenKeyIds::none(),
+                key_ids,
                 OpenStorage { memory, plan },
             )
         })
@@ -296,7 +297,8 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
     for (policy, honoured) in [(link_sets::sets_policy(), true), (refuses, false)] {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e73);
-        let prepared = prepared_under(&sim, AnyMemory::of(memory), false, &policy);
+        let key_ids = crate::OpenKeyIds::none();
+        let prepared = prepared_under(&sim, AnyMemory::of(memory), false, &policy, key_ids);
         // SAFETY: the holder is read through by nothing until the engine is made.
         let engine = unsafe { prepared.first_holder() };
         let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});

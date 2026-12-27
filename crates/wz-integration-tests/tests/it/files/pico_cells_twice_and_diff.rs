@@ -535,7 +535,8 @@ fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
 }
 
 /// Each row of a cell of `functions` holds on wz's pico ABI against the real library, and the records
-/// of the cells no row names yet are told.
+/// of the cells no row names yet are told. A group of functions is a list and a test that hands it
+/// here, so the groups are run beside each other and a red one names its own.
 fn functions_hold_their_rows(functions: &[&str]) {
     zenoh_pico_shared_library();
     let dir = tempfile::tempdir().expect("tempdir for the cell program");

@@ -459,10 +459,11 @@ fn looks(engine: &IpEngine) -> usize {
 
 /// A filter's answer read off what its peers declared is kept for the puts after it until a face's
 /// tables are written: a stream of puts searches the declarations no more, as zenoh-pico's filter
-/// keeps its state between the declarations that move it. A declaration that arrives writes the
-/// faces' tables, and the hold that wrote them reads the filters' answers again as it lets the
-/// session go, where a put that finds the session held reads them too (the CONTROL that the count
-/// sees a search); the puts after it keep that answer and search nothing.
+/// keeps its state between the declarations that move it. A declaration that arrives opens each
+/// filter its key meets, and none reads the declarations for it, but in a build that may route. The retraction of one that met
+/// several filters says of none of them whether another declaration holds it open, so the hold that
+/// wrote it reads their answers again as it lets the session go (the CONTROL that the count sees a
+/// search); the puts after it keep that answer and search nothing.
 #[test]
 fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     each_seed(|seed| {
@@ -492,14 +493,25 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
         assert_eq!(looks(&engine), before, "no search while no face is written");
 
         let before = looks(&engine);
-        router.send(Command::DeclareSubscriber(2, "other/**"));
+        router.send(Command::DeclareSubscriber(2, "**"));
         sim.reads_until(&engine, "the other filter to open", || {
             !engine.write_filter_active(other)
+        });
+        // A build that may route reads the router's tables for both filters at each declaration.
+        let searched = if cfg!(feature = "router") { 2 } else { 0 };
+        assert_eq!(
+            looks(&engine) - before,
+            searched,
+            "a declaration opens what it meets with no search"
+        );
+        router.send(Command::PushThenUndeclareSubscriber(2, "demo/none", b"v"));
+        sim.reads_until(&engine, "the other filter to shut", || {
+            engine.write_filter_active(other)
         });
         let read_again = looks(&engine);
         assert!(
             read_again > before,
-            "CONTROL: a face was written since the answer was read, so it is read again"
+            "CONTROL: a declaration two filters met went, so they are read again"
         );
         for _ in 0..10 {
             assert_eq!(
@@ -2794,6 +2806,49 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
         sim.reads_until(&engine, "the router to receive the put", || {
             router.seen(|s| s.pushes) == 1
         });
+    });
+}
+
+/// The first declaration by which a peer answers an Interest has every filter read again, whatever key
+/// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
+/// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
+/// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
+/// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
+/// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
+#[cfg(not(wz_interest_answer))]
+#[test]
+fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
+    each_seed(|seed| {
+        use wz_session_core::policy::AggregateFilterMatch;
+
+        let sim = Sim::new(seed);
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+        let beside = filter_asking(&engine, "demo/agg/b", None);
+        let answered = filter_asking(&engine, "demo/answered", None);
+        let asked = || {
+            router.seen(|s| {
+                s.interest_ids
+                    .iter()
+                    .copied()
+                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+            })
+        };
+        sim.reads_until(&engine, "the router to see the filter's Interest", || {
+            asked().is_some()
+        });
+        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        sim.reads_until(&engine, "the pushed subscriber to open both", || {
+            !engine.write_filter_active(beside)
+        });
+        assert!(!engine.write_filter_active(aggregated), "CONTROL");
+        let interest = asked().expect("the filter's Interest arrived");
+        router.send(Command::AnswerSubscriber(interest, 8, "demo/answered"));
+        sim.reads_until(&engine, "the answer to open its own filter", || {
+            !engine.write_filter_active(answered)
+        });
+        assert!(engine.write_filter_active(aggregated));
+        assert!(!engine.write_filter_active(beside), "CONTROL");
     });
 }
 
