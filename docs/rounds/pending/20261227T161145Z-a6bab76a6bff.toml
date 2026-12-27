@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A hundred and one tests of the tokio engine run over the session core alone
+'''
+changes = '''
+- wz-session-core tests/it handshake: ten files take the tests of the handshake's paths and timers, the lease, the action messages, the reassembly, the lent send, the lifecycle verbs and queries and the namespace, over the recording link, with no runtime and no thread under them
+- wz-runtime-tokio tests/it: eleven files are gone and session_close_ingress keeps one test, of the running loop
+- run-ci.sh, nondefault_test_legs.toml: the handshake leg and C1cb name the nine features the module asks for more; the legs of the deleted files are gone
+- removed.toml: a row for each deleted test a layer recorded, with the name that holds its promise now
+- open_origin: the test states its policy and holds both values, zero and zid-hash; the build default is zero and the test had expected zid-hash's answer unsaid
+'''
+verification = '''
+- files::handshake of wz-session-core in the leg's form, on main's merge: 287 passed, 1 failed; the one, open_origin, was main's own red
+- files::handshake::open_origin after its correction, in the form with carries-zenoh-session-rules: 1 passed; the other 287 were not run again in that form
+- session_close_ingress::a_close_request_reaches_a_running_drive_loop of wz-runtime-tokio: 1 passed
+- clippy of wz-session-core in the leg's form and of wz-runtime-tokio with session-close-ingress and transport-link-tls, all targets: exit 0, before the last merge of main
+- the lane's table names, for each of the 101 deleted tests, the test that makes the same assertions
+'''
+carry = '''
+- the close request of a running loop keeps its test on the tokio engine until the cooperative engine's twin stands
+'''
