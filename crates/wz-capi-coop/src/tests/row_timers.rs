@@ -60,7 +60,7 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
-        // the session's lease paces them for it under either `link-lease` rule.
+        // the session's lease paces them for it.
         let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         // Dialled again once lost, so the session stays open past its one face.
         let engine = sim.open(sim.config().with(|config| CoopConfig {
@@ -107,8 +107,7 @@ fn a_silent_peer_is_held_through_half_its_lease_and_lost_within_two() {
 fn a_link_that_speaks_every_tick_sends_no_keep_alive_and_a_quiet_one_does() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        // A quiet router of the session's lease, whose keep-alives come in time under either
-        // `link-lease` rule.
+        // A quiet router of the session's lease, whose keep-alives come in time.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
@@ -158,8 +157,7 @@ fn a_keep_alive_leaves_one_interval_after_the_last_send() {
     use wz_session_core::policy::KeepAlivePace;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        // A quiet router of the session's lease, whose keep-alives come in time under either
-        // `link-lease` rule.
+        // A quiet router of the session's lease, whose keep-alives come in time.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let config = sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,

@@ -109,8 +109,6 @@ docs carry are measured in the dependency; the residue is a crate's links INTO i
 Usage:
     doc_feature_sets.py <crate>            one line per largest set: `<label> <cargo argument>...`
     doc_feature_sets.py --reduced <crate>  the same, one line per reduced configuration
-    doc_feature_sets.py --clippy <crate>   one line per largest set: `<label>`, the target
-                                           selectors it builds, then its cargo arguments
     doc_feature_sets.py --tests <crate>    one line per largest set: `<label>`, then the
                                            `cargo test` arguments that list its tests; the label
                                            alone for a set whose targets build no test
@@ -1394,7 +1392,6 @@ def main(argv: list[str]) -> int:
         return selftest()
     modes = {
         "--reduced": reduced_arguments,
-        "--clippy": clippy_arguments,
         "--tests": test_arguments,
     }
     configurations = cargo_arguments

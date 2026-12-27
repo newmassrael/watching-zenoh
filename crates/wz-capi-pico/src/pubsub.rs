@@ -6546,20 +6546,21 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-pub(crate) unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     // SAFETY: the caller's.
     let origin = unsafe { subscriber_origin(options.cast()) }?;
-    Ok(crate::session::Order::subscriber(
+    Ok(place.write(Some(crate::session::Order::subscriber(
         origin,
         subscriber_sink(closure, then),
-    ))
+    ))))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the
@@ -7769,10 +7770,10 @@ mod tests {
 
     /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
     /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
-    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
-    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
-    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
-    /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration, a gravestone,
+    /// `Z_OK` for the token and `Z_ERR_ENTITY_UNKNOWN` for the publisher. Turned red by an
+    /// entity's release that answers `Z_OK` for one the close had ended (`Retraction::Closed` in
+    /// `retraction_code`), or by a row of the two that names the other's code for a gravestone.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     #[cfg_attr(
@@ -7825,8 +7826,13 @@ mod tests {
             );
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
-                Z_ERR_ENTITY_UNKNOWN,
-                "a gravestone"
+                Z_OK,
+                "a gravestone, which holds nothing to retract"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(core::ptr::null_mut()),
+                crate::result::Z_ERR_NULL,
+                "no token is named"
             );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),

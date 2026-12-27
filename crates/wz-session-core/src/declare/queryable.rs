@@ -109,12 +109,6 @@ pub struct QuerierCriterion {
     /// ordinary target; pico's rule is intersection for both. A consumer that answers to
     /// zenoh's rule sets it; the default is the pico rule.
     pub remote_includes: bool,
-    /// Whether the session's own queryables count whatever origin each accepts, as zenoh's
-    /// session counts them (`zenoh/src/api/session.rs` @ `fn matching_status_local`), and
-    /// not only those that answer the session itself, as zenoh-pico does. Kept only where a
-    /// half is shared, as the publisher's criterion keeps it.
-    #[cfg(feature = "shared-application-half")]
-    pub local_any_origin: bool,
     /// Whether the session's own queryables count at all: the session's `local-queryable`
     /// policy, under which its own get reaches them. Off, as in zenoh-pico's default build, the
     /// verdict is its peers' alone, whatever the querier's destination admits.
@@ -140,8 +134,6 @@ impl QuerierCriterion {
             locality,
             complete_required,
             remote_includes: false,
-            #[cfg(feature = "shared-application-half")]
-            local_any_origin: false,
             counts_own: true,
         })
     }
@@ -152,13 +144,6 @@ impl QuerierCriterion {
         self
     }
 
-    /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
-    #[cfg(feature = "shared-application-half")]
-    pub fn with_local_any_origin(mut self, any_origin: bool) -> Self {
-        self.local_any_origin = any_origin;
-        self
-    }
-
     /// The local half of the verdict: whether the session counts its own queryables, the querier
     /// admits a local destination and one of the session's own queryables in `tables` answers it
     /// under its target, counted by the rule the criterion names.
@@ -166,11 +151,6 @@ impl QuerierCriterion {
     pub fn matches_local<T: crate::query::LocalQueryables>(&self, tables: &T) -> bool {
         if !self.counts_own || !self.locality.allows_local() {
             return false;
-        }
-        #[cfg(feature = "shared-application-half")]
-        if self.local_any_origin {
-            return tables
-                .has_local_queryable_any_origin(self.keyexpr.as_str(), self.complete_required);
         }
         tables.has_local_queryable(self.keyexpr.as_str(), self.complete_required)
     }
@@ -651,34 +631,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     /// counters by name.
     pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteQueryables<P>> {
         crate::table_view::TableView::new(self.peer.kind(), &self.keys)
-    }
-
-    /// The two halves apart: the application's `RemoteQueryableTable<D, U, P>` and the peer's `RemoteQueryables<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
-    pub fn split_mut(
-        &mut self,
-    ) -> (
-        &mut RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableViewMut<'_, RemoteQueryables<P>>,
-    ) {
-        (
-            &mut self.table,
-            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableView<'_, RemoteQueryables<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
-        )
     }
 
     /// [`RemoteQueryables::limit_to`] for this registry's peer.

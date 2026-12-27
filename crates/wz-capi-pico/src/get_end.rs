@@ -615,8 +615,8 @@ unsafe fn links_of(
 /// refusals are answered as `zext_get` answers them.
 ///
 /// A fallback is `ZEXT_ERR_UNSUPPORTED` with a destination or without: it states that the groups
-/// holding the node are asked where no link reaches it, and no liveliness get is asked of a group,
-/// by this session or by zenoh-pico's, whose twin has neither member.
+/// holding the node are asked where no link reaches it, and a liveliness get addressed to one node
+/// is asked of no group. zenoh-pico's twin has neither member.
 ///
 /// # Safety
 /// As `z_liveliness_get`; `ext` is null or points at options of their `struct_size`.

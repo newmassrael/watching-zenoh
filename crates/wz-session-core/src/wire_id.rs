@@ -117,7 +117,8 @@ pub const fn request_row(rid: RequestId) -> usize {
     (rid & REQUEST_ROW_MASK) as usize
 }
 
-/// How the ids of a session's requests read on one of its transports.
+/// How the ids of a session's requests, and of its Interests in the tokens alive now, read on one of
+/// its transports.
 ///
 /// Every session draws its ids from its own rows and generations, so the first get of each carries
 /// the same one. On a link that names no other's get, as its one peer answers this session alone.
@@ -125,6 +126,7 @@ pub const fn request_row(rid: RequestId) -> usize {
 /// whose request it answers: the session answered by an id another member's get carries too would
 /// take that member's replies and Finals for its own get's. zenoh-pico counts each session's ids
 /// from one and is so confused (`vendor/zenoh-pico/src/session/utils.c` @ `zn->_query_id = 1;`).
+/// The Declares that answer an Interest name it by its id alone, and are read the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestNames(RequestId);
 

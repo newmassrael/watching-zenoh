@@ -397,9 +397,11 @@ fn a_peer_whose_close_began_dials_no_endpoint_as_its_sessions_end() {
 /// only the endpoints of the session that closed (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `peers.retain(|p| endpoints.contains(p));`) and zenoh-pico's peer dials no lost peer again
 /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`).
-/// Each node is lost in turn, so the one the dial role settled on is lost once. Turned red by a
-/// dial role woken by the loss that walks on to an endpoint dialled as a face of its own
-/// (`DirectIo::dial`).
+/// Each node is lost in turn, so the one the dial role settled on is lost once. The endpoint of the
+/// node lost is dialled again, whichever face stood by for it, in a build that paces redials past
+/// its mode's. Turned red by a dial role woken by the loss that walks on to an endpoint dialled as
+/// a face of its own (`DirectIo::dial`), or by a face added to an endpoint that went at the node
+/// it reached held (`LinkSupervisor::stand_beside`).
 #[test]
 fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
     each_seed(|seed| {
@@ -424,8 +426,62 @@ fn a_peer_that_loses_one_peer_dials_no_node_it_holds() {
                          dials of the second and the third before the loss and after: \
                          {before:?}, {after:?}"
                     );
+                    #[cfg(feature = "reconnect-pace")]
+                    assert!(
+                        after[lost - 1].begun > before[lost - 1].begun,
+                        "seed {seed:#x}, {named}, {answer:?}, node {lost} lost: its endpoint is \
+                         dialled again: {before:?}, {after:?}"
+                    );
                 }
             }
+        }
+    });
+}
+
+/// A node that dialled two peers, neither of which dials it, holds a session with each again once
+/// the one it lost is back at its port, whichever it was, as zenoh's runtime dials the endpoints
+/// of a session that closed until one opens (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `pub(super) fn closed_session(session: &RuntimeSession) {`), and dials the other's endpoint no
+/// more meanwhile. CONTROL: before the loss, and until the node is back, it is dialled once and
+/// held by none. Turned red by a face added to an endpoint that goes with its lost link
+/// (`UnicastLink::stays_beside`).
+#[cfg(feature = "reconnect-pace")]
+#[test]
+fn a_peer_holds_each_endpoint_it_dialled_again_once_its_node_is_back() {
+    each_seed(|seed| {
+        for lost in [0, 1] {
+            let sim = Sim::new(seed);
+            let [first, rest @ ..] = HOSTS;
+            let policy = SessionPolicy::defaults();
+            let connect = OpenRetry::For { ms: 1_000 };
+            let listening =
+                |at: usize| node_dialling(&sim, rest[at], [0x55, 0x99][at], policy, connect, &[]);
+            let mut others = [Some(listening(0)), Some(listening(1))];
+            let dialling = node(&sim, first, 0x11, policy, connect);
+            sim.turns_with_time(10, "a session with each peer", || dialling.faces_up() == 2);
+            let watch = || {
+                let since = sim.clock().now_us();
+                sim.turns_with_time(10, "the nodes to be watched", || {
+                    sim.clock().now_us() - since >= WATCHED_US
+                });
+                first_nodes_dials(&sim).map(|dials| dials.begun)
+            };
+            assert_eq!(watch(), [1, 1], "CONTROL: seed {seed:#x}, node {lost}");
+            drop(others[lost].take());
+            let apart = watch();
+            assert_eq!(
+                dialling.faces_up(),
+                1,
+                "CONTROL: seed {seed:#x}, node {lost}"
+            );
+            assert!(apart[lost] > 1, "seed {seed:#x}, node {lost}: {apart:?}");
+            others[lost] = Some(listening(lost));
+            sim.turns_with_time(10, "the session with the node that is back", || {
+                dialling.faces_up() == 2
+            });
+            assert_eq!(watch()[1 - lost], 1, "seed {seed:#x}, node {lost}");
+            drop(dialling);
+            drop(others);
         }
     });
 }

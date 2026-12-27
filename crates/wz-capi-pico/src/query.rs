@@ -1259,12 +1259,13 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
-pub(crate) unsafe fn queryable_order(
+pub(crate) unsafe fn queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1274,12 +1275,12 @@ pub(crate) unsafe fn queryable_order(
     };
     // SAFETY: the caller's: null or a queryable's options.
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) }?;
-    Ok(crate::session::Order::queryable(
+    Ok(place.write(Some(crate::session::Order::queryable(
         allowed_origin,
         complete,
         false,
         queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
-    ))
+    ))))
 }
 
 /// What a queryable's options ask for: whether it answers completely, and whose queries it
@@ -1504,15 +1505,19 @@ pub(crate) const HISTORY_QUERYABLE_MOVES: crate::door::Moves =
 /// # Safety
 /// [`queryable_order`]'s.
 #[cfg(feature = "replay-cache")]
-pub(crate) unsafe fn history_queryable_order(
+pub(crate) unsafe fn history_queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's, which are `queryable_order`'s.
-    unsafe { queryable_order(callback, options, engine, then) }
-        .map(crate::session::Order::history_cache)
+    let mut order = unsafe { queryable_order(callback, options, engine, then, place) }?;
+    if let Some(asked) = order.take() {
+        *order = Some(asked.history_cache());
+    }
+    Ok(order)
 }
 
 /// The row of the door a history cache's queryable is declared by.

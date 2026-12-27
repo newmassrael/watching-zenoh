@@ -314,7 +314,7 @@ from typing import NamedTuple
 # The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import decl_toml  # noqa: E402
-from decl_toml import read_decl_toml  # noqa: E402
+from decl_toml import bx_tools, read_decl_toml, tool_entry, tool_table_part, tool_table_text  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -8512,7 +8512,7 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
                   "/// loader of a shared library relocates.",
                   "const POLICY_NAME_BYTES: [u8; joined_names::text_len(&NAME_PARTS)] =",
                   "    joined_names::text_of(&NAME_PARTS);",
-                  "const POLICY_NAMES: &str = joined_names::as_text(&POLICY_NAME_BYTES);",
+                  "pub(crate) const POLICY_NAMES: &str = joined_names::as_text(&POLICY_NAME_BYTES);",
                   "",
                   "/// Where each policy's names end in `POLICY_NAMES`, in the order of [`SnapshotField`].",
                   "const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS);",
@@ -10132,43 +10132,6 @@ def check_limit_capability_features(decl: dict, features_of) -> list[str]:
 
 class PresetError(ValueError):
     """A preset that cannot be resolved as written: refused, never resolved in part (C9)."""
-
-
-#: The platform of bx.toml this tree's runs are (bx RFC 0002, section 7): every lane is a Linux run.
-BX_PLATFORM = "linux"
-
-
-def bx_tools(doc: dict) -> dict:
-    """The tool tables of a read bx.toml, by name: the Linux platform's (`[platform.linux.tools.<name>]`) in the
-    form of platform tables, the top level's (`[tools.<name>]`) in the shorthand, which is that one platform."""
-    if "platform" in doc:
-        return ((doc.get("platform") or {}).get(BX_PLATFORM) or {}).get("tools") or {}
-    return doc.get("tools") or {}
-
-
-def tool_table_text(text: str, name: str) -> str | None:
-    """The lines of bx.toml's text that are the tool `name`'s table, its header to the next one (`bx_tools`'s
-    place in either form), or None when the file declares no such tool."""
-    lines = text.splitlines()
-    for header in (f"[platform.{BX_PLATFORM}.tools.{name}]", f"[tools.{name}]"):
-        if header in lines:
-            start = lines.index(header)
-            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
-            return "\n".join(lines[start:end])
-    return None
-
-
-def tool_table_part(name: str) -> str:
-    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
-    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
-
-
-def tool_entry(text: str, name: str) -> dict | None:
-    """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
-    the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
-    reader refuses, and no other table bears on the tool."""
-    table = tool_table_text(text, name)
-    return None if table is None else bx_tools(read_decl_toml(table))[name]
 
 
 def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:

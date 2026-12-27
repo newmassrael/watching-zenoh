@@ -104,12 +104,12 @@ BUILD_DIR_INTEG="$WZ_ARTIFACTS/target/zenoh-pico-build-integration"
 # each way: z_advanced_sub carries the history/recovery/miss-detection and
 # publisher-detection surface (liveliness token discovery), z_advanced_pub the
 # cache + sequencing side.
-# R311y532 — four more, added solely as COUNTERPARTIES so the remaining
+# R311y532 — three more, added solely as COUNTERPARTIES so the remaining
 # undriven drop-in programs get a foreign partner. Each is the other half of a
-# pair whose wz-side half already links: z_ping answers a wz z_pong, z_get_lat
-# drives a wz z_queryable_lat, z_pub_thr feeds a wz z_sub_thr, and
-# z_get_attachment sends the attachment a wz z_queryable_attachment reads back.
-# None of the four is a SUBJECT here (the wz-linked build of each is what the
+# pair whose wz-side half already links: z_ping answers a wz z_pong, z_pub_thr
+# feeds a wz z_sub_thr, and z_get_attachment sends the attachment a wz
+# z_queryable_attachment reads back.
+# None of the three is a SUBJECT here (the wz-linked build of each is what the
 # drop-in suite exercises); they exist so the verdict can come from outside.
 # R311y534 — z_sub_tls + z_pub_tls join as the FOREIGN half of the TLS pair,
 # BOTH of them, because the pair is directional: a wz-side publisher needs a
@@ -135,7 +135,7 @@ BUILD_DIR_INTEG="$WZ_ARTIFACTS/target/zenoh-pico-build-integration"
 # departing peer's zid, so it is upstream ADJUDICATING a wz departure rather than
 # wz agreeing with itself. It needs `Z_FEATURE_CONNECTIVITY` below; without that
 # flag its whole connectivity body is `#if`-d out and the binary is a stub.
-TARGETS=(z_put z_pub z_sub z_get z_queryable z_querier z_liveliness z_sub_liveliness z_get_liveliness z_sub_attachment z_pub_attachment z_pong z_queryable_attachment z_advanced_sub z_advanced_pub z_ping z_get_lat z_pub_thr z_get_attachment z_sub_tls z_pub_tls z_info)
+TARGETS=(z_put z_pub z_sub z_get z_queryable z_querier z_liveliness z_sub_liveliness z_get_liveliness z_sub_attachment z_pub_attachment z_pong z_queryable_attachment z_advanced_sub z_advanced_pub z_ping z_pub_thr z_get_attachment z_sub_tls z_pub_tls z_info)
 
 if [[ ! -e "$VENDOR_DIR/.git" && ! -f "$VENDOR_DIR/CMakeLists.txt" ]]; then
     echo "build-zenoh-pico-cli: vendor/zenoh-pico/ not initialized." >&2
