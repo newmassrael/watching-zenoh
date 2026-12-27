@@ -854,8 +854,10 @@ const fn lies_beside(place: usize) -> bool {
 }
 
 /// The most rows of two pools whose slots lie beside one another: the smaller takes a slot for each
-/// row of the larger, which past this is more memory than a page they start on together saves.
-const BESIDE_ROWS: usize = 1024;
+/// row of the larger, which past this is more memory than a page they start on together saves. The
+/// declarations' pool of a session of twenty faces at the default bounds is under it: the rows the
+/// faces share and those kept for each.
+const BESIDE_ROWS: usize = 2048;
 
 /// The bytes of one slot of each pool that lies beside the others ([`lies_beside`]).
 #[cfg(feature = "peer-row-pools")]
