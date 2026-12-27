@@ -2282,3 +2282,20 @@ shared entry no longer asks whether the record is a key's.
 
 The estimate is 9 to 12 lines and 40 to 55 instructions for a key's declaration; it is not measured. The body is new beside the
 shared one, so an image that reads declarations grows by what of it the shared entry does not give back.
+
+## 53. A text no block may keep is walked for in none: DRX-60
+
+The arena keeps a text once, so a key declared is looked for among the blocks held before a block is made for it. A peer that
+declares names a key it has not named before, and the walk reads every block to find none. zenoh-pico looks for no text and keeps
+one copy for each declaration; the one block a text has here is what an alias, a row and our own keys share.
+
+The reading of a key declaration (fdf4ea7724de, one thread, one order of the sections) puts 8 lines and 153 instructions in the
+walk and its compares.
+
+Each text a block is made of now leaves one of 31 marks, made of its length and last four bytes, and a text whose mark is not
+set is in no block. A mark set is walked for as before. The marks lie in the word that held the far area's flag alone, so no
+session grows by them; a build whose arenas are of near blocks alone has no such word and walks as before. A block given back
+leaves its mark, so a walk that found nothing makes the marks of a small arena again.
+
+The estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block
+keeps; it is not measured.
