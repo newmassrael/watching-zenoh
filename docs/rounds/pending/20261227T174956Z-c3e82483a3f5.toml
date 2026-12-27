@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build of the cooperative engine without declarations compiles
+
+The dispatch of a key's Declare was written with no word of the feature its record type is imported under, so a build that carries no declarations did not compile.
+'''
+changes = '''
+- declare_key and the dispatch it calls are built under the feature declare, as the record's type is
+- The tests' hook at a Declare's end, the look at who waits for the session's lock and the two scenes that read them are under it too
+'''
+verification = '''
+- On c3e82483a3: cargo check -p wz-capi-coop --no-default-features --features std,listen,push, exit 0; 18 static gates and the landing preflight, exit 0
+'''
+carry = '''
+- None.
+'''
