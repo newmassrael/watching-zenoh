@@ -13,11 +13,16 @@
 //!
 //! No statement is held that the build refuses (`admitted_place`), so an open refuses none.
 
+use core::mem::size_of;
+
 use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT};
 use crate::policy_document::{admitted_place, PolicySet};
 
 /// How many bytes keep a bit for each policy.
 const BYTES: usize = POLICY_COUNT.div_ceil(u8::BITS as usize);
+
+/// How many of them a word has.
+const WORD: usize = size_of::<usize>();
 
 /// A bit for each policy of [`POLICIES`], by its place there: the policies one layer states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,15 +65,29 @@ impl Layered {
         self
     }
 
-    /// Each place this states, in the order of the table.
+    /// Each place this states, in the order of the table. Walked a word at a time: a layer states few
+    /// of the many it has a bit for.
     fn places(self) -> impl Iterator<Item = usize> {
-        self.0.into_iter().enumerate().flat_map(|(byte, mut left)| {
+        (0..BYTES).step_by(WORD).flat_map(move |byte| {
+            let mut left = self.word(byte);
             core::iter::from_fn(move || {
                 let bit = left.trailing_zeros();
                 left &= left.checked_sub(1)?;
                 Some((byte << 3) | bit as usize)
             })
         })
+    }
+
+    /// The bits of the bytes from `byte` on, as many as a word has, the first byte's the lowest.
+    fn word(&self, byte: usize) -> usize {
+        let from = self.0.get(byte..).unwrap_or_default();
+        match from.first_chunk() {
+            Some(whole) => usize::from_le_bytes(*whole),
+            None => from
+                .iter()
+                .rev()
+                .fold(0, |word, held| (word << 8) | usize::from(*held)),
+        }
     }
 }
 
@@ -232,8 +251,8 @@ impl StatedPolicies {
 
 #[cfg(test)]
 mod tests {
-    use super::StatedPolicies;
-    use crate::policy::{SessionPolicy, POLICIES, PROFILES};
+    use super::{Layered, StatedPolicies};
+    use crate::policy::{SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
     use crate::policy_binding::{Binding, PolicyEntry};
     use crate::policy_document::{
         resolve_layers_under, Base, DocumentLayers, Overrides, Profile, Stated,
@@ -250,6 +269,28 @@ mod tests {
                 Some((entry, allowed.next()?, allowed.next()?))
             })
             .collect()
+    }
+
+    /// Each place stated is walked once, in the table's order, whichever word it lies in: each alone,
+    /// beside the last, and all. Turned red by a word read from another byte, or by the bytes past
+    /// the last whole word left out.
+    #[test]
+    fn each_place_stated_is_walked_in_order() {
+        let of = |places: &[usize]| {
+            let mut layer = Layered::NONE;
+            for place in places {
+                layer.state(*place);
+            }
+            layer.places().collect::<Vec<_>>()
+        };
+        assert!(of(&[]).is_empty());
+        let last = POLICY_COUNT - 1;
+        for place in 0..last {
+            assert_eq!(of(&[place]), [place]);
+            assert_eq!(of(&[last, place]), [place, last]);
+        }
+        let all: Vec<_> = (0..POLICY_COUNT).collect();
+        assert_eq!(of(&all), all);
     }
 
     /// What a resolution by ids answers of the same layers.
