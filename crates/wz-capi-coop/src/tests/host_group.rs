@@ -1413,7 +1413,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
 #[cfg(all(wz_owners, target_os = "linux"))]
 #[test]
 fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
-    use crate::engine::owners::{OwnedRun, PooledSession};
+    use crate::engine::owners::{OwnedRun, PooledSession, RowOwner};
     use std::sync::atomic::Ordering::SeqCst;
     use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
     use wz_session_core::policy::ConcurrentReads;
@@ -1464,7 +1464,7 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
         "the one group's row may go to an owner"
     );
     let at = mine.faces[0].at;
-    PooledSession::owners(&*engine).give(at, MEMBER, RUN);
+    PooledSession::owners(&*engine).give(at, RowOwner::new(MEMBER, RUN));
     let turns = || engine.takes.group_row_turns.load(SeqCst);
     let units = || engine.takes.group_walk_units.load(SeqCst);
     let mut pass = |came: &[usize]| {
@@ -1566,7 +1566,7 @@ fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
 #[cfg(all(wz_owners, target_os = "linux"))]
 #[test]
 fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_runs() {
-    use crate::engine::owners::{OwnedRun, PooledSession, RUN_MARKS};
+    use crate::engine::owners::{OwnedRun, PooledSession, RowOwner, RUN_MARKS};
     use std::sync::atomic::Ordering::SeqCst;
     use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
     use wz_session_core::policy::ConcurrentReads;
@@ -1609,14 +1609,14 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
     assert_eq!(faces.len(), 1, "the one group's row may go to an owner");
     let at = faces[0].at;
     let owners = PooledSession::owners(&*engine);
-    owners.give(at, MEMBER, RUN);
+    owners.give(at, RowOwner::new(MEMBER, RUN));
     assert!(
         engine.owns_now(at, MEMBER, RUN),
         "CONTROL: the row is the run's"
     );
 
     engine.move_run_to(LATER);
-    owners.give(at, MEMBER, LATER);
+    owners.give(at, RowOwner::new(MEMBER, LATER));
     assert!(
         owners.owns(at, MEMBER, RUN),
         "CONTROL: the mark alone reads the later row as the earlier run's"

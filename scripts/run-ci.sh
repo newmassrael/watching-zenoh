@@ -4181,6 +4181,9 @@ layer_c0_test_discipline() {
     _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
     # The reader of the judge's list of units, held to the schema of the list the pinned SCE tree carries.
     _runci_leg formal_units.selftest -- python3 scripts/lib/formal_units.py --selftest
+    # Each configuration of docs/formal gives the constants its module declares: a generated module that comes to
+    # declare one more leaves the configurations beside it short of it, and TLC starts no search.
+    _runci_leg formal_units --after formal_units.selftest -- python3 scripts/lib/formal_units.py --check
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -7042,7 +7045,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg observation-links -- _runci_guarded_test "C1mc observation-links" \
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
-        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task --exact --test-threads=1
     _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
         cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close

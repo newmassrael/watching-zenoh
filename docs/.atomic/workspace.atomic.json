@@ -11127,6 +11127,119 @@
         "A peer that states a policy value its router does not do does not route for its clients. Each such policy is taken in its own step.",
         "What a peer in a group pays in instructions and in resident memory for being a node from its open is not measured."
       ]
+    },
+    "Round 8311": {
+      "decision_summary": "A closure that a supervisor calls holds the supervisor's lock, on whichever thread polls. The stop of the library's polling task was refused only on that task: asked from a closure the program's own poll ran, it waited for a task that waited for the lock the closure's thread held, and neither ended. The refusal asks now whether the calling thread holds the supervisor, which is the condition both cases share, so the stop is refused with the general error from the closure and from the time base on any thread while a task runs, and the task polls on. The lock's own word says that it is held and not by whom, so the hold names its thread beside it, in builds with threads only.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/stream_supervision.rs: the state is reached through one hold, which names the holding thread; the stop asks it, and the comparison with the task's own thread is deleted. crates/wz-capi-port/include/zext/e2e.h: the two sentences of the refused stop. crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs: the closure of the program's poll. scripts/run-ci.sh and scripts/lib/nondefault-tests-gate.sh: the test joins the leg stream-task of Layer C1mc."
+      ],
+      "verification_bullets": [
+        "Before the fix a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task failed in the model checker as a deadlock, the program's thread on the end of the task and the task on the lock's word, none to a deadline. On the tip the 6 tests of the supervision doors and the 9 unit tests of the module passed. Clippy is clean for wz-capi-pico in its default form, in the form of the model's features, and in two forms without threads, the default and the two without threads read before the last edit of a unit test they do not compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing new."
+      ]
+    },
+    "Round 8312": {
+      "decision_summary": "A report names a group by the slot that reaches it\n\nA put's report, and a get's, named the link of a group by the place of its face in the face table.\nThe groups are placed there from 1 on, past the dial role's face, while the slots number the groups\nby their row in the config from 0 on, so the first group was reported on the slot of the second,\nand the last of a full table on no slot. A program that narrowed its next put to the slot it was\ntold reached nobody. The announcements of the session, which are tested against a set of slots, had\nthe row and were right.\n\nBoth numbers were of one type, so each caller could hand in either. The number of a group is now a\ntype of its own, and there is one way to get it from a place of the face table, which every reader\nof a place goes through: a caller that hands in the place no longer compiles.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/group.rs: NthGroup, which of the session's groups one is, takes the place of the bare row; group_row is gone and NthGroup::at_place is the one reading of a face table's place as a group; GroupFace::row is GroupFace::nth",
+        "crates/wz-capi-coop/src/engine/link_sets.rs: group and reaches_group take NthGroup alone, and group_at names the link of a group a report has by its place",
+        "crates/wz-capi-coop/src/engine/direct.rs, crates/wz-capi-coop/src/engine.rs: the put's report, the get's and the one by member name the group's slot",
+        "crates/wz-capi-coop/src/engine/dropped.rs, crates/wz-capi-coop/src/engine/router_role.rs, crates/wz-capi-coop/src/engine/told.rs, crates/wz-capi-coop/src/engine/replay.rs: the readers of the row carry the type",
+        "crates/wz-capi-coop/src/tests/group.rs: two tests take the slot a report named and narrow the next put and get to it; the stack's and the report's records are under wz_host_sync's lock",
+        "scripts/lib/nondefault_test_legs.toml: the two legs of the groups' slots build link-report too"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, features app-transport group link-report link-sets listen liveliness query queryable: 20 passed of link_s without tests::link_sets, on the tip; 45 passed of link_sets:: and group_row_tests, on the commit of the fix before main was merged in",
+        "Mutation, the place read as the row in group_at: three tests red, slot 13 where 12 is due",
+        "Mutation, the report by member numbered by the place: a_member_is_reached_again_by_the_slot_its_groups_report_named red",
+        "Mutation, the get's report numbered by the place: the same test red at the get",
+        "clippy with -D warnings at 0 on the tip: all features, the default form, the form above; on the commit before the merge also app-transport group link-report listen queryable, and link-report link-sets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images' sizes are read after the tip is handed in",
+        "The C program that showed the defect through zext_put was not run on the fixed library"
+      ]
+    },
+    "Round 8313": {
+      "decision_summary": "A link given to the task of a path is given to the owner that task is, its place and its run in one value the task itself puts, and only while that run is the engine's. A task of a run that ended is given nothing, so a read stopped and started again leaves no link owned by nobody.",
+      "changes_bullets": [
+        "The task's body puts its owner beside its set and takes it back at its end; the giver marks a row with that value and the body lets go by it. The flag that a body lives, the run kept beside it and the giver's branch on a thread the library made are deleted. The world's readiness set gives way at every wait of a search."
+      ],
+      "verification_bullets": [
+        "A search over the threads, with a turn of the link set between a run's end and its task's, was red before the change (the next run's task never held the link) and is green with it. The owners', the path leases' and the groups' tests in three forms; clippy of the engine in five."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8314": {
+      "decision_summary": "The digest a baseline of the pico C ABI records of the program it was read from (read_from) held the absolute path of the checkout: an assert() in a zenoh-pico header leaves __FILE__ in the preprocessed text, and that text is what the digest is of. A baseline kept outside this tree is compared byte for byte, so the same headers read from another directory were refused though every declaration was the same. The preprocessing now names such a file from the include directory it was found under. The digest also holds this gate's own bytes, so any edit of the gate refused such a baseline too; the comparison now leaves the digest out, which says what a writing may take again and is no fact of the surface, and holds every other byte.",
+      "changes_bullets": [
+        "scripts/lib/capi_abi_baseline_gate.py: unit_of maps each include directory to \".\" in the names a macro gives; kept_findings compares a baseline kept outside this tree with its own read_from",
+        "the selftest reads one header from two directories on two targets, and holds a kept baseline of another digest accepted and one of another byte refused"
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate.py --selftest: rc 0; with either change taken out it is red at that change's case",
+        "the static gates and land_preflight --tip on the tip: rc 0",
+        "not run: capi_abi_baseline_gate.py --check"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8315": {
+      "decision_summary": "The transport chart's configurations give every constant its modules declare\n\nThe generated modules of the transport chart came to declare CallsComplete with the SCE pin, and none of the twelve configurations gave it a value, so TLC started no search of them. Each gives TRUE now, as the refinement takes it: the chart makes no call that waits, so a host that completes none has the same behaviours. formal_units.py --check holds every configuration of docs/formal to the constants its module and those it extends declare, with no TLC, in Layer C0.",
+      "changes_bullets": [
+        "docs/formal/transport: CallsComplete = TRUE in the twelve configurations of the chart and its lease-close variant; README.md says why it is no run of its own.",
+        "scripts/lib/formal_units.py: --check, over the 225 configurations and the modules of the tree and the SCE pin, with its selftest cases; scripts/run-ci.sh runs it in Layer C0."
+      ],
+      "verification_bullets": [
+        "Before the configurations changed, formal_units.py --check named exactly the twelve, each short of CallsComplete; after it, 225 configurations hold.",
+        "formal_units.py --selftest: 135 cases pass, a constant left out of the module's own and of one it extends among them.",
+        "Not run: TLC over the ten runs of the chart, whose states and depths in models.json are those from before the modules moved."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The states and depths of the two holding runs in docs/formal/transport/models.json are to be read again from TLC.",
+        "A generated module that gains a constant is told in Layer C0 after its landing, not by the landing that writes it."
+      ]
+    },
+    "Round 8316": {
+      "decision_summary": "A member of a multicast group can be asked whether it keeps to the batch size its group states",
+      "changes_bullets": [
+        "TP-BATCH-4 asks B-BATCH-5 on a group: once the implementation took the lower tester as a member, its user puts 4096 bytes with an attachment of as many. No batch may be larger than the batch size the Joins state. Where that is 8192 bytes or less, the put must come in Fragments.",
+        "Fragments that lack a part, or that do not come, give no verdict: a group may lose a datagram.",
+        "The lower tester's codec reads an extension of up to 4096 bytes, as it does a payload. It read 1024, so it refused a Frame that held the attachment, and the run ended as an error of the test system where the implementation had failed.",
+        "The row that listed this requirement as asked by no case is gone, and TP-PUT-1 no longer holds a second attachment of another bound."
+      ],
+      "verification_bullets": [
+        "The live run over the six libraries passed on 02ab0e0dc28, main merged in: TP-BATCH-4 passes on zenoh-pico, wz-pico, wz-zenoh and wz-zenoh-c, and fails on zenoh and zenoh-c, as its expected file says. After it only the two records were added.",
+        "The made member that ignores the batch size, and the one whose Fragments are one byte too wide, fail the case; at a batch size of 9000 bytes the put in one Frame passes.",
+        "On the same commit wz-conformance-run passed 91 unit tests and wz-conformance-suite 171. With the records in, the 8 file tests of wz-conformance-run passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh 1.10.2 states at most 8192 bytes in its Join (`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST)`) and fills its batches on a group up to the link's largest datagram (`io/zenoh-transport/src/multicast/establishment.rs` @ `mtu: link.get_mtu()`). wz keeps to the size it states, so nothing is to be changed in wz.",
+        "What a sender may send to a peer whose Join or Init states no batch size is still asked by no case."
+      ]
     }
   },
   "inventory_entries": {

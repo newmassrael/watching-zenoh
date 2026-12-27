@@ -4,7 +4,8 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  The body of a byte-sequence extension: a length that fits 32 bits, then the bytes (B-EXT-2).
+  The body of a byte-sequence extension: a length that fits 32 bits, then the bytes (B-EXT-2). Its
+  bound is a payload's: an attachment is as long as its user makes it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -12,6 +13,6 @@
   <datamodel>
     <sce:field id="length" sce:type="uint32" sce:byte="0" sce:bit-size="vle"/>
     <sce:field id="value" sce:type="bytes" sce:byte="1" sce:bit-size="length-ref"
-               sce:length-field="length" sce:max-size="ext_body_max=1024"/>
+               sce:length-field="length" sce:max-size="ext_body_max=4096"/>
   </datamodel>
 </scxml>
