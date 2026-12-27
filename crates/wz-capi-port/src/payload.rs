@@ -766,9 +766,9 @@ impl<M: PayloadMemory> Default for ByteBuf<M> {
     }
 }
 
-/// Where the bytes of `block` start, dangling for an alias of none.
+/// Where the bytes of `block` start, the empty payload's start for an alias of none.
 fn block_start<M: PayloadMemory>(block: &Block<M>) -> NonNull<u8> {
-    NonNull::new(block.span().0.cast_mut()).unwrap_or(NonNull::dangling())
+    NonNull::new(block.span().0.cast_mut()).unwrap_or(ByteBuf::<M>::EMPTY_START)
 }
 
 impl<M: PayloadMemory> ByteBuf<M> {
@@ -788,10 +788,15 @@ impl<M: PayloadMemory> ByteBuf<M> {
         unsafe { core::ptr::addr_of_mut!((*at).block) }
     }
 
+    /// Where a payload of no bytes that no caller's buffer holds starts: a terminator of the
+    /// library's, so a string of no bytes is a C string with no block of its own, and one address,
+    /// so a door that shows a program a start tells it from a buffer's.
+    pub const EMPTY_START: NonNull<u8> = NonNull::from_ref(&EMPTY_C_STRING).cast::<u8>();
+
     /// An empty payload, of no piece, which holds no block.
     pub const fn new() -> Self {
         Self {
-            start: NonNull::dangling(),
+            start: Self::EMPTY_START,
             extent: 0,
             block: None,
         }
@@ -907,16 +912,6 @@ impl<M: PayloadMemory> ByteBuf<M> {
     #[inline(always)]
     pub fn read_as_length(&mut self, len: usize) {
         self.extent = len;
-    }
-
-    /// An empty string's payload: no bytes, its start at the library's terminator, which the
-    /// pointer reaches whole, as a C reader of the view reads it.
-    fn empty_text() -> Self {
-        Self {
-            start: NonNull::from(&EMPTY_C_STRING).cast::<u8>(),
-            extent: 0,
-            block: None,
-        }
     }
 
     /// A lent payload ([`Self::lent`]) whose bytes lie in the receive buffer `cell` names, when one
@@ -1104,15 +1099,11 @@ impl<M: PayloadMemory> ByteBuf<M> {
     /// count. The copy a constructor makes of the caller's bytes, an extraction
     /// (`z_bytes_to_slice`, `z_bytes_to_string`, each in one walk of a chain's pieces as
     /// zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
-    /// An empty string starts at a terminator of the library's, as `Self::text_of`'s does.
+    /// A copy of no bytes, a string's among them, is the empty payload.
     #[inline(never)]
     pub fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
         if len == 0 {
-            return Ok(if terminated {
-                Self::empty_text()
-            } else {
-                Self::new()
-            });
+            return Ok(Self::new());
         }
         let room = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
         let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
@@ -1534,7 +1525,7 @@ impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
     }
 }
 
-/// The terminator an empty owned string's view points at, so its data is a C string with no block.
+/// What [`ByteBuf::EMPTY_START`] names.
 static EMPTY_C_STRING: [u8; 1] = [0];
 
 impl<M: PayloadMemory> ByteBuf<M> {
@@ -1553,14 +1544,14 @@ impl<M: PayloadMemory> ByteBuf<M> {
 
     /// A string of the bytes of `parts` in order, in a block of its own followed by the NUL a C
     /// caller treating `z_string_data` as a C string relies on, which the payload does not count;
-    /// an empty one holds no block and starts at a terminator of the library's.
+    /// an empty one is the empty payload, which starts at a terminator.
     pub fn text_of(parts: &[&[u8]]) -> Result<Self, NoRoom> {
         let len = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
             .ok_or(NoRoom)?;
         if len == 0 {
-            return Ok(Self::empty_text());
+            return Ok(Self::new());
         }
         let block = Block::copy_of_parts(parts, true).ok_or(NoRoom)?;
         Ok(Self::over(block, len))

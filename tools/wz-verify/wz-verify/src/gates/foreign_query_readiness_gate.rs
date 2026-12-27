@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `foreign-query-readiness`: a foreign one-shot query is spawned under a bounded retry.
+//! `foreign-query-readiness`: a foreign one-shot query is asked once, its declaration known.
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! foreign_query_readiness_gate`. It is the port of the script of the same name, whose output it
@@ -11,18 +11,18 @@
 //!
 //! # The rule
 //!
-//! A foreign one-shot query is not a verdict. A foreign declarer prints its readiness line before
-//! the call that declares, so a querier that dials the router separately can arrive first, get no
-//! reply and exit, and a test that believes that single result reads a lost race as a routing
-//! failure. The population is every tracked integration test that resolves both a foreign declarer
-//! binary and a foreign querier binary, read from the resolver call sites; every spawn of the
-//! querier must sit under a bounded retry of the whole one-shot, either
-//! `run_query_until_answered(...)` or a `for <v> in 1..=<N>` loop whose span holds the spawn, and
-//! the form found is printed per file. A deny leg passes `attempts = 1` through the helper. A
-//! querier may also ask once where the race is over: the router was asked first, by
-//! `until_queryable(...)` earlier in the same function, whether it holds the declaration. A
-//! function that spawns the querier for others passes when each of its callers in the file asked.
-//! An empty population is a failure.
+//! A foreign declarer prints its readiness line before the call that declares, so a querier that
+//! dials the router separately can arrive first, get no reply and exit, and a test that believes
+//! that result reads a lost race as a routing failure. A test that asks again until one query is
+//! answered hides the lost ones, whatever lost them, so a retry is refused as well. The population
+//! is every tracked integration test that resolves both a foreign declarer binary and a foreign
+//! querier binary, read from the resolver call sites; every spawn of the querier must come once the
+//! declaration is known, and the form found is printed per file: the router was asked first, by
+//! `until_queryable(...)` earlier in the same function, whether it holds the declaration, or the
+//! spawn is handed to `ask_once(...)`, whose first argument says how it is known, or that the missing
+//! reply is what the test looks for. A function that spawns the querier for others passes when each
+//! of its callers in the file asked. A spawn in a `for <v> in 1..=<N>` loop fails, whatever was
+//! asked before it. An empty population is a failure.
 //!
 //! # Differences from the script
 //! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
@@ -70,7 +70,8 @@ static BIND_RE: LazyLock<Re> = LazyLock::new(|| {
 });
 static RETRY_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\bfor\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+1\.\.=", pyre::NONE));
-const HELPER: &str = "run_query_until_answered";
+/// The call that spawns a querier once and states why its one query is answerable.
+const HELPER: &str = "ask_once(";
 /// The wait that ends when the router itself says it routes a query on the key.
 const ROUTER_KNOWS: &str = "until_queryable(";
 static STRING_RE: LazyLock<Re> =
@@ -146,7 +147,7 @@ fn enclosing_fn<'t>(lines: &[&'t str], index: usize) -> Option<&'t str> {
         .find_map(|line| FN_RE.match_(line).map(|m| m.g(1)))
 }
 
-/// What each `run_query_until_answered(...)` call reaches: the identifiers it names and its
+/// What each `ask_once(...)` call reaches: the identifiers it names and its
 /// own line span.
 fn helper_calls(lines: &[&str]) -> (BTreeSet<String>, Vec<(usize, usize)>) {
     let mut named = BTreeSet::new();
@@ -213,7 +214,7 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
         return (false, Vec::new(), "-");
     }
     let verdict = if lines.iter().any(|line| code_only(line).contains(HELPER)) {
-        "helper"
+        "asked once"
     } else if lines
         .iter()
         .any(|line| code_only(line).contains(ROUTER_KNOWS))
@@ -222,9 +223,8 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
     } else {
         "inline"
     };
-    let mut spans = retry_spans(&lines);
-    let (helper_named, helper_spans) = helper_calls(&lines);
-    spans.extend(helper_spans);
+    let retries = retry_spans(&lines);
+    let (helper_named, spans) = helper_calls(&lines);
     let mut offenders = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Some(m) = SPAWN_RE.search(line) else {
@@ -233,6 +233,10 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
         let scope = enclosing_fn(&lines, i);
         let var = m.g(1);
         if !queriers.contains(&(scope, var)) && !QUERIER_BINS.contains(&var) {
+            continue;
+        }
+        if retries.iter().any(|(lo, hi)| *lo <= i && i <= *hi) {
+            offenders.push(i + 1);
             continue;
         }
         if spans.iter().any(|(lo, hi)| *lo <= i && i <= *hi) {
@@ -250,7 +254,7 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
 }
 
 /// The fixtures: name, whether a finding is wanted, the source.
-const SELFTEST: [(&str, bool, &str); 11] = [
+const SELFTEST: [(&str, bool, &str); 13] = [
     (
         "plain one-shot",
         true,
@@ -263,13 +267,13 @@ fn t() {
 "#,
     ),
     (
-        "retried through the shared helper, inline closure",
+        "asked once through the shared helper, inline closure",
         false,
         r#"
 fn t() {
     let z_queryable = zenoh_core_example_binary("z_queryable");
     let z_get = zenoh_core_example_binary("z_get");
-    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || {
+    let r = ask_once("the router holds it", N, B, || {
         let c = Command::new("stdbuf").arg(&z_get).spawn();
         (c, out)
     });
@@ -277,7 +281,7 @@ fn t() {
 "#,
     ),
     (
-        "retried through the shared helper, named factory",
+        "asked once through the shared helper, named factory",
         false,
         r#"
 fn spawn_zget(z_get: &Path) -> (ChildGuard, File) {
@@ -287,7 +291,7 @@ fn spawn_zget(z_get: &Path) -> (ChildGuard, File) {
 fn t() {
     let z_queryable = zenoh_core_example_binary("z_queryable");
     let z_get = zenoh_core_example_binary("z_get");
-    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || spawn_zget(&z_get));
+    let r = ask_once("the router holds it", N, B, || spawn_zget(&z_get));
 }
 "#,
     ),
@@ -295,7 +299,7 @@ fn t() {
         "a DOC COMMENT naming the helper is not a call to it",
         true,
         r#"
-/// See [`run_query_until_answered`] for why one attempt is not a verdict.
+/// See `ask_once(...)` for why the declaration is known first.
 fn spawn_zget(z_get: &Path) -> (ChildGuard, File) {
     let c = Command::new("stdbuf").arg(z_get).spawn();
     (c, out)
@@ -308,7 +312,7 @@ fn t() {
 "#,
     ),
     (
-        "a brace inside a format string must not extend a retry span",
+        "a loop that ended before the spawn does not hold the declaration",
         true,
         r#"
 fn t() {
@@ -323,13 +327,42 @@ fn t() {
 "#,
     ),
     (
+        "asked again until answered, though the router was asked",
+        true,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    until_queryable(&endpoint, key, &mut [&mut router]);
+    for attempt in 1..=ATTEMPTS {
+        let c = Command::new("stdbuf").arg(&z_get).spawn();
+    }
+}
+"#,
+    ),
+    (
+        "a brace inside a format string does not extend a retry span over a later spawn",
+        false,
+        r#"
+fn t() {
+    let z_queryable = zenoh_core_example_binary("z_queryable");
+    let z_get = zenoh_core_example_binary("z_get");
+    until_queryable(&endpoint, key, &mut [&mut router]);
+    for attempt in 1..=ATTEMPTS {
+        let q = spawn_queryable("{");
+    }
+    let c = Command::new("stdbuf").arg(&z_get).spawn();
+}
+"#,
+    ),
+    (
         "a name rebound to a NON-querier binary is not a querier spawn",
         false,
         r#"
 fn t() {
     let z_queryable = zenoh_core_example_binary("z_queryable");
     let z_get = zenoh_core_example_binary("z_get");
-    let r = run_query_until_answered("l", QueryAttempts::UpTo(6), N, B, || {
+    let r = ask_once("the router holds it", N, B, || {
         let c = Command::new("stdbuf").arg(&z_get).spawn();
         (c, out)
     });
@@ -477,7 +510,7 @@ fn run(corpus: &Corpus) -> Report {
         }
         failed += 1;
         report.out(format!(
-            "  FAIL {rel} - {} un-retried querier spawn(s)",
+            "  FAIL {rel} - {} querier spawn(s) not asked once behind a known declaration",
             offenders.len()
         ));
         for line_no in offenders {
@@ -487,19 +520,21 @@ fn run(corpus: &Corpus) -> Report {
     if failed > 0 {
         report.err(format!(
             "\nforeign-query-readiness: FAIL - {failed} file(s) spawn a foreign \
-             querier outside any bounded retry.\n\
+             querier before its declaration is known, or ask again until answered.\n\
              A foreign one-shot that arrives before the declaration it queries \
-             has propagated is finalized against an empty route and exits with \
-             no reply; believing that single result is how hosted Layer Ewirez \
-             went red (run 33737007770) while every local run passed.\n\
-             Route the spawn through `run_query_until_answered(...)`. A deny \
-             leg passes `attempts = 1` and stays inside the helper, so its \
-             intent is legible rather than indistinguishable from an oversight."
+             is finalized against an empty route and exits with no reply, and a \
+             retry hides every query lost for another reason.\n\
+             Wait with `until_queryable(...)` until the router holds the \
+             queryable, then ask once. Where the declaration is known another \
+             way, or a missing reply is what the test looks for, say so to \
+             `ask_once(...)`."
         ));
         report.code = 1;
         return report;
     }
-    report.out("foreign-query-readiness: ok - every foreign querier spawn is retried");
+    report.out(
+        "foreign-query-readiness: ok - every foreign querier asks once behind a known declaration",
+    );
     report
 }
 
@@ -571,6 +606,19 @@ mod tests {
     use super::{audit, code_only, run, selftest_lines, SELFTEST};
     use wz_corpus::Corpus;
 
+    /// The source of the fixture named `name`.
+    fn fixture(name: &str) -> &'static str {
+        SELFTEST
+            .iter()
+            .find(|(named, _, _)| *named == name)
+            .unwrap_or_else(|| panic!("no fixture is named {name:?}"))
+            .2
+    }
+
+    const ONE_SHOT: &str = "plain one-shot";
+    const ASKED_ONCE: &str = "asked once through the shared helper, inline closure";
+    const NO_DECLARER: &str = "no declarer means no window, so the file is out of the population";
+
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
@@ -587,9 +635,9 @@ mod tests {
 
     #[test]
     fn foreign_query_readiness_names_the_offending_line_and_the_form() {
-        assert_eq!(audit(SELFTEST[0].2), (true, vec![5], "inline"));
-        assert_eq!(audit(SELFTEST[1].2), (true, vec![], "helper"));
-        assert_eq!(audit(SELFTEST[6].2), (false, vec![], "-"));
+        assert_eq!(audit(fixture(ONE_SHOT)), (true, vec![5], "inline"));
+        assert_eq!(audit(fixture(ASKED_ONCE)), (true, vec![], "asked once"));
+        assert_eq!(audit(fixture(NO_DECLARER)), (false, vec![], "-"));
     }
 
     #[test]
@@ -601,23 +649,30 @@ mod tests {
     #[test]
     fn foreign_query_readiness_reads_the_integration_tests_and_refuses_none() {
         let corpus = Corpus::in_memory([
-            ("crates/wz-integration-tests/tests/b.rs", SELFTEST[1].2),
-            ("crates/wz-integration-tests/tests/a.rs", SELFTEST[0].2),
-            ("crates/other/tests/c.rs", SELFTEST[0].2),
+            (
+                "crates/wz-integration-tests/tests/b.rs",
+                fixture(ASKED_ONCE),
+            ),
+            ("crates/wz-integration-tests/tests/a.rs", fixture(ONE_SHOT)),
+            ("crates/other/tests/c.rs", fixture(ONE_SHOT)),
         ]);
         let report = run(&corpus);
         assert_eq!(report.code, 1);
         assert_eq!(
             report.stdout,
             "foreign-query-readiness: 2 file(s) in the derived population\n  \
-             FAIL crates/wz-integration-tests/tests/a.rs - 1 un-retried querier spawn(s)\n        \
+             FAIL crates/wz-integration-tests/tests/a.rs - 1 querier spawn(s) not asked once behind a \
+             known declaration\n        \
              crates/wz-integration-tests/tests/a.rs:5\n  \
-             ok   crates/wz-integration-tests/tests/b.rs [helper]\n"
+             ok   crates/wz-integration-tests/tests/b.rs [asked once]\n"
         );
         assert!(report
             .stderr
             .starts_with("\nforeign-query-readiness: FAIL - 1 file(s)"));
-        let empty = Corpus::in_memory([("crates/wz-integration-tests/tests/a.rs", SELFTEST[6].2)]);
+        let empty = Corpus::in_memory([(
+            "crates/wz-integration-tests/tests/a.rs",
+            fixture(NO_DECLARER),
+        )]);
         let report = run(&empty);
         assert_eq!(report.code, 1);
         assert!(report.stderr.contains("the derived population is EMPTY"));
