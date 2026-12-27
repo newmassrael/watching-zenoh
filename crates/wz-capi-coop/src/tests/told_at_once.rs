@@ -343,7 +343,7 @@ fn a_full_link_is_waited_for_as_long_as_its_keep_alive_pace_leaves_of_the_lease(
                 let (peer, config) = dialling(&sim, true);
                 let config = config.with(|base| CoopConfig {
                     lease_ms: held.lease_ms,
-                    keep_alive: KeepAliveConf::pico(held.per_lease),
+                    keep_alive: KeepAliveConf::new(held.per_lease),
                     tx_queue: TxQueueConf {
                         wait_before_close_us: held.wait_before_close_us,
                         ..base.tx_queue
@@ -401,7 +401,7 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         let (peer, config) = dialling(&sim, true);
         let config = config.with(|base| CoopConfig {
             lease_ms: 10_000,
-            keep_alive: KeepAliveConf::pico(3),
+            keep_alive: KeepAliveConf::new(3),
             tx_queue: TxQueueConf {
                 wait_before_close_us: wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
                 ..base.tx_queue
