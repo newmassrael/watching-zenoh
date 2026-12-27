@@ -29,7 +29,14 @@ pub(super) struct RecordingLink {
 }
 
 impl RecordingLink {
-    /// One that writes lengths, beside datagrams of `companion` bytes if it carries any.
+    /// One that writes lengths, beside datagrams of `companion` bytes if it carries any: what
+    /// `recorded_batches` sends over, where the build has it.
+    #[cfg(all(
+        feature = "codec-init-body",
+        feature = "codec-push",
+        feature = "transport-batching",
+        feature = "transport-fragmentation"
+    ))]
     pub(super) fn streamed(companion: Option<usize>) -> Self {
         Self {
             streamed: true,
