@@ -50,7 +50,7 @@ pub const fn lease_left_us(
     interval_ms: u64,
     pace: crate::policy::KeepAlivePace,
 ) -> u64 {
-    let silent_ms = match pace {
+    let silent_ms = match crate::policy_binding::in_build(pace) {
         crate::policy::KeepAlivePace::Tick => interval_ms.saturating_mul(2),
         crate::policy::KeepAlivePace::AfterLastSend => interval_ms,
     };
@@ -174,10 +174,12 @@ mod tests {
 
     /// A lease leaves a blocking message what its keep-alive's pace may not leave the line silent
     /// for, and one interval at least. Turned red by a pace not read, by a lease the pace fills
-    /// left at nothing, and by one it fills but for a millisecond left at that.
+    /// left at nothing, and by one it fills but for a millisecond left at that. A build that holds
+    /// one pace reads every pace as that one.
     #[test]
     fn a_lease_leaves_what_its_pace_is_not_silent_for_and_one_interval_at_least() {
         use crate::policy::KeepAlivePace::{AfterLastSend, Tick};
+        use crate::policy_binding::PolicyValue;
         for (lease_ms, interval_ms, tick_us, after_us) in [
             (10_000, 3_333, 3_334_000, 6_667_000),
             (10_000, 2_500, 5_000_000, 7_500_000),
@@ -187,7 +189,10 @@ mod tests {
         ] {
             assert_eq!(
                 [Tick, AfterLastSend].map(|pace| lease_left_us(lease_ms, interval_ms, pace)),
-                [tick_us, after_us],
+                [Tick, AfterLastSend].map(|pace| match pace.in_build() {
+                    Tick => tick_us,
+                    AfterLastSend => after_us,
+                }),
                 "a lease of {lease_ms} ms, a keep-alive each {interval_ms}"
             );
         }

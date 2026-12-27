@@ -28,22 +28,28 @@
 //!    nothing but the re-joined link.
 //!
 //! The subject never prints `ended (`: a group session re-joins rather than ending.
+//!
+//! The sequence stands twice: on the demo's tokio run, and with every demo on the cooperative
+//! engine (`..._on_the_coop_engine`). That engine joins a lost group again by itself and tells the
+//! program its members alone, so steps 3 to 5 have one line there, `peer lost b2b2`, whose member
+//! was silent for its lease; the refusal of step 4 has no other witness in it than step 6, where a
+//! join on another interface would hear nobody.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    wz_ap_demo_binary_with, ChildGuard, NetnsPair,
+    wz_ap_demo_binary_with, ChildGuard, DemoRun, NetnsPair, COOP_RUN, TOKIO_RUN,
 };
 
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
-const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface", "engine-coop"];
 
 /// An organization-local group no other lane, test or zenoh default binds.
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 61);
@@ -79,10 +85,11 @@ fn group_document(dir: &Path, file: &str, zid: &str, iface_addr: &str) -> PathBu
     doc
 }
 
-/// A member of the group, running in the namespace on its end of the pair. Its output goes to
-/// `log` for the failure message.
-fn spawn_member(ns: &NetnsPair, demo: &Path, doc: &Path, log: &File) -> Child {
+/// A member of the group on the engine of `run`, running in the namespace on its end of the pair.
+/// Its output goes to `log` for the failure message.
+fn spawn_member(run: &DemoRun, ns: &NetnsPair, demo: &Path, doc: &Path, log: &File) -> Child {
     ns.command(demo)
+        .args(run.args)
         .arg("--sessions")
         .arg(doc)
         .stdout(Stdio::null())
@@ -157,6 +164,33 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
     {
         return;
     }
+    a_group_session_rejoins(
+        &TOKIO_RUN,
+        &["link lost (", "re-join failed ("],
+        &["rejoined "],
+    );
+}
+
+/// The sequence with the subject and both members on the cooperative engine.
+#[test]
+#[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface + engine-coop; Layer M runs via --ignored"]
+fn in_a_netns_a_group_session_rejoins_a_reattached_interface_on_the_coop_engine() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_group_session_rejoins_a_reattached_interface_on_the_coop_engine
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    a_group_session_rejoins(&COOP_RUN, &["peer lost b2b2 (it is gone)"], &[]);
+}
+
+/// The sequence of the module doc on the engine of `run`: the subject says the lines `absent` in
+/// order once its interface is gone, and `back` once it is back.
+fn a_group_session_rejoins(run: &DemoRun, absent: &[&str], back: &[&str]) {
     let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grprejoin", HOST_CIDR, PEER_CIDR);
@@ -167,7 +201,7 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
 
     let mut subject = ChildGuard::wrap(
         "wz-ap-demo group session on the veth host end",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--sessions")
             .arg(&subject_doc)
             .stdout(Stdio::null())
@@ -195,26 +229,31 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
 
     let ready = witness.expect(0, "READY peer multicast joined");
     let mut members = vec![spawn_member(
+        run,
         &ns,
         &demo,
         &first_doc,
         &witness.member_logs[0],
     )];
-    let first_arrived = witness.expect(ready + 1, "peer arrived b2b2");
+    let mut last = witness.expect(ready + 1, "peer arrived b2b2");
 
     ns.detach();
-    let lost = witness.expect(first_arrived + 1, "link lost (");
-    let refused = witness.expect(lost + 1, "re-join failed (");
+    for line in absent {
+        last = witness.expect(last + 1, line);
+    }
 
     ns.reattach();
-    let rejoined = witness.expect(refused + 1, "rejoined ");
+    for line in back {
+        last = witness.expect(last + 1, line);
+    }
     members.push(spawn_member(
+        run,
         &ns,
         &demo,
         &second_doc,
         &witness.member_logs[1],
     ));
-    witness.expect(rejoined + 1, "peer arrived c3c3");
+    witness.expect(last + 1, "peer arrived c3c3");
 
     let ended = format!("{SUBJECT}ended (");
     assert!(
@@ -251,6 +290,28 @@ fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
     {
         return;
     }
+    two_members_on_one_address_are_admitted(&TOKIO_RUN);
+}
+
+/// The two members with every demo on the cooperative engine.
+#[test]
+#[ignore = "builds a network namespace in a stack of its own, and wz-ap-demo with transport-multicast + locator-iface + engine-coop; Layer M runs via --ignored"]
+fn in_a_netns_two_group_members_on_one_address_are_admitted_on_the_coop_engine() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_two_group_members_on_one_address_are_admitted_on_the_coop_engine
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    two_members_on_one_address_are_admitted(&COOP_RUN);
+}
+
+/// The two members of one address on the engine of `run`.
+fn two_members_on_one_address_are_admitted(run: &DemoRun) {
     let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grptwo", HOST_CIDR, PEER_CIDR);
@@ -261,7 +322,7 @@ fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
 
     let mut subject = ChildGuard::wrap(
         "wz-ap-demo group session on the veth host end",
-        Command::new(&demo)
+        run.command(&demo)
             .arg("--sessions")
             .arg(&subject_doc)
             .stdout(Stdio::null())
@@ -289,8 +350,8 @@ fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
 
     let ready = witness.expect(0, "READY peer multicast joined");
     let mut members = vec![
-        spawn_member(&ns, &demo, &first_doc, &witness.member_logs[0]),
-        spawn_member(&ns, &demo, &second_doc, &witness.member_logs[1]),
+        spawn_member(run, &ns, &demo, &first_doc, &witness.member_logs[0]),
+        spawn_member(run, &ns, &demo, &second_doc, &witness.member_logs[1]),
     ];
     // Either may be first; each must arrive.
     witness.expect(ready + 1, "peer arrived b2b2");
