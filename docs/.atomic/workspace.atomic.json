@@ -7272,6 +7272,64 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8127": {
+      "decision_summary": "A put that may be dropped and found no room on its link was dropped and answered as sent under the queue zenoh-pico's library opens with, where zenoh-pico's put fails, and it waited for the whole of the session's bound whatever wait its link stated. It is now told as the failed send zenoh-pico answers, counted, and its wait ends no later than the one the link states; the session stays open. Under zenoh's queue it is still answered as sent, as zenoh answers a congestion drop, and is seen in the count of drops. Where a send ends in its own call, a droppable frame the stream took nothing of was settled as the expiry of a blocking message, which could close the session: it is a drop there too. A put one link took is answered as sent whatever another dropped, as before.",
+      "changes_bullets": [
+        "session_init_params.rs: HeldDrop::WaitThenTell, HeldDrop::waits and HeldDrop::tells say what a drop waits for and whether it is told; TxQueueConf::state_send_wait bounds both waits by a link's stated one",
+        "session_actions.rs: a drop for want of room is told where the queue tells one, and a droppable frame a stream took nothing of is a drop and no expiry",
+        "face_send.rs, tx_deadline.rs, transport/state.rs: a wait behind another sender and a droppable message's deadline end by the link's stated wait",
+        "wz-capi-coop engine: puts, puts under promises, puts to nodes and puts to groups answer a drop as HeldConduit under pico's queue and count it",
+        "pubsub.rs, links.h, link_settings.rs: what a droppable put answers and what a stated wait bounds"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib -- face_send tx_deadline session_init_params bundle_tests, in the run leg's features and with every feature",
+        "cargo test -p wz-capi-coop --lib -- tx_expiry reader_room group_congested short_writes congestion tests::group:: tx_pool put_targets room_wait ends_in_the_call, by default, in two wide threaded forms with link-times, transport-stats and publish-targets, and in the one-thread form with link-times and tx-held-wait",
+        "a_droppable_put_with_no_room_is_told_by_picos_queue_and_counted_by_every_one, red in the one-thread form before the drop was parted from the expiry: Err(Expired) for Err(HeldConduit)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a put sent to every link or to none in the form without an admission retry is still answered as sent where no link had room (policy multi-route-atomic-tx)"
+      ]
+    },
+    "Round 8128": {
+      "decision_summary": "No play of zenoh-pico's latency pair is a verdict any more. Its querier sleeps one millisecond after its open, declares its querier and sends its first get with no wait for the queryable's declaration, then spins for ever on that one get's reply. zenoh-pico writes a declaration to a peer that joins only once the handshake ended, reads it on a task the open starts last, and until it is read lets a get pass over with success. So a play stops with any library in either place, by how the machine ran the threads. The runner still builds both programs against the library, where a refusal is a failure, and says NOT-JUDGED with the race's lines. What the library owes there is held by the tests that force the order, which the row names.",
+      "changes_bullets": [
+        "pico_upstream_programs.py: PROGRAM_RACES, the scenarios a race in their own program decides, with the lines of that text the selftest holds to the vendored tree",
+        "pico_upstream_programs.py: the verdict NOT-JUDGED, no play and no time of a run, counted apart; a run passes beside it and not on it alone",
+        "docs/pico-windows-proof.md: the rows of the two programs say that no play of them is a verdict"
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs.py --selftest: 534 of 534 arms, exit 0",
+        "the exit of each static gate is 0; land_preflight --tip: exit 0",
+        "no play of zenoh-pico's programs was made"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "two legs of the drop-in tests run the same querier program and start it again until a start ends"
+      ]
+    },
+    "Round 8129": {
+      "decision_summary": "The verdict on upstream's tests says the line a failed one panicked at, and wz asks the same of a dialled link over real sockets",
+      "changes_bullets": [
+        "The one line of Layer Z8's verdict named the test that failed and nothing of why, while its log stays on the machine that ran it. It now carries what the test said and the place it said it at, as the report's row holds them; the place no longer waits for a switch (Z8_PLACES goes). The script and its port say it alike.",
+        "A test of the facade over the host's own sockets asks what upstream's test of the admin space's transports and links asks: one transport and one link told to a router's subscribers, each on the key it is answered at, the fields of both documents, and the ends of the connection. It was asked in the simulated world alone."
+      ],
+      "verification_bullets": [
+        "The new test of a dialled link over real sockets passes (ran 1) in the form Layer Z8 builds the facade in, and its twin in the simulated world beside it.",
+        "The self-tests of the two scripts pass, with a row that says its reasons and one that says none. The port's own self-test is a lane's to run.",
+        "The static gates and the landing preflight pass on the tip. No library code changes, so no image was measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Why test_adminspace_transports_and_links failed once at ba4080f4460f is not known. The new test passes on main, and the same meeting passes 40 times of 40 there. The next red of that lane says its line."
+      ]
     }
   },
   "inventory_entries": {
