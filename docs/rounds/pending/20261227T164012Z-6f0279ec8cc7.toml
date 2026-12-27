@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The cooperative engine's tests did not compile in the one-lock form (WZ_COOP_VALUE_LOCKS=off) once the session's own queryables were in the build: a test that reads where the session and each of its links keep their settings took a face's send place by a door that form does not have, since it takes a place only with the proof that the session's lock is held. The test's reader now holds the session once and reads both under that hold, in every form. The code a program links was not part of the defect: the reader is compiled for tests alone, so a one-lock image with local queryables built as before. The combination is a shipped one (a microcontroller's threaded image with the policy on), so it is not refused: the leg that runs the one-lock tests before a push now names it, and compiles every test of the form.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: Session::settings_read, a test's reader, takes each face's place under one hold of the session (try_lend_under)
+- scripts/lib/nondefault_test_legs.toml: the leg tests::one_lock in the one-lock form builds with local-queryable
+'''
+verification = '''
+- cargo test -p wz-capi-coop --lib, the one-lock form (WZ_COOP_VALUE_LOCKS=off), features app-transport, group, listen, liveliness, local-queryable, local-subscriber, query, queryable, filters tests::one_lock:: and tests::face_table::every_link_reads: exit 0, 9 passed, among them every_link_reads_the_sessions_one_place_of_its_settings
+- nondefault_feature_legs_gate.py --check: exit 0
+- land_preflight.py --tip: exit 0
+'''
+carry = '''
+- the whole suite in the one-lock form still builds without local-queryable: the tests of the session's own queryables compile there and are not run
+'''
