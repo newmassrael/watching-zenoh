@@ -3967,6 +3967,92 @@ mod stalled_link {
         });
     }
 
+    /// The numbers of the frames and fragments of a client's reliable channel in `stream`, what it
+    /// wrote to its peer, in order, and how many of the fragments carry nothing.
+    #[cfg(feature = "listen")]
+    fn numbered(stream: &[u8]) -> (Vec<u64>, usize) {
+        use wz_session_core::frame_encode::{build_fragment_drop_wire, build_fragment_wire};
+        use wz_session_core::wire_const::{T_MID_FRAGMENT, T_MID_FRAME};
+
+        let (mut rest, mut numbers, mut empty) = (stream, Vec::new(), 0);
+        while let Some((&[low, high], tail)) = rest.split_first_chunk::<2>() {
+            let (unit, tail) = tail.split_at(usize::from(u16::from_le_bytes([low, high])));
+            rest = tail;
+            if !matches!(unit[0] & 0x1f, T_MID_FRAME | T_MID_FRAGMENT) {
+                continue;
+            }
+            let mut sn = 0;
+            for (at, byte) in unit[1..].iter().enumerate() {
+                sn |= u64::from(byte & 0x7f) << (7 * at);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            numbers.push(sn);
+            empty += usize::from(
+                unit == build_fragment_wire(sn, &[], true, true, true, false, None)
+                    || unit == build_fragment_drop_wire(sn, true, None),
+            );
+        }
+        (numbers, empty)
+    }
+
+    /// A chain cut on a full link ends for its peer once: with one fragment that carries nothing,
+    /// one number left out before it, and with no publish made after it. The link with room again,
+    /// the two publishes of a chain behind it are each answered as sent and rejoined whole, and no
+    /// other number is left out. Turned red by an end told ahead
+    /// of every chain from there on (`PlaceState::chain_from` that leaves it owed), or by one
+    /// no step tells (`TxRoute::offer_kept`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_end_of_a_chain_cut_on_a_full_link_is_told_once() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.record_writes_from(SESSION_HOST);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let lanes = TxQueueConf {
+                sizes: [2; wz_session_core::qos::Priority::NUM],
+                ..picos()
+            };
+            let publisher = stalling_publisher(&sim, 0xbd, lanes);
+            sim.rest(&publisher);
+            let written = || {
+                let streams = sim.recorded_writes();
+                assert_eq!(streams.len(), 1, "CONTROL: one link");
+                numbered(&streams[0])
+            };
+            let publish_chain = || {
+                publisher.publish_on_wire_all(
+                    "demo/chain",
+                    &WireKey::literal(),
+                    &DROPPABLE_CHAIN,
+                    &publish(CongestionControl::Drop),
+                )
+            };
+            sim.withhold_room(STAND_IN_AT);
+            assert_eq!(publish_chain(), Err(FanoutError::HeldConduit), "cut");
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_eq!(written().1, 1, "told with no publish behind it");
+            for _ in 0..2 {
+                assert_eq!(publish_chain(), Ok(0));
+                sim.rest(&publisher);
+            }
+            let (numbers, empty) = written();
+            assert_eq!(empty, 1, "told once");
+            let steps: Vec<u64> = numbers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert_eq!(steps.iter().filter(|&&step| step == 2).count(), 1);
+            assert!(steps.iter().all(|step| matches!(step, 1 | 2)), "{steps:?}");
+            let heard = peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(_, payload)| payload.as_slice() == DROPPABLE_CHAIN.as_slice())
+                    .count()
+            });
+            assert_eq!(heard, 2, "each chain behind the cut one is rejoined");
+        });
+    }
+
     /// The counts of the generations of the line of the publisher's face at place 0.
     fn counted_line(publisher: &EngineHold<IpEngine>) -> (LineCount, LineCount) {
         let (first, second, _) = publisher.line_of(0);

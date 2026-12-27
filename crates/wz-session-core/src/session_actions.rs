@@ -13308,7 +13308,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let owed = self.link.tx.is_paced();
         #[cfg(not(feature = "fragment-pacing"))]
         let owed = false;
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
             sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
@@ -13324,11 +13324,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
-    /// so since, and nothing in a build whose links' places keep no batch.
+    /// so since, and nothing in a build whose links' places keep no batch and whose sends end in
+    /// their call.
     pub fn offer_kept(&self) {
         #[cfg(feature = "fragment-pacing")]
         self.pace_link();
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         self.route().offer_kept();
     }
 

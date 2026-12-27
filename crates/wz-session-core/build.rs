@@ -402,6 +402,25 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_keeps");
     }
 
+    // Whether the drive's step tells a peer of a chain cut short once the link has room
+    // (`send_place::SendPlace::tell_cut_end`): a build whose sends leave the rest of a frame to
+    // their link and come back for a chain (`tx-kept-chain`). A send that ends in its call waits
+    // for the room of each write, and tells the peer ahead of its next chain.
+    //
+    // It rides the walk that offers a place's kept batch (`wz_step_offers`).
+    println!("cargo:rustc-check-cfg=cfg(wz_tells_cut)");
+    println!("cargo:rustc-check-cfg=cfg(wz_step_offers)");
+    let tells_cut = on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && on("CARGO_FEATURE_TRANSPORT_FRAGMENTATION")
+        && data_send
+        && unicast_runtime_items;
+    if tells_cut {
+        println!("cargo:rustc-cfg=wz_tells_cut");
+    }
+    if tells_cut || link_keeps {
+        println!("cargo:rustc-cfg=wz_step_offers");
+    }
+
     // Whether a send place counts what the loss of a batch loses of the messages it was handed
     // (`send_place::BatchLoss`): told its link as lost (`link-loss-count`), and, of a group's batch
     // given up for want of room, charged as the transport's drops (`transport-stats`), which a

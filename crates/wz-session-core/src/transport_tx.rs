@@ -2440,27 +2440,43 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// free: the step of the drive once its link may have written what stood in the way. A
     /// conduit a sender holds is that sender's: its push offers the kept batch before anything of
     /// its own. Walks only where a link answered that it had no room since the last walk.
-    #[cfg(wz_link_keeps)]
+    ///
+    /// The same step tells the peer of a chain a conduit cut short
+    /// ([`crate::send_place::SendPlace::tell_cut_end`]), so the next message there finds the room
+    /// that would take.
+    #[cfg(wz_step_offers)]
     #[inline(never)]
     pub(crate) fn offer_kept(&self) {
         if !self.tx.conduits.take_kept() {
             return;
         }
         let mut kept = false;
+        let mut owes = false;
         for idx in 0..TX_CONDUITS {
             let priority = TxConduits::<R>::conduit_priority(idx);
-            kept |= self
-                .tx
-                .conduits
-                .try_with_conduit(priority, |batch| {
-                    batch.place.offer_held(&LinkWire::new(self))
-                })
-                .unwrap_or(true);
+            let left = self.tx.conduits.try_with_conduit(priority, |batch| {
+                let wire = LinkWire::new(self);
+                #[cfg(wz_link_keeps)]
+                let kept = batch.place.offer_held(&wire);
+                #[cfg(not(wz_link_keeps))]
+                let kept = false;
+                #[cfg(wz_tells_cut)]
+                let owes = !R::SENDS_END_IN_CALL && batch.place.tell_cut_end(&wire, priority);
+                #[cfg(not(wz_tells_cut))]
+                let owes = false;
+                (kept, owes)
+            });
+            let (keeps, tells) = left.unwrap_or((true, true));
+            kept |= keeps;
+            owes |= tells;
         }
-        if kept {
+        if kept || owes {
             self.tx.conduits.keeps_batch();
-        } else if let Some(driver) = self.own.hold() {
-            // What the link holds back to write last may go now.
+        }
+        // What the link holds back to write last may go now: a chain's end its peer is not told
+        // of yet is told by the Close as well.
+        #[cfg(wz_link_keeps)]
+        if let Some(driver) = (!kept).then(|| self.own.hold()).flatten() {
             crate::link::BoxedLinkDriver::tx_kept_none(&*driver);
         }
     }
@@ -2935,7 +2951,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 {
                     Pushed::ChainPutDown
                 }
-                pushed => Pushed::Written(pushed),
+                pushed => {
+                    // A push that left its message whole left no chain short.
+                    #[cfg(wz_tells_cut)]
+                    if !R::SENDS_END_IN_CALL
+                        && !matches!(pushed, Ok(crate::tx_deadline::PushOutcome::Pushed))
+                        && place.owes_cut_end()
+                    {
+                        self.tx.conduits.keeps_batch();
+                    }
+                    Pushed::Written(pushed)
+                }
             }
         };
         let conduits = &self.tx.conduits;
@@ -4443,11 +4469,12 @@ pub struct TxConduits<R: SessionRuntime> {
     #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
     control_open: R::Flag,
     /// A conduit's place may keep a batch its link had no room to begin (`SendPlace::offer_held`):
-    /// raised as a link answers so, lowered by the walk that offers the kept batches again
+    /// raised as a link answers so, and as a conduit cuts a chain its peer is to be told of
+    /// (`SendPlace::tell_cut_end`), lowered by the walk that offers the kept batches again
     /// ([`TxRoute::offer_kept`]), and raised again where one is still kept. Raised with nothing
     /// kept costs the next walk a try of each conduit; lowered with one kept would leave it to
     /// the next push on its conduit, which is why only the walk lowers it, before it looks.
-    #[cfg(wz_link_keeps)]
+    #[cfg(wz_step_offers)]
     kept: R::Flag,
     /// Per conduit, whether a SENDER holds it: one staging its message, writing its frame or
     /// waiting for room for it ([`SenderInside`]). A conduit is also held by what is not a
@@ -4535,7 +4562,7 @@ fn hold_conduit<R: SessionRuntime, U>(
 // and the kept chain's two asks, which only a data send that cuts chains makes.
 #[cfg(any(
     feature = "transport-batching",
-    wz_link_keeps,
+    wz_step_offers,
     wz_chain_to_end,
     all(
         feature = "tx-kept-chain",
@@ -4588,7 +4615,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             window: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-            #[cfg(wz_link_keeps)]
+            #[cfg(wz_step_offers)]
             kept: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
@@ -4688,7 +4715,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
     /// holds the conduit now. Its takers are a batch's drain and the offer of what a link kept
     /// (`TxRoute::offer_kept`); a send's take is [`Self::take_conduit`].
-    #[cfg(any(feature = "transport-batching", wz_link_keeps))]
+    #[cfg(any(feature = "transport-batching", wz_step_offers))]
     #[inline(always)]
     pub(crate) fn try_with_conduit<U>(
         &self,
@@ -4769,7 +4796,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// `Self::conduit_index`, used by the drain to route each flushed frame by
     /// its OWN conduit (y217 #3: splitting one conduit across links would trip
     /// the peer's per-conduit RX SN gate).
-    #[cfg(any(feature = "transport-batching", wz_link_keeps))]
+    #[cfg(any(feature = "transport-batching", wz_step_offers))]
     pub(crate) const fn conduit_priority(idx: usize) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -4806,9 +4833,9 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// message left in the call that sent it, and a walk of the conduits finds nothing.
     #[cfg(all(feature = "transport-qos", wz_express_drain))]
     pub(crate) fn may_hold_open(&self) -> bool {
-        #[cfg(wz_link_keeps)]
+        #[cfg(wz_step_offers)]
         let kept = self.kept();
-        #[cfg(not(wz_link_keeps))]
+        #[cfg(not(wz_step_offers))]
         let kept = false;
         self.windows() != 0 || kept
     }
@@ -5080,8 +5107,9 @@ impl<R: SessionRuntime> TxConduits<R> {
         );
     }
 
-    /// A conduit's place keeps a batch its link had no room to begin (the `kept` mark).
-    #[cfg(wz_link_keeps)]
+    /// A conduit's place keeps a batch its link had no room to begin, or is to tell its peer of a
+    /// chain cut short (the `kept` mark).
+    #[cfg(wz_step_offers)]
     pub(crate) fn keeps_batch(&self) {
         crate::runtime_cell::FlagCell::store(
             &self.kept,
@@ -5091,13 +5119,13 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// Whether a conduit's batch waits to be offered again (the `kept` mark).
-    #[cfg(wz_link_keeps)]
+    #[cfg(wz_step_offers)]
     pub(crate) fn kept(&self) -> bool {
         crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst)
     }
 
     /// Lower the `kept` mark: whether it was raised, so a walk of the conduits is owed.
-    #[cfg(wz_link_keeps)]
+    #[cfg(wz_step_offers)]
     fn take_kept(&self) -> bool {
         let kept = self.kept();
         if kept {

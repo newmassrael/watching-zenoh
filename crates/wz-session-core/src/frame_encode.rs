@@ -1246,13 +1246,15 @@ pub fn write_fragment(
     Ok(reached)
 }
 
-/// Lay the stop fragment at `sn` out next in `out`: a head alone, M set and the `0x3 Drop` marker,
-/// as it carries none of the message (the bytes [`build_fragment_drop_wire`] composes).
+/// Lay a fragment at `sn` that carries nothing out next in `out`: a head alone, M set, under the
+/// `0x2 First` marker where `first` says so, and else the stop fragment's `0x3 Drop` (the bytes
+/// [`build_fragment_drop_wire`] composes).
 #[cfg(feature = "transport-fragmentation")]
-pub fn write_stop_fragment(
+pub fn write_empty_fragment(
     out: &mut Layout<'_>,
     sn: crate::sn::Sn,
     reliable: bool,
+    first: bool,
     ext_qos: Option<Priority>,
 ) {
     write_fragment_head(
@@ -1260,8 +1262,8 @@ pub fn write_stop_fragment(
         crate::sn::to_wire(sn),
         reliable,
         true,
-        false,
-        true,
+        first,
+        !first,
         ext_qos,
     );
 }
@@ -2248,7 +2250,7 @@ mod chain_frames_tests {
 mod fragment_tests {
     use super::{
         build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
-        write_stop_fragment, FragmentChain, FragmentSpan,
+        write_empty_fragment, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
     use crate::qos::Priority;
@@ -2276,22 +2278,33 @@ mod fragment_tests {
         }
     }
 
-    /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,
-    /// with and without `ext_qos`, at numbers that take one VLE byte and more. Turned red by a
-    /// stop fragment whose head differs from the composed one's in any marker or flag.
+    /// The writer of a fragment that carries nothing writes the bytes the heap composes for a stop,
+    /// and for a First with no payload, on both channels, with and without `ext_qos`, at numbers
+    /// that take one VLE byte and more. Turned red by a head that differs from the composed one's
+    /// in any marker or flag.
     #[test]
     fn a_stop_laid_out_is_the_stop_the_heap_composes() {
         for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
             for reliable in [false, true] {
                 for ext_qos in [None, Some(Priority::InteractiveHigh)] {
-                    let mut stop = Vec::new();
-                    crate::tx_buf::over_vec(&mut stop, |out| {
-                        write_stop_fragment(out, sn, reliable, ext_qos);
-                        Ok(())
-                    })
-                    .expect("a stop fragment encodes");
-                    let want = build_fragment_drop_wire(crate::sn::to_wire(sn), reliable, ext_qos);
-                    assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
+                    for first in [false, true] {
+                        let mut empty = Vec::new();
+                        crate::tx_buf::over_vec(&mut empty, |out| {
+                            write_empty_fragment(out, sn, reliable, first, ext_qos);
+                            Ok(())
+                        })
+                        .expect("a head alone encodes");
+                        let sn = crate::sn::to_wire(sn);
+                        let want = if first {
+                            build_fragment_wire(sn, &[], reliable, true, true, false, ext_qos)
+                        } else {
+                            build_fragment_drop_wire(sn, reliable, ext_qos)
+                        };
+                        assert_eq!(
+                            empty, want,
+                            "sn {sn}, reliable {reliable}, first {first}, {ext_qos:?}"
+                        );
+                    }
                 }
             }
         }

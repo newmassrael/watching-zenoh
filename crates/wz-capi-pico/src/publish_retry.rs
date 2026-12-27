@@ -552,7 +552,7 @@ mod tests {
 
         /// A publisher given a retry by its settings is told when no link had room for a put on any
         /// pass (`ZEXT_ERR_BUSY`), the session kept; every put before it, which the link took, is
-        /// `Z_OK`, and so is one made once the link takes bytes again, the CONTROL. The program
+        /// `Z_OK`, and so are two made once the link takes bytes again, each heard, the CONTROL. The program
         /// takes a byte a pass and no pass is made, so the link's queue fills. Turned red by a
         /// spent retry answered as sent (`publish_code`), by one that waits for room, or by a put
         /// the link took answered as busy.
@@ -563,7 +563,7 @@ mod tests {
                 zext_publisher_set_settings, zext_publisher_settings_t, ZEXT_QOS_RETRY,
             };
             use crate::result::ZEXT_ERR_BUSY;
-            /// What each put carries: less than a frame.
+            /// What each put carries: a chain of fragments on a small batch, so the refusal cuts one.
             static PAYLOAD: [u8; 4_000] = [0x5a; 4_000];
             /// The puts at most made before one finds the link's queue full.
             const FILL_AT_MOST: usize =
@@ -639,11 +639,14 @@ mod tests {
 
                 world.cap_sends(usize::MAX);
                 world.turns_to_rest();
-                let before = heard.load(Ordering::SeqCst);
-                assert_eq!(put(), Z_OK, "the link takes bytes again");
-                world.turns_until("the put after the refusals to be heard", || {
-                    heard.load(Ordering::SeqCst) > before
-                });
+                for behind in 0..2 {
+                    let before = heard.load(Ordering::SeqCst);
+                    assert_eq!(put(), Z_OK, "the link takes bytes again: {behind}");
+                    world.turns_until("the put after the refusals to be heard", || {
+                        heard.load(Ordering::SeqCst) > before
+                    });
+                    world.turns_to_rest();
+                }
                 assert_eq!(
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),
                     Z_OK
