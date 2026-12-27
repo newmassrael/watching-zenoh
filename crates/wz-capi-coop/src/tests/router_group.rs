@@ -358,6 +358,8 @@ fn a_peer_in_a_group_routes_between_it_and_a_client() {
         .with(|config| CoopConfig {
             zid: config_zid(Side::Node.id()),
             lease_ms: 60_000,
+            // What the rows of the build's own limits hold, as the program's other sessions do.
+            batch_size: config.batch_size,
             idle_wait_ms: config.idle_wait_ms,
             ..planned.config
         })
