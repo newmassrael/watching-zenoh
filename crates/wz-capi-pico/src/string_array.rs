@@ -25,7 +25,7 @@ use core::mem::{size_of, ManuallyDrop};
 use core::ptr::NonNull;
 
 use crate::abi::z_loaned_string_t;
-use crate::bytes::{Block, NoRoom};
+use crate::bytes::{Block, ByteBuf, NoRoom};
 use crate::result::ZResult;
 
 /// One string-array entry of `bytes` as the program gave them, UTF-8 or not, in one block of the
@@ -52,6 +52,7 @@ fn entry_of(bytes: &[u8], kept: Kept) -> Result<Block, NoRoom> {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), past, copied);
         at.cast::<z_loaned_string_t>().write(z_loaned_string_t {
             _start: match kept {
+                Kept::Copy if copied == 0 => ByteBuf::EMPTY_START.as_ptr(),
                 Kept::Copy => past,
                 Kept::Alias => bytes.as_ptr(),
             },
@@ -600,9 +601,17 @@ unsafe fn string_array_push(
         return 0;
     }
     let state = string_array_read(array);
-    let bytes = value
-        .as_ref()
-        .and_then(|view| crate::abi::view_bytes(view._start, view._len));
+    // A null string is one of no bytes, as zenoh-pico pushes it; bytes counted at no start are none.
+    let bytes = value.as_ref().and_then(|view| {
+        if view._start.is_null() && view._len == 0 {
+            // SAFETY: no bytes at a start that is not null.
+            return Some(core::slice::from_raw_parts(
+                ByteBuf::EMPTY_START.as_ptr(),
+                0,
+            ));
+        }
+        crate::abi::view_bytes(view._start, view._len)
+    });
     let (Some(bytes), false) = (bytes, state.is_lent()) else {
         return state.len();
     };
@@ -680,11 +689,12 @@ mod tests {
     }
 
     /// An entry's bytes lie in its own block, right after its view: one place for both, so a push
-    /// takes one block of the pools and not two. Turned red by bytes copied into a block apart from
-    /// the view's.
+    /// takes one block of the pools and not two; an entry of no bytes is a C string all the same.
+    /// Turned red by bytes copied into a block apart from the view's, or by an entry of none that
+    /// starts past its block's end.
     #[test]
     fn an_entrys_bytes_lie_right_after_its_view() {
-        for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
+        for bytes in [&b"tcp/10.0.0.1:7447"[..], b"x"] {
             let entry = entry_of(bytes, Kept::Copy).expect("room");
             // SAFETY: a block `entry_of` made.
             let view = unsafe { entry_view(&entry) };
@@ -693,6 +703,12 @@ mod tests {
                 .wrapping_add(core::mem::size_of::<z_loaned_string_t>());
             assert_eq!(view._start, after, "{bytes:?}");
         }
+        let empty = entry_of(b"", Kept::Copy).expect("room");
+        // SAFETY: as above.
+        let view = unsafe { entry_view(&empty) };
+        assert_eq!(view._start, ByteBuf::EMPTY_START.as_ptr().cast_const());
+        // SAFETY: the library's terminator.
+        assert_eq!(unsafe { *view._start }, 0);
     }
 
     /// The owned string array is stack-allocated by a C program, so its size is
@@ -1111,6 +1127,38 @@ mod tests {
                 0
             );
             z_string_array_drop(z_string_array_move(&mut arr));
+        }
+    }
+
+    /// A null string and one the library made of no bytes are pushed as strings of no bytes, as
+    /// zenoh-pico pushes them, each a C string, whichever door pushes; bytes counted at no start are
+    /// pushed by neither. Turned red by a null view refused, or by an entry with no terminator.
+    #[test]
+    fn a_string_of_no_bytes_is_pushed_as_an_empty_c_string() {
+        // SAFETY: each value is this frame's own, let go of once.
+        unsafe {
+            let null = crate::abi::z_owned_string_t::null_value();
+            let mut made = crate::abi::z_owned_string_t::null_value();
+            crate::bytes::z_string_empty(&mut made);
+            let counted = z_loaned_string_t {
+                _start: core::ptr::null(),
+                _len: 3,
+            };
+            for push in [z_string_array_push_by_copy, z_string_array_push_by_alias] {
+                let mut arr = z_owned_string_array_t::null_value();
+                z_string_array_new(&mut arr);
+                let loaned = z_string_array_loan_mut(&mut arr);
+                assert_eq!(push(loaned, crate::bytes::z_string_loan(&null)), 1);
+                assert_eq!(push(loaned, crate::bytes::z_string_loan(&made)), 2);
+                assert_eq!(push(loaned, &counted), 2, "no bytes to read");
+                for at in 0..2 {
+                    let entry = z_string_array_get(loaned.cast_const(), at);
+                    assert_eq!(crate::bytes::z_string_len(entry), 0);
+                    assert_eq!(*crate::bytes::z_string_data(entry), 0);
+                }
+                z_string_array_drop(z_string_array_move(&mut arr));
+            }
+            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut made));
         }
     }
 

@@ -38,7 +38,6 @@ pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
 /// On Windows the block takes nothing of the system's commit limit until it is committed. A POSIX
 /// host has no such charge of a private mapping to put off: the block is mapped as [`reserve`]
 /// maps it, and [`commit`] has nothing to ask.
-#[cfg(feature = "commit-rows")]
 pub fn reserve_addresses(bytes: usize) -> Option<NonNull<u8>> {
     sys::map_addresses(bytes)
 }
@@ -49,7 +48,6 @@ pub fn reserve_addresses(bytes: usize) -> Option<NonNull<u8>> {
 ///
 /// # Safety
 /// The bytes lie in a block [`reserve_addresses`] gave, not given back.
-#[cfg(feature = "commit-rows")]
 pub unsafe fn commit(at: NonNull<u8>, bytes: usize) -> bool {
     // SAFETY: the caller's contract.
     unsafe { sys::commit_pages(at, bytes) }
@@ -114,7 +112,6 @@ mod tests {
     /// goes back at once. On Windows the part not committed is reserved alone, as the system states
     /// it. Turned red by a commit of other pages than those asked, by one that writes over what they
     /// hold, or by a reservation that commits the block.
-    #[cfg(feature = "commit-rows")]
     #[test]
     fn a_block_of_addresses_is_memory_where_it_is_committed() {
         const PAGES: usize = 64;

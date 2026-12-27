@@ -73,7 +73,7 @@ use alloc::vec::Vec;
 use crate::byte_log::{LentBytes, LogPlace, UnitLog, MASK_KEY_LEN};
 use crate::chunk_log::{ChunkLog, Iter};
 use crate::column_log::{ColumnLog, Kind};
-use crate::inbound::InboundFrame;
+use crate::inbound::{FrameKind, InboundFrame};
 #[cfg(feature = "dissect")]
 use crate::passive::BATCH_HEADER_COMPRESSION;
 use crate::passive::{
@@ -3888,9 +3888,9 @@ impl Index {
             return None;
         }
         let (at, kind) = last;
-        let stands = match kind {
-            InboundFrame::KIND_FRAME | InboundFrame::KIND_FRAGMENT => Stands::Transport,
-            InboundFrame::KIND_NETWORK => Stands::Network,
+        let stands = match FrameKind::of_code(kind) {
+            Some(FrameKind::Frame | FrameKind::Fragment) => Stands::Transport,
+            Some(FrameKind::Network) => Stands::Network,
             _ => return None,
         };
         let first = reach.first();
@@ -5483,23 +5483,25 @@ pub struct DroppedFrameCensus {
 
 impl DroppedFrameCensus {
     /// Count a message a bound discarded, by the kind its row says it is
-    /// ([`RowHead::kind`]), which needs none of its bytes. A kind this build has no
-    /// name for was decoded as unknown, so the accessors are ungated: a reader of
-    /// this census need not know which features the binary carries.
+    /// ([`RowHead::kind`]), which needs none of its bytes. Every kind has its arm and
+    /// there is none for the rest, so a kind without a count does not compile. A
+    /// message this build does not decode was read as unknown, so the accessors are
+    /// ungated: a reader of this census need not know which features the binary
+    /// carries.
     fn count(&mut self, going: &Going<'_>) {
-        let count = match (going.read, going.head.kind) {
+        let count = match (going.read, FrameKind::of_code(going.head.kind)) {
             (Some(Err(_)), _) => &mut self.unread,
-            (_, 0) => &mut self.undecodable,
-            (_, InboundFrame::KIND_INIT) => &mut self.init,
-            (_, InboundFrame::KIND_OPEN) => &mut self.open,
-            (_, InboundFrame::KIND_CLOSE) => &mut self.close,
-            (_, InboundFrame::KIND_KEEPALIVE) => &mut self.keep_alive,
-            (_, InboundFrame::KIND_FRAME) => &mut self.frame,
-            (_, InboundFrame::KIND_FRAGMENT) => &mut self.fragment,
-            (_, InboundFrame::KIND_JOIN) => &mut self.join,
-            (_, InboundFrame::KIND_OAM) => &mut self.oam,
-            (_, InboundFrame::KIND_NETWORK) => &mut self.network,
-            _ => &mut self.unknown,
+            (_, None) => &mut self.undecodable,
+            (_, Some(FrameKind::Init)) => &mut self.init,
+            (_, Some(FrameKind::Open)) => &mut self.open,
+            (_, Some(FrameKind::Close)) => &mut self.close,
+            (_, Some(FrameKind::KeepAlive)) => &mut self.keep_alive,
+            (_, Some(FrameKind::Frame)) => &mut self.frame,
+            (_, Some(FrameKind::Fragment)) => &mut self.fragment,
+            (_, Some(FrameKind::Join)) => &mut self.join,
+            (_, Some(FrameKind::Oam)) => &mut self.oam,
+            (_, Some(FrameKind::Network)) => &mut self.network,
+            (_, Some(FrameKind::Unknown)) => &mut self.unknown,
         };
         *count = count.saturating_add(1);
     }

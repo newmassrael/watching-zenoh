@@ -3923,8 +3923,19 @@ impl Sim {
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
+        self.open_stating_under(config, statements, policy)
+    }
+
+    /// [`Self::open_stating`] under `policy`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating_under(
+        &self,
+        config: crate::tests::Stated,
+        statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine = Session::open_made_in(
             self.links(),
             self.clock(),

@@ -3986,8 +3986,10 @@ mod sessions {
 
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
-    /// does, and those its plan sends. Turned red by a put that is filled for a plan none is kept
-    /// of, and filled again by the family.
+    /// does, and those its plan sends. One its filter holds back reads none: it is put before any
+    /// subscriber stands, for a dial's open reads what the listener declares behind its answer.
+    /// Turned red by a put that is filled for a plan none is kept of, and filled again by the
+    /// family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
     #[test]
@@ -4001,20 +4003,7 @@ mod sessions {
         // and is let go before the frame ends.
         unsafe {
             let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
-            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
-            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
-            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
             let at = key("demo/pubopt/schema");
-            assert_eq!(
-                z_declare_subscriber(
-                    z_session_loan(&*listener),
-                    &mut subscriber,
-                    &at,
-                    z_closure_sample_move(&mut closure),
-                    core::ptr::null(),
-                ),
-                Z_OK
-            );
             let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
             let mut encoding = z_owned_encoding_t::null_value();
             assert_eq!(
@@ -4041,7 +4030,20 @@ mod sessions {
                     row_reads() - reads,
                 )
             };
-            assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing heard to match");
+            assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing stands to match");
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
             let mut taken = 0;
             world.turns_until("a put from its plan", || match put() {
                 (Z_OK, 1, 1) => true,
