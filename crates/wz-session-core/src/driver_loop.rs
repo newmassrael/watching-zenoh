@@ -2249,6 +2249,21 @@ struct LeftAsk<'a, 'f> {
     record: InPlaceRecord<'a, 'f>,
 }
 
+#[cfg(wz_asked_requests)]
+impl LeftAsk<'_, '_> {
+    /// Whether the record is to be handed under its read: where `asked` says so, and where its key
+    /// is a member's literal. One that is not keeps no view.
+    #[inline(always)]
+    fn under_read(&mut self, asked: bool) -> bool {
+        #[cfg(feature = "multicast-declarations")]
+        let asked = asked || self.record.literal_key().is_some();
+        if !asked {
+            self.record.record = RecordView::Left;
+        }
+        asked
+    }
+}
+
 /// What a record left for its host asks or says ([`LeftAsk`]), of the frame alone.
 #[cfg(wz_asked_requests)]
 enum Asked<'f> {
@@ -2388,11 +2403,82 @@ impl AskPlace {
     /// Leave `record` as what it asks. Whether it is to be handed now, under its read: where the
     /// caller hands it at once (`leaves` being false), where it is handed by its view, as a
     /// publication is, and where its key is a member's literal, which is lent for the hand alone.
-    // Out of line: what a record asks is read into the room by a frame that has returned before the
-    // program is called, and by one body for every kind left.
+    // Compiled into the read of each kind, whose frame has returned before the program is called: the
+    // read names the kind, so an answer's asks nothing of it and is no call of its own.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
+        match record.record {
+            #[cfg(wz_asked_replies)]
+            RecordView::Response(read) => {
+                let left = self.lie(LeftAsk {
+                    ask: Asked::Reply(crate::reply::ReplyAsk::envelope(read)),
+                    record,
+                });
+                let said = match &mut left.ask {
+                    Asked::Reply(ask) => ask.read_said(read) == Ok(true),
+                    _ => false,
+                };
+                // Its view is owed to its owned projection alone; with none, it is left with its id.
+                let by_view = !said && OwedToProjection::BUILT;
+                if by_view {
+                    left.ask = Asked::Viewed;
+                }
+                left.under_read(!leaves || by_view)
+            }
+            #[cfg(wz_asked_replies)]
+            RecordView::ResponseFinal(view) => self
+                .lie(LeftAsk {
+                    ask: Asked::End(view.clone()),
+                    record,
+                })
+                .under_read(!leaves),
+            RecordView::Request(read) => self.leave_request(read, record, kept, leaves),
+            _ => self
+                .lie(LeftAsk {
+                    ask: Asked::Viewed,
+                    record,
+                })
+                .under_read(true),
+        }
+    }
+
+    /// [`Self::leave`] of the Request `record`, read as `read`.
+    // Out of line: a Request is left at two places of its read, kept and not.
     #[cfg(wz_asked_requests)]
     #[inline(never)]
-    fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
+    fn leave_request<'a, 'f>(
+        &mut self,
+        read: &'a crate::network_message::RequestRead<'f>,
+        record: InPlaceRecord<'a, 'f>,
+        kept: bool,
+        leaves: bool,
+    ) -> bool {
+        // Its envelope written where it lies and then the rest: a Query read whole first would be held
+        // here and copied there.
+        let ask = crate::query::RequestAsk::envelope(read, record.effective_qos());
+        let left = self.lie(LeftAsk {
+            ask: if kept {
+                Asked::Kept(ask)
+            } else {
+                Asked::Request(ask)
+            },
+            record,
+        });
+        let by_view = match &mut left.ask {
+            Asked::Request(ask) | Asked::Kept(ask) => {
+                ask.read_query(read);
+                cfg!(wz_request_publication) && !ask.carries_query()
+            }
+            _ => true,
+        };
+        left.under_read(!leaves || by_view)
+    }
+
+    /// `left` laid in the room, where it lies.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn lie<'a, 'f>(&mut self, left: LeftAsk<'a, 'f>) -> &mut LeftAsk<'a, 'f> {
         debug_assert!(!self.left, "a record is left over one no one was handed");
         // SAFETY: the room is this place's alone and valid for writes (`Self::under_walk`), and the
         // lifetimes alone are changed. What is handed under its read is handed before this lend of
@@ -2406,56 +2492,7 @@ impl AskPlace {
                 .cast::<core::mem::MaybeUninit<LeftAsk<'a, 'f>>>()
         };
         self.left = true;
-        let left = room.write(LeftAsk {
-            ask: Asked::Viewed,
-            record,
-        });
-        // Each kind written where it lies by an arm of its own, its envelope and then the rest: one
-        // value of every kind would be held here and copied there.
-        let by_view = match record.record {
-            RecordView::Request(read) => {
-                let ask = crate::query::RequestAsk::envelope(read, record.effective_qos());
-                left.ask = if kept {
-                    Asked::Kept(ask)
-                } else {
-                    Asked::Request(ask)
-                };
-                match &mut left.ask {
-                    Asked::Request(ask) | Asked::Kept(ask) => {
-                        ask.read_query(read);
-                        cfg!(wz_request_publication) && !ask.carries_query()
-                    }
-                    _ => true,
-                }
-            }
-            #[cfg(wz_asked_replies)]
-            RecordView::Response(read) => {
-                left.ask = Asked::Reply(crate::reply::ReplyAsk::envelope(read));
-                let said = match &mut left.ask {
-                    Asked::Reply(ask) => ask.read_said(read) == Ok(true),
-                    _ => false,
-                };
-                // Its view is owed to its owned projection alone; with none, it is left with its id.
-                let by_view = !said && OwedToProjection::BUILT;
-                if by_view {
-                    left.ask = Asked::Viewed;
-                }
-                by_view
-            }
-            #[cfg(wz_asked_replies)]
-            RecordView::ResponseFinal(view) => {
-                left.ask = Asked::End(view.clone());
-                false
-            }
-            _ => true,
-        };
-        let under_read = !leaves || by_view;
-        #[cfg(feature = "multicast-declarations")]
-        let under_read = under_read || left.record.literal_key().is_some();
-        if !under_read {
-            left.record.record = RecordView::Left;
-        }
-        under_read
+        room.write(left)
     }
 
     /// Whether what lies here is an answer, a reply or the end of a request's replies.
