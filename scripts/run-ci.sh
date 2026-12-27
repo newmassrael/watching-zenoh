@@ -19510,7 +19510,7 @@ layer_c4c_runtime_tokio_subset_matrix() {
 # That a send whose codec the build leaves out is refused, never answered as
 # sent, is the session core's
 # `recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written`,
-# which its default form runs with every codec left out.
+# run in a form of none of those codecs (nondefault_test_legs.toml).
 #
 layer_c1j_runtime_tokio_subset_behavior() {
     local i name seen=0 failed=0
