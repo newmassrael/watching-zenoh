@@ -752,14 +752,28 @@ pub(crate) fn session_stacks(
 /// the session's copy. What a statement is judged by against the session's width, batch and a
 /// group's cap is the engine's, which knows each link's layer and refuses at its open before
 /// anything is bound or dialled. A config that states nothing opens as it always has.
+#[inline(always)]
 pub(crate) fn admit_at_open(
     cfg: &ConfigState,
     open: &OpenConfig<'_>,
 ) -> Result<LinkStatements, ZResult> {
-    let statements = match cfg.beside() {
-        Some(beside) if !beside.link_settings.is_empty() => &beside.link_settings,
-        _ => return Ok(LinkStatements::new()),
-    };
+    match cfg.beside() {
+        Some(beside) if !beside.link_settings.is_empty() => {
+            admit_stated(cfg, open, &beside.link_settings)
+        }
+        _ => Ok(LinkStatements::new()),
+    }
+}
+
+/// [`admit_at_open`] of a config that states something of its links.
+// Out of line: a statement is some 200 bytes and a path's more, and the open's other tables are
+// admitted under a frame that holds none.
+#[inline(never)]
+fn admit_stated(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    statements: &LinkStatements,
+) -> Result<LinkStatements, ZResult> {
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
@@ -781,14 +795,7 @@ pub(crate) fn admit_at_open(
     }
     // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
-    if cfg.transport.is_none()
-        && statements
-            .iter()
-            .map(|(_, settings)| settings)
-            .copied()
-            .chain(statements.paths().map(|path| path.settings()))
-            .any(|settings| settings.carrier() == LinkCarrier::Program)
-    {
+    if cfg.transport.is_none() && statements.states_carrier(LinkCarrier::Program) {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
     statements
