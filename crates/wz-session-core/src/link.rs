@@ -1488,8 +1488,9 @@ pub trait BoxedLinkDriver {
     /// puts sent before it would reach the peer ahead of data that still names what it retracts.
     ///
     /// A link that serves its priorities in strict order says so here, by holding the Control
-    /// lane back until the frames queued before this call have left; keepalives and everything
-    /// queued later are unaffected. The default is the driver whose hand-over order is its wire
+    /// lane back until the frames queued before this call have left. What is queued after that
+    /// message leaves after it, whatever its priority: a put must not pass the declaration it is
+    /// sent on. Keepalives are unaffected. A driver that WRAPS another must forward this. The default is the driver whose hand-over order is its wire
     /// order, where there is nothing to hold.
     fn tx_fence(&self) {}
 

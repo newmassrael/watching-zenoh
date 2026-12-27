@@ -983,6 +983,15 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// The id of each queryable the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    undeclared_queryables: Vec<u64>,
     /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
     /// id, in the one order they arrived in.
     subscriber_changes: Vec<(bool, u64)>,
@@ -1105,6 +1114,10 @@ struct Seen {
     /// even where it answers no query, so that a test reads that none came.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answers: Vec<&'static str>,
+    /// How many declarations the router had heard as each of `answers` arrived
+    /// (`tests::queryable` reads it).
+    #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+    declares_before: Vec<usize>,
     /// The request id each of `answers` names, in their order.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answer_ids: Vec<u32>,
@@ -1816,6 +1829,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.queryables.push(queryable.id);
                             }
+                            #[cfg(all(
+                                feature = "router",
+                                feature = "interest-answer",
+                                feature = "query",
+                                feature = "queryable",
+                                feature = "local-queryable"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclQueryable(
+                                gone,
+                            ) => {
+                                seen.undeclared_queryables.push(gone.id);
+                            }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -1951,6 +1976,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     #[cfg(feature = "queryable")]
                     if let Some(response) = record.response() {
+                        #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+                        {
+                            let heard = seen.declares;
+                            seen.declares_before.push(heard);
+                        }
                         seen.answers.push("reply");
                         seen.answer_ids.push(response.request_id);
                         seen.responses.push(match &response.body {
@@ -1978,6 +2008,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
                     if let Some(response_final) = record.response_final() {
+                        #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+                        {
+                            let heard = seen.declares;
+                            seen.declares_before.push(heard);
+                        }
                         seen.answers.push("final");
                         seen.answer_ids.push(response_final.request_id);
                         #[cfg(feature = "queryable")]
@@ -4645,8 +4680,12 @@ fn the_last_write_filters_word_goes_with_it() {
             .id
     };
     let filter = declare();
+    let _ = engine.write_filter_holds_back(filter);
     let (word, stands) = engine.verdict_published(filter);
-    assert!(word.is_some(), "CONTROL: a filter declared has its word");
+    assert!(
+        word.is_some(),
+        "CONTROL: a filter asked for its word has it"
+    );
     assert!(stands, "the verdicts stand at the session's inputs");
     engine.undeclare_write_filter(filter);
     assert_eq!(
@@ -4671,6 +4710,7 @@ fn the_last_write_filters_word_goes_with_it() {
         "a let-go with no filter keeps what the verdicts stand at"
     );
     let again = declare();
+    let _ = engine.write_filter_holds_back(again);
     assert!(
         engine.verdict_published(again).0.is_some(),
         "a filter declared after has its word"
@@ -8659,6 +8699,9 @@ mod plain_put;
 // A key told the peers as one first declares what it reaches (`at-first-match`).
 #[cfg(feature = "push")]
 mod key_at_first_match;
+// The same told to the links whose peer declared it alone (`write-filter-scope = link`).
+#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]

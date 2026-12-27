@@ -239,7 +239,7 @@ pub const ARM: &[(&str, &[&str])] = &[
 /// Each limit, the environment name a build states it by, and its default.
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
-    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 4194304),
     (
         "OPEN_COMMITTED_ROWS",
         "WZ_LIMIT_OPEN_COMMITTED_ROWS",
@@ -689,6 +689,7 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
 ];
@@ -839,12 +840,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_OPEN_INITIAL_SN",
         &["zero", "zid-hash"],
         "zero",
-    ),
-    (
-        "link-lease",
-        "WZ_POLICY_LINK_LEASE",
-        &["dialler-adopts", "peers"],
-        "dialler-adopts",
     ),
     (
         "droppable",
@@ -1420,7 +1415,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-session-rules"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-session-rules"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh-session-rules"),
     ("WZ_POLICY_DROPPABLE", "zenoh-session-rules"),
     ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-session-rules"),
     (
@@ -1514,8 +1508,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh", "default"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-c", "zid-hash"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh", "zid-hash"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh-c", "peers"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),

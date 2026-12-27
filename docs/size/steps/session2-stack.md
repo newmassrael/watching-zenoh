@@ -1613,3 +1613,65 @@ An ask says whether its body was read (`said`), and hands no body before. `Publi
 answers the body where it wrote it, for a reply and for a publication alike. The library's asking
 loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
 stay in the arms (estimated).
+
+### 9.29 S2K-4: a change is sent over the parts of its own kind alone
+
+The look above a handshake stood at 400 bytes after 9.27: the turn of a replay was not what filled
+it. Where one thread reads, what a look tells a group was laid out in the look of a link, with the
+hold of a send place it takes. The same reading of the declaration's chain, 3,368 bytes of session 1
+where the reference takes 2,840 (measured at 67b87cca43bb), finds two bodies that hold what the send
+under them does not read.
+
+| what lies over the send of an interest | before | after |
+|---|---|---|
+| what a look tells a group | in `Session::look` where one thread reads | `tell_group`, a call in every build |
+| the parts a declaration and its retraction are written from | in `Reach::send` with the interest's | `write_declaration`, a call of its own |
+| the message of a key and its entity in one frame | a second message beside the one it wraps | the one message, its body the two |
+| the key's declaration | made in the sender's frame | made as the frame is written |
+| the key's message handed on | copied at each of five calls | made once and lent |
+
+| frame | before (measured) | target (estimated) |
+|---|---|---|
+| `Session::look` | 400 | 100 |
+| `Reach::send` and what it runs | 384 | 200 |
+| `SessionLinkActions::send_interest` | 352 | 220 |
+
+The write of a pair makes the key's declaration under the send place's hold, where the chain is
+not at its deepest.
+
+### 9.30 S2K-5: a put's decision stands once
+
+The frame of `put_on_faces` is 1,296 bytes in the one-thread profile (measured at 29735ed4ed5), and
+the put's decision, `PutGoes` of 240, stands in it twice. `Fresh::decide` answered the take beside
+the decision, so the decision was made in the pair's place and copied to its own. Now it answers the
+decision alone, and the take is had back by `Fresh::taken`, which gives the `Fresh` up. What the
+module holds is unchanged: only a decision reads the state before the take is had, and nothing
+decides by a take that is had. Target: 1,056 (estimated).
+
+What a request's leg came to is noted by one body out of line, `GetSend::note_leg`, which runs where
+a link did not take the request, its gate answered it, or an earlier leg has a note. The sends of a
+leg and the end of a leg with no link each laid it out. It pays part of what 9.24 and 9.25 left in
+the images: pdef 560 and api 736 bytes (measured at cb00ad95f0a over
+eb8f94d282b).
+
+### 9.31 S2K-6: an answer is stated once on its way down
+
+The deepest chain of the second session is a callback that answers the query it was handed, 4,296
+bytes in the one-thread profile (measured at ab9376f90d0) of which the answer's own bodies above
+the send are `send_reply` 576, `reply_query` 256 and `reply_stated` 352. The parts of the answer
+stood in three of them.
+
+- `reply_query` copied the parts to put the clock's time in them and called `reply_stated`. The
+  stage that writes the answer already asks a clock for a reply left bare (`AnswerOf::reply_clock`),
+  so the session is that clock (`ReplyClock`) and the two bodies are one. A reply the query's key
+  expression refuses now takes no time of the clock. A reply to a query the router handed is stamped
+  where it is handed on, as the router's responder holds no clock of the session.
+- `send_reply` read the timestamp of its options into an owned one and lent that. It lends the
+  options' own, and makes its source info once.
+- `dispatch_beside` made a message of the caller's to change two of its fields. It changes them in
+  the message it was given.
+- `send_declare_entity_in` is written in its caller, `write_declaration`: 9.29 left the chain that
+  tells a declaration 80 bytes deeper (measured, c5310788f09 to ab9376f90d0, less what an unlanded
+  step of the declaration's own accounts for).
+
+Target: the three answering bodies 1,184 to 890 (estimated).

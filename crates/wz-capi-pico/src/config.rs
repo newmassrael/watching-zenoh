@@ -1542,6 +1542,61 @@ pub(crate) struct ConfigState {
 }
 
 impl ConfigState {
+    /// Whether the config states, beside its keys' values, anything the open has a question about
+    /// (`crate::session::read_asked`): a group, a set, a catalogue, a TLS key, or a row of its
+    /// document that is one of these. What it states of its transport, its time, its entropy and
+    /// its drive the open takes as it is, its key ids and its links' settings it admits either way,
+    /// and its policies are asked by value.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn states_beside_its_keys(&self) -> bool {
+        // Every member is named, so one added is judged here.
+        let Self {
+            policies,
+            transport,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+                beside: _,
+            #[cfg(feature = "time-base")]
+                time_base: _,
+            #[cfg(feature = "entropy-source")]
+                entropy: _,
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                drive: _,
+            #[cfg(feature = "entity-link-table")]
+            link_sets,
+            #[cfg(feature = "key-set-closed")]
+            key_set,
+            #[cfg(feature = "peer-slots")]
+            peer_slots,
+            #[cfg(feature = "object-pool-region")]
+                region: _,
+            #[cfg(feature = "listen-set")]
+                listen_shares: _,
+            made_of_null: _,
+            entries: _,
+        } = self;
+        let asks = policies.document_asks_at_open(transport.is_some());
+        #[cfg(feature = "session-groups")]
+        let asks = asks | crate::session_groups::door_states_a_row(self);
+        #[cfg(feature = "entity-link-table")]
+        let asks = asks | !link_sets.is_empty();
+        #[cfg(feature = "key-set-closed")]
+        let asks = asks | key_set.is_some();
+        #[cfg(feature = "peer-slots")]
+        let asks = asks | !peer_slots.is_empty();
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        let asks = asks | crate::tls_config::states_material(self);
+        asks
+    }
+
     #[inline]
     pub(crate) fn get(&self, key: u8) -> Option<&str> {
         self.entries.get(key)

@@ -787,7 +787,7 @@ where
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
 /// second, its dial handed to `keep` as the side it is on.
 // Always inlined: a build begins every address of a session's dials in one body
-// (`crate::dial::step`), which this is a part of.
+// (`crate::dial::step`'s walk), which this is a part of.
 #[inline(always)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
@@ -3263,8 +3263,15 @@ mod tests {
                 over: crate::dial::DialOver { carrier },
                 asks: false,
             };
-            crate::dial::step::<crate::link_cells::OneTask, L>(peer, links, begun, turn, place)
-                .unwrap_or(Ok(()))
+            crate::dial::step::<crate::link_cells::OneTask, L>(
+                || peer,
+                links,
+                begun,
+                turn,
+                || false,
+                place,
+            )
+            .unwrap_or(Ok(()))
         }
 
         /// A dial opens over the stack its endpoint states, and the next address of a host over

@@ -5221,8 +5221,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.discard(&tx);
             return self.took_nothing();
         }
+        // A frame the stream took whole was sent, whatever fails behind it or beside it: its sender
+        // is told of its own frame alone, and the link's failure is met by the next.
+        let whole = through.taken == Some(through.published);
         self.settle(&tx, &through);
-        if self.unwritable() {
+        if !whole && self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             LinkSendOutcome::Sent
@@ -5692,6 +5695,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             };
             self.tx.hold().ring_moves().shape(&shape, frame);
         }
+    }
+
+    // The lanes alone leave in another order than they were handed over: a datagram link's frames are
+    // written as they are handed over, and a ring's in the order lent.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn tx_fence(&self) {
+        self.tx.hold().ring_moves().fence();
     }
 
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
@@ -6423,6 +6433,8 @@ mod tests {
         waited_writes: Cell<u32>,
         /// The next write that does not wait fails.
         write_fails: Cell<bool>,
+        /// The next write that takes bytes is the last: every one behind it fails.
+        fails_behind: Cell<bool>,
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
@@ -6531,6 +6543,9 @@ mod tests {
             }
             if taken > 0 {
                 self.writes.borrow_mut().push(bytes[..taken].to_vec());
+                if self.fails_behind.take() {
+                    self.write_fails.set(true);
+                }
             }
             Ok(taken)
         }
@@ -7324,6 +7339,56 @@ mod tests {
         assert_eq!(
             *link.pipe().writes.borrow(),
             [batch(b"data"), batch(&[0x03, 0x00])]
+        );
+    }
+
+    /// A Control message a stream had no room for leaves behind the data its session handed over
+    /// before the fence, whatever the lanes' order, and ahead of what was handed over after it: a
+    /// retraction does not reach the peer before the puts sent on what it retracts, nor a put
+    /// before the declaration it is sent on. Turned red by a link that does not pass the fence on
+    /// to its lanes (`LinkBody::tx_fence`), or by a reader that takes the control lane first all
+    /// the same (`TxLanes::fence`).
+    #[cfg(all(
+        feature = "keeps-rest",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_links_control_frame_waits_for_the_data_handed_over_before_its_fence() {
+        use crate::link_body::LinkBody;
+        use wz_session_core::link::BoxedLinkDriver;
+
+        let link: LinkBody<Tested> = LinkBody::Flow(
+            StreamFlow::over(
+                Pipe::<true>::default(),
+                RxRegion::kept(1, 256).expect("the heap has room"),
+                TxRegion::lanes(256).expect("the heap has room"),
+            )
+            .expect("the place holds the socket's type"),
+        );
+        let LinkBody::Flow(flow) = &link else {
+            panic!("the test's link is made over a stream");
+        };
+        link.shape_tx_queue(shaped_queue(true));
+        flow.pipe().takes.set(Some(0));
+        let send = |bytes: &[u8], priority: Priority| {
+            assert_eq!(
+                link.send_prioritized(bytes, Reliability::Reliable, priority),
+                LinkSendOutcome::Sent,
+                "the link keeps what its stream does not take"
+            );
+        };
+        send(b"put", Priority::Data);
+        link.tx_fence();
+        send(b"undeclare", Priority::Control);
+        send(b"after", Priority::RealTime);
+        assert!(flow.pipe().writes.borrow().concat().is_empty());
+
+        flow.pipe().takes.set(None);
+        flow.service();
+        assert_eq!(
+            flow.pipe().writes.borrow().concat(),
+            [batch(b"put"), batch(b"undeclare"), batch(b"after")].concat()
         );
     }
 
@@ -12195,6 +12260,39 @@ mod tests {
             "the stream was never asked"
         );
         link.tx_slot_abort(open.grant.slot);
+    }
+
+    /// A frame the stream took whole is answered sent though the frame published behind it fails
+    /// the stream in the same call: the failure is the link's, and the send behind it answers it.
+    /// Turned red by a send answered by whether the link still writes once its own frame left,
+    /// which tells a caller that nothing went of what the peer reads.
+    #[test]
+    fn a_frame_its_stream_took_whole_is_sent_whatever_fails_behind_it() {
+        let link = trying();
+        let first = lend(&link, b"first");
+        let behind = lend(&link, b"behind");
+        let send = |lent: wz_session_core::link::TxSlotGrant, len| {
+            link.tx_slot_send(
+                lent.slot,
+                lent.headroom,
+                len,
+                Reliability::Reliable,
+                Priority::DEFAULT,
+            )
+        };
+        assert_eq!(
+            send(behind, 6),
+            LinkSendOutcome::Sent,
+            "it waits behind the first"
+        );
+        link.pipe().fails_behind.set(true);
+        assert_eq!(send(first, 5), LinkSendOutcome::Sent);
+        assert_eq!(*link.pipe().writes.borrow(), [batch(b"first")]);
+        assert!(link.error().is_some(), "CONTROL: the link failed");
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
     }
 
     /// A write the stream fails ends the link with the failure kept, and the frame's slot goes

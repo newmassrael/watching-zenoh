@@ -127,7 +127,6 @@ default = [
     "unknown-retraction-count",
     "key-matching-listener",
     "close-undeclarations",
-    "shared-application-half",
     "link-end-names",
 ]
 
@@ -366,24 +365,12 @@ declaration-aggregation = []
 # capability of the same name selects.
 entity-change = []
 
-# `shared-application-half`: an application half that several faces share, each face with its own
-# peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
-# declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
-# peer's liveliness token on a key is told once while any face holds one: its `Put` at the first
-# holder and its `Delete` at the last, as zenoh's token on a key is present while any face holds
-# it. Without it a watch is judged by the peer re-evaluated last and each peer's token is told as
-# it comes, which is all a half one face uses needs, and neither a peer half nor a watch keeps a
-# vote. On by default, for the tokio engine whose C sessions share a half across their faces; the
-# cooperative engine and the pico C ABI take this crate without its defaults and leave it off, so
-# their peer halves and watches keep no vote. Its rows keep their entity's links (`link-sets`).
-shared-application-half = ["alloc", "link-sets"]
-
 # `link-sets`: the rows of the application half keep the set of links their entity is limited to
 # (policy `entity-link-restriction`) and each face's peer half the link it came in on
 # (`link_restriction::RowLinks`, `link_restriction::FaceLink`), so a row hears, answers and is
 # told only through the faces of its set. Without it both hold no byte and every row admits every
-# face, which is all an engine that states no set needs. Named by a half several faces share
-# (`shared-application-half`) and by the cooperative engine's `link-sets`.
+# face, which is all an engine that states no set needs. Off by default; named by the cooperative
+# engine's `link-sets`.
 link-sets = []
 
 # `link-peer`: the node at the far end of the link each message came over, as the link's handshake

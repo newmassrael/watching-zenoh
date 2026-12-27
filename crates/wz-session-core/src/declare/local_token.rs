@@ -105,7 +105,7 @@ struct LocalToken<P: Storage = Profile> {
     /// arena on the lent one.
     keyexpr: P::Key,
     /// The links a peer's interest may be told of the token through: zero-sized, and every link,
-    /// without `shared-application-half`.
+    /// without `link-sets`.
     links: RowLinks,
 }
 
@@ -219,7 +219,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
     }
 
     /// [`Self::register`] of a token a peer's interest is told of only through the links `links`
-    /// admits: what a half several faces share keeps for a token restricted to some links.
+    /// admits: what a table several faces share keeps for a token restricted to some links.
     pub fn register_linked(
         &mut self,
         token_id: u64,
@@ -541,7 +541,7 @@ mod tests {
     /// unnamed one, while the unrestricted token beside it is written for each, every chain ended
     /// by its `Final`. Red on the `token.links.admits(to)` filter dropped from
     /// `LocalTokenRegistry::each_token`, or on `answer_to` reading a face other than the one handed.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn an_interest_is_answered_with_the_tokens_its_face_may_be_told_of() {
         use crate::link_restriction::{LinkRestriction, LinkSlot};
@@ -568,7 +568,7 @@ mod tests {
     /// token's links. The CONTROL is the face of the admitted link, told the token. Red on an
     /// answer that ignores the face it is handed (the far face is told the token), or that writes
     /// no `Final` when no token was told.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_face_its_tokens_links_do_not_admit_is_answered_with_the_final_alone() {
         use crate::link_restriction::{LinkRestriction, LinkSlot};

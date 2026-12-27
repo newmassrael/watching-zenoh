@@ -159,8 +159,8 @@ impl Route {
 /// priority from it and its express bit from its own options, which replaces the query's, as
 /// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
-/// The stamps are the options' own (`timestamp`, `source_info`), which the caller reads and the
-/// answer borrows: one answer is made, and handed once.
+/// The stamps are the options' own: `timestamp` lent where the options hold it, and `source_info`,
+/// which the caller reads and the answer borrows. One answer is made, and handed once.
 fn door_answer<'a, R>(
     kind: ReplyKind,
     keyexpr: &'a str,
@@ -168,7 +168,7 @@ fn door_answer<'a, R>(
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
     (timestamp, source_info, query_qos): (
-        Option<&'a wz_session_core::sample::TimestampHint>,
+        Option<TimestampParts<'a>>,
         Option<&'a SourceInfo>,
         wz_session_core::sample::QosLevel,
     ),
@@ -196,7 +196,7 @@ fn door_answer<'a, R>(
             AnswerParts::keyed_del(keyexpr)
         };
         answer.auto_stamp = true;
-        answer.timestamp = timestamp.map(TimestampParts::of);
+        answer.timestamp = timestamp;
         answer.source_info = source_info;
         answer.attachment = attachment.map(ReplyRun::of);
         answer.qos = Some(query_qos.with_express(parts.is_express()));
@@ -210,28 +210,20 @@ fn door_answer<'a, R>(
 /// staged or refused: `Z_ERR_GENERIC` for a query no call or keep answers by its row, `_Z_ERR_KEYEXPR_NOT_MATCH` for a reply keyed outside the query, which the
 /// responder judges in the dialect the pico ABI opens its sessions in, zenoh-pico's
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_Z_ERR_KEYEXPR_NOT_MATCH`), so the door judges no
-/// key itself. The responder's other refusals are a bound it holds the reply to, which pico's
-/// `_z_send_reply` has no answer of its own for: a debug build stops on one rather than
-/// answering `Z_OK` for a reply nobody receives.
+/// key itself. Every other refusal is a reply that went to nobody, answered as pico's
+/// `_z_send_reply` answers a send that failed (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`):
+/// its link had no room for it once its wait was spent, or none for one the thread that reads the
+/// links made, which may not wait, past the replies the session holds for that link; its own bytes
+/// cannot be written; or it is past a bound of the build.
 fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZResult {
     match staged {
         Ok(()) => Z_OK,
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
-        // A reply the thread that reads the links made with no room on the query's link, which it
-        // may not wait for, past the replies the session holds for that link: told as pico's put
-        // tells a send its held transmit lock dropped. One whose own bytes cannot be written
-        // fails pico's send in its encoding.
-        Err(
-            wz_session_core::query_sink::ReplyError::NoRoom
-            | wz_session_core::query_sink::ReplyError::Unwritable,
-        ) => Z_ERR_TRANSPORT_TX_FAILED,
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
         Err(wz_session_core::query_sink::ReplyError::NoQuery) => crate::result::Z_ERR_GENERIC,
-        Err(refused) => {
-            debug_assert!(false, "the session's responder refused a reply: {refused}");
-            Z_OK
-        }
+        Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -1259,12 +1251,13 @@ impl_handle_ownership7!(
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
-pub(crate) unsafe fn queryable_order(
+pub(crate) unsafe fn queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1274,12 +1267,12 @@ pub(crate) unsafe fn queryable_order(
     };
     // SAFETY: the caller's: null or a queryable's options.
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) }?;
-    Ok(crate::session::Order::queryable(
+    Ok(place.write(Some(crate::session::Order::queryable(
         allowed_origin,
         complete,
         false,
         queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
-    ))
+    ))))
 }
 
 /// What a queryable's options ask for: whether it answers completely, and whose queries it
@@ -1504,15 +1497,19 @@ pub(crate) const HISTORY_QUERYABLE_MOVES: crate::door::Moves =
 /// # Safety
 /// [`queryable_order`]'s.
 #[cfg(feature = "replay-cache")]
-pub(crate) unsafe fn history_queryable_order(
+pub(crate) unsafe fn history_queryable_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's, which are `queryable_order`'s.
-    unsafe { queryable_order(callback, options, engine, then) }
-        .map(crate::session::Order::history_cache)
+    let mut order = unsafe { queryable_order(callback, options, engine, then, place) }?;
+    if let Some(asked) = order.take() {
+        *order = Some(asked.history_cache());
+    }
+    Ok(order)
 }
 
 /// The row of the door a history cache's queryable is declared by.
@@ -1717,14 +1714,16 @@ unsafe fn send_reply(
                 None => return crate::abi::vacant_code(keyexpr, Z_ERR_KEYEXPR_NOT_MATCH),
             }
         };
-        let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+        // Held once, where the answer borrows it: a pair of it and the timestamp would be made
+        // beside the two and taken apart.
+        let source_info = parts.source_info();
         door_answer(
             kind,
             key.unwrap_or(""),
             payload,
             attachment,
             &parts,
-            (timestamp.as_ref(), source_info.as_ref(), marshal.qos),
+            (parts.timestamp_lent(), source_info.as_ref(), marshal.qos),
             |answer| marshal.reply(answer),
         )
     })
@@ -1763,13 +1762,18 @@ pub(crate) mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::query_sink::ReplyOut;
 
-    /// A reply the thread that reads the links made with no room on the query's link, or one whose
-    /// own bytes cannot be written, answers pico's transmit failure, and one keyed outside the query
-    /// its key refusal. Turned red by a reply with no room answered `Z_OK`, which tells the program of a reply nobody receives.
+    /// A reply that went to nobody answers pico's transmit failure whatever refused it, and one
+    /// keyed outside the query its key refusal. Turned red by one answered `Z_OK`, which tells the
+    /// program of a reply nobody receives.
     #[test]
     fn a_reply_with_no_room_answers_the_transmit_failure() {
         use wz_session_core::query_sink::ReplyError;
-        for failed in [ReplyError::NoRoom, ReplyError::Unwritable] {
+        for failed in [
+            ReplyError::NoRoom,
+            ReplyError::Unwritable,
+            ReplyError::PayloadTooLarge,
+            ReplyError::StagingFull,
+        ] {
             assert_eq!(reply_code(Err(failed)), Z_ERR_TRANSPORT_TX_FAILED);
         }
         assert_eq!(
@@ -1996,39 +2000,39 @@ pub(crate) mod tests {
                 put.is_express = express;
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
                 let staged = door_answer(
                     ReplyKind::Put,
                     "a/b",
                     &[1],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref(), qos),
+                    (timestamp, source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
                 let staged = door_answer(
                     ReplyKind::Del,
                     "a/b",
                     &[],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref(), qos),
+                    (timestamp, source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 &[1],
                 None,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref(), query_qos),
+                (timestamp, source_info.as_ref(), query_qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
@@ -2056,10 +2060,10 @@ pub(crate) mod tests {
         let said = |options, row, kind| {
             // SAFETY: the options are a live local of the struct the row reads.
             let parts = unsafe { SendParts::of(options, row) };
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let source_info = source_info.as_ref();
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let stamps = (timestamp.as_ref(), source_info, qos);
+            let stamps = (timestamp, source_info, qos);
             door_answer(kind, "a/b", &[], None, &parts, stamps, |answer| {
                 let QueryAnswer::Sample(answer) = answer else {
                     panic!("a sample is answered");
@@ -2128,14 +2132,14 @@ pub(crate) mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 moved.as_slice(),
                 sent,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref(), qos),
+                (timestamp, source_info.as_ref(), qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
