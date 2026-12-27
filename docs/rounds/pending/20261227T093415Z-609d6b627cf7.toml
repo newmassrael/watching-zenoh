@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open reads its answers, the endpoints it dials beside the first and the input that came with the last of them in one loop, which ends when nothing is left to wait for and no link holds input. The second loop, its own look at the held input and a second taking of the session for the endpoints that fell short are deleted. The body that tells the read task its run is over is one, out of line.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: read_until_open is the one loop; open_besides and reads_held are deleted, besides_wait_us states how long the next read may wait and tells whether the endpoints fell short. crates/wz-capi-coop/src/engine.rs: tell_run_over is one body in every form.
+'''
+verification = '''
+- wz-capi-coop lib tests: 193 in the application transport form (open_answer, dial_set, returning_open, redial_step, listen, direct_receive, closure_drops), 117 in the form of one thread (the same modules and step), and the gossip, dial set, start conditions and open plan modules in the router form. Clippy of wz-capi-coop, default, all features and the form of one thread.
+'''
+carry = '''
+- A session that ends while its open waits for the endpoints beside the first answers why it ended, where it answered that no endpoint was reached. A read task start made inside a callback whose team is refused a thread still joins the threads it made.
+'''
