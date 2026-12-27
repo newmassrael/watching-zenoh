@@ -224,16 +224,10 @@ impl StatementNotHonoured {
     /// passes, with nothing read.
     #[cfg(feature = "alloc")]
     pub fn of_publish(opts: &crate::publish_options::PublishOptions) -> Result<(), Self> {
-        use crate::publish_options::PublishStatement;
         match opts.statement() {
             None if opts.states_link_report() => Err(Self::LinkReport),
             None => Ok(()),
-            Some(PublishStatement::Links) => Err(Self::Links),
-            Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
-            Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
-            Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
-            #[cfg(feature = "publish-targets")]
-            Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
+            Some(stated) => Err(stated),
         }
     }
 
