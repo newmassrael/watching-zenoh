@@ -537,12 +537,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `None` (the close): the library's threads are joined, and a run of the program's is waited
     /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from its
     /// callback) is waited for by none: its faces are let go of here, the turn that holds them
-    /// below on this stack, and the task ends as that turn returns to it. With `task-deadlines`
-    /// each wait is given up at `by`, a thread not joined kept for the next stop, and the answer
-    /// is whether every task waited for ended.
+    /// below on this stack, and the task ends as that turn returns to it. Where not `waits` (a
+    /// close from inside a call of the session's) no task is waited for: each ends as it reads the
+    /// session closed, and its thread is joined by the next stop or close that waits. With
+    /// `task-deadlines` each wait is given up at `by`, a thread not joined kept for the next stop,
+    /// and the answer is whether every task waited for ended.
     pub(super) fn stop_path_tasks(
         &self,
         stopped: Option<usize>,
+        waits: bool,
         #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
     ) -> StopEnded {
         #[cfg(feature = "task-deadlines")]
@@ -561,6 +564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if index < self.paths.reads {
                     self.let_go_here(index, task);
                 }
+                continue;
+            }
+            if !waits {
                 continue;
             }
             let mut held = lock(&task.held);

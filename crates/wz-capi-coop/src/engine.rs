@@ -8061,6 +8061,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        // A close from inside a call of the session's waits for no task: one that found this
+        // thread in the seat left it the session's links.
+        drop(seat);
+        self.engine.hand_over_close();
     }
 }
 
@@ -24551,7 +24555,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ended >> 1
     }
 
-    /// Have the session's read task read that its run is over, which its caller counted.
+    /// Have the session's read task read that its run is over, which its caller counted, or that
+    /// the session is closed.
     #[cfg(feature = "threads")]
     // Out of line where a close that keeps its session closing tells it too.
     #[cfg_attr(feature = "held-close", inline(never))]
@@ -24657,18 +24662,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces the run gave to the pool's owners come back first: each owner lets go of them
         // after the turn it is in, so none is turned past the stop (`owners`).
         #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
-        self.reclaim_owned(Some(stopped));
+        self.reclaim_owned(Some(stopped), true);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
         {
-            ended &= self.reclaim_owned(Some(stopped), by);
+            ended &= self.reclaim_owned(Some(stopped), true, by);
         }
         // The paths' tasks of the run end at their next turn, which reads the run over, and give
         // their faces back to the seat as they end.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        self.stop_path_tasks(Some(stopped));
+        self.stop_path_tasks(Some(stopped), true);
         #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
         {
-            ended &= self.stop_path_tasks(Some(stopped), by);
+            ended &= self.stop_path_tasks(Some(stopped), true, by);
         }
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`Session::lead_read`): the seat's sitter is ended by the wake, and the threads that
@@ -26756,13 +26761,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_transmit_hold)]
         let _ = self.let_go_transmit();
         // The read task stops first, so the close is the last thing the session does. A close
-        // from the read task itself stops nothing and leaves the thread to see the session
-        // closed.
-        #[cfg(all(feature = "threads", not(feature = "task-deadlines")))]
-        let _ = self.stop_reader();
-        // The close waits as long as the task takes, what a stop that gave up left too.
-        #[cfg(feature = "task-deadlines")]
-        let _ = self.stop_reader(None);
+        // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
+        // be in a call that waits for this one. Each task is told below, once the session is
+        // closed, and lets go of what it holds as it ends.
+        #[cfg(feature = "threads")]
+        if joins {
+            #[cfg(not(feature = "task-deadlines"))]
+            let _ = self.stop_reader();
+            // The close waits as long as the task takes, what a stop that gave up left too.
+            #[cfg(feature = "task-deadlines")]
+            let _ = self.stop_reader(None);
+        }
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
@@ -26771,6 +26780,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.begin_close();
         #[cfg(not(feature = "threads"))]
         self.closed.mark();
+        #[cfg(feature = "threads")]
+        if !joins {
+            self.tell_run_over();
+        }
         // What a step left quiet would end the next ones as the steps of a session that stands.
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
@@ -26781,24 +26794,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
-        // program runs with no read task beside it among them, waited for as the stop waits.
+        // program runs with no read task beside it among them, waited for as the stop waits, where
+        // the close waits at all.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        self.stop_path_tasks(None);
+        self.stop_path_tasks(None, joins);
         #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
-        let _ = self.stop_path_tasks(None, None);
+        let _ = self.stop_path_tasks(None, joins, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
         // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
         #[cfg(feature = "connectivity")]
         self.faces.close();
         // Every face the pool's owners hold goes back before the links go, so no set waits on a
-        // descriptor the close frees for another socket: a close the stop refused (from a callback
-        // in a turn of this session) waits for the other owners' turns, and lets go of its own
-        // owner's faces itself.
+        // descriptor the close frees for another socket. A close from inside a call of the
+        // session's lets go of its own owner's faces and waits for no other: a row another owner
+        // holds stands until that owner gives it back (`Self::let_go_after_the_close`).
         #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
-        self.reclaim_owned(None);
+        self.reclaim_owned(None, joins);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
-        let _ = self.reclaim_owned(None, None);
+        let _ = self.reclaim_owned(None, joins, None);
         // The owners stand while a session that started its read in the pool is open: the last
         // close ends them.
         #[cfg(wz_owners)]
@@ -27089,6 +27103,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// deadline the program stated (`Self::set_read_task_timing`).
     #[cfg(feature = "threads")]
     pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
+        // Whichever thread the call of the session's runs on: the task may be in one that waits
+        // for it.
+        if self.delivers_here() && lock(&self.reader).is_some() {
+            return Err(ReadTaskStopRefused::CalledFromReadTask);
+        }
         self.stop_reader_as_stated()
     }
 

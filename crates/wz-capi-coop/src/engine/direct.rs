@@ -11731,21 +11731,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
-    /// before a stop of the read task or the close goes on: returns once none is owned, those the
-    /// calling thread owned let go of by it here, and each given back to the seat.
+    /// before a stop of the read task or the close goes on: returns once none is owned, or where
+    /// not `waits` at once, those the calling thread owned let go of by it here, and each given
+    /// back to the seat.
     #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
-    pub(super) fn reclaim_owned(&self, run: Option<usize>) {
-        let back = self.pool().reclaim(self.pooled_at(), run, &self.owners);
+    pub(super) fn reclaim_owned(&self, run: Option<usize>, waits: bool) {
+        let back = self
+            .pool()
+            .reclaim(self.pooled_at(), run, &self.owners, waits);
         self.back_owned(back);
     }
 
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
     /// before a stop of the read task or the close goes on: returns once none is owned, or `by`
-    /// passed, those the calling thread owned let go of by it here, and each taken given back to
-    /// the seat. Whether none is owned; a later reclaim of the run takes the rest.
+    /// passed, or where not `waits` at once, those the calling thread owned let go of by it here,
+    /// and each taken given back to the seat. Whether none is owned; a later reclaim of the run
+    /// takes the rest.
     #[cfg(all(wz_owners, feature = "task-deadlines"))]
-    pub(super) fn reclaim_owned(&self, run: Option<usize>, by: Option<os::Deadline>) -> bool {
-        let (back, ended) = self.pool().reclaim(self.pooled_at(), run, &self.owners, by);
+    pub(super) fn reclaim_owned(
+        &self,
+        run: Option<usize>,
+        waits: bool,
+        by: Option<os::Deadline>,
+    ) -> bool {
+        let (back, ended) = self
+            .pool()
+            .reclaim(self.pooled_at(), run, &self.owners, waits, by);
         self.back_owned(back);
         ended
     }
@@ -11982,11 +11993,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The slot is let go of before a row goes back, so the seat finds it free.
             claims.clear();
-            // Closed in the turn, or beside it, the face is the driver's to let go of, which found
-            // its slot held here.
-            #[cfg(feature = "driven-reader")]
+            // Closed in the turn, or beside it, the face's slot was found held here.
             if self.closed.load(Ordering::Acquire) {
+                #[cfg(feature = "driven-reader")]
                 self.tell_driver_of_the_close();
+                self.let_go_after_the_close();
             }
             if read.is_err() {
                 return super::owners::Pass {
@@ -12123,6 +12134,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
         }
+        self.let_go_after_the_close();
+    }
+
+    /// What an owner does once it let go of a face's slot, or gave rows back: on a session whose
+    /// close released it, one from inside a call of the session's, which waits for no owner, the
+    /// rows that close passed over as held are closed here, a driver's left to it. The fence is
+    /// paired with the close's, between its release and its reading of what is held
+    /// (`Self::let_go_link`): of the two, one finds the other.
+    #[cfg(wz_owners)]
+    fn let_go_after_the_close(&self) {
+        crate::atomic::fence(Ordering::SeqCst);
+        if !self.closed.released(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(feature = "driven-reader")]
+        if self.driven_read_armed() {
+            return;
+        }
+        self.let_go_links_released();
+    }
+
+    /// Whether row `at` is an owner's still on a session its close released: one from inside a
+    /// call of the session's, which waits for no owner. Its owner's set may wait on the link, so
+    /// the row is closed once it is given back (`Self::let_go_after_the_close`).
+    #[cfg(wz_owners)]
+    fn owned_past_the_close(&self, at: usize) -> bool {
+        self.closed.released(Ordering::Acquire) && self.owners.owner_of(at).is_some()
     }
 
     /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
@@ -13689,6 +13727,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(not(wz_leaders))]
             let mut held = face.hold_slot();
+            #[cfg(wz_owners)]
+            if self.owned_past_the_close(face.at()) {
+                continue;
+            }
             if !keeps(&held.0) {
                 whole &= self.close_row(face, &mut held.0);
             }
@@ -22124,6 +22166,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(wz_leaders))]
                 let mut held = face.hold_slot();
+                // Its owner tells this driver as it gives the row back.
+                #[cfg(wz_owners)]
+                if self.owned_past_the_close(face.at()) {
+                    owed(wake.map_or(look_us, |_| NO_STEP_BOUND_US));
+                    continue;
+                }
                 if let Some(pump) = pump_of(&held.0) {
                     if let wz_runtime_coop::session_drive::CloseTurn::Reads { due_us } =
                         pump.link().read_out_turn(now_us)
