@@ -193,7 +193,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, PlacedBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    DynLink, DynSink, PlacedBody, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};

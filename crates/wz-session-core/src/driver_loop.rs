@@ -1926,17 +1926,17 @@ pub trait EventSink {
     /// where it lies, and the records after it end again. Defaults to nothing.
     fn end_records(&mut self) {}
 
-    /// Whether the read of a face's input hands this sink another unit, in the same take
-    /// (`face_read::FaceRx::take_held`) or by the walk's next one: a sink whose session closed
-    /// reads none past the unit it was handed. Asked between two units. Defaults to `true`.
+    /// Whether the read of a face's input hands this sink another unit
+    /// (`face_read::FaceRx::take`): a sink whose session closed reads none past the unit it was
+    /// handed. Asked between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
     }
 
-    /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
-    /// the link already holds, one unit after another while it reads on ([`Self::reads_on`]), and
-    /// the link is neither read nor waited for. A host that keeps something from one unit to the
-    /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
+    /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
+    /// this sink is handed what the link already holds, one unit after another while it reads on
+    /// ([`Self::reads_on`]), and the link is not waited for. A host that keeps something from one unit
+    /// to the next lets go of it as they end. A sink around another that does not pass this on leaves
     /// its host keeping nothing. No default, for that reason: a sink around another passes it on.
     fn takes_units(&mut self, begun: bool);
 
