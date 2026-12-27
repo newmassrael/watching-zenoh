@@ -3312,7 +3312,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// Whether the network a dial over this value runs on answers a host name, which a dial's
-    /// plan reads its endpoint's text by (`crate::dial::begin`). A value of one network answers
+    /// plan reads its endpoint's text by (`crate::dial::step`). A value of one network answers
     /// [`Self::RESOLVES`]; a value that is one of several stacks answers the one it chose, since
     /// the type's constant answers for any of them, and an address read for a resolver goes to
     /// one the chosen stack may not have.
@@ -3704,45 +3704,45 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
-    /// [`Self::begin_initiator_for`] in `dial`, its holder's place for it: for the next address of
-    /// `peer`'s host after the one the dial there was refused at (`crate::dial`), on the stack that
-    /// began that one, for a value that holds more than one, and for a dial's first address where
-    /// `dial` holds none. The provided form is [`Self::begin_initiator_for`].
+    /// The plan of a dial of `peer`'s endpoint (`crate::dial`), over the stack `over` names where the
+    /// value holds more than one: a stack of one network plans every dial of its session, and the
+    /// open refused a statement that names another
+    /// (`crate::either_links::EitherLinks::Both` routes each).
+    // Always inlined, so the stack's constant picks the reader where the dial is stepped.
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    #[inline(always)]
+    fn dial_plan<'a>(
+        &self,
+        peer: crate::stream_link::DialPeer<'a>,
+        over: crate::dial::DialOver,
+    ) -> crate::dial::LinkPlan<'a>
+    where
+        Self: Sized,
+    {
+        let _ = over;
+        crate::dial::plan_over::<N, Self>(peer, self)
+    }
+
+    /// [`Self::begin_initiator_for`] in `dial`, its holder's place for it, on the stack that began
+    /// the dial refused there, for a value that holds more than one, or the one `over` names where
+    /// `dial` holds none: for each address of `peer`'s host a dial begins (`crate::dial`). The
+    /// provided form is [`Self::begin_initiator_for`].
+    #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+    #[inline(always)]
     fn begin_initiator_as(
         &self,
         dial: &mut Option<Self::Dial>,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
+        over: crate::dial::DialOver,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
+        let _ = over;
         begin_in_place(dial, |room| self.begin_initiator_for(to, peer, room, place))
     }
 
-    /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
-    /// `carrier` rides (`link-settings`). The provided form dials over these links whatever is
-    /// stated: a stack of one network carries every link of its session, and the open refused a
-    /// statement that names another (`crate::either_links::EitherLinks::Both` routes each).
-    #[cfg(all(
-        feature = "link-settings",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
-    fn begin_dial_on(
-        &self,
-        peer: crate::stream_link::DialPeer<'_>,
-        carrier: wz_session_core::link_settings::LinkCarrier,
-        begun: &mut crate::dial::Begun<Self::Dial>,
-        place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
-    where
-        Self: Sized,
-    {
-        let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self, begun, place)
-    }
-
     /// [`Self::resolves`] of the stack a link stated to ride `carrier` rides (`link-settings`),
-    /// which a listener's host is read for, as [`Self::begin_dial_on`] plans a dial by its own.
+    /// which a listener's host is read for, as [`Self::dial_plan`] plans a dial by its own.
     #[cfg(all(
         feature = "link-settings",
         feature = "listen-host-names",
@@ -3755,11 +3755,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::resolve`] by the stack a link stated to ride `carrier` rides (`link-settings`).
-    #[cfg(all(
-        feature = "link-settings",
-        feature = "listen-host-names",
-        feature = "alloc"
-    ))]
+    #[cfg(all(feature = "link-settings", feature = "alloc"))]
     #[inline(always)]
     fn resolve_on(
         &self,
@@ -3772,7 +3768,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::listen_in`] over the stack a link stated to ride `carrier` rides
-    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    /// (`link-settings`), as [`Self::dial_plan`] plans a dial.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
     #[inline(always)]
     fn listen_on_in(
@@ -3787,7 +3783,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
-    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    /// (`link-settings`), as [`Self::dial_plan`] plans a dial.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
     fn open_group_on(
         &self,
