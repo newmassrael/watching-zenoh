@@ -296,7 +296,7 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
     for (policy, honoured) in [(link_sets::sets_policy(), true), (refuses, false)] {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e73);
-        let prepared = prepared_under(&sim, memory, false, &policy);
+        let prepared = prepared_under(&sim, AnyMemory::of(memory), false, &policy);
         // SAFETY: the holder is read through by nothing until the engine is made.
         let engine = unsafe { prepared.first_holder() };
         let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
