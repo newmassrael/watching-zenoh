@@ -6,9 +6,9 @@
 //! not the one its InitAck carried, and `query-unanswerable-final`, whether it ends a query whose
 //! key it cannot read.
 //!
-//! `handshake-cookie`: a peer listens and a bare initiator written here sends it an InitSyn, reads the InitAck, and
-//! answers with an OpenSyn of one cookie byte the InitAck did not carry; what the listener sends
-//! next is an OpenAck or is not. The listener is a pico program compiled once against the real
+//! `handshake-cookie`: a peer listens and a bare initiator written here sends it an InitSyn, reads
+//! the InitAck, and answers with an OpenSyn of one cookie byte the InitAck did not carry; what the
+//! listener sends next is an OpenAck or is not. The listener is a pico program compiled once against the real
 //! zenoh-pico and once against `wz-capi-pico`, and a zenoh-c program compiled once against the
 //! real zenoh-c and once against `wz-capi-c`. wz in zenoh-c's place is held to what zenoh-c did;
 //! in zenoh-pico's it refuses what zenoh-pico opens, a promise of the protocol zenoh-pico states
@@ -40,7 +40,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_codecs::wire_const::{
     FLAG_T_INIT_A, FLAG_T_INIT_S, FLAG_T_OPEN_A, PROTOCOL_VERSION, T_MID_CLOSE, T_MID_INIT,
@@ -48,9 +48,9 @@ use wz_codecs::wire_const::{
 };
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    baked_library_dir, compile_zenoh_c_example, read_captured, wz_capi_c_cdylib,
+    baked_library_dir, compile_zenoh_c_example, read_captured, start_once, wz_capi_c_cdylib,
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
-    zenoh_pico_library_dir, ChildGuard,
+    zenoh_pico_library_dir, ChildGuard, Door,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer as Said, JudgedCell};
 use wz_session_core::frame_encode::encode_frame_with_request;
@@ -162,21 +162,6 @@ fn compile_zenoh_c(
         .unwrap_or_else(|d| panic!("{name} does not link against {link}\n{d}"))
 }
 
-/// Wait until `capture` carries `needle`.
-fn wait_for_line(capture: &mut File, needle: &str, budget: Duration, what: &str) {
-    let deadline = Instant::now() + budget;
-    while Instant::now() < deadline {
-        if read_captured(capture).contains(needle) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!(
-        "{what}: never printed {needle:?}:\n{}",
-        read_captured(capture)
-    );
-}
-
 /// What the listener sent after the OpenSyn, by the message's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
@@ -279,21 +264,13 @@ fn run_arm(listener: &Path, arm: &str, echo: Echo) -> (Answer, String) {
 /// `listener` started and dialled by the bare initiator, whose OpenSyn carries `echo`.
 fn dial(listener: &Path, arm: &str, echo: Echo) -> Dialled {
     let port = wz_host_test_support::free_port();
-    let mut listener_out = tempfile::tempfile().expect("the listener's capture");
-    let listener_child = ChildGuard::wrap(
-        format!("{arm} listener"),
-        Command::new(listener)
-            .arg(format!("tcp/127.0.0.1:{port}"))
-            .stdout(listener_out.try_clone().expect("dup stdout handle"))
-            .stderr(listener_out.try_clone().expect("dup stderr handle"))
-            .spawn()
-            .unwrap_or_else(|e| panic!("{arm}: failed to run the listener: {e}")),
-    );
-    wait_for_line(
-        &mut listener_out,
-        "listener open",
-        Duration::from_secs(15),
+    let (program, printed) = start_once(
         &format!("{arm} listener"),
+        listener,
+        &[&format!("tcp/127.0.0.1:{port}")],
+        Door::ItsOwn,
+        "listener open\n",
+        tempfile::tempfile().expect("the listener's capture"),
     );
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("{arm}: the listener takes no connection: {e}"));
@@ -333,8 +310,8 @@ fn dial(listener: &Path, arm: &str, echo: Echo) -> Dialled {
     Dialled {
         answer,
         stream,
-        program: listener_child,
-        printed: listener_out,
+        program,
+        printed,
     }
 }
 
