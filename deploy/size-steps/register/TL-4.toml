@@ -1,0 +1,19 @@
+title = "a send in one body, its chain of fragments out of it"
+design = "docs/size/steps/send-pico.md"
+section = "14"
+status = "branch"
+branch = "one-send-1228"
+change = "Ica64e8defe85b42114f0f222e02cf094120f340a"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Judged by a message's instructions (+69 since TL-2, to stand at 0 or below), by the send's one
+# frame (144 + 448 in two bodies, to stand below 336) and by the images.
+estimate = [-500, 0]
+deletes = [
+    "push_message_apart, SENDS_UNDER_ONE_HOLD and PushOn::behind",
+    "Pushed::Filled, TxRoute::send_filled, SendPlace::write_riding, filled and send_filled",
+    "chain_from beside chain, and the deadline copied into each",
+]
+adds = []
+after = ["TL-3"]
