@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What tells a peer of an entity is written once, for a build of no kinds too
+
+The session core wrote each place that tells or retracts an entity twice: once for a build that
+declares a subscriber, a queryable or a token, and once for a build that declares none, which did
+nothing. The kind of an entity is now named in every build, and a build that declares no kind has
+no value of it, so the one body covers it. The record's kind a sink switches on and the open gate
+of a session's sends are read in every build likewise, and the port and the control plane name no
+declare feature of the core's any more. It is the first of two steps: the second gives the
+cooperative engine's Declare a feature of its own.
+'''
+changes = '''
+- crates/wz-session-core/src/declare_form.rs and crates/wz-session-core/src/session_tables/told.rs: the kind of an entity, what an owed declaration is told as and its retraction are in every build; the twins for a build of no kinds are deleted.
+- crates/wz-session-core/src/driver_loop.rs and crates/wz-session-core/src/session_actions.rs: InPlaceRecord::kind and sends_open lose the lists of codecs they were built under.
+- crates/wz-session-core/src/slot_observer.rs: whether another face subscribes is false unless the faces say otherwise, as whether one answers is.
+- crates/wz-capi-port/Cargo.toml and crates/wz-session-control/Cargo.toml: they ask the core for no declare feature; the tests of the control plane ask for the one kind they name.
+- scripts/lib/feature_gate_diagnostic.py: the two receive selectors gate no public item any more, and session-matching gates one a consumer can name, so it is probed.
+'''
+verification = '''
+- wz-session-core, the tests of what a row is told as and of the forms of a declaration: 25 passed. No test is new: the change takes out code, and the forms below compile what is left.
+- clippy, no warning: wz-session-core in its default form, in four of the forms of its test legs and layers with few features (alloc with the frame and push codecs and the lent profile; the slot multicast form; the fixed form; the lent write-only form), wz-session-control with group, wz-capi-port, and wz-capi-coop with all features.
+- The sizes of the images were being measured as this was written.
+'''
+carry = '''
+- The step that uses it, a feature for the Declare of the cooperative engine, is on a branch and comes next.
+'''
