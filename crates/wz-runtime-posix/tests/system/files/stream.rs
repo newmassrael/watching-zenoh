@@ -7,7 +7,7 @@
 use core::ffi::c_int;
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 
 use wz_host_test_support::stall::until;
 #[cfg(unix)]
@@ -25,7 +25,7 @@ use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(any(all(unix, feature = "ws"), target_os = "linux"))]
 use wz_runtime_coop::stream_link::StreamFlow;
-use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket, WriteWake};
 #[cfg(any(all(unix, feature = "ws"), target_os = "linux"))]
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::locator_grammar::StreamBuffers;
@@ -474,6 +474,21 @@ fn a_timed_wait_for_room_reports_the_time_it_took() {
         !room
     });
     assert!(took_us >= 10_000, "the time it waited: {took_us} us");
+}
+
+/// A wait to write on a stream whose peer reads nothing ends as the peer sends, where input is
+/// asked for, and as the peer ends its half of the stream, and is told which of them it was.
+/// CONTROL: the stream has no room, and none of either came. Turned red by a wait for room alone.
+#[test]
+fn a_wait_to_write_tells_the_peers_input_and_its_end() {
+    let (near, mut far) = pair();
+    let nothing = |input| near.wait_to_write(0, input).0 == WriteWake::Spent;
+    filled(&near, || nothing(true));
+    far.write_all(b"word").expect("the peer sends");
+    assert_eq!(near.wait_to_write(LONG_US, true).0, WriteWake::Input);
+    assert!(nothing(false), "input is not asked for");
+    far.shutdown(Shutdown::Write).expect("the peer ends");
+    assert_eq!(near.wait_to_write(LONG_US, false).0, WriteWake::PeerLeft);
 }
 
 /// A link its stack set to be waited on by its owner, over a TCP stream, names that

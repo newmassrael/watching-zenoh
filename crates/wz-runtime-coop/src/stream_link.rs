@@ -6638,6 +6638,19 @@ mod tests {
             (room, if room { 0 } else { timeout_us })
         }
 
+        fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+            let (room, took_us) = self.wait_writable(timeout_us);
+            if room {
+                (WriteWake::Room, took_us)
+            } else if self.ends.get() {
+                (WriteWake::PeerLeft, 0)
+            } else if input && !self.pieces.borrow().is_empty() {
+                (WriteWake::Input, 0)
+            } else {
+                (WriteWake::Spent, took_us)
+            }
+        }
+
         fn set_send_low_water(&self, bytes: usize) {
             self.low_water.set(Some(bytes));
         }
@@ -11606,6 +11619,56 @@ mod tests {
             link.peer_gone();
             assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
+        /// A send that waits on the thread that reads its link reads it ahead: input that is no
+        /// Close leaves it waiting out its bound, and the link then hands that input over. Turned
+        /// red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_reads_its_link_ahead_and_the_input_is_handed_over_after() {
+            let link = std::rc::Rc::new(shaped(WAIT_US));
+            let read = std::rc::Rc::clone(&link);
+            *link.pipe().beside_wait.borrow_mut() =
+                Some(std::boxed::Box::new(move || queue(&read, &batch(b"data"))));
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US, WAIT_US]);
+            assert!(link.pipe().pieces.borrow().is_empty(), "read ahead");
+            assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+        }
+
+        /// A send that waits for room ends as its link's peer leaves: by a Close read ahead, behind
+        /// a batch of data, or by its end of the stream. The send answers the writer gone, and the
+        /// link ends for its peer, what came before the Close handed over first. CONTROL: one wait
+        /// was made. Turned red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_ends_as_the_peers_close_or_end_comes() {
+            for ends in [false, true] {
+                let link = std::rc::Rc::new(shaped(WAIT_US));
+                let left = std::rc::Rc::clone(&link);
+                *link.pipe().beside_wait.borrow_mut() = Some(std::boxed::Box::new(move || {
+                    if ends {
+                        left.pipe().ends.set(true);
+                    } else {
+                        let close = batch(&[wz_session_core::wire_const::T_MID_CLOSE, 0]);
+                        queue(&left, &[batch(b"data"), close].concat());
+                    }
+                }));
+                assert_eq!(
+                    send_lent(&link, b"first", Some(0)),
+                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                    "ends {ends}"
+                );
+                assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+                if !ends {
+                    assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+                    assert!(received(&link).is_some(), "the Close itself");
+                }
+                assert_eq!(received(&link), None);
+                assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+            }
         }
 
         /// A frame its stream takes nothing of on a link whose peer was told gone before the send

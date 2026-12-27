@@ -51,8 +51,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Read what the stream holds behind what the link has of it, for a send that waits for its
     /// room, and look for the peer's Close among the whole batches held: whether the read added
     /// input, so that more of it is worth a wait, or the failure of a link whose peer left. None is
-    /// read while the session is handed a batch of the buffer, nor where the buffer is a pool's, is
-    /// full, or is read through or in places of the stream's own. A Close behind another message
+    /// read while the session is handed a batch of the buffer, nor where the buffer is full, the
+    /// pool has none, or the link reads through or in places of the stream's own. A Close behind
+    /// another message
     /// of its batch, or in a batch written compressed, is the next receive's to find.
     // Cold and apart: a send reaches it only once its stream took no more.
     #[cold]
@@ -73,9 +74,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Ok(false);
         };
         let Reading { buf, right } = &mut *reading;
-        let Some((bytes, None)) = buf.bytes_watched() else {
+        let Some((bytes, holders)) = buf.bytes_watched() else {
             return Ok(false);
         };
+        let pooled = holders.is_some();
+        // A payload may keep the bytes below what was read, which a move to the front would write.
+        let shared = holders.is_some_and(|count| count.get(Ordering::Acquire) > 1);
         let socket = self.stream_socket();
         // A read posted into the buffer would take the input the wait is to end on: ended here, or
         // found done, in the room the receive that posted it left it, which nothing moved since.
@@ -89,7 +93,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
-        if start > 0 && held == bytes.len() {
+        if start > 0 && held == bytes.len() && !shared {
             if let Some(whole) = bytes.get_mut(..held).filter(|_| start < held) {
                 whole.copy_within(start.., 0);
             }
@@ -133,10 +137,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     at.saturating_add(used)
                 }
                 Front::Closed => return Err(SocketFault::PEER_LEFT),
-                _ => return Ok(read.is_some()),
+                _ => break,
             };
             unit = self.front_of(bytes, at, held, false);
         }
+        // As the receive leaves it: a pool's buffer that holds nothing of the link's goes back.
+        if pooled && start == held {
+            self.rx.spent.set(0);
+            self.rx.held.set(0);
+            buf.idle();
+        }
+        Ok(read.is_some())
     }
 
     /// Whether a published record leads the ring unwritten: one published behind a frame the
