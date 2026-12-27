@@ -2559,6 +2559,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
+        self.tell_refused(core, declare, refused);
+    }
+
+    /// Tell the log of a declaration the face's rows `refused`.
+    #[cfg(feature = "declare")]
+    #[inline(always)]
+    fn tell_refused(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+        refused: bool,
+    ) {
         // Asked here and not in the callee, so a build that writes no log makes no call.
         if wz_session_core::dropped::DroppedLog::WRITES && refused {
             cold_path();
@@ -2573,8 +2585,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
-    /// (`ControlParts::dispatch_key_declare`). No plane and no watch reads one, and the rows refuse
-    /// none that is told, so nothing `Self::declare` reads for them is read.
+    /// (`ControlParts::dispatch_key_declare`), and the log told of one no row was kept of. No plane and
+    /// no watch reads one, so nothing `Self::declare` reads for them is read.
+    #[cfg(feature = "declare")]
     #[inline(never)]
     fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         self.begin_declare();
@@ -2583,9 +2596,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
         let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
-        core.hand()
+        let refused = core
+            .hand()
             .control()
             .dispatch_key_declare(self.records.face, declare);
+        self.tell_refused(core, declare, refused);
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
