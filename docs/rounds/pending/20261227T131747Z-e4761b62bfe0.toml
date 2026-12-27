@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the place the keys start at compared it with the length of the first declaration's rows as "at least". In the default build the tables lie apart, the place is the constant 0, and clippy refuses the comparison as one that always holds, so main's default lint of the crate was red. The test now says the same by a subtraction that must not fall below zero, which means something at every value of the place. No product code changes.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/registry/placed.rs: a_gets_first_rows_lie_in_one_page asks that the first declaration's rows can be taken off the place the keys start at
+'''
+verification = '''
+- wz-capi-coop clippy with warnings denied, the default form, every target, at e4761b62bfe: exit 0
+- the landing preflight of the tip: exit 0
+- Not run at the tip: the clippy with every feature, the one with host-pages, and the test itself, a_gets_first_rows_lie_in_one_page; the default form compiles the changed line and its test returns before it
+'''
+carry = '''
+- None.
+'''
