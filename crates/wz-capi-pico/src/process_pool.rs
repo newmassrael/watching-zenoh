@@ -790,7 +790,7 @@ impl Plan {
         if !holds {
             return Err(Unplanned::Empty);
         }
-        self.table = match table_of(&self.classes) {
+        self.table = match table_of(&self.classes, self.payload_bytes) {
             Some(table) => table,
             None => return Err(Unplanned::TooLarge),
         };
@@ -1018,17 +1018,83 @@ const _: () = assert!(
         .is_some()
 );
 
-/// The table `classes` lay in the order of [`LAID`], each pool's marks its lead
-/// ([`mark_bytes`]); `None` for classes no table is laid by.
-const fn table_of(classes: &[ChunkClass; POOLS]) -> Option<ChunkPlan<POOLS>> {
+/// The table `classes` lay in the order of [`LAID`], past the control of a payload arena of
+/// `payload` bytes, each pool's marks its lead ([`mark_bytes`]); `None` for classes no table is
+/// laid by. A dictionary's marks start a page of the region ([`dictionary_room`]).
+const fn table_of(classes: &[ChunkClass; POOLS], payload: usize) -> Option<ChunkPlan<POOLS>> {
     let mut leads = [0; POOLS];
+    #[cfg(not(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    )))]
+    let _ = payload;
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    let mut at = HEAD.saturating_add(arena_control(payload));
     let mut rows: (&mut [usize], &[ChunkClass]) = (&mut leads, classes);
     while let ([lead, leads @ ..], [class, tail @ ..]) = rows {
         *lead = mark_bytes(class.count);
+        #[cfg(all(
+            feature = "config-document",
+            feature = "shared-key-ids",
+            feature = "os-host",
+            any(unix, windows)
+        ))]
+        if tail.is_empty() {
+            *lead = lead.saturating_add(dictionary_room(at, class.count));
+        } else {
+            at = at
+                .saturating_add(*lead)
+                .saturating_add(class.size.saturating_mul(class.count));
+        }
         rows = (leads, tail);
     }
     ChunkPlan::of(classes, &leads, &LAID)
 }
+
+/// The bytes left ahead of the marks of the dictionaries' pool, `at` bytes into the region, so that
+/// they start a page: what an open writes of a dictionary lies in its first bytes, and of two pages
+/// each would take one. None for a pool of no dictionary.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const fn dictionary_room(at: usize, dictionaries: usize) -> usize {
+    if dictionaries == 0 {
+        return 0;
+    }
+    at.wrapping_neg() & wz_host_sync::pages::ALIGN.wrapping_sub(1)
+}
+
+// The dictionaries' pool is the last the order names, past every other's slots, and the build's
+// starts where [`dictionary_room`] leaves it.
+#[cfg(all(
+    feature = "config-document",
+    feature = "shared-key-ids",
+    feature = "os-host",
+    any(unix, windows)
+))]
+const _: () = {
+    assert!(LAID[POOLS - 1] as usize == DICTIONARY_POOL);
+    if let Ok(plan) = &BUILT_PLAN {
+        if let Some(start) = plan.table.start_of(DICTIONARY_POOL) {
+            let at = HEAD + arena_control(plan.payload_bytes) + start;
+            let into = at % wz_host_sync::pages::ALIGN;
+            assert!(
+                into == mark_bytes(BUILT_DICTIONARIES),
+                "a dictionary's marks start a page of the region"
+            );
+        }
+    }
+};
 
 /// The bytes of the control of a payload arena of `bytes` bytes, laid apart from its blocks, before
 /// the pools' table ([`Pools::lay`]); none for bytes that hold no control and least block, of
@@ -3248,7 +3314,7 @@ mod tests {
     /// `plan` with the table its classes lay, as checking it makes it, or a table of no chunk
     /// for classes no table is laid by, whatever else it holds.
     fn with_table(mut plan: Plan) -> Plan {
-        plan.table = table_of(&plan.classes).unwrap_or(ChunkPlan::NONE);
+        plan.table = table_of(&plan.classes, plan.payload_bytes).unwrap_or(ChunkPlan::NONE);
         plan
     }
 

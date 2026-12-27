@@ -2847,8 +2847,14 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             cells,
             "the receive cells take the buffers' and the heads' rows, a batch of {batch}"
         );
+        // Of two receive cells the second lies past the rings, where the peers' pools end at the first.
+        let ahead = if crate::arena::POOLS_MEET_LINKS && buffers.count == 2 {
+            cells.map(|cells| cells / 2)
+        } else {
+            cells
+        };
         assert_eq!(
-            cells.map(|cells| rows.rx_at.past(cells)),
+            ahead.map(|cells| rows.rx_at.past(cells)),
             Some(rows.tx_at.cells),
             "the transmit rings lie past the receive cells in the body, a batch of {batch}"
         );
@@ -3137,11 +3143,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     // The region holds the rows the preset lowers at the build's bound, which a session's preset
     // does not lower: each row the arena still lends is no larger than the build's, and so is
     // the arena.
-    // One face's room beside its link's buffers has no row in a region of many.
-    for laid in plan
-        .rows()
-        .filter(|row| row.part() != "places beside link buffers")
-    {
+    for laid in plan.rows() {
         let of_build = built.rows().find(|row| row.name == laid.name);
         assert!(
             of_build.is_some_and(|row| laid.span() <= row.span()),
@@ -3362,22 +3364,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         peer.rows().filter(kept).count(),
         KEPT_PARTS.len() * usize::from(keeps)
     );
-    let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    // The client's one face lays a room beside its link's buffers where they are placed in a page.
-    let beside = |row: &crate::arena::ArenaRow| row.part() == "places beside link buffers";
-    assert_eq!(peer.rows().filter(beside).count(), 0);
-    assert_eq!(
-        client.rows().filter(beside).count(),
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
-    );
-    let mut of_client: Vec<_> = client.rows().filter(|row| !beside(row)).collect();
-    assert_eq!(of_peer.len(), of_client.len());
-    // The peer's links' buffers lie past its pools there, and the client's before.
-    if crate::arena::ROWS_BESIDE {
-        of_peer.sort_by_key(|row| row.part());
-        of_client.sort_by_key(|row| row.part());
-    }
-    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
+    let of_peer = || peer.rows().filter(|row| !kept(row));
+    assert_eq!(of_peer().count(), client.rows().count());
+    for (theirs, ours) in of_peer().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3623,11 +3612,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
-    // The room beside the links' buffers is a session's of one face, which these are not.
-    let of_one_face =
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent) && plan.peers().tables > 1);
     assert_eq!(
-        laid + of_one_face,
+        laid,
         crate::arena::ARENA_ROWS,
         "the rows laid out: {:?}",
         plan.rows().map(|row| row.part()).collect::<Vec<_>>()
@@ -5060,8 +5046,8 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
-/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
-/// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session lays its links' receive buffers right past
+/// them, and in another right past its faces' rows. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
@@ -5117,7 +5103,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             assert_eq!(
                 [past(of_pools), past(of_faces)]
                     .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
-                if crate::arena::ROWS_BESIDE && plan.peers().tables > 1 {
+                if crate::arena::POOLS_MEET_LINKS {
                     [true, false]
                 } else {
                     [false, true]
@@ -5129,24 +5115,27 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     }
 }
 
-/// The open of a session that dials places its link's two buffers by how far into its block its
-/// arena starts, so a handshake each way writes one page of the block. Turned red by an open that
-/// places none, or that places them by another start than its arena's.
-#[cfg(all(feature = "host-pages", wz_links_lent))]
+/// The open of a session places the rows its first link and its first declarations write by how
+/// far into its block its arena starts, so each run of them lies on one page of the block. Turned
+/// red by an open that places none, or that places them by another start than its arena's.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
 #[test]
-fn a_dialling_sessions_buffers_start_on_one_page_of_its_block() {
-    use crate::arena::LINK_HANDSHAKE_BYTES;
-    const PAGE: usize = wz_host_sync::pages::ALIGN;
-    let arena_at = SimEngine::arena_at();
-    for dials in [1, 2] {
-        let plan = sim_plan(&dialer_client(dials)).expect("lays an arena out");
-        let (rx, tx) = plan.link_buffers_at();
-        let last = arena_at + tx + LINK_HANDSHAKE_BYTES - 1;
-        assert!(
-            tx - rx + LINK_HANDSHAKE_BYTES <= PAGE,
-            "CONTROL: a page holds the two fronts"
+fn a_sessions_first_link_writes_one_page_for_each_run_of_its_rows() {
+    let one_face = client_config().with(|config| CoopConfig {
+        max_faces: BESIDE_DIAL.min(1),
+        ..config
+    });
+    for config in [dialer_client(1), dialer_client(2), one_face] {
+        let plan = sim_plan(&config).expect("lays an arena out");
+        println!(
+            "opened pages: {:?}",
+            plan.opened_pages(SimEngine::arena_at(), 1)
         );
-        assert_eq!((arena_at + rx) / PAGE, last / PAGE, "{dials} endpoints");
+        assert!(
+            plan.opened_pages(SimEngine::arena_at(), 1).is_some(),
+            "a run of the rows passes its page, {} receive buffers",
+            link_receive_buffers(&plan)
+        );
     }
 }
 

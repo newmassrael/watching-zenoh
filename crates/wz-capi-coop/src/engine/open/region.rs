@@ -492,7 +492,8 @@ pub(in crate::engine) unsafe fn lend_session<
     let face_place = Session::<L, C, Abi>::FACE_ROW_BYTES;
     #[cfg(all(feature = "host-pages", wz_face_spans))]
     const {
-        Session::<L, C, Abi>::OPEN_ROWS_HELD
+        _ = Session::<L, C, Abi>::OPEN_ROWS_HELD;
+        Session::<L, C, Abi>::OPEN_PAGES_HELD
     };
     // Each of the tables is made at the write that keeps it, below, and none stands in this frame
     // under what the build calls between.

@@ -5363,6 +5363,28 @@ impl Laid {
             .unwrap_or(CountedByteCells::none())
     }
 
+    /// [`Self::counted_cells_of`] with each cell `stride` bytes past the one before, what lies
+    /// between two of them laid out for another table ([`CountedByteCells::apart`]).
+    pub fn counted_cells_apart<F: CellFlag>(
+        &self,
+        at: At,
+        size: usize,
+        count: usize,
+        stride: usize,
+    ) -> CountedByteCells<F> {
+        stride
+            .checked_mul(count.saturating_sub(1))
+            .and_then(|past| past.checked_add(CountedByteCells::<F>::stride_for(size)?))
+            .and_then(|bytes| {
+                let place = self.at(at, bytes);
+                // SAFETY: the plan laid `count` cells of the table's out at that stride from here,
+                // zero, aligned to `ARENA_ALIGN`, for the table alone; their memory is the arena's,
+                // held as long as any copy of the table and any buffer of it.
+                unsafe { CountedByteCells::apart(place, count, size, stride) }
+            })
+            .unwrap_or(CountedByteCells::none())
+    }
+
     /// The `bytes` at `at`, whole to the caller and written by nothing.
     pub fn span(&self, at: At, bytes: usize) -> NonNull<u8> {
         self.at(at, bytes)

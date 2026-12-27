@@ -165,34 +165,87 @@ fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
     unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
 }
 
-impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
-    /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
-    /// row: a constant of the build.
-    #[cfg(wz_rows_apart)]
-    pub(super) const BYTES: usize = {
-        let spans: &[usize] = &[
-            #[cfg(wz_owes_answers)]
-            (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
-            #[cfg(feature = "ticker")]
-            super::TickerRows::SPAN,
-            #[cfg(feature = "replay-cache")]
-            super::answered::WaitedRows::SPAN,
-            #[cfg(wz_pushes_apart)]
-            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
+/// The bytes of rows of `spans`, one after another.
+#[cfg(wz_rows_apart)]
+const fn sum(spans: &[usize]) -> usize {
+    let (mut bytes, mut left) = (0_usize, spans);
+    while let Some((span, rest)) = left.split_first() {
+        bytes = bytes.saturating_add(*span);
+        left = rest;
+    }
+    bytes
+}
+
+/// The bytes the first program link's queue is written in as the link is placed.
+#[cfg(wz_rows_apart)]
+pub(crate) const QUEUE_FRONT_BYTES: usize = 256;
+
+/// The bytes at the rows' end the first prepared puts a session keeps are written in.
+#[cfg(wz_rows_apart)]
+pub(crate) const ROWS_END_BYTES: usize = 1024;
+
+/// How far into a page of the session's block the end of the rows lies, past which the first
+/// program link's queue starts (`crate::arena::ArenaPlan::place_on_pages`): where the slots the first
+/// puts take before it and the queue's front after it share the page, and the first rows of the two
+/// lists a first subscriber writes, which lie further ahead, share one of their own, where lists of
+/// the build's bound of subscribers can.
+#[cfg(wz_rows_apart)]
+pub(super) const PAGE_END: usize = {
+    use crate::arena::BLOCK_PAGE;
+    use wz_session_core::bounded::ARENA_ALIGN;
+
+    let mut end = ROWS_END_BYTES;
+    #[cfg(wz_pushes_apart)]
+    {
+        let list = super::push::published::NamedRows::<()>::SPAN;
+        let past = sum(&[
+            2 * list,
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
             #[cfg(wz_owners)]
             super::owners::LaterMarks::SPAN,
             #[cfg(wz_prepared_puts)]
             super::PREPARED_SPAN,
-        ];
-        let (mut bytes, mut left) = (0, spans);
-        while let Some((span, rest)) = left.split_first() {
-            bytes += *span;
-            left = rest;
+        ]);
+        let mut at = end;
+        while at + QUEUE_FRONT_BYTES <= BLOCK_PAGE {
+            let lists = at.wrapping_sub(past) & (BLOCK_PAGE - 1);
+            if lists + list + ARENA_ALIGN <= BLOCK_PAGE {
+                end = at;
+                break;
+            }
+            at += ARENA_ALIGN;
         }
-        bytes
-    };
+    }
+    assert!(
+        end >= ROWS_END_BYTES
+            && end + QUEUE_FRONT_BYTES <= BLOCK_PAGE
+            && end.is_multiple_of(ARENA_ALIGN),
+        "one page holds the rows' end and the queue's front"
+    );
+    end
+};
+
+impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
+    /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
+    /// row: a constant of the build.
+    #[cfg(wz_rows_apart)]
+    pub(super) const BYTES: usize = sum(&[
+        #[cfg(wz_owes_answers)]
+        (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
+        #[cfg(feature = "ticker")]
+        super::TickerRows::SPAN,
+        #[cfg(feature = "replay-cache")]
+        super::answered::WaitedRows::SPAN,
+        #[cfg(wz_pushes_apart)]
+        (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
+        #[cfg(wz_plans)]
+        super::plan::PlanRows::SPAN,
+        #[cfg(wz_owners)]
+        super::owners::LaterMarks::SPAN,
+        #[cfg(wz_prepared_puts)]
+        super::PREPARED_SPAN,
+    ]);
 
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.

@@ -298,6 +298,8 @@ mod query;
 // The rows of the engine's own tables, which no open writes.
 #[cfg(wz_engine_tables)]
 mod table_rows;
+#[cfg(all(wz_rows_apart, wz_queues_parted, wz_face_spans))]
+pub(crate) use table_rows::{QUEUE_FRONT_BYTES, ROWS_END_BYTES};
 
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
@@ -11659,8 +11661,8 @@ pub(crate) struct OpenHolds {
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// How far into the session's block its arena starts, past the state and the engine
-    /// (`crate::image::arena_at`): what the links' buffers are placed in a page by.
-    #[cfg(wz_links_lent)]
+    /// (`crate::image::arena_at`): what the rows a first link writes are placed in a page by.
+    #[cfg(feature = "host-pages")]
     pub(crate) arena_at: usize,
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
@@ -11752,6 +11754,16 @@ const OPEN_ROWS_MOST: usize = 2656;
 /// anyway (docs/size/steps/tables-at-open.md, section 6.11).
 #[cfg(all(feature = "host-pages", wz_queues_parted, wz_face_spans))]
 const PROGRAM_ROW_MOST: usize = 624;
+
+/// The most pages of its block the open of a session of one face and its first link write, by its
+/// links of zenoh-pico's batch: those from the block's start to the front of the face's row, and the
+/// two later rows meet in ([`ArenaPlan::place_on_pages`]).
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_MOST: usize = 9;
+
+/// The batch those links advertise.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_BATCH: u16 = 2048;
 
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
 /// count `counts`, whose engine holds `holds`: the records of the transport's tables, the faces'
@@ -11847,8 +11859,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         plan.lay_program_rows(links);
     }
     // The head is whole, so what lies past it is placed by its length.
-    #[cfg(wz_links_lent)]
-    plan.place_link_buffers(holds.arena_at);
+    #[cfg(feature = "host-pages")]
+    plan.place_on_pages(
+        holds.arena_at,
+        #[cfg(wz_rows_apart)]
+        holds.engine_rows,
+        #[cfg(wz_rows_apart)]
+        table_rows::PAGE_END,
+    );
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -15689,6 +15707,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     };
 
+    /// Holds the pages the open of a session and of its first link write to [`OPEN_PAGES_MOST`],
+    /// where the block's pages are the system's, for a session that dials one endpoint and one
+    /// that listens on one for one face, and what of them lies past the faces' rows to one page for
+    /// each run of it: read off the layout as the open lays it out, so a row that pushes one over a
+    /// page's end, or the open's own past its last page, fails the build. A build whose limits
+    /// admit no such session, or no such batch, opens none.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const OPEN_PAGES_HELD: () = {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let shapes = [
+            crate::arena::PlanShape::dial_only(1, OPEN_PAGES_BATCH, &policy),
+            #[cfg(feature = "listen")]
+            crate::arena::PlanShape::listening(0, 1, 1, OPEN_PAGES_BATCH, &policy),
+        ];
+        let holds = Self::open_holds(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<L, LinkCount>(),
+            Self::RUNTIME_BYTES,
+        );
+        let limits = LaidLimits::of(&SessionLimits::BUILD);
+        let mut left: &[crate::arena::PlanShape] = &shapes;
+        while let Some((shape, rest)) = left.split_first() {
+            let mut plan = ArenaPlan::vacant();
+            if lay_out_open(&mut plan, &holds, *shape, limits, &CountedRows::BUILD).is_ok() {
+                let front = direct::DirectFace::<L, C, Abi>::MADE_BYTES;
+                assert!(
+                    front <= crate::arena::BLOCK_PAGE,
+                    "a face's row is made in a page"
+                );
+                match plan.laid().opened_pages(holds.arena_at, front) {
+                    // A difference, not an assertion: the compiler states both numbers.
+                    Some(pages) => _ = OPEN_PAGES_MOST - pages,
+                    None => panic!("what a first link writes past its face's row passes a page"),
+                }
+            }
+            left = rest;
+        }
+    };
+
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
     /// its links of the shape `links` ask of it, their cells, their queues and their wake, its
     /// faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds
@@ -15703,7 +15759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
-            #[cfg(wz_links_lent)]
+            #[cfg(feature = "host-pages")]
             arena_at: Self::arena_at(),
             runtime,
             #[cfg(feature = "link-admission")]
@@ -17854,7 +17910,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(wz_links_lent)]
+    #[cfg(feature = "host-pages")]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }

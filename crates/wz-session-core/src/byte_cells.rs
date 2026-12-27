@@ -256,6 +256,27 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// as any copy of the counted table or any buffer it lends.
     pub unsafe fn within(cells: NonNull<u8>, count: usize, size: usize) -> Option<Self> {
         let stride = Self::stride_for(size)?;
+        // SAFETY: the caller's, the cells one after another.
+        unsafe { Self::apart(cells, count, size, stride) }
+    }
+
+    /// [`Self::within`] with each cell `stride` bytes past the one before, a whole number of heads
+    /// and no fewer than [`Self::stride_for`] the buffers: what lies between two cells is
+    /// another's. `None` as there.
+    ///
+    /// # Safety
+    /// As [`Self::within`] for those cells and no byte between them.
+    pub unsafe fn apart(
+        cells: NonNull<u8>,
+        count: usize,
+        size: usize,
+        stride: usize,
+    ) -> Option<Self> {
+        debug_assert!(
+            Self::stride_for(size).is_none_or(|cell| cell <= stride)
+                && stride.is_multiple_of(CELL_HEAD),
+            "a cell holds a head and a buffer"
+        );
         (size != 0).then_some(Self {
             cells,
             size,
@@ -308,7 +329,7 @@ impl<F: CellFlag> CountedByteCells<F> {
         // nothing reads it now.
         unsafe {
             addr_of_mut!((*head.as_ptr()).room)
-                .write(self.stride.wrapping_sub(CELL_HEAD) | RECEIVE_CELL)
+                .write((self.size.wrapping_add(HEAD_MASK) & !HEAD_MASK) | RECEIVE_CELL)
         };
         Some(CountedBuf {
             head,
@@ -1506,6 +1527,31 @@ mod tests {
             };
             assert!(refused.is_none(), "buffers of {size} bytes");
         }
+    }
+
+    /// A counted table whose cells lie apart lends each buffer where its stride says, the bytes
+    /// between two of them found in no buffer, and a claimed one's head names its own cell's room
+    /// and not the stride. Turned red by a buffer lent beside the first, by a room of the stride's
+    /// length, or by an address between two cells found in one.
+    #[test]
+    fn a_counted_tables_cells_may_lie_apart() {
+        let mut memory = Aligned([0; 96]);
+        let at = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: two cells of a head and 16 bytes, 64 bytes apart, aligned to 16 and zero, all in
+        // this frame, which outlives the table and every claim of it.
+        let table = unsafe { CountedByteCells::<Cell<bool>>::apart(at, 2, 16, 64) }
+            .expect("buffers of bytes");
+        let (first, second) = (table.claim().unwrap(), table.claim().unwrap());
+        let offset = |buf: &CountedBuf| buf.as_slice().as_ptr() as usize - at.as_ptr() as usize;
+        assert_eq!((offset(&first), offset(&second)), (16, 80));
+        // SAFETY: the head lies in `memory`, which outlives every holder.
+        assert_eq!(unsafe { second.head().as_ref() }.room, 16 | RECEIVE_CELL);
+        assert_eq!(
+            table.head_of(second.as_slice().as_ptr()),
+            Some(second.head())
+        );
+        assert_eq!(table.head_of(at.as_ptr().wrapping_add(40)), None);
+        assert!(table.claim().is_none(), "both are held");
     }
 
     /// A counted table is made over zero memory as it lies: its making writes no head, so a page
