@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two defects of the C library's packages. A program of the single-threaded library compiled as ISO C did not build against the packaged headers: zenoh-pico's Unix header types its clock as the system's timespec and includes only sys/time.h, whose glibc copy defines that type under the compiler's extensions alone. The one place that stages zenoh-pico's headers for a package now includes time.h there, and the package's notice names the change. And the Windows type check and DLL check left out the patches of the build they check, so a profile that fills the package's slot would have been checked with the tree's empty slot; they take the build's patches now, and a link composed without stating them is refused by its call.
+'''
+changes = '''
+- the packaged unix.h includes time.h and says it is changed; a pin whose header takes its clock from elsewhere is refused
+- the headers of both release arms are compiled with -std=c11 in the upstream-programs selftest, with zenoh-pico's own header as the control
+- type_check_commands, dll_check_commands and release_link_commands take a build's patches with no default
+- the DLL reproducibility check reads the three values its link returns, where it read two and ended at its first link
+'''
+verification = '''
+- pico_windows_package.py --selftest and --check: exit 0; pico_upstream_programs.py --selftest: 522 of 522 arms
+- -std=c11 over the staged headers: the single-threaded arm was refused before the change and is accepted after it; the multi-threaded arm is accepted in both
+- the exit of each static gate is 0; land_preflight --tip: exit 0
+- the Windows type check, the DLL check and the DLL reproducibility check were not run
+'''
+carry = '''
+- the packaged headers still do not build as C99 in the single-threaded arm, which ISO C99 gives no timespec
+'''
