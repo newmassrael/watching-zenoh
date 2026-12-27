@@ -85,6 +85,20 @@ pub(crate) unsafe fn kept<T: Copy + Send + Sync + 'static>(
     Some((value, numbers))
 }
 
+/// How many bytes [`keep_text`] takes of a room for a text of `text` bytes, a `T` and `numbers`
+/// numbers; `None` for more than are counted.
+pub const fn text_bytes<T: 'static>(text: usize, numbers: usize) -> Option<usize> {
+    let head = size_of::<[usize; 2]>().saturating_add(size_of::<TypeId>());
+    let beside = head.saturating_add(size_of::<T>());
+    match numbers.checked_mul(size_of::<usize>()) {
+        Some(numbers) => match numbers.checked_add(beside) {
+            Some(past) => text.checked_add(past),
+            None => None,
+        },
+        None => None,
+    }
+}
+
 /// Keep `text` whole in `room`, with `value` and `numbers` past it, for [`text_kept`] to know it by:
 /// `None` where the room is short for them, which leaves nothing in it to be read.
 pub fn keep_text<T: Copy + Send + Sync + 'static>(
@@ -178,11 +192,7 @@ mod tests {
     /// red by a write that is not checked against the room's end.
     #[test]
     fn a_short_room_keeps_nothing() {
-        let needs = size_of::<[usize; 2]>()
-            + 6
-            + size_of::<TypeId>()
-            + size_of::<Value>()
-            + 2 * size_of::<usize>();
+        let needs = text_bytes::<Value>(6, 2).expect("counted");
         let mut whole = room::<256>();
         for bytes in 0..needs {
             let short = whole.get_mut(..bytes).expect("within the room");

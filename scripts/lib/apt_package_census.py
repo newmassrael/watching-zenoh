@@ -1127,7 +1127,10 @@ def code_only(text: str) -> str:
 # `libxml2-dev` of jobs that build nothing of it. So a Python file is read
 # as the text it RUNS (`python_run_text`): its code, each string of one word as it
 # is written (an argument list's item, `"scripts/land.sh"`, `"wz-capi-c"`), and of
-# a string of several words only the commands it opens (`command_segments`).
+# a string of several words only the commands it opens (`command_segments`). A table
+# of paths the file only looks others up in runs none of them (`_compared_tables`):
+# `size_inputs.LEFT_OUT` names the scripts no image is built from, and each of them
+# was read as run by whatever job reads an image's inputs.
 SCRIPT_PATH = re.compile(r"scripts/([A-Za-z0-9_./-]+\.(?:sh|py))")
 _COMMAND_START = re.compile(r"(?:^|&&|\|\||[;|(\x60]|\$\()[ \t]*", re.M)
 # The programs whose calls this census reads (cargo, cmake, a script and what
@@ -1155,11 +1158,47 @@ def command_segments(text: str) -> list[str]:
     return got
 
 
+@functools.lru_cache(maxsize=None)
+def _constants_named_elsewhere() -> frozenset[str]:
+    """The constants a Python file below scripts/ reads of another: `module.NAME`, or a name an import takes."""
+    named: set[str] = set()
+    for path in sorted((ROOT / "scripts").rglob("*.py")):
+        text = code_only(path.read_text(encoding="utf-8", errors="replace"))
+        named.update(re.findall(r"\w\.([A-Z_][A-Z0-9_]*)\b", text))
+        for taken in re.findall(r"^[ \t]*from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)", text, re.M):
+            named.update(re.findall(r"\w+", taken))
+    return frozenset(named)
+
+
+def _compared_tables(tree: ast.Module) -> list[ast.expr]:
+    """The literal tables of strings a module gives a constant's name and does nothing with but ask whether another
+    text is in one, or begins or ends with one. A name another file reads is none: what is done with it is not seen
+    here, and a table taken for run only keeps a package."""
+    tables: dict[str, list[ast.expr]] = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and node.value.elts
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.value.elts)):
+            tables.setdefault(node.targets[0].id, []).append(node.value)
+    asked: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            asked.update(id(of) for op, of in zip(node.ops, node.comparators) if isinstance(op, (ast.In, ast.NotIn)))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in ("startswith", "endswith") and len(node.args) == 1):
+            asked.add(id(node.args[0]))
+    used = {node.id for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in asked}
+    looked_up = {node.id for node in ast.walk(tree) if id(node) in asked and isinstance(node, ast.Name)}
+    return [table for name, given in tables.items()
+            if name in looked_up and name not in used and name not in _constants_named_elsewhere() for table in given]
+
+
 def python_run_text(source: str) -> str:
     """What the Python file `source` runs, as text the arms read; see above.
 
-    Comments, bare string statements and every string inside a selftest's
-    function are blanked; a string of several words keeps only its commands, in
+    Comments, bare string statements, every string of a table only looked up in
+    (`_compared_tables`) and every string inside a selftest's function are blanked; a string of several words keeps only its commands, in
     the quotes it had. A file that does not parse is read as a shell file is,
     which can only keep a package.
     """
@@ -1192,6 +1231,7 @@ def python_run_text(source: str) -> str:
             visit(child, fixtures)
 
     visit(tree, False)
+    blank.update(id(entry) for table in _compared_tables(tree) for entry in table.elts)
     # (row, start col, end row, end col, replacement), in characters
     edits: list[tuple[int, int, int, int, str]] = []
     for node in strings:
@@ -2202,6 +2242,8 @@ def measure_bindgen_free(job: str) -> int:
 
 def selftest() -> int:
     """Drive `bindgen_free_findings` and `COMPILE_VERB` over fixtures, both ways."""
+    from unittest import mock
+
     failures: list[str] = []
 
     def expect(label: str, got: list[str], needle: str | None) -> None:
@@ -2309,6 +2351,20 @@ def selftest() -> int:
     got = sorted(followed_scripts("lib/x.py", py))
     if got != ["argv.sh", "built.sh", "chained.sh", "lib/cmd.py"]:
         failures.append(f"a Python file's calls read as {got!r}")
+    # Red if a path is followed for being compared with, or if one is lost that is handed on: run, or read by another file.
+    table = 'SKIPPED_HERE = ("scripts/a.sh",\n                "scripts/b.sh")\n'
+    for said, use, want in (
+            ("only looked up in", "def f(p):\n    return p not in SKIPPED_HERE and not p.startswith(SKIPPED_HERE)\n", []),
+            ("run too", "def f(p):\n    return p in SKIPPED_HERE or subprocess.run(SKIPPED_HERE)\n", ["a.sh", "b.sh"]),
+            ("looked up in by nothing", "", ["a.sh", "b.sh"])):
+        got = sorted(followed_scripts("lib/x.py", table + use))
+        if got != want:
+            failures.append(f"a table {said} reads as {got!r}")
+    with mock.patch.dict(globals(), _constants_named_elsewhere=lambda: frozenset({"SKIPPED_HERE"})):
+        if followed_scripts("lib/x.py", table + "def f(p):\n    return p in SKIPPED_HERE\n") != ["a.sh", "b.sh"]:
+            failures.append("a table whose name another file reads is not followed")
+    if "HOSTED_WORKFLOWS" not in _constants_named_elsewhere():
+        failures.append("the constants one file reads of another are not found")
     if followed_scripts("lib/broken.py", "def (:\n  run scripts/kept.sh\n") != ["kept.sh"]:
         failures.append("a Python file that does not parse was not read whole")
     if followed_scripts("x.sh", "# scripts/no.sh\necho scripts/yes.sh\n") != ["yes.sh"]:

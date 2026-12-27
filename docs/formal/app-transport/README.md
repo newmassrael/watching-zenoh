@@ -215,7 +215,7 @@ python3 scripts/lib/tlaps_proofs.py --module AppTransportRefStepConnected   # on
 bx --explain-versions --tool tlaps     # the prover each machine holds
 ```
 
-The prover is the TLAPS of SCE's toolchain (`tlaps` in `vendor/sce/sce-build/src/formal/toolchain.json`),
+The prover is the TLAPS of SCE's toolchain (`tlaps` in `vendor/sce/tools/formal/toolchain.json`),
 built by SCE's installer at `~/.local/tlaps/<version>` (`[platform.linux.tools.tlaps]` of bx.toml).
 `scripts/lib/tlaps_proofs.py` takes it and the z3 of its build from that place alone, never a
 `tlapm` or `z3` on PATH, which no pin names; where it is absent the run gives no verdict. It runs
@@ -327,7 +327,7 @@ A design note, 2026-12-10: whether the modules of `proof/` can become a `theorem
 formal judge (SCE ADR 0179: the judge generates one module per action from a declared invariant,
 assumptions and lemmas, runs tlapm on each, refuses an `OMITTED` or an `AXIOM`, and records the
 count of obligations proved), read against the SCE revision wz pins (`vendor/sce`,
-`sce-build/src/formal/theorems.rs`, `tlaps_skeleton.rs`, `tlaps.rs`). Not built.
+`sce-build/crates/formal/src/formal/theorems.rs`, `tlaps_skeleton.rs`, `tlaps.rs`). Not built.
 
 **What maps as it is.** `Assumptions` of `AppTransportProofBase.tla` is the one assumptions
 module (`assumptions`, its fact `Assumptions`), and no module holds an `AXIOM` or an `OMITTED`.

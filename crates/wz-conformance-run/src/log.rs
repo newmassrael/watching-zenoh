@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use sce_rust_runtime::json::{self, Value};
 use sce_rust_runtime::test::{
-    canonical, Configuration, Instant, TestLogEvent, TestLogRecord, TEST_LOG_SCHEMA,
+    canonical, Configuration, TestLogEvent, TestLogRecord, TEST_LOG_SCHEMA,
 };
 use wz_conformance_lt::clock::instant_of;
 use wz_conformance_lt::tap::{Crossed, Direction, TapSpan};
@@ -60,25 +60,57 @@ pub(crate) fn head(
     line(&Value::Object(members))
 }
 
-/// One line of a log, its message's octets, and why a send of it was not carried
-/// ([`LogRecord`]).
-pub(crate) type Line = (String, Option<TapSpan>, Option<String>);
+/// One line of a log, made: what a [`LogRecord`] lends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub(crate) json: String,
+    pub(crate) octets: Option<TapSpan>,
+    pub(crate) unsent: Option<String>,
+}
 
-/// The lines of `records` up to the instant `until`, if the run was stopped at one, each with
-/// where its message crossed or why it did not.
+impl Line {
+    /// The line of a record whose message is of no crossing.
+    pub(crate) fn uncrossed(record: &TestLogRecord) -> Self {
+        Self::of(record, None)
+    }
+
+    fn of(record: &TestLogRecord, crossed: Option<&Crossed>) -> Self {
+        Line {
+            json: line(&record.to_value()),
+            octets: crossed.and_then(|crossed| crossed.octets.clone()),
+            unsent: crossed.and_then(|crossed| crossed.unsent.as_ref().map(ToString::to_string)),
+        }
+    }
+}
+
+/// Finds where the message of each record of a run crossed.
 ///
-/// A record names the port of a component, and what crossed (`crossed`) names a system port; the
-/// mappings of `configuration` join them. The messages of one system port cross in one order,
-/// which is the order of the records of them, so the n-th record of a direction is the n-th
-/// crossing. A message received is one detected before, in the order of the port's queue.
-pub(crate) fn lines(
-    records: &[TestLogRecord],
-    until: Option<Instant>,
-    configuration: &Configuration,
-    crossed: &[Crossed],
-) -> Vec<Line> {
-    let mut counts: BTreeMap<(&str, &'static str), usize> = BTreeMap::new();
-    let mut crossing_of = |event: &TestLogEvent| {
+/// A record names the port of a component, and what crossed names a system port; the mappings of
+/// the configuration join them. The messages of one system port cross in one order, which is the
+/// order of the records of them, so the n-th record of a direction is the n-th crossing. A message
+/// received is one detected before, in the order of the port's queue.
+pub(crate) struct Lines {
+    configuration: Configuration,
+    /// How many records of each kind there were of a message of each system port.
+    counts: BTreeMap<(String, &'static str), usize>,
+}
+
+impl Lines {
+    pub(crate) fn of(configuration: Configuration) -> Self {
+        Lines {
+            configuration,
+            counts: BTreeMap::new(),
+        }
+    }
+
+    /// Whether `event` is of a message the run hands its system adapter.
+    pub(crate) fn leaves(&self, event: &TestLogEvent) -> bool {
+        let of = self.crosses(event);
+        of.is_some_and(|(_, direction)| direction == Direction::ToImplementation)
+    }
+
+    /// The system port the message of `event` crosses at, and its direction.
+    fn crosses(&self, event: &TestLogEvent) -> Option<(&str, Direction)> {
         let (component, port, direction) = match event {
             TestLogEvent::MessageSent {
                 component, port, ..
@@ -91,37 +123,34 @@ pub(crate) fn lines(
             } => (component, port, Direction::FromImplementation),
             _ => return None,
         };
-        let (_, system_port) = configuration
-            .mappings
-            .iter()
+        let mut mappings = self.configuration.mappings.iter();
+        let (_, system_port) = mappings
             .find(|(endpoint, _)| (&endpoint.component, &endpoint.port) == (component, port))?;
-        let count = counts.entry((system_port, event.kind())).or_default();
+        Some((system_port, direction))
+    }
+
+    /// The line of `record`, the next one of the run, with `crossed` what crossed until now.
+    pub(crate) fn line(&mut self, record: &TestLogRecord, crossed: &[Crossed]) -> Line {
+        let Some((port, direction)) = self.crosses(&record.event) else {
+            return Line::uncrossed(record);
+        };
+        let port = port.to_string();
+        let mut of_port = crossed
+            .iter()
+            .filter(|crossed| (crossed.port.as_str(), crossed.direction) == (&port, direction));
+        let count = self.counts.entry((port.clone(), record.event.kind()));
+        let count = count.or_default();
         let nth = *count;
         *count += 1;
-        crossed
-            .iter()
-            .filter(|crossed| (&crossed.port, crossed.direction) == (system_port, direction))
-            .nth(nth)
-    };
-    records
-        .iter()
-        .take_while(|record| until.is_none_or(|until| record.at <= until))
-        .map(|record| {
-            let crossed = crossing_of(&record.event);
-            (
-                line(&record.to_value()),
-                crossed.and_then(|crossed| crossed.octets.clone()),
-                crossed.and_then(|crossed| crossed.unsent.as_ref().map(ToString::to_string)),
-            )
-        })
-        .collect()
+        Line::of(record, of_port.nth(nth))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
 
-    use sce_rust_runtime::test::{Endpoint, Verdict};
+    use sce_rust_runtime::test::Endpoint;
     use wz_conformance_lt::fault::{Fault, Unsent};
 
     use super::*;
@@ -223,8 +252,12 @@ mod tests {
             TestLogEvent::TestCaseStarted,
         ];
         let records = events.map(|event| TestLogRecord { at: 1, event });
-        let lines = lines(&records, None, &configuration(), &crossed);
-        let unsent = lines.iter().map(|(_, _, unsent)| unsent.as_deref());
+        let mut lines = Lines::of(configuration());
+        let lines: Vec<Line> = records
+            .iter()
+            .map(|record| lines.line(record, &crossed))
+            .collect();
+        let unsent = lines.iter().map(|line| line.unsent.as_deref());
         let refused = "system port link: a send after the implementation ended the link";
         assert_eq!(
             unsent.collect::<Vec<_>>(),
@@ -242,7 +275,7 @@ mod tests {
             ],
             "the one send that was not carried says so"
         );
-        let spans: Vec<Option<TapSpan>> = lines.into_iter().map(|(_, span, _)| span).collect();
+        let spans: Vec<Option<TapSpan>> = lines.into_iter().map(|line| line.octets).collect();
         assert_eq!(
             spans,
             [
@@ -259,24 +292,6 @@ mod tests {
             ],
             "a send that was not carried, one on an unmapped port and one past what crossed \
              have none"
-        );
-    }
-
-    #[test]
-    fn the_log_of_a_stopped_run_ends_at_the_instant_it_was_stopped() {
-        let records = [0, 5, 6].map(|at| TestLogRecord {
-            at,
-            event: TestLogEvent::TestCaseEnded {
-                verdict: Verdict::Pass,
-            },
-        });
-        let kept = |until| lines(&records, until, &configuration(), &[]);
-        assert_eq!(kept(None).len(), 3);
-        let stopped = kept(Some(5));
-        assert_eq!(stopped.len(), 2);
-        assert_eq!(
-            stopped[1].0,
-            r#"{"at":"5","kind":"test-case-ended","verdict":"pass"}"#
         );
     }
 }

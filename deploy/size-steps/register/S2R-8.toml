@@ -1,0 +1,17 @@
+title = "an answer is left by the read of its kind"
+design = "docs/size/steps/session2-stack.md"
+section = "9.28"
+status = "branch"
+branch = "s2r8b-1227"
+change = "I55f84c9da2c2d40b0f12692d22a27290c940bab0"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the lines an asking session runs and by the images, which are read after the step and
+# recorded here. It is to pay what S2Q-16 and S2A-1 left.
+deletes = [
+    "AskPlace::leave as one body of every kind left",
+    "the record laid in the room with no ask, and the body of nothing laid in an ask",
+]
+adds = ["AskPlace::leave_request", "ReplyAsk::body"]
+after = ["S2Q-16"]

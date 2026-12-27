@@ -11,6 +11,10 @@ use crate::result::Z_OK;
 use alloc::format;
 use alloc::string::String;
 
+/// The bytes of a value that reaches what a config of no value keeps, in whichever page: the end of
+/// the second page past its place at the furthest.
+const PAST_ANY: usize = 8192;
+
 /// A document of no dictionary that states a limit, a transport and an address, `of` in a member's
 /// place of its text so that no other test's is the same.
 fn plain(of: &str) -> String {
@@ -83,19 +87,29 @@ fn a_text_one_letter_apart_is_not_known() {
 /// over a document the process still names.
 #[test]
 fn values_that_reach_the_document_end_it() {
-    let text = plain("values");
+    // Two of unlike lengths: one that fills its page to the end leaves no value room before it.
+    let texts = [plain("values"), plain(&"values ".repeat(12))];
     let insert = |config: &mut Config, bytes: usize| {
         let value = "7".repeat(bytes);
         let state = config.state_mut();
         assert_eq!(state.insert(Z_CONFIG_SESSION_ZID_KEY, &value), Z_OK);
     };
-    let known = |again: &mut Config| kept::in_place(again.state_mut(), text.as_bytes());
-    assert!(after(&text, |read| insert(read, 40), known));
-    for _ in 0..64 {
+    // Whichever of the pools' slots a config lies in, one of the two leaves the value its room.
+    let left = (0..1 << 16).any(|_| {
+        texts.iter().any(|text| {
+            let mut read = Config::new();
+            assert_eq!(read.document(text), Z_OK);
+            insert(&mut read, 40);
+            drop(read);
+            kept::in_place(Config::new().state_mut(), text.as_bytes())
+        })
+    });
+    assert!(left);
+    for text in texts.iter().cycle().take(64) {
         let mut read = Config::new();
-        assert_eq!(read.document(&text), Z_OK);
-        insert(&mut read, 2048);
-        assert!(!read.knows(&text));
+        assert_eq!(read.document(text), Z_OK);
+        insert(&mut read, PAST_ANY);
+        assert!(!read.knows(text));
     }
 }
 
@@ -105,7 +119,7 @@ fn values_that_reach_the_document_end_it() {
 fn a_copy_over_the_place_ends_the_document() {
     let text = plain("copy");
     let mut wide = Config::new();
-    let value = "7".repeat(2048);
+    let value = "7".repeat(PAST_ANY);
     let state = wide.state_mut();
     assert_eq!(state.insert(Z_CONFIG_SESSION_ZID_KEY, &value), Z_OK);
     for _ in 0..64 {
@@ -116,7 +130,7 @@ fn a_copy_over_the_place_ends_the_document() {
     }
 }
 
-/// A document past the room of what is kept, one of a config whose values reach that room, and one
+/// A document past the room of what is kept, one of a config whose values leave it none, and one
 /// that states a key of a config's is read each time. Turned red by any of them kept.
 #[test]
 fn a_document_that_is_not_kept_is_read_each_time() {
@@ -129,7 +143,7 @@ fn a_document_that_is_not_kept_is_read_each_time() {
     }
     let text = plain("filled");
     let mut filled = Config::new();
-    let value = "7".repeat(2048);
+    let value = "7".repeat(wz_session_core::caps::CONFIG_TEXT_BYTES - 64);
     let state = filled.state_mut();
     assert_eq!(state.insert(Z_CONFIG_SESSION_ZID_KEY, &value), Z_OK);
     assert_eq!(filled.document(&text), Z_OK);
