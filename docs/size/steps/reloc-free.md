@@ -1580,11 +1580,12 @@ the whole line is gone.
   `prepare_over` 912 and `assemble_stated` 992 (M, `892e2b20e2e`). What the engine is made of now
   lies apart from what the session states, each in the open's room; the engine is prepared in a
   frame that returns before the assembly's stands. The deepest chain of a first session in one
-  thread was 2,840 B plain, 3,000 with a listed set and 3,096 of a composed one (M); about 2,250,
-  2,400 and 2,500 are left (E, the new frame's own size taken as 400 and not measured).
+  thread was 3,000 B with a watch and 3,096 of a composed one, and a second session's 3,000 with a
+  listed set (M, `eeb0180ee93`); 2,840, 2,936 and 2,840 are left (M, `65297e2cefd`), the new
+  frame being 832.
   An open whose endpoints are all tcp, with one listener at most and nothing stated that an open
   judges, asks the gossip of its role and its tables alone, and no longer enters `read_asked`:
-  33 lines and 302 instructions (M), about 28 and 270 of them saved (E).
+  17 lines and 176 instructions (M, `eeb0180ee93`), about 13 and 150 of them saved (E).
 - **RP-1, a paced replay's next turn is its face's alone.** The turn's instant lay in the face's row
   and again in the session's ledger, so each paced turn was preceded by a look that found nothing
   and followed by a bookkeeping that had none to do. The face's row now takes its own turn at its
