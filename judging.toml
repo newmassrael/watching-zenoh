@@ -1,0 +1,13 @@
+value = "e6a7b2bbbfa5194cc1511dad6921fc3edc582d9f"
+at = 1798339569
+
+[[prefixes]]
+items = [4907]
+verdict = "fail"
+said = "compile:wz-capi-pico-lib: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "compile:wz-capi-pico-lib"
+state = "fail"
+exit = 1
+tail = ["21871 | let ids = OwnIds::any();", "| ^^^^^^ use of undeclared type `OwnIds`", "For more information about this error, try `rustc --explain E0433`.", "warning: `wz-capi-coop` (lib) generated 1 warning", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error; 1 warning emitted", "preflight: first error: error[E0433]: cannot find type `OwnIds` in this scope --> crates/wz-capi-coop/src/engine.rs:21871:19"]
