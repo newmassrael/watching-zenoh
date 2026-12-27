@@ -54,6 +54,18 @@ pub enum ReadTaskStartRefused {
     Stopping,
 }
 
+impl ReadTaskStartRefused {
+    /// What an open makes of its start of the read task: a session its links ended as it opened is
+    /// handed over closed, as one whose link is lost a moment later is, and any other refusal is
+    /// the open's.
+    pub fn of_an_open(started: Result<(), Self>) -> Result<(), Self> {
+        match started {
+            Err(Self::Closed) => Ok(()),
+            started => started,
+        }
+    }
+}
+
 /// Why a stop of the read task did not end it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadTaskStopRefused {
@@ -452,6 +464,27 @@ pub trait DrivenOwner: Send + 'static {
 mod tests {
     use super::*;
     use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// An open hands over a session its links ended as it opened, closed as it is, and is refused
+    /// by every other refusal of its start. Turned red by an open that answers a closed one as
+    /// refused.
+    #[test]
+    fn an_open_hands_over_a_session_its_links_ended() {
+        for (started, opened) in [
+            (Ok(()), Ok(())),
+            (Err(ReadTaskStartRefused::Closed), Ok(())),
+            (
+                Err(ReadTaskStartRefused::NoThread),
+                Err(ReadTaskStartRefused::NoThread),
+            ),
+            (
+                Err(ReadTaskStartRefused::CalledFromReadTask),
+                Err(ReadTaskStartRefused::CalledFromReadTask),
+            ),
+        ] {
+            assert_eq!(ReadTaskStartRefused::of_an_open(started), opened);
+        }
+    }
 
     /// An engine that runs its session on a thread of its own: it says nothing of a step.
     struct SelfDriven {

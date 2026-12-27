@@ -8284,14 +8284,10 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
 unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
     #[cfg(feature = "multi-thread")]
     if opening.start_read_task && !opening.starts_later() {
-        // A session its links ended as it opened is handed over closed, as one whose link is lost
-        // a moment later is.
-        let code = match session_handle(z_session_loan_mut(zs))
-            .map_or(Ok(()), |handle| handle.drive.start_read_task())
-        {
-            Err(ReadTaskStartRefused::Closed) => Z_OK,
-            started => read_task_start_code(started),
-        };
+        let code = read_task_start_code(ReadTaskStartRefused::of_an_open(
+            session_handle(z_session_loan_mut(zs))
+                .map_or(Ok(()), |handle| handle.drive.start_read_task()),
+        ));
         if code != Z_OK {
             return code;
         }
