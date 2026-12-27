@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A write filter is judged for the first that asks
+
+A publisher's declaration moved the count the write filters' verdicts are kept by, so letting go of the session judged the new filter and wrote its word, though nothing had asked for it. A declaration now writes no word and moves no count: a filter with no word is one nobody has asked about, and it is judged at its first put or at the first question of whether it holds back, by any hold that moves what the verdicts are read off, and before what a lost link's peer declared goes. zenoh-pico reads its filter at the put too (vendor/zenoh-pico/src/api/api.c @ `!_z_write_filter_active(&pub->_filter)`). No state is added. The first put pays for the judging once, so a declaration and its first put together cost what they did.
+
+A put kept for the session's groups stands through another filter's declaration. Its verdict was answered before that filter stood and is its own publisher's alone, so a filter declared beside it speaks for the puts after it. zenoh-pico sends such a put as well, as each publisher reads the context of its own filter.
+'''
+changes = '''
+- A publisher's or a querier's declaration no longer judges its write filter; its first put, or a program that asks whether the filter holds back, does
+- A put that may be dropped does not wait for the session to be judged in: it finds it free or goes the general way
+- The loss of a link has the filters nothing asked for judged before what the link's peer declared goes, so a session that refuses a write no link takes keeps the answer of its last link
+- A test holds that a put kept for the groups is sent though another publisher's filter was declared since
+'''
+verification = '''
+- On 21a8451786a, whose code 2e7f6c12b36 holds unchanged but for one test: the named tests of the area, cargo test -p wz-capi-coop --lib, the default form, 291 ran, none failed; with WZ_COOP_VALUE_LOCKS=off, 293 ran, none failed; the one-link form (std,push,query,queryable,liveliness-get,shared-key-ids), 343 ran, none failed; the one-thread form, 421 ran, none failed; all features, 1255 ran, 1252 passed and three failed
+- Of the three, tests::group::a_put_kept_for_the_groups_stands_through_another_filters_declaration expected the new filter to hold back a put, where the group of the test is told of entities alone and no filter asks it; 2e7f6c12b36 corrects it, and there the three tests a_put_kept_for_the_groups ran and passed, all features
+- The other two, tests::gossip::a_node_told_of_is_dialled_at_its_next_locator_once_where_a_dial_ends and tests::router_role::node_autoconnect::a_peer_node_dials_the_peer_its_router_names_at_each_locator_once, fail alone on main at 3c5f77ae827 too
+- On 21a8451786a: the named tests of the area, cargo test -p wz-session-core --lib, all features, 1337 ran, none failed; with tx-lend-only, 1295 ran, none failed
+- On 21a8451786a: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form, all features, the one-thread form and the one-link form; wz-session-core in its default form and all features
+- On 2e7f6c12b36: the static gates and the landing preflight, exit 0
+- Not run: the image size of 2e7f6c12b36; the instructions and the cache misses of the step; the whole suites; clippy of 2e7f6c12b36, which changes one expected value and a comment
+'''
+carry = '''
+- Judging a filter runs 531 instructions and touches up to 60 code lines on the profile build with threads (measured before the step); the step itself is not measured
+'''

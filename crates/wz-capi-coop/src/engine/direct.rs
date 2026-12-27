@@ -9357,6 +9357,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if self.is_group() {
             if !state.engine.released {
+                // As before a link's loss below.
+                state.judge_unasked(self.engine.published());
                 self.end_join(state, at);
             }
             return;
@@ -9489,6 +9491,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .losses_noted
                     .fetch_add(1, Ordering::Relaxed);
                 state.note_link_lost(at, cause);
+                // A filter nothing asked for its verdict yet is judged by what the link's peer
+                // declared before that goes: the session's writes are let on or held back by it as
+                // long as the session holds no other link (`Declarations::write_verdicts_at`).
+                state.judge_unasked(self.engine.published());
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
