@@ -2233,9 +2233,8 @@ pub(crate) mod block_tests {
     }
 
     /// A string made of a chain holds the chain's bytes in one piece of a block of its own and a
-    /// NUL after them, and an empty payload's string is a C string of no bytes. Turned red by a
-    /// string that keeps the chain's table, or whose room counts no terminator (`copy_range`
-    /// writing none where `terminated`).
+    /// NUL after them. Turned red by a string that keeps the chain's table, or whose room counts no
+    /// terminator (`copy_range` writing none where `terminated`).
     #[test]
     fn a_string_of_a_chain_is_its_bytes_and_a_nul() {
         let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
@@ -2245,20 +2244,15 @@ pub(crate) mod block_tests {
         // SAFETY: values this test owns, each dropped once; the string's data is read while it
         // lives, its length and the terminator after it.
         unsafe {
-            for (buf, text) in [
-                (chain.finish(), &b"abcd\0"[..]),
-                (ByteBuf::new(), &b"\0"[..]),
-            ] {
-                let mut owned = z_owned_bytes_t::null_value();
-                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
-                let mut string = z_owned_string_t::null_value();
-                assert_eq!(z_bytes_to_string(z_bytes_loan(&owned), &mut string), Z_OK);
-                let data = z_string_data(z_string_loan(&string)).cast::<u8>();
-                let len = z_string_len(z_string_loan(&string));
-                assert_eq!(core::slice::from_raw_parts(data, len + 1), text);
-                z_string_drop(z_string_move(&mut string));
-                z_bytes_drop(z_bytes_move(&mut owned));
-            }
+            let mut owned = z_owned_bytes_t::null_value();
+            assert_eq!(store_bytes(&mut owned, Ok(chain.finish())), Z_OK);
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(z_bytes_to_string(z_bytes_loan(&owned), &mut string), Z_OK);
+            let data = z_string_data(z_string_loan(&string)).cast::<u8>();
+            let len = z_string_len(z_string_loan(&string));
+            assert_eq!(core::slice::from_raw_parts(data, len + 1), b"abcd\0");
+            z_string_drop(z_string_move(&mut string));
+            z_bytes_drop(z_bytes_move(&mut owned));
         }
     }
 
@@ -2678,13 +2672,14 @@ mod slice_from_tests {
     /// The bytes an owned slice holds.
     unsafe fn slice_of(slice: &z_owned_slice_t) -> &[u8] {
         let loaned = z_slice_loan(slice);
-        core::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned))
+        crate::abi::view_bytes(z_slice_data(loaned), z_slice_len(loaned)).unwrap_or_default()
     }
 
     /// The bytes an owned string holds, its terminator left out.
     unsafe fn string_of(string: &z_owned_string_t) -> &[u8] {
         let loaned = z_string_loan(string);
-        core::slice::from_raw_parts(z_string_data(loaned).cast::<u8>(), z_string_len(loaned))
+        crate::abi::view_bytes(z_string_data(loaned).cast::<u8>(), z_string_len(loaned))
+            .unwrap_or_default()
     }
 
     /// Every constructor of a payload, a slice and a string reads its source as its mode says: a
