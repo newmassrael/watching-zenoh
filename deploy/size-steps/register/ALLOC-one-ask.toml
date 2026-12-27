@@ -1,0 +1,15 @@
+title = "an entity is put in its row by one ask, filled where it lies"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.17"
+status = "branch"
+branch = "entity-ask-1227"
+change = "I422c95c62b68fa00bfa1a61c6d1db5a6fa2974cb"
+families = ["open-close", "declare"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# Four steps on one branch: one shape of a refusal, what is told worked out by who tells it, one ask of
+# a write filter, and the open's elements declared in one frame. Judged on the sum of prepare, start and
+# links, and on each running declaration, which goes by the same bodies and may grow by nothing. Not
+# measured yet.
+deletes = ["own_key::RefusedAt", "own_key::Unnamed", "wz_capi_port::refusal", "publish_options::PublishStatement", "Made::says", "session_tables::FilterAsk"]
+after = ["ALLOC-start-builds"]

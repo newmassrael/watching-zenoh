@@ -38,8 +38,9 @@
 //!
 //! One supervisor may be called from several threads: each door runs under its lock. The time
 //! base and the loss closure run inside that lock, on the thread that polls (the task's, when one
-//! runs), so neither may call a door of its own supervisor; the payload a loss hands back is valid
-//! only during the call.
+//! runs), so neither may call a door of its own supervisor, but for
+//! `zext_stream_supervisor_stop_task` on that task, which is refused there; the payload a loss
+//! hands back is valid only during the call.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;

@@ -1135,6 +1135,12 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                     sn: head.sn,
                 },
             ));
+            // The gates stand where the Open seeded them, but the peer's first frame has been.
+            if crate::sn::GAPS_ARE_REACTED_TO {
+                read_for
+                    .actions
+                    .with_facts(|facts| facts.handshake.peer_initial_sn = None);
+            }
             return HeadAdmission::Dropped;
         }
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on

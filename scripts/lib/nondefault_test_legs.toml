@@ -8865,7 +8865,6 @@
 "wz-runtime-tokio:*:50964007 routing-router-hat" = ""
 "wz-runtime-tokio:*:50964007 routing-routes" = ""
 "wz-runtime-tokio:*:50964007 routing-token-tables" = ""
-"wz-runtime-tokio:*:50964007 runtime-tokio-uring" = ""
 "wz-runtime-tokio:*:50964007 runtime-zero-copy" = ""
 "wz-runtime-tokio:*:50964007 scouting-active" = ""
 "wz-runtime-tokio:*:50964007 scouting-responder" = ""

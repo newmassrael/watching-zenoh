@@ -133,9 +133,7 @@ use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallbac
 ))]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
-use wz_session_core::session_tables::own_key::{
-    Asking, DeclareSide, KeyStated, RefusedAt, RowAsk, Unnamed,
-};
+use wz_session_core::session_tables::own_key::{Asking, DeclareSide, FilterAsk, KeyStated, RowAsk};
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
@@ -7369,23 +7367,20 @@ fn router_among<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 #[inline(always)]
 fn filter_admitted<C>(
     entity: &RowAsk<'_, '_, C>,
-    not_taken: impl FnOnce(Unnamed) -> DeclareRefusal,
+    not_taken: impl FnOnce(Declined) -> DeclareRefusal,
 ) -> Result<(), DeclareRefusal> {
-    let RowAsk::WriteFilter {
-        plane, word, node, ..
-    } = entity
-    else {
+    let RowAsk::WriteFilter(ask) = entity else {
         return Ok(());
     };
     // A kind this build keeps no row of is refused at the entity, a key the session cannot hold at
     // the key first, as the key step reads the key before the entity.
-    if !filter_built(*plane, QosLevels::of_bits(*word).destination) {
+    if !filter_built(ask.plane, QosLevels::of_bits(ask.word).destination) {
         cold_path();
-        return Err(not_taken(Unnamed::NotBuilt));
+        return Err(not_taken(Declined::NotBuilt));
     }
     // Writes to one node are sent where the build sends them, and refused by name elsewhere: the
     // filter would hold writes back by every node's answer.
-    if node.is_some() && cfg!(not(feature = "publish-target")) {
+    if ask.node.is_some() && cfg!(not(feature = "publish-target")) {
         cold_path();
         return Err(DeclareRefusal::Entity(Declined::NotHonoured(
             wz_capi_port::StatementNotHonoured::TargetPeer,
@@ -7417,29 +7412,6 @@ fn row_maker<Abi: EngineCallbacks>(
         EntityCallback::Queries(sink) => Listener::Queries(QueryableRow::<Abi>::new(sink)),
         #[cfg(not(feature = "queryable"))]
         EntityCallback::Queries(none) => match none {},
-    }
-}
-
-/// A key step's refusal as the port answers it, by the step that refused.
-fn step_refusal(at: RefusedAt) -> DeclareRefusal {
-    match at {
-        RefusedAt::Key(why) => DeclareRefusal::Key(unnamed(why)),
-        RefusedAt::Entity(why) => DeclareRefusal::Entity(unnamed(why)),
-        RefusedAt::Id => DeclareRefusal::Id,
-    }
-}
-
-/// What refused a key step, as the port names it.
-// Out of line: a refused declaration, at its key or its entity, and a refused key read it alike.
-#[inline(never)]
-fn unnamed(why: Unnamed) -> Declined {
-    match why {
-        Unnamed::Table(why) => Declined::from(why),
-        Unnamed::Gate(why) => Declined::from(why),
-        Unnamed::SetNotHonoured => Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),
-        Unnamed::Untold => Declined::ExceedsCapacity,
-        Unnamed::NotBuilt => Declined::NotBuilt,
-        Unnamed::Closed => Declined::Closed,
     }
 }
 
@@ -15897,6 +15869,19 @@ enum PreparedRows {
     Walked(LaidFrom),
 }
 
+/// What the settings of a prepared session say of every declaration made into it
+/// ([`Session::prepared_rules`]), read once for all an open declares.
+#[derive(Clone, Copy)]
+pub struct PreparedRules {
+    /// The bytes of the longest key.
+    longest: wz_session_core::limit_binding::Quota,
+    /// Whether a subscriber sees the timestamps the session does (`entity-timestamp-opt-in`).
+    exposed: bool,
+    /// Whether an entity limited to a set of links is refused: no router speaks for the session
+    /// yet, so its policy alone says it (`Session::refuses_links`).
+    refuses_sets: bool,
+}
+
 /// A session its open has prepared ([`Session::prepare_at`]): all it may be refused for is taken
 /// and none of its tables is made but the application's, which what the open declares is put in
 /// ([`Session::declare_prepared`]). [`Self::build`] makes them. One let go of unbuilt is built first,
@@ -21877,11 +21862,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         DeclareRefusal,
     > {
         let longest = self.longest_key;
-        let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        let not_taken = |why| stated.refused(key, longest, why);
         // An entity no peer could be told of is refused by name, as the session's one send of its
         // declaration would refuse it.
         if cfg!(not(feature = "declare")) {
-            return Err(not_taken(Unnamed::NotBuilt));
+            return Err(not_taken(Declined::NotBuilt));
         }
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands, or asks at once. Read here, as the tables take the ask.
@@ -21892,7 +21877,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let hosted = match &entity {
             RowAsk::Listener(place) => place.as_ref().and_then(hosted_as),
-            RowAsk::WriteFilter { .. } => None,
+            RowAsk::WriteFilter(_) => None,
         };
         filter_admitted(&entity, not_taken)?;
         // A close that has begun takes no new row, though the session is not marked closed until
@@ -21909,7 +21894,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }) || link_sets::refuses_rule(links))
         {
             cold_path();
-            return Err(not_taken(Unnamed::SetNotHonoured));
+            return Err(not_taken(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            )));
         }
         // The decision reaches each of these by one word, as it does what it is handed: the faces
         // are told on the frame that lends them.
@@ -21954,6 +21941,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // numbered; its row holds the declaration its key is named by, so the entity keeps
             // no hold of its key and lends it from the row.
             let mut evicted = None;
+            // What the rows are told as is written where it is told from: the operation's rows, or,
+            // in a build that keeps none, here.
+            #[cfg(wz_told_at_once)]
+            let mut says = None;
+            #[cfg(wz_told_at_once)]
+            let place = Some(&mut says);
+            #[cfg(not(wz_told_at_once))]
+            let place = legs.says_place();
             let mut made = key_step(core, |tables, mut side| {
                 let made = tables.declare(
                     key,
@@ -21965,6 +21960,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut side,
                     &mut evicted,
                     taken_back,
+                    place,
                 );
                 #[cfg(feature = "open-plan")]
                 {
@@ -21983,7 +21979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(made) => made,
                 Err(at) => {
                     cold_path();
-                    return Err(step_refusal(*at));
+                    return Err(*at);
                 }
             };
             let declared = made.entity;
@@ -22040,10 +22036,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 into.owes_history = owes.then_some(handle);
                 #[cfg(wz_told_at_once)]
                 {
-                    into.says = Some(made.says);
+                    into.says = says;
                 }
-                #[cfg(not(wz_told_at_once))]
-                legs.say(&made.says);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -22055,7 +22049,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     *held = core::mem::take(&mut made.told);
                 }
             }
-            let (rows, says) = (&made.told, &made.says);
+            let rows = &made.told;
+            #[cfg(wz_told_at_once)]
+            let says = says.as_ref();
+            #[cfg(not(wz_told_at_once))]
+            let says = None;
             let told = if refused_again {
                 0
             } else {
@@ -22063,7 +22061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|_| heard)
                     .position(|key| {
                         key.is_some_and(|key| {
-                            core.announce_made(DeclaredRow::of(key), Some(says), true, legs)
+                            core.announce_made(DeclaredRow::of(key), says, true, legs)
                         })
                     })
                     .unwrap_or(rows.len())
@@ -22075,7 +22073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness"))]
             let asks_later = false;
             let failed = if told < rows.len()
-                || (heard && !asks_later && core.announce_made(row, Some(says), true, legs))
+                || (heard && !asks_later && core.announce_made(row, says, true, legs))
             {
                 // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
@@ -22192,7 +22190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             None => {
                 cold_path();
-                return Err(not_taken(Unnamed::Closed));
+                return Err(not_taken(Declined::Closed));
             }
         };
         // A client's one link refused it at the plan's write, after the lock: it fails whole, as one
@@ -22266,20 +22264,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok((word, entity.loan))
     }
 
+    /// What every declaration into the session `prepared` holds is made under
+    /// ([`Self::declare_prepared`]), which stands until its engine is made.
+    ///
+    /// # Safety
+    /// As [`Self::declare_prepared`]'s for `prepared`.
+    #[inline]
+    pub unsafe fn prepared_rules(prepared: &EngineHold<Self>) -> PreparedRules {
+        // SAFETY: the caller's: the prepare wrote the settings' holds in the engine's place, and
+        // nothing else reaches them during the call.
+        let (limits, policy) = unsafe {
+            let at = Self::state_place(EngineHold::address(prepared)).as_ptr();
+            ((*at).engine.limits, (*at).engine.policy)
+        };
+        PreparedRules {
+            longest: limits.max_keyexpr_bytes(),
+            exposed: exposed_by(&policy),
+            refuses_sets: cfg!(not(feature = "link-sets")) || !policy.entity_link_restriction(),
+        }
+    }
+
     /// [`Self::declare_row`] into a session whose engine is still to be made ([`Prepared`]), which
     /// no other thread reaches: the row is put in the session's tables, and that is the whole declaration.
     /// No lock is taken and no peer, group, router or matching listener told, as the session has none
     /// yet: each hears of the row where it hears of every other one that stands as it comes up, a
     /// face at its replay, the router as it is made. Refused as that one refuses, the callback of a
-    /// refused listener left in its place.
+    /// refused listener left in its place. `rules` is what [`Self::prepared_rules`] answered of it.
     ///
     /// # Safety
     /// `prepared` is what [`Prepared::first_holder`] answered, and [`Prepared::build_held`] was not
     /// handed it; nothing else reaches the session's memory during the call.
-    // Out of line: the declarations of an open's every element are this one call.
-    #[inline(never)]
+    // In the frame of the one loop that declares an open's elements.
+    #[inline]
     pub unsafe fn declare_prepared<'k>(
         prepared: &EngineHold<Self>,
+        rules: PreparedRules,
         key: &'k str,
         stated: KeyStated,
         links: EntityLinks,
@@ -22293,27 +22312,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         // SAFETY: the caller's: the engine's place holds the state's parts the prepare wrote.
         let at = unsafe { Self::state_place(EngineHold::address(prepared)) }.as_ptr();
-        // SAFETY: the prepare wrote the settings' holds and the application's tables, and nothing
-        // else reaches them during the call; the tables are borrowed apart from the rest.
-        let (limits, policy, app) = unsafe {
-            (
-                (*at).engine.limits,
-                (*at).engine.policy,
-                &mut *addr_of_mut!((*at).app),
-            )
-        };
-        let longest = limits.max_keyexpr_bytes();
-        let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        // SAFETY: the prepare wrote the application's tables, and nothing else reaches them during
+        // the call; they are borrowed apart from the rest.
+        let app = unsafe { &mut *addr_of_mut!((*at).app) };
+        let PreparedRules {
+            longest,
+            exposed,
+            refuses_sets,
+        } = rules;
+        let not_taken = |why| stated.refused(key, longest, why);
         filter_admitted(&entity, not_taken)?;
-        // No router speaks for the session yet, so its policy alone says whether it honours a set
-        // (`Self::refuses_links`).
-        #[cfg(feature = "link-sets")]
-        let refuses_sets = !policy.entity_link_restriction();
-        #[cfg(not(feature = "link-sets"))]
-        let refuses_sets = true;
         if (links.is_restricted() && refuses_sets) || link_sets::refuses_rule(links) {
             cold_path();
-            return Err(not_taken(Unnamed::SetNotHonoured));
+            return Err(not_taken(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            )));
         }
         let set = match links.is_restricted() {
             false => None,
@@ -22334,7 +22347,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        let exposed = exposed_by(&policy);
         // Let go of as this call ends, as a refused row and a declaration no peer was told of.
         let (mut evicted, mut refused) = (None, None);
         let made = tables_mut(app).declare(
@@ -22354,12 +22366,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             &mut evicted,
             &mut refused,
+            // No face is up to be told.
+            None,
         );
         match made {
             Ok(made) => Ok((entity_row(app, made.entity.row), made.entity.loan)),
             Err(at) => {
                 cold_path();
-                Err(step_refusal(at))
+                Err(at)
             }
         }
     }
@@ -25557,7 +25571,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what its open would have answered with: `None` for a session whose links came up, one
     /// still opening, one the program closed meanwhile, and one opened by the call that opened it,
     /// which answered itself.
-    #[cfg(any(feature = "session-state", feature = "threads"))]
     pub fn opening_failed(&self) -> Option<OpenError> {
         if !self.opens_by_steps() || !Session::is_closed(self) {
             return None;
@@ -26190,29 +26203,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(_) => Asking::Always,
             None => Asking::Never,
         };
-        let filter = RowAsk::WriteFilter {
-            plane: plane_of(plane),
-            // Where the entity sends is the one level the port states of it here; its ABI writes
-            // the others in its row's word.
-            word: QosLevels {
-                destination,
-                ..QosLevels::of_bits(0)
-            }
-            .to_bits(),
-            timeout_ms: 0,
-            node: None,
-            aggregate: ask.is_some_and(|ask| ask.aggregate),
-            asks,
-            schema,
-            plain: false,
+        // Where the entity sends is the one level the port states of it here; its ABI writes the
+        // others in its row's word.
+        let levels = QosLevels {
+            destination,
+            ..QosLevels::of_bits(0)
         };
+        let mut filter = FilterAsk::new(plane_of(plane), levels.to_bits(), asks);
+        filter.aggregate = ask.is_some_and(|ask| ask.aggregate);
+        filter.schema = schema;
         // Its Interest's end names no key: its id alone does.
         let (row, _) = self
             .declare_row(
                 keyexpr,
                 KeyStated::on_callers(wire.declared(), false),
                 links,
-                filter,
+                RowAsk::WriteFilter(&mut filter),
             )
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
@@ -30065,7 +30071,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Session::opening_failed`].
-    #[cfg(any(feature = "session-state", feature = "threads"))]
     pub fn opening_failed(&self) -> Option<OpenError> {
         self.engine_ref().opening_failed()
     }

@@ -135,17 +135,6 @@ impl LinkRxArena {
             .and_then(|slots| slots.slot_index_of_ptr(addr))
     }
 
-    /// The table itself, for the datagram receive pool a ring reader builds
-    /// over the slots its ring registered.
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-udp",
-        target_os = "linux"
-    ))]
-    pub(crate) fn table(&self) -> Arc<NodeTable> {
-        Arc::clone(&self.table)
-    }
-
     /// Lifecycle state the emit records for `idx`, for tests that adjudicate
     /// against the generated FSM instead of against this module's bookkeeping.
     pub fn slot_state(&self, idx: usize) -> Option<crate::session_rx_pool_ap::SlotState> {
@@ -193,8 +182,7 @@ impl FrameArena for LinkRxArena {
         // R3037 -- THE AP ROW OF ARCHITECTURE SECTION 9.5. The slot walks the
         // lifecycle the bus-master rows walk: armed, its address published, then
         // started. On this row the bus master is the read the caller issues into
-        // the frame's bytes (the kernel's socket copy, or the ring's completion),
-        // and the edge action is the no-op the table names for it, so arming and
+        // the frame's bytes (the kernel's socket copy), and the edge action is the no-op the table names for it, so arming and
         // starting are one step here for the reason `DescriptorRingRx` gives for
         // a buffer-request callback: handing the address to the reader IS the
         // hand-off.
@@ -312,41 +300,13 @@ impl LinkRxFrame {
         matches!(self.storage, Storage::Slot { .. })
     }
 
-    /// R2746 — narrow this frame to the `n` bytes that were actually filled.
-    ///
-    /// SHRINK ONLY, and the asymmetry is the safety argument rather than a
-    /// convenience. `take(want)` reserves `want` bytes of a slot and every
-    /// accessor reads `len` bytes off the slot pointer, so growing `len` would
-    /// hand out a slice over bytes this frame never reserved — sound only by
-    /// accident of a slot being wider. Shrinking can only ever expose less than
-    /// was already exposed, so it needs no new argument.
-    ///
-    /// The caller is a filler that learned the true width late: `READ_FIXED`
-    /// takes a destination and a maximum and reports what the kernel wrote, and
-    /// a short read is a frame narrower than the room it was given. Without
-    /// this the frame would report `want` and the reader downstream would see
-    /// trailing bytes of whatever the slot held before.
-    ///
-    /// `n` above the current width is IGNORED rather than refused: this is the
-    /// "the fill was smaller than the room" seam, and a caller asking to grow
-    /// is not making a smaller claim, so there is nothing to honour.
-    pub fn truncate(&mut self, n: usize) {
-        if n < self.len {
-            self.len = n;
-            if let Storage::Spilled(bytes) = &mut self.storage {
-                bytes.truncate(n);
-            }
-        }
-    }
-
     /// R3037 -- the completion edge: the reader has finished writing, so the
     /// slot moves from the state a bus master owns to the state the CPU shares.
     ///
-    /// The caller is whoever OBSERVED the completion: the framing loop when its
-    /// read returned the last byte of the frame, the ring worker when the
-    /// kernel's completion for the read was reaped. Calling it earlier is the
+    /// The caller is whoever OBSERVED the completion: the framing loop, when its
+    /// read returned the last byte of the frame. Calling it earlier is the
     /// contract the generated edge is `unsafe` for, which is why this is not a
-    /// public method: the two callers are in this crate and each holds the proof.
+    /// public method.
     ///
     /// Idempotent, and a no-op for a spilled frame, which has no lifecycle. A
     /// poisoned lock leaves the frame as it was and `Drop` forfeits the slot as
@@ -426,13 +386,11 @@ impl Drop for LinkRxFrame {
         let slots: &mut SessionRxPoolAp = &mut guard;
         let filled = match hold {
             Hold::Filled(filled) => filled,
-            // A frame abandoned before it was whole: the read was dropped, the
-            // stream ended or errored, or the completion was reaped for a link
-            // that had left. In every one the reader has finished with the bytes
-            // (a dropped socket read leaves nothing in flight, and the ring
-            // keeps a frame until its completion is reaped), so the completion
-            // edge is the honest way home, and a slot the pool does not recognise
-            // in that state is forfeited rather than guessed at.
+            // A frame abandoned before it was whole: the read was dropped, or the
+            // stream ended or errored. In each the reader has finished with the
+            // bytes (a dropped socket read leaves nothing in flight), so the
+            // completion edge is the honest way home, and a slot the pool does not
+            // recognise in that state is forfeited rather than guessed at.
             // SAFETY: as in `complete`.
             Hold::Filling { idx } => match unsafe { slots.rx_complete(idx) } {
                 Some(filled) => filled,
@@ -585,7 +543,10 @@ mod tests {
         assert_eq!(&rx.bytes[..], b"pool-routed");
         // The frame's bytes are the payload, which starts past the prefix the
         // read kept in the slot; the pool answers only for a slot's FIRST byte.
-        let frame_start = rx.bytes.as_ptr().wrapping_sub(crate::prefix_width(false));
+        let frame_start = rx
+            .bytes
+            .as_ptr()
+            .wrapping_sub(wz_session_core::stream_window::prefix_width(false));
         let idx = arena
             .slot_of(frame_start)
             .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
@@ -738,7 +699,11 @@ mod tests {
         };
         let frame_span = rx.bytes.as_slice().as_ptr_range();
         let slot = arena
-            .slot_of(rx.bytes.as_ptr().wrapping_sub(crate::prefix_width(false)))
+            .slot_of(
+                rx.bytes
+                    .as_ptr()
+                    .wrapping_sub(wz_session_core::stream_window::prefix_width(false)),
+            )
             .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
         assert_eq!(arena.slot_state(slot), Some(SlotState::CpuRef));
         assert_eq!(arena.free_slots(), SLOT_COUNT - 1);
