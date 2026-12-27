@@ -812,15 +812,15 @@ pub(crate) unsafe fn declare_prepared(
 // In the frame of the door's one body, and of the one body of every composite's parts.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn declare_by(
+fn declare_by<'k>(
     facts: &EntityFacts,
     engine: &crate::session::Engine,
     keys: EntityKeys,
     role: Option<WhatAmI>,
-    keyexpr: &str,
+    keyexpr: &'k str,
     existing: Option<&DeclaredKeyexpr>,
     announced: bool,
-    ask: RowAsk<'_, '_>,
+    ask: RowAsk<'k, '_>,
     links: EntityLinks,
     owner: *const (),
     needs_link: bool,
@@ -893,12 +893,12 @@ pub(crate) struct PartsOf<'a> {
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 #[inline(never)]
-pub(crate) fn declare_part(
+pub(crate) fn declare_part<'k>(
     facts: &EntityFacts,
     of: PartsOf<'_>,
-    keyexpr: &str,
+    keyexpr: &'k str,
     existing: Option<&DeclaredKeyexpr>,
-    ask: RowAsk<'_, '_>,
+    ask: RowAsk<'k, '_>,
     links: EntityLinks,
 ) -> Result<(EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>), ZResult> {
     let PartsOf { engine, keys, role } = of;
