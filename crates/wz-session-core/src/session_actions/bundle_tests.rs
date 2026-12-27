@@ -1497,6 +1497,70 @@ fn a_client_answers_each_write_its_link_failed() {
     }
 }
 
+/// A reply whose link failed what was written is refused to its queryable whatever the session
+/// answers of a put, the link left open by the failure: one in a frame of its own, and an express
+/// one that joined an open window and left with its drain. CONTROL: the same reply on the same
+/// link before it failed is sent. Turned red by a reply's loss answered as the session's
+/// `send-without-link` policy says, which tells its program a reply was sent that no get hears.
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "transport-batching",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_reply_its_link_failed_is_told_whatever_the_session_answers_of_a_put() {
+    use crate::policy::SendWithoutLink;
+    use crate::query_sink::ReplyError;
+    use crate::sample::QosLevel;
+    use crate::session_actions::SentReply;
+    for (whatami, value) in [
+        (WhatAmI::Client, SendWithoutLink::Refuse),
+        (WhatAmI::Client, SendWithoutLink::Accept),
+        (WhatAmI::Peer, SendWithoutLink::Refuse),
+    ] {
+        for express in [false, true] {
+            let link = Arc::new(CountingLink::default());
+            let mut params = params();
+            params.whatami = whatami;
+            params
+                .policy
+                .select_send_without_link(value)
+                .expect("a test build's domain holds both values");
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink_of(&link),
+                params,
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.open_without_handshake();
+            if express {
+                actions.batch_start().expect("a window opens");
+            }
+            let parts = crate::reply_stage::ReplyParts {
+                qos: QosLevel::from_parts(
+                    crate::qos::Priority::Data,
+                    crate::qos::CongestionControl::Block,
+                    express,
+                ),
+                ..staged_replies::staged("demo/asked", None)
+            };
+            let case = (whatami, value, express);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Ok(SentReply::Own),
+                "CONTROL: {case:?}"
+            );
+            link.oversize.store(true, Ordering::SeqCst);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(ReplyError::NoRoom),
+                "{case:?}"
+            );
+        }
+    }
+}
+
 /// A message the session answered as sent and its link did not carry is counted lost on the link
 /// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
 /// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
@@ -5247,7 +5311,8 @@ mod lent_handshake {
     /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
     /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
     /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
-    /// slot. Turned red by a Close that takes the other door of the two.
+    /// slot, which is counted a send refused for want of one. Turned red by a Close that takes the
+    /// other door of the two, or a refused one no count tells.
     #[cfg(feature = "codec-close")]
     #[test]
     fn a_lent_close_carries_its_reason_by_its_builds_door() {
@@ -5260,9 +5325,10 @@ mod lent_handshake {
                 asks_of_a_close(),
                 "slot of {width}"
             );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
+            let refused = CLOSE_IN_RECORD && width < 2;
+            assert_eq!(actions.tx_refusals().no_slot, u32::from(refused));
             let sent = link.sent.lock().expect("the sends");
-            if CLOSE_IN_RECORD && width < 2 {
+            if refused {
                 assert!(sent.is_empty(), "a record too short is sent with nothing");
                 continue;
             }
@@ -16752,6 +16818,70 @@ mod room_ask {
         assert_eq!(link.sent().len(), 1);
     }
 
+    /// Where a send may be left for its owner to make again, a reply its link's session does not
+    /// take, the session not up, is named as gone nowhere, and one its link had no room for is
+    /// named as the owner's to send again, which reads the refusal
+    /// ([`SessionLinkActions::take_room_refused`]). CONTROL: a reply on a link with room is
+    /// written. Turned red by a reply refused for another reason than room named as sent, which no
+    /// one sends again.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_no_owner_comes_back_with_is_named_as_gone_nowhere() {
+        use crate::session_actions::SentReply;
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.set_room_ask(RoomAsk::Tries);
+        let reply =
+            || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
+        assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
+        assert!(!actions.take_room_refused(), "not refused for room");
+        actions.enter_established();
+        assert_eq!(reply(), Ok(SentReply::Own), "CONTROL");
+        assert_eq!(link.sent().len(), 1, "CONTROL");
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(reply(), Ok(SentReply::Own));
+        assert!(actions.take_room_refused(), "the owner's to send again");
+        assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A reply dropped once its wait for room was spent is refused to its queryable where the
+    /// session answers a put dropped so as sent: a blocking one whose expiry closes the session, and
+    /// one that may be dropped. CONTROL: a put dropped on the same link is answered as sent. Turned
+    /// red by a drop of a reply answered as sent.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_dropped_past_its_wait_is_refused_whatever_the_expiry_costs() {
+        use crate::qos::CongestionControl;
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, false);
+            assert_eq!(put(&actions, 8), Some(Ok(())), "CONTROL: a put dropped");
+            let parts = crate::reply_stage::ReplyParts {
+                qos: crate::sample::QosLevel::from_parts(Priority::Data, congestion, false),
+                ..super::staged_replies::staged("demo/asked", None)
+            };
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(crate::query_sink::ReplyError::NoRoom),
+                "{congestion:?}"
+            );
+            assert!(link.sent().is_empty(), "nothing was written");
+        }
+    }
+
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
     /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
     /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
@@ -21062,7 +21192,8 @@ mod ring_lend {
     /// A transport message lent outside the data's room (a handshake message) is reserved with
     /// no room asked, written in its record past the link's headroom and committed whole; one its
     /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
-    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    /// link's room, writes over the headroom, keeps a record its message was refused for, or tells
+    /// nobody of the refusal.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -21102,7 +21233,8 @@ mod ring_lend {
             8,
             &refused,
         );
-        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert!(matches!(sent, Lend::Refused));
+        assert_eq!(route.tx.refusals().no_slot, 1, "counted");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
     }

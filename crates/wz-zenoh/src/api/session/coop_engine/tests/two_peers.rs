@@ -387,6 +387,85 @@ fn a_peer_of_a_batch_under_its_handshake_opens_a_client_and_rejoins_its_puts() {
     });
 }
 
+/// A key the program declares under `declared-key-announce` `at-first-match` is told on the link of
+/// a peer that subscribes to it as it does, and on no other link under `write-filter-scope` `link`;
+/// a put by the declared key names it by its id once every link was told it, and reaches each
+/// subscriber. Told by how often the text of the key is in what the declaring session sent.
+/// CONTROL: under `session` the first match tells it on both links, and under `at-declare` it is
+/// told on both as it is declared. Turned red by a document whose value does not reach the session's
+/// tables, or a key told to a link whose peer declared nothing (`Offer::passes_over`).
+#[cfg(feature = "open-policies")]
+#[test]
+fn a_declared_key_is_told_on_the_link_of_a_peer_that_subscribed() {
+    use crate::api::config::Config;
+
+    const KEY: &str = "lab/coop/told/by/match";
+    for (announce, scope, told_at) in [
+        ("at-first-match", "link", [0, 1, 1, 0]),
+        ("at-first-match", "session", [0, 2, 0, 0]),
+        ("at-declare", "link", [2, 0, 0, 0]),
+    ] {
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let mut document = Config::from_json5(&format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#
+            ))
+            .expect("a configuration zenoh reads");
+            for (policy, value) in [
+                ("declared-key-announce", announce),
+                ("write-filter-scope", scope),
+            ] {
+                document
+                    .state_policy(policy, value)
+                    .expect("a hosted build holds every value");
+            }
+            let listener = world.open(document).expect("the declaring peer opens");
+            let peers = [(); 2].map(|()| {
+                world.opened(
+                    &format!(r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }} }}"#),
+                    "a peer dials it",
+                )
+            });
+            world.keep_what_is_sent();
+            world.turns_to_rest();
+            let read = std::cell::Cell::new(world.batches_sent(&listener).len());
+            let named = || {
+                world.turns_to_rest();
+                let sent = world.batches_sent(&listener);
+                let since = &sent[read.replace(sent.len())..];
+                let texts = since.iter().flat_map(|batch| batch.windows(KEY.len()));
+                texts.filter(|bytes| *bytes == KEY.as_bytes()).count()
+            };
+            let declared = listener.declare_keyexpr(KEY).wait().expect("declares");
+            let at_declaration = named();
+            let ((hears, first), (hears_too, second)) = (heard(), heard());
+            let _first = peers[0]
+                .declare_subscriber(KEY)
+                .callback(hears)
+                .wait()
+                .expect("declares");
+            let first_told = named();
+            let _second = peers[1]
+                .declare_subscriber(KEY)
+                .callback(hears_too)
+                .wait()
+                .expect("declares");
+            let second_told = named();
+            listener.put(&declared, "value").wait().expect("puts");
+            let put = named();
+            assert_eq!(
+                [at_declaration, first_told, second_told, put],
+                told_at,
+                "{announce}, {scope}"
+            );
+            for heard in [first, second] {
+                assert_eq!(told(&heard), [format!("{KEY} Put value")]);
+            }
+        });
+    }
+}
+
 /// A session with a namespace sends what it puts under it and hears what arrives under it with
 /// the namespace taken off, its program's keys bare, as upstream's session does through the
 /// decorator its runtime sets on each face (`zenoh/src/net/runtime/mod.rs` @

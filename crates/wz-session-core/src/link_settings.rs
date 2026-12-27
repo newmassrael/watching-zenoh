@@ -1262,8 +1262,10 @@ impl LinkStatements {
         copy.links
             .try_reserve_exact(self.links.len())
             .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        // Each was judged and named once when it was stated, so it is copied as it stands.
         for (locator, settings) in self.iter() {
-            copy.state(locator, *settings)?;
+            let named = owned(locator).ok_or(LinkSettingsRefused::NoRoom)?;
+            copy.links.push((named, *settings));
         }
         copy.nodes
             .try_reserve_exact(self.nodes.len())
@@ -1294,6 +1296,17 @@ impl LinkStatements {
             return LinkCarrier::Config;
         }
         self.carrier_among(locator)
+    }
+
+    /// Whether an endpoint's statement or a path's puts its links on `carrier`.
+    pub fn states_carrier(&self, carrier: LinkCarrier) -> bool {
+        self.links
+            .iter()
+            .any(|(_, settings)| settings.carrier() == carrier)
+            || self
+                .paths
+                .iter()
+                .any(|path| path.settings.carrier() == carrier)
     }
 
     /// [`Self::carrier_of`] of a session that makes a statement.
@@ -2310,6 +2323,33 @@ mod tests {
                 statements.of(Some(locator)).carrier(),
                 "{locator}"
             );
+        }
+    }
+
+    /// A carrier is stated where an endpoint states it or a path does, a statement with none puts no
+    /// link on one, and a copy states what it was copied from. Turned red by a reading that leaves
+    /// out the paths or the endpoints, or by a copy that drops a statement.
+    #[test]
+    fn a_carrier_is_stated_by_an_endpoint_or_a_path_and_a_copy_states_the_same() {
+        let rides = |carrier| LinkSettings::default().with_carrier(carrier);
+        let mut statements = LinkStatements::new();
+        assert!(!statements.states_carrier(LinkCarrier::Program));
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert!(!statements.states_carrier(LinkCarrier::Program));
+        let mut by_path = statements.clone();
+        assert_eq!(
+            statements.state(LISTEN, rides(LinkCarrier::Program)),
+            Ok(())
+        );
+        let program = rides(LinkCarrier::Program);
+        assert_eq!(
+            by_path.state_path(PATH, &[DIAL, LISTEN], program, PathTasks::default()),
+            Ok(())
+        );
+        for stated in [statements, by_path] {
+            assert!(stated.states_carrier(LinkCarrier::Program));
+            assert!(!stated.states_carrier(LinkCarrier::System));
+            assert_eq!(stated.try_clone().as_ref(), Ok(&stated));
         }
     }
 

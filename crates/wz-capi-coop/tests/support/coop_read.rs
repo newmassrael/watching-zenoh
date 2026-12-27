@@ -22,7 +22,8 @@
 //! - the live heap grows by less than `GROWTH_LIMIT` while the engine reads the input.
 //!
 //! One body for two callers: the engine's own test (`tests/fuzz_coop_read.rs`), which runs the
-//! inputs that once failed, and the fuzz target `coop_read`, which reads this file.
+//! inputs that once failed, and the fuzz target `coop_read`, which reads this file. The open over
+//! the fed link ([`open`]) has a third, `tests/no_declare.rs`, which keeps what the session sends.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -32,7 +33,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, AllocatorMemory, AnyMemory, OpenStorage, PlanFrom,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
-use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
 use wz_capi_port::{
     ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
@@ -63,7 +64,7 @@ const TAIL_READS: usize = 4;
 
 /// The time the harness moves (`wz_host_test_support::fed_input::now_us`).
 #[derive(Clone, Copy)]
-struct Clock;
+pub struct Clock;
 
 impl ClockSource for Clock {
     fn now_us(&self) -> u64 {
@@ -72,7 +73,7 @@ impl ClockSource for Clock {
 }
 
 /// A board's entropy, made deterministic so an input is one path.
-struct Counting(u8);
+pub struct Counting(u8);
 
 impl EntropySource for Counting {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
@@ -87,14 +88,17 @@ impl EntropySource for Counting {
 impl wz_session_core::entropy::EntropyHolding for Counting {}
 
 /// The datagrams the far end has sent and the engine not yet read.
-type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
+pub type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+/// What is told each unit the session sends the far end.
+pub type Sent = Rc<dyn Fn(&[u8])>;
 
 /// The engine over the harness's link and clock, with the callbacks a C program's are.
-type Engine = Session<Links, Clock>;
+pub type Engine = Session<Links, Clock>;
 
 /// The network the engine opens its links on: every dial reaches the one far end, whose
 /// datagrams are the harness's queue; nothing listens.
-struct Links(Queue);
+pub struct Links(Queue, Sent);
 
 /// The fed link as its session reads it: a reference on the link its sink owns, read behind the
 /// table of the session's link, as the engine's form holds a link.
@@ -140,7 +144,7 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
         // The harness's own cell: the engine's are of the table its open lends a stack that asks
         // cells of it, which this one does not.
         let whole = wz_runtime_coop::link_cells::CellRc::<_, wz_capi_coop::LinkCount>::try_on_heap(
-            Fed(self.0.clone()),
+            Fed(self.0.clone(), self.1.clone()),
         )
         .ok_or(LinkOpenError::NoMemory)?;
         // Made just now, the cell has the one handle: its owner is the session's sink.
@@ -152,12 +156,13 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
     }
 }
 
-/// The one link: what the session sends is taken and goes nowhere, and what it reads is the far
-/// end's datagrams, in order.
-struct Fed(Queue);
+/// The one link: what the session sends is told to its caller and goes nowhere, and what it reads is
+/// the far end's datagrams, in order.
+struct Fed(Queue, Sent);
 
 impl BoxedLinkDriver for Fed {
-    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        (self.1)(bytes);
         LinkSendOutcome::Sent
     }
 
@@ -251,18 +256,13 @@ fn config() -> CoopConfig {
     }
 }
 
-/// Run one input: a session opened over the far end's handshake, and what the input states read by
-/// it.
-pub fn read(data: &[u8]) {
-    let (pace, stream) = match data.split_first() {
-        Some((pace, stream)) => (u64::from(*pace), stream),
-        None => (0, data),
-    };
+/// A session opened over the far end's handshake, which `queue` answers and then what is pushed on
+/// it, each unit the session sends told to `sent`.
+pub fn open(queue: &Queue, sent: Sent) -> EngineHold<Engine> {
     reset_clock();
-    let queue: Queue = Rc::default();
     queue.borrow_mut().extend(handshake_replies());
     let opened = Engine::assemble(
-        Links(queue.clone()),
+        Links(queue.clone(), sent),
         Clock,
         Counting(0),
         OpenInput::of(
@@ -287,6 +287,18 @@ pub fn read(data: &[u8]) {
         !engine.peer_identities().is_empty(),
         "the open engine holds the far end as its peer"
     );
+    engine
+}
+
+/// Run one input: a session opened over the far end's handshake, and what the input states read by
+/// it.
+pub fn read(data: &[u8]) {
+    let (pace, stream) = match data.split_first() {
+        Some((pace, stream)) => (u64::from(*pace), stream),
+        None => (0, data),
+    };
+    let queue: Queue = Rc::default();
+    let engine = open(&queue, Rc::new(|_: &[u8]| {}));
     let _ = engine.declare_entity_on_wire(
         "**",
         WireKey::literal(),

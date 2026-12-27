@@ -36,10 +36,10 @@ pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
 }
 
 /// Tables of no rows of the build's policy, held to every table's build bound and keeping at most
-/// the build's bytes of keys, their rows and keys in memory the test process leaks.
+/// the build's near bytes of keys, their rows and keys in memory the test process leaks.
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
 pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
-    crate::session_tables::tests::placed(&rows(), crate::caps::KEY_ARENA_BYTES).0
+    crate::session_tables::tests::placed(&rows(), crate::session_tables::tests::PLACED_KEY_BYTES).0
 }
 
 /// Tables a holder that names them by their type alone is made with ([`of_build`]).
