@@ -1,66 +1,43 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The close verb as a QUERY closes a RUNNING session, and says what it did.
-//!
-//! `session_close_ingress.rs` witnesses the Push form: a matched sample stages a
-//! close request and the drive loop's comparator turns it into `Closing`. This is
-//! the same verb asked as a GET, which has a reply, and the claim is the one that
-//! file makes about its own: the EFFECT is what is asserted. A verdict that said
-//! `closing` over a session that kept running would be the worst answer the verb
-//! could give, so every arm that expects a close reads the session's state, and
-//! every arm that expects none reads it too.
-//!
-//! The directory here names its one session by a zid of the test's choosing,
-//! because the fixture session has no handshake to read a peer from; everything
-//! else is the production path: the answerer, the authority port, the order that
-//! `order_close_over` places on the session bundle, and the comparator.
-
-#![cfg(feature = "session-close-ingress")]
+//! The lifecycle verbs as queries: a get on the key of a verb is judged by the node's policy, orders
+//! the close of the session it names and says what it did. The state of the session is read beside
+//! each verdict, since a verdict of `closing` over a session that runs on is the worst answer of the
+//! verb.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent, SessionFsmUnicastMachine, SessionFsmUnicastState,
-};
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, BoxedLinkDriver, SessionActionsBinding,
-    SessionLinkActions,
-};
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_session_core::credential_identity::{zid_from_key_text, zid_from_wire};
 use wz_session_core::drive::check_requested_close;
+use wz_session_core::driver_loop::Unread;
 use wz_session_core::lifecycle_query::{
-    count_links_over, order_close_over, Answered, CloseOrder, CloseVerdict, LifecycleQueries,
-    RefusedReason, SessionDirectory, SessionLinks, SessionTarget, StatusVerdict,
+    count_links_over, order_close_over, Answered, CloseOrder, CloseVerdict, HeapGrants,
+    LifecycleQueries, MapSeed, RefusedReason, SessionDirectory, SessionLinks, SessionTarget,
+    StatusVerdict,
 };
 use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
 use wz_session_core::sample::QosLevel;
+use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
+use wz_session_core::session_zid::SessionZid;
+use wz_session_core::zid_hex::zenoh_hex_to_zid;
+
+use super::world::{
+    drive_to_established, fixture_session_init_params, new_session, LifecycleRecordingDriver,
+    SessionLinkActions, TestEngine,
+};
 
 const NODE: &str = "a1b2";
 const PEER: &str = "c3d4";
 
-/// A session standing in `Established` -- the only state whose document carries a
-/// `session.close` transition.
-fn established_session() -> (
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
-    engine.process_event(SessionFsmUnicastEvent::OutboundStart);
-    engine.process_event(SessionFsmUnicastEvent::LinkOpened);
-    engine.process_event(SessionFsmUnicastEvent::InitAckReceived);
-    engine.process_event(SessionFsmUnicastEvent::OpenAckReceived);
-    assert_eq!(
-        engine.get_current_state(),
-        SessionFsmUnicastState::Established,
-        "the walk to Established is this witness's premise, not its claim"
+/// An established session, the one state whose document takes `session.close`.
+fn established_session() -> (Arc<SessionLinkActions>, TestEngine) {
+    let (actions, mut engine) = new_session(
+        Arc::new(LifecycleRecordingDriver::default()),
+        fixture_session_init_params(),
     );
+    drive_to_established(&mut engine);
     (actions, engine)
 }
 
@@ -99,11 +76,11 @@ const COMMANDER: &str = "5c";
 
 /// The grants of the node (decision D16): the close and status verbs to [`COMMANDER`] when
 /// `permit`, and nothing otherwise, which refuses every commander.
-fn grants(permit: bool) -> wz_session_core::lifecycle_query::HeapGrants {
+fn grants(permit: bool) -> HeapGrants {
     if permit {
-        wz_session_core::lifecycle_query::HeapGrants::parse(["5c=close,status"]).expect("grants")
+        HeapGrants::parse(["5c=close,status"]).expect("grants")
     } else {
-        wz_session_core::lifecycle_query::HeapGrants::default()
+        HeapGrants::default()
     }
 }
 
@@ -136,19 +113,16 @@ fn query(keyexpr: &str) -> QueryRef<'_> {
     QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
 }
 
-fn node(
-    permit: bool,
-    actions: &Arc<SessionLinkActions>,
-) -> LifecycleQueries<wz_session_core::lifecycle_query::HeapGrants, Table> {
+fn node(permit: bool, actions: &Arc<SessionLinkActions>) -> LifecycleQueries<HeapGrants, Table> {
     LifecycleQueries::new(
         NODE,
         "peer",
         grants(permit),
         Table(vec![Named {
             actions: Arc::clone(actions),
-            zid: wz_session_core::zid_hex::zenoh_hex_to_zid(PEER).expect("a zid"),
+            zid: zenoh_hex_to_zid(PEER).expect("a zid"),
         }]),
-        wz_runtime_tokio::lifecycle_reset_seed_from_os_entropy().expect("os entropy"),
+        MapSeed::new([7; 16]),
     )
 }
 
@@ -156,13 +130,10 @@ fn close_key(peer: &str) -> String {
     format!("@/{NODE}/peer/session/close/{peer}")
 }
 
-fn ask(
-    node: &LifecycleQueries<wz_session_core::lifecycle_query::HeapGrants, Table>,
-    key: &str,
-) -> (Answered, Vec<String>) {
+fn ask(node: &LifecycleQueries<HeapGrants, Table>, key: &str) -> (Answered, Vec<String>) {
     let mut out = Recorder::default();
     let proven = QueryRef {
-        requester: wz_session_core::credential_identity::zid_from_key_text(COMMANDER),
+        requester: zid_from_key_text(COMMANDER),
         ..query(key)
     };
     let answered = node.answer(&proven, &mut out);
@@ -176,19 +147,14 @@ fn ask(
 }
 
 /// A permitted close query ends the session: the verdict is `closing`, and the
-/// drive loop's comparator then takes the session to `Closing`. Asking again finds
+/// holder of the engine then takes the session to `Closing`. Asking again finds
 /// nothing new, and says so without a second close.
 #[test]
 fn a_close_query_closes_a_running_session_and_says_so() {
     let (actions, mut engine) = established_session();
     let node = node(true, &actions);
 
-    // Nothing has asked: the session runs.
-    assert!(!check_requested_close(
-        &actions,
-        &mut engine,
-        &mut wz_session_core::driver_loop::Unread
-    ));
+    assert!(!check_requested_close(&actions, &mut engine, &mut Unread));
 
     let (answered, bodies) = ask(&node, &close_key(PEER));
     assert_eq!(
@@ -199,15 +165,10 @@ fn a_close_query_closes_a_running_session_and_says_so() {
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established,
-        "the query stages an order and holds no engine, as the Push form does"
+        "the query stages an order and holds no engine"
     );
 
-    // The drive loop owns the engine and is what raises.
-    assert!(check_requested_close(
-        &actions,
-        &mut engine,
-        &mut wz_session_core::driver_loop::Unread
-    ));
+    assert!(check_requested_close(&actions, &mut engine, &mut Unread));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Closing,
@@ -219,11 +180,7 @@ fn a_close_query_closes_a_running_session_and_says_so() {
     assert_eq!(answered, Answered::Close(CloseVerdict::AlreadyClosed));
     assert_eq!(bodies, vec![r#"{"verdict":"already_closed"}"#]);
     assert!(
-        !check_requested_close(
-            &actions,
-            &mut engine,
-            &mut wz_session_core::driver_loop::Unread
-        ),
+        !check_requested_close(&actions, &mut engine, &mut Unread),
         "a verdict of already_closed orders nothing"
     );
 }
@@ -267,11 +224,7 @@ fn a_close_query_that_is_refused_or_aimed_at_nobody_leaves_the_session_running()
     assert!(bodies.is_empty());
 
     assert!(
-        !check_requested_close(
-            &actions,
-            &mut engine,
-            &mut wz_session_core::driver_loop::Unread
-        ),
+        !check_requested_close(&actions, &mut engine, &mut Unread),
         "none of the three ordered anything"
     );
     assert_eq!(
@@ -307,11 +260,7 @@ fn a_status_query_reads_the_session_and_what_a_close_did_to_it() {
         vec![r#"{"verdict":"status","links":{"open":1,"closing":0},"intent":false,"machines":[]}"#]
     );
     assert!(
-        !check_requested_close(
-            &actions,
-            &mut engine,
-            &mut wz_session_core::driver_loop::Unread
-        ),
+        !check_requested_close(&actions, &mut engine, &mut Unread),
         "a status orders nothing"
     );
 
@@ -348,8 +297,6 @@ fn the_capability_query_lists_close_whatever_the_authority_says() {
 /// for its two spellings (trailing zero bytes), and none for bytes too long to be one.
 #[test]
 fn a_session_names_its_peer_in_sixteen_bytes() {
-    use wz_session_core::credential_identity::zid_from_wire;
-
     let (actions, _engine) = established_session();
     assert_eq!(
         actions.peer_zid_array(),
@@ -358,9 +305,7 @@ fn a_session_names_its_peer_in_sixteen_bytes() {
     );
 
     let named = |bytes: &[u8]| {
-        actions.fact_remote_peer_zid(|slot| {
-            *slot = wz_session_core::session_zid::SessionZid::new(bytes).ok()
-        });
+        actions.fact_remote_peer_zid(|slot| *slot = SessionZid::new(bytes).ok());
         actions.peer_zid_array()
     };
     assert_eq!(named(&[0xc3, 0xd4]), zid_from_wire(&[0xc3, 0xd4]));

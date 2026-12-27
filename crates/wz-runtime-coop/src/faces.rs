@@ -2134,10 +2134,13 @@ impl SiteFacts {
     }
 
     /// Tell that no wait names the link's input from here on, by the holder of the face's read as
-    /// the link's pump goes before its wire: nothing reads that input, and a wait over the rows
-    /// passes the row over.
+    /// the link's pump goes before its wire: nothing reads that input, so the link holds none for a
+    /// read to take, and a wait over the rows passes the row over.
     pub fn end_wait(&self) {
         let _one = self.one_teller();
+        self.read.fetch_and(!READ_HOLDS_INPUT, Ordering::Release);
+        #[cfg(feature = "udp-listen")]
+        self.sorted.store(SORT_UNHEARD, Ordering::Release);
         self.write_wait(0);
     }
 
@@ -10838,6 +10841,35 @@ mod tests {
             None,
             "the pump went, whatever its facts say"
         );
+    }
+
+    /// A link whose pump went holds no input a read can take, told or sorted for it, so what asks
+    /// whether a read finds any and the read's own wait, which passes the row over, answer alike:
+    /// an open that reads what its links hold makes no read that waits for it. What else was told of
+    /// the link stays. CONTROL: it held some. Turned red by a word or a sort left as it was told
+    /// (`SiteFacts::end_wait`).
+    #[test]
+    fn a_link_whose_pump_went_holds_no_input_to_read() {
+        let facts = SiteFacts::new();
+        let held = ReadFacts {
+            holds_input: true,
+            ..ReadFacts::STANDING
+        };
+        facts.tell_wait(Some(crate::session_drive::WaitOn::Socket(7)));
+        facts.tell(held);
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.hear_sorted();
+            facts.tell_sorted();
+        }
+        assert_eq!(facts.read(), held, "CONTROL");
+        facts.end_wait();
+        assert_eq!(facts.read(), ReadFacts::STANDING);
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.tell_sorted();
+            assert_eq!(facts.read(), ReadFacts::STANDING, "sorted for no reader");
+        }
     }
 
     /// Input another link's read sorted for the link reads as input the link holds until a step of

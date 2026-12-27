@@ -255,12 +255,6 @@ because = "unwritten"
 why = "No case reads either in a Join, or sends one."
 
 [[unasked]]
-requirement = "B-JOIN-5"
-text = "version, resolutions or"
-because = "unwritten"
-why = "The Join the case has ignored differs in its batch size alone."
-
-[[unasked]]
 requirement = "B-NET-4"
 text = "(do not batch)"
 because = "unwritten"
