@@ -121,7 +121,12 @@ fn a_close_beside_a_put_is_told_to_the_peer() {
 
 /// A hold of the send place that outlasts the close: the close returns within its wait with the
 /// link standing and nothing written, and the holder writes the Close as it lets go.
-#[cfg(all(feature = "query", feature = "queryable", debug_assertions))]
+#[cfg(all(
+    wz_face_places,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
 #[test]
 fn a_close_whose_wait_a_hold_outlasts_is_told_to_the_peer_by_the_holder() {
     every_schedule(|sim| {
@@ -153,7 +158,12 @@ fn a_close_whose_wait_a_hold_outlasts_is_told_to_the_peer_by_the_holder() {
 }
 
 /// A hold of the face's send place.
-#[cfg(all(feature = "query", feature = "queryable", debug_assertions))]
+#[cfg(all(
+    wz_face_places,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
 #[test]
 fn a_close_beside_a_hold_of_the_send_place_is_told_to_the_peer() {
     closed_beside(

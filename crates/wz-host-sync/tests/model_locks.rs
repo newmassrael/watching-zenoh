@@ -631,7 +631,14 @@ mod models {
         check(|| {
             let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
             model::scope(|threads| {
-                threads.spawn(|| hold_making(&lock));
+                threads.spawn(|| {
+                    // The clock moves only as every thread sleeps, so a take gives up beside a
+                    // holder that sleeps for longer.
+                    let (mut held, notes) = lock.lock_noted();
+                    wz_host_sync::sleep_ms(1);
+                    *held += u32::from(notes);
+                    let_go_making(held);
+                });
                 threads.spawn(|| leave_one(&lock));
                 if let Some((mut held, notes)) = lock.try_lock_noted_for(1_000) {
                     TOOK.store(true, Ordering::Relaxed);

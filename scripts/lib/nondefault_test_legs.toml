@@ -2206,6 +2206,15 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
+# The Close of a session closed beside another call of it, under every schedule of the two
+# (`model`), on a session whose sends take their face's place alone (`listen` beside the default
+# `threads` and `face-send-places`).
+"wz-capi-coop:tests::close_told:::029c0ae0" = "wz-capi-coop|hook|tests::close_told::|"
+"wz-capi-coop:tests::close_told:::029c0ae0 listen" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 model" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"
@@ -8332,6 +8341,13 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
+# end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d session-unicast" = ""
 
 # A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
 # whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
