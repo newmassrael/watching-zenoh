@@ -1,0 +1,12 @@
+title = "a write filter is judged for the first that asks"
+design = "docs/size/steps/decl-receive.md"
+section = "42"
+status = "branch"
+branch = "drx-first-asker-1227"
+change = "I4ae5da18664d7f79cd5b86be78d93a53113302a1"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-41"]
+estimate = [128, 640]
+deletes = []

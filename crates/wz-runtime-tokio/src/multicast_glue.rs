@@ -4710,10 +4710,11 @@ mod tests {
     async fn a_lease_expiry_reports_the_departing_peer_as_inferred() {
         let peer_b = [0x01, 0x02, 0x03, 0x04];
         // Nothing but the JOIN: the peer goes silent immediately, so only the
-        // sweep can end it. A 1 ms config cap bounds the hold window whatever
-        // the JOIN advertised (`min(advertised, cap)`).
-        let mut link = FakeDriver::link_with([(join0(&params(&peer_b)), src(2))]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(1));
+        // sweep can end it, a lease of the 1 ms the JOIN advertised after it.
+        let mut brief = params(&peer_b);
+        brief.lease_ms = 1;
+        let mut link = FakeDriver::link_with([(join0(&brief), src(2))]);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let clock = TokioTime::new();
         let (seen, sink) = departure_sink();
 

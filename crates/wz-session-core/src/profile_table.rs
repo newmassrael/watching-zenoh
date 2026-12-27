@@ -38,6 +38,7 @@
 //! starts from. Its limits are a layer of the resolution under the document's
 //! (`crate::policy_document`), present only in a build whose file states one.
 
+use crate::id_order::{ids_in, place_of, IdAt};
 use crate::joined_names;
 use crate::limit_binding::{LimitEntry, LimitIds, LimitValue};
 use crate::limits::{RUNTIME_LIMITS, SESSION_LIMITS};
@@ -268,6 +269,14 @@ const ID_TEXT: &str = joined_names::as_text(&ID_BYTES);
 
 /// Where each id ends in [`ID_TEXT`].
 const ID_ENDS: [u16; PROFILE_COUNT] = joined_names::ends_of(&IDS);
+
+/// The ids of the profiles in [`ID_TEXT`].
+static IDS_BY_PLACE: [IdAt; PROFILE_COUNT] = ids_in(ID_TEXT, &IDS);
+
+/// The place in the build's table of the profile whose id is `id`.
+pub(crate) fn place_of_id(id: &str) -> Option<usize> {
+    place_of(ID_TEXT.as_bytes(), &IDS_BY_PLACE, id.as_bytes())
+}
 
 /// The id of the profile at `at` of the build's table; empty past the last. Out of line: one body
 /// for every reader of a profile's id.

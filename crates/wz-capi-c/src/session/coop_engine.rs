@@ -752,7 +752,7 @@ where
         clock: &SessionClock,
         _place: &mut core::mem::MaybeUninit<()>,
     ) {
-        let survey = survey.take();
+        let survey = wz_session_core::placed::ValueWritten::into_value(survey);
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,

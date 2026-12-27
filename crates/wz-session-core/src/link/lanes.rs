@@ -19,7 +19,9 @@
 //! Records leave a lane in the order they were lent. The reader takes the highest priority whose
 //! oldest record is published (`io/zenoh-transport/src/common/pipeline.rs` @
 //! `while let Some(prio) = self.status.get_pending() {`), a record it took in part before any other,
-//! and a record lent last ([`TxLane::LAST`]) once nothing else is lent or published.
+//! and a record lent last ([`TxLane::LAST`]) once nothing else is lent or published. A fence
+//! ([`TxLanes::fence`]) keeps the control lane and the others in the order they were published in
+//! until what was published before it has left.
 //!
 //! The book is moved under a hold each side takes for a few loads and stores, as the ring's is
 //! (`crate::tx_ring`); a block's bytes are written by the writer while it is reserved and
@@ -66,6 +68,8 @@ struct Block {
     room: usize,
     /// When the record was lent, counted over every record of the link.
     lent_at: u64,
+    /// When the record was published, in the same count.
+    published_at: u64,
     /// What the writer marked the record with as it published it.
     mark: u8,
     /// Whether the record leaves behind every other ([`TxLane::LAST`]).
@@ -81,6 +85,7 @@ impl Block {
             state: State::Free,
             room: 0,
             lent_at: 0,
+            published_at: 0,
             mark: 0,
             last: false,
         }
@@ -107,8 +112,11 @@ struct Book {
     /// The bytes a loose record holds at most: the session's batch, or the handshake's room where
     /// that is wider.
     record_len: usize,
-    /// The count the next record is lent at.
+    /// The count the next record is lent or published at.
     next: u64,
+    /// The count below which a record of another lane than the control one was published before
+    /// the fence ([`TxLanes::fence`]) and still holds it: zero while none does.
+    fence: u64,
     /// The block the reader took part of, and how many of its wire bytes.
     part: Option<(usize, usize)>,
 }
@@ -122,6 +130,10 @@ struct Pick {
 /// The oldest record of the loose ones and of each lane: one place more than the lanes.
 const FRONTS: usize = Priority::NUM.wrapping_add(1);
 
+/// The place of the control lane's oldest among [`FRONTS`]: behind the loose records', ahead of
+/// every other lane's.
+const CONTROL: usize = 1;
+
 impl Book {
     fn shaped(&self) -> bool {
         self.lanes > 0
@@ -134,6 +146,63 @@ impl Book {
         } else {
             0
         }
+    }
+
+    /// The place of `block`'s lane among [`FRONTS`]: the loose records' first.
+    fn place_of(block: &Block) -> usize {
+        if block.lane == LOOSE {
+            0
+        } else {
+            block.lane.saturating_add(1)
+        }
+    }
+
+    /// When the oldest published record of each place was published, `u64::MAX` where it has none.
+    fn published(&self) -> [u64; FRONTS] {
+        let mut oldest = [u64::MAX; FRONTS];
+        for block in &self.blocks {
+            if let State::Published { .. } = block.state {
+                if let Some(at) = oldest.get_mut(Self::place_of(block)) {
+                    *at = min(*at, block.published_at);
+                }
+            }
+        }
+        oldest
+    }
+
+    /// When the oldest published record of another lane than the control one was published.
+    fn oldest_data(published: &[u64; FRONTS]) -> u64 {
+        published
+            .iter()
+            .skip(CONTROL.wrapping_add(1))
+            .fold(u64::MAX, |oldest, &at| min(oldest, at))
+    }
+
+    /// The places whose records wait now for a record published before them. While the fence holds,
+    /// the control lane and the others leave in the order they were published in, since one count
+    /// stands for every fence that was raised: the data published before a control record, that
+    /// record ahead of the data published after it, whatever its lane, and so on to the fence.
+    /// So whichever side has the older record is bounded by the other's.
+    ///
+    /// A lane is read by its oldest published record and not by its front, which may still be
+    /// lent: what the fence is owed there leaves once the front has, so the front goes with it.
+    fn waiting(&self) -> [bool; FRONTS] {
+        let mut waits = [false; FRONTS];
+        if self.fence == 0 {
+            return waits;
+        }
+        let published = self.published();
+        let control = published.get(CONTROL).copied().unwrap_or(u64::MAX);
+        let data = Self::oldest_data(&published);
+        let before = if control < data {
+            data
+        } else {
+            min(control, self.fence)
+        };
+        for (waits, at) in waits.iter_mut().zip(published).skip(CONTROL) {
+            *waits = at >= before;
+        }
+        waits
     }
 
     /// The most bytes a record holds now.
@@ -220,16 +289,22 @@ impl Book {
         block.state = State::Free;
         block.room = 0;
         block.last = false;
-        if block.lane == LOOSE {
+        let gone = if block.lane == LOOSE {
             core::mem::take(&mut block.bytes)
         } else {
             Vec::new()
+        };
+        // A fence passed holds nothing, and nothing published later comes below it.
+        if self.fence != 0 && Self::oldest_data(&self.published()) >= self.fence {
+            self.fence = 0;
         }
+        gone
     }
 
     /// The record the reader takes next, where it is published: the one it took part of, else the
     /// oldest of the loose records lent before the lanes, else the oldest of the highest lane whose
-    /// oldest is published, and a record lent last once no other is lent or published.
+    /// oldest is published and waits for no fence ([`Self::waiting`]), and a record lent last once
+    /// no other is lent or published.
     fn first(&self) -> Option<usize> {
         if let Some((at, _)) = self.part {
             return Some(at);
@@ -247,12 +322,7 @@ impl Book {
                 &mut last
             } else {
                 others = true;
-                let place = if block.lane == LOOSE {
-                    0
-                } else {
-                    block.lane.saturating_add(1)
-                };
-                match fronts.get_mut(place) {
+                match fronts.get_mut(Self::place_of(block)) {
                     Some(front) => front,
                     None => continue,
                 }
@@ -268,8 +338,9 @@ impl Book {
         };
         if let Some(at) = fronts
             .iter()
-            .flatten()
-            .map(|&(_, at)| at)
+            .zip(self.waiting())
+            .filter(|&(_, waits)| !waits)
+            .filter_map(|(front, _)| front.map(|(_, at)| at))
             .find(|&at| published(at))
         {
             return Some(at);
@@ -329,6 +400,7 @@ impl<F: CellFlag> TxLanes<F> {
                 block_len: 0,
                 record_len,
                 next: 0,
+                fence: 0,
                 part: None,
             }),
             held: F::new(false),
@@ -551,8 +623,11 @@ impl<F: CellFlag> TxLanes<F> {
         // reader takes the record between its publishing and its writing here.
         let reading = self.reading.take();
         let (leads, owes) = self.with_book(|book| {
+            let published_at = book.next;
+            book.next = book.next.wrapping_add(1);
             if let Some(block) = book.blocks.get_mut(at) {
                 block.state = State::Published { from, end };
+                block.published_at = published_at;
                 block.mark = mark;
             }
             let first = book.first();
@@ -657,6 +732,18 @@ impl<F: CellFlag> TxLanes<F> {
         self.reading.store(false, Ordering::Release);
         drop(gone);
         taken
+    }
+
+    /// Hold every control record published from now on behind the records published so far, and
+    /// what is published after it behind that record
+    /// ([`TxRegion::fence`](super::records::TxRegion::fence)). Lanes shaped into one keep that
+    /// order already, and so do lanes with no record published but control ones.
+    pub(super) fn fence(&self) {
+        self.with_book(|book| {
+            if book.lanes > 1 && Book::oldest_data(&book.published()) != u64::MAX {
+                book.fence = book.next;
+            }
+        });
     }
 
     /// Whether a published record waits to be taken.
@@ -1149,5 +1236,123 @@ mod tests {
             )
             .expect("published");
         assert_eq!(drain(&lanes), std::vec![9, 0]);
+    }
+
+    /// A control record behind a fence leaves after every record published before the fence, which
+    /// keep the lanes' order among themselves, and ahead of every record published after it,
+    /// however high its lane. Turned red by a control lane taken first all the same
+    /// (`Book::waiting` not asked by `Book::first`), or by a fence that holds the control lane
+    /// alone, whose RealTime record leaves ahead of the control one.
+    #[test]
+    fn a_fenced_control_record_leaves_between_what_was_published_before_and_after() {
+        let lanes = shaped(true, 2, QueueAllocation::Lazy);
+        put(&lanes, Priority::Background, 7);
+        put(&lanes, Priority::Data, 5);
+        lanes.fence();
+        put(&lanes, Priority::Control, 0);
+        put(&lanes, Priority::RealTime, 1);
+        assert_eq!(drain(&lanes), std::vec![5, 7, 0, 1]);
+    }
+
+    /// Control records and data fenced in turn leave in the order they were published in: the
+    /// fence of a later control record holds back no earlier one, whose declaration the data
+    /// between them is sent on. Turned red by a fence that holds the whole control lane.
+    #[test]
+    fn control_records_and_data_fenced_in_turn_leave_in_their_order() {
+        let lanes = shaped(true, 3, QueueAllocation::Lazy);
+        for (at, priority) in [
+            Priority::Control,
+            Priority::Data,
+            Priority::Control,
+            Priority::RealTime,
+            Priority::Control,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if priority == Priority::Control {
+                lanes.fence();
+            }
+            put(&lanes, priority, u8::try_from(at).expect("five records"));
+        }
+        assert_eq!(drain(&lanes), std::vec![0, 1, 2, 3, 4]);
+    }
+
+    /// A fence is owed what was published before it and nothing later: raised over lanes that hold
+    /// none but control records it holds nothing, and once what it is owed has left a control
+    /// record passes the data published after the fence. Turned red by a fence kept past what it
+    /// is owed (`Book::forget`), or raised over nothing (`TxLanes::fence`).
+    #[test]
+    fn a_fence_holds_nothing_once_what_it_is_owed_has_left() {
+        let lanes = shaped(true, 2, QueueAllocation::Lazy);
+        put(&lanes, Priority::Control, 0);
+        lanes.fence();
+        assert_eq!(lanes.with_book(|book| book.fence), 0, "nothing is owed");
+        put(&lanes, Priority::Data, 5);
+        assert_eq!(drain(&lanes), std::vec![0, 5]);
+
+        put(&lanes, Priority::Data, 6);
+        lanes.fence();
+        assert_ne!(lanes.with_book(|book| book.fence), 0, "CONTROL: held");
+        assert_eq!(drain(&lanes), std::vec![6]);
+        assert_eq!(lanes.with_book(|book| book.fence), 0, "passed");
+        put(&lanes, Priority::Background, 7);
+        put(&lanes, Priority::Control, 0);
+        assert_eq!(drain(&lanes), std::vec![0, 7]);
+    }
+
+    /// A record lent before the fence and published after it, at the front of a lane that owes the
+    /// fence a record behind it, leaves with that record and ahead of the control one: neither the
+    /// lane nor the control lane is left waiting for the other. Turned red by a lane read by its
+    /// front alone (`Book::waiting`), where nothing leaves again.
+    #[test]
+    fn a_record_lent_before_the_fence_leaves_with_what_the_fence_is_owed_behind_it() {
+        let lanes = shaped(true, 2, QueueAllocation::Lazy);
+        let open = lanes
+            .lend(1, 0, TxLane::of(Priority::Data))
+            .expect("a data record");
+        put(&lanes, Priority::Data, 6);
+        lanes.fence();
+        put(&lanes, Priority::Control, 0);
+        assert!(drain(&lanes).is_empty(), "the lane's front is still lent");
+        // SAFETY: the record was lent above.
+        unsafe { open.base.write(5) };
+        lanes
+            .publish(
+                open.grant.slot,
+                0,
+                1,
+                0,
+                |_, from, end, _| Some((from, end)),
+                |_| 0,
+            )
+            .expect("published");
+        assert_eq!(drain(&lanes), std::vec![5, 6, 0]);
+    }
+
+    /// Lanes shaped into one leave in the order lent, whatever the priorities, fenced or not.
+    /// Turned red by a fence over one lane that reads it as the control one (`TxLanes::fence`).
+    #[test]
+    fn a_fence_over_one_lane_keeps_its_order() {
+        let lanes = shaped(false, 3, QueueAllocation::Lazy);
+        put(&lanes, Priority::Data, 5);
+        lanes.fence();
+        put(&lanes, Priority::Control, 0);
+        put(&lanes, Priority::RealTime, 1);
+        assert_eq!(drain(&lanes), std::vec![5, 0, 1]);
+    }
+
+    /// A record lent before the shape, the handshake's last step, leaves ahead of the data a fence
+    /// raised after it is owed. Turned red by a fence that counts the loose records with the lanes
+    /// (`Book::waiting`).
+    #[test]
+    fn a_fence_does_not_hold_what_was_lent_before_the_shape() {
+        let lanes: TxLanes<Cell<bool>> = TxLanes::new(128).expect("the book");
+        put(&lanes, Priority::Control, 9);
+        lanes.shape(&shape(true, 2, QueueAllocation::Lazy), Some(64));
+        put(&lanes, Priority::Data, 5);
+        lanes.fence();
+        put(&lanes, Priority::Control, 0);
+        assert_eq!(drain(&lanes), std::vec![9, 5, 0]);
     }
 }

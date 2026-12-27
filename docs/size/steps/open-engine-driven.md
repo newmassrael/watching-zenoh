@@ -726,7 +726,31 @@ in 71 lines **M** (`a1ee7790487`).
 | an address refused or late | passed over as before, on the stack that began it, and asked at the next step |
 | deleted | `answer_dial`, `settle_dial`, `Dial::begin_on`, `Dial::answer_on`, `Begun::begin_next`, `Begun::pass_on`, `begin_planned`, `begin_dial_on` in both its forms |
 
-A dial is to run 21 lines and 980 bytes less **E**; neither the lines nor the sizes are measured yet.
+Measured at `dbcfa5b1e5b` **M**: nostd -624, pdef -512, api -608, ship -648; instructions, open/call of the second
+session -84 with several threads and -126 with one, and open/links of the second session +329 with
+several threads (49,291 to 49,620), which section 8.13 takes back. The lines are not counted yet.
+
+### 8.13 DL-2: a dial under way is asked in its face's own step
+
+With several threads a dial is asked at the reads of its face until it answers, three times in the
+second session's open/links. Each ask went through three bodies, though all it reads is the dial's
+place **M**:
+
+| body | instructions, three asks | of them for the ask |
+|---|---:|---|
+| `step_dial` | 289 | the row, the time the address is given up at, the endpoint's text, the answer placed |
+| the holder's closure | 93 | the step's nine words handed on, its answer copied twice |
+| `dial::step` | 439 | the turn read, the dial polled, the answer written for the caller |
+| before DL: `answer_dial`, `settle_dial` | 450, 33 | all of it |
+
+| what | how |
+|---|---|
+| an ask | `dial::take_turn`, laid in `step_dial`: the dial polled where it lies |
+| an address begun, the first or the next | `dial::walk_on`, the one body of its own, entered only then |
+| the endpoint's text | read where an address is begun, and by no ask |
+| the time an address is given up at | asked of the life where the address is silent and the host has another |
+
+The target is open/links of the second session below 49,291; it is not counted yet.
 
 ## 9. Completion
 

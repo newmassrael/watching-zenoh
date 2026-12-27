@@ -1,0 +1,14 @@
+title = "a dial under way is asked in its face's own step"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.13"
+status = "branch"
+branch = "dial-ask-1227"
+change = "I73c1a5331c79449af38d8b5ebb76f6538489dea1"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the instructions of an ask, three times in an open with several threads.
+estimate = [-200, 200]
+deletes = ["dial::step as a body of an ask", "the holder's closure as a body"]
+adds = ["dial::take_turn", "dial::walk_on"]
+after = ["DL"]

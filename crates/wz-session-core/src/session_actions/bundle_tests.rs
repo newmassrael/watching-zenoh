@@ -941,28 +941,17 @@ fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option
     Some((actions, link))
 }
 
-/// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
-/// `None` where the build's domain leaves it out.
-#[cfg(feature = "codec-open-body")]
-fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
-    bundle_keeping_alive(value, params().keep_alive)
-}
-
-/// [`bundle_with_link_lease`] whose session divides its lease as `keep_alive` says.
-#[cfg(feature = "codec-open-body")]
-fn bundle_keeping_alive(
-    value: crate::policy::LinkLease,
-    keep_alive: KeepAliveConf,
-) -> Option<Bundle> {
+/// [`bundle`] whose session divides its lease as `keep_alive` says.
+#[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
+fn bundle_keeping_alive(keep_alive: KeepAliveConf) -> Bundle {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
     params.keep_alive = keep_alive;
-    params.policy.select_link_lease(value).ok()?;
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
-    Some((actions, link))
+    (actions, link)
 }
 
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
@@ -9953,7 +9942,7 @@ mod facts_lock {
             (holds, paced)
         };
         let ours = |lease_ms: u64, keep_alive: KeepAliveConf| {
-            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
+            let interval_ms = keep_alive.interval_ms(lease_ms);
             (
                 lease_ms,
                 interval_ms,
@@ -9979,13 +9968,7 @@ mod facts_lock {
             Some(node),
             "CONTROL: the node answered"
         );
-        let nodes = ours(
-            4_000,
-            KeepAliveConf {
-                per_lease: 2,
-                ..session.keep_alive
-            },
-        );
+        let nodes = ours(4_000, KeepAliveConf::new(2));
         assert_ne!(nodes, sessions, "CONTROL: the node's pace is another");
         assert_eq!(read(), (0, nodes), "the node's");
         #[cfg(feature = "session-reconnect")]
@@ -10064,19 +10047,13 @@ mod facts_lock {
             Some(4_000_000),
             "the node's wait for room, within the lease the link advertises it"
         );
-        let paced = KeepAliveConf {
-            per_lease: 2,
-            ..session.keep_alive
-        };
         assert_eq!(
             actions.keepalive_interval_ms(),
-            paced.interval_ms(4_000, 4_000)
+            KeepAliveConf::new(2).interval_ms(4_000)
         );
         assert_ne!(
             actions.keepalive_interval_ms(),
-            session
-                .keep_alive
-                .interval_ms(session.lease_ms, session.lease_ms),
+            session.keep_alive.interval_ms(session.lease_ms),
             "CONTROL: the session's pace is another"
         );
         assert_eq!(actions.with_facts(|f| f.handshake.stated_origin()), Some(9));
@@ -10108,41 +10085,25 @@ mod facts_lock {
         }
     }
 
-    /// An admitted OpenSyn spends the nonce that admitted it, and takes the peer's lease under
-    /// `link-lease` = `peers` and keeps the link's own under `dialler-adopts`, whether the peer's
-    /// is shorter or longer. Turned red by an `admit_open_syn` that adopts the lease under
-    /// `dialler-adopts`, or an `adopted_lease_ms` that takes the smaller under `peers`.
+    /// An admitted OpenSyn spends the nonce that admitted it, and the link holds its peer for the
+    /// lease that peer advertised, shorter or longer than the link's own. Turned red by an
+    /// `admit_open_syn` that takes no lease, or an `adopted_lease_ms` that takes the smaller.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease_its_policy_says() {
-        use crate::policy::LinkLease;
+    fn an_admitted_open_syn_spends_the_nonce_and_holds_its_peer_for_the_lease_it_said() {
         let own = super::params().lease_ms;
-        let mut read = 0;
         for advertised in [own / 2, own * 2] {
-            for (value, adopted, held) in [
-                (LinkLease::Peers, Some(advertised), advertised),
-                (LinkLease::DiallerAdopts, None, own),
-            ] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                actions.fact_cookie_nonce(|slot| *slot = Some(7));
-                actions.admit_open_syn(actions.kernel_peer(), advertised, 10);
-                assert_eq!(
-                    actions.fact_cookie_nonce(|slot| *slot),
-                    None,
-                    "a spent nonce admits no replay"
-                );
-                assert_eq!(
-                    actions.fact_peer_open_lease_ms(|slot| *slot),
-                    adopted,
-                    "{value:?}: the lease the OpenSyn advertised, {advertised}"
-                );
-                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
-            }
+            let (actions, _link) = bundle();
+            actions.fact_cookie_nonce(|slot| *slot = Some(7));
+            assert_eq!(actions.adopted_lease_ms(), own, "its own before the Open");
+            actions.admit_open_syn(actions.kernel_peer(), advertised, 10);
+            assert_eq!(
+                actions.fact_cookie_nonce(|slot| *slot),
+                None,
+                "a spent nonce admits no replay"
+            );
+            assert_eq!(actions.adopted_lease_ms(), advertised);
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// A line that spoke just after its keep-alive's tick began is silent two intervals before its
@@ -10150,116 +10111,82 @@ mod facts_lock {
     /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
     /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
     /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
-    /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
-    /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
-    /// the session's parameters alone, or by a lease as a whole.
+    /// where the peer's is the shorter. CONTROL: the session's wait is longer than what each lease
+    /// leaves past two intervals. Turned red by a wait bounded by the session's parameters alone, or
+    /// by a lease as a whole.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease_the_peer_holds() {
-        use crate::policy::LinkLease;
         let own = super::params().lease_ms;
         let wait_us = super::params().tx_queue.wait_before_close_us;
-        let mut read = 0;
         for advertised in [own * 2 / 5, own] {
-            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                let held_us = advertised.min(own) * 1_000;
-                let interval_us = actions.keepalive_interval_ms() * 1_000;
-                assert!(
-                    wait_us > held_us - 2 * interval_us,
-                    "CONTROL: {value:?}: {advertised}"
-                );
-                let waited_us = actions.blocking_wait_us();
-                let silent_us = 2 * interval_us - 1 + waited_us;
-                assert!(
-                    silent_us < held_us,
-                    "{value:?}: silent {silent_us} us where the peer holds the link {held_us} us"
-                );
-            }
+            let (actions, _link) = bundle();
+            assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+            let held_us = advertised.min(own) * 1_000;
+            let interval_us = actions.keepalive_interval_ms() * 1_000;
+            assert!(wait_us > held_us - 2 * interval_us, "CONTROL: {advertised}");
+            let waited_us = actions.blocking_wait_us();
+            let silent_us = 2 * interval_us - 1 + waited_us;
+            assert!(
+                silent_us < held_us,
+                "silent {silent_us} us where the peer holds the link {held_us} us"
+            );
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
-    /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
-    /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
-    /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
-    /// One that divides its own lease paces by that alone, whatever its peer advertised. The
-    /// CONTROL is the lease the link holds its peer for under `peers`: the longer one.
-    /// Turned red by a keepalive that divides the lease held for the peer
+    /// A link paces its keepalive by the smaller of its own lease and the one its peer advertised,
+    /// dialled or accepted and however many of them its session puts in a lease: a zenoh-pico
+    /// dialler holds this end for the smaller of the two, and one of a short lease is spoken to in
+    /// time though its own peer is held for a longer. CONTROL: the lease the link holds its peer
+    /// for, the longer one. Turned red by an accepted link that does not take its peer's lease
+    /// (`admit_open_syn`), by a keepalive that divides the lease held for the peer
     /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone), or by one that
-    /// divides the other lease than its session says.
-    #[cfg(feature = "codec-open-body")]
+    /// divides the link's own alone.
+    #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
-        use crate::policy::LinkLease;
+    fn a_links_keepalive_paces_by_the_smaller_lease_dialled_or_accepted() {
         use crate::session_init_params::KeepAliveConf;
         let own = super::params().lease_ms;
-        let mut read = 0;
-        let rules = [LinkLease::Peers, LinkLease::DiallerAdopts];
         for advertised in [own / 2, own * 2] {
-            for (value, keep_alive) in rules
-                .into_iter()
-                .flat_map(|value| [KeepAliveConf::PICO, KeepAliveConf::ZENOH].map(|k| (value, k)))
-            {
-                let Some((actions, _link)) = super::bundle_keeping_alive(value, keep_alive) else {
-                    continue;
-                };
-                read += 1;
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                if value == LinkLease::Peers {
+            for keep_alive in [KeepAliveConf::PICO, KeepAliveConf::ZENOH] {
+                for dialled in [true, false] {
+                    let (actions, _link) = super::bundle_keeping_alive(keep_alive);
+                    let peer = actions.kernel_peer();
+                    if dialled {
+                        assert!(actions.admit_open_ack(peer, advertised, 0, Ok(None)));
+                    } else {
+                        actions.admit_open_syn(peer, advertised, 0);
+                    }
+                    assert_eq!(actions.adopted_lease_ms(), advertised, "CONTROL");
                     assert_eq!(
-                        actions.adopted_lease_ms(),
-                        advertised,
-                        "CONTROL: the peer held for its own"
+                        actions.keepalive_interval_ms(),
+                        advertised.min(own) / u64::from(keep_alive.per_lease),
+                        "dialled {dialled}: {advertised}, {keep_alive:?}"
                     );
                 }
-                let divided = if keep_alive == KeepAliveConf::PICO {
-                    advertised.min(own)
-                } else {
-                    own
-                };
-                assert_eq!(
-                    actions.keepalive_interval_ms(),
-                    divided / u64::from(keep_alive.per_lease),
-                    "{value:?}: {advertised}, {keep_alive:?}"
-                );
             }
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
-    /// A dialled link holds its peer for the lease the OpenAck advertised under `link-lease` =
-    /// `peers`, longer or shorter than its own, and for the smaller of the two under
-    /// `dialler-adopts`. Turned red by an `adopted_lease_ms` that reads one rule under both.
+    /// A dialled link holds its peer for the lease the OpenAck advertised, whatever its own: a
+    /// longer one, a shorter one, none at all, and the longest a wire can say, which is not read as
+    /// a lease not yet told. Turned red by an `adopted_lease_ms` that takes the smaller, or a word
+    /// that keeps the longest lease as the absence of one.
     #[cfg(feature = "codec-open-body")]
     #[test]
-    fn a_dialled_link_holds_its_peer_for_the_lease_its_policy_says() {
-        use crate::policy::LinkLease;
+    fn a_dialled_link_holds_its_peer_for_the_lease_it_said() {
         let own = super::params().lease_ms;
-        let mut read = 0;
-        for advertised in [own / 2, own * 2] {
-            for (value, held) in [
-                (LinkLease::Peers, advertised),
-                (LinkLease::DiallerAdopts, advertised.min(own)),
-            ] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                assert_eq!(
-                    actions.adopted_lease_ms(),
-                    own,
-                    "{value:?}: its own before the Open"
-                );
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
-            }
+        for (advertised, held) in [
+            (own / 2, own / 2),
+            (own * 2, own * 2),
+            (0, 0),
+            (u64::MAX, u64::MAX - 1),
+        ] {
+            let (actions, _link) = bundle();
+            assert_eq!(actions.adopted_lease_ms(), own, "its own before the Open");
+            assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+            assert_eq!(actions.adopted_lease_ms(), held, "{advertised}");
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.
@@ -12166,7 +12093,7 @@ mod link_stamps {
     #[test]
     fn a_lease_window_holds_its_keepalives_however_late_each_tick_is_judged() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        use crate::session_init_params::{KeepAliveConf, LeaseBasis};
+        use crate::session_init_params::KeepAliveConf;
         const WINDOWS: u64 = 12;
         for per_lease in [3u8, 4] {
             for lease in [100u64, 1_000, 10_000, 10_001, 30_000] {
@@ -12177,10 +12104,7 @@ mod link_stamps {
                     link.clone();
                 let mut params = super::params();
                 params.lease_ms = lease;
-                params.keep_alive = KeepAliveConf {
-                    per_lease: per_lease.into(),
-                    basis: LeaseBasis::Own,
-                };
+                params.keep_alive = KeepAliveConf::new(per_lease.into());
                 let interval = lease / u64::from(per_lease);
                 for late in (0..interval)
                     .step_by((interval / 40).max(1) as usize)

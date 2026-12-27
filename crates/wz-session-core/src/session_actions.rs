@@ -678,15 +678,10 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// R311kv — the lease window the peer advertised in its OPEN body
     /// (milliseconds; `parse_inbound` already projected the wire T-flag
     /// seconds form back, R311ku). Captured from BOTH OpenSyn (accepting
-    /// side) and OpenAck (initiating side)
-    /// — zenoh-pico adopts `min(advertised, Z_TRANSPORT_LEASE)` at the
-    /// same two arrival points (unicast/transport.c:193/269) and expires
-    /// the session by it (unicast/lease.c:147). wz stores the raw
-    /// advertisement; the deadline comparator applies the local cap
-    /// ([`crate::drive::check_lease_deadline`]: `min(this,
-    /// params.lease_ms)`) — the same store-raw / cap-at-check split as
-    /// the multicast per-peer sweep (R311ks). `None` pre-OPEN: the local
-    /// window governs alone.
+    /// side) and OpenAck (initiating side): the lease this end holds its
+    /// peer for, whatever its own
+    /// (`SessionLinkActions::adopted_lease_ms`). `None` pre-OPEN: the
+    /// local window governs alone.
     ///
     /// R2782 — captured once the Open frame is ADMITTED
     /// (`SessionLinkActions::admit_open_syn` / `admit_open_ack`), no
@@ -10548,6 +10543,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// Hold the peer for `lease`, the one its admitted Open says, on the side that dialled and on
+    /// the side that accepted alike. A shorter lease than this end's own brings both deadlines
+    /// earlier, so the link's due is read anew.
+    #[cfg(all(
+        feature = "codec-open-body",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
+    ))]
+    fn take_peer_lease(&self, lease: u64) {
+        self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
+        self.link.rearm();
+    }
+
     /// R2782 — everything an ADMITTED OpenSyn does to the acceptor, in one
     /// place and in upstream's order: rebuild the handshake's state from the
     /// cookie, spend the nonce that admitted it, then take the peer's
@@ -10592,16 +10602,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
             self.seed_rx_sn(peer, f, initial_sn);
-            // The acceptor takes the OpenSyn's lease under `peers`; under `dialler-adopts` it keeps
-            // its own, as zenoh-pico adds an accepted peer without the lease its accept computed.
-            if matches!(
-                self.params.policy.link_lease(),
-                crate::policy::LinkLease::Peers
-            ) {
-                self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
-                // A shorter lease adopted brings both deadlines earlier.
-                self.link.rearm();
-            }
+            self.take_peer_lease(lease);
         });
     }
 
@@ -10776,11 +10777,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R311ke — pico captures `_initial_sn_rx` from either Open body
             // (transport.c:196/270).
             self.seed_rx_sn(peer, f, initial_sn);
-            // R311kv — the OpenAck mirror of the OpenSyn lease capture (pico
-            // unicast/transport.c:193).
-            self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
-            // A shorter lease adopted brings both deadlines earlier.
-            self.link.rearm();
+            self.take_peer_lease(lease);
             true
         })
     }
@@ -17962,30 +17959,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.reached_session()
     }
 
-    /// The lease this link is let go for once its peer is quiet, in milliseconds, as the
-    /// session's `link-lease` says: under `peers` the one the peer's Open advertised, under
-    /// `dialler-adopts` the smaller of that and the link's own, where the link adopted it
-    /// (`admit_open_syn` adopts none under it). The link's own before the Open. The one
-    /// definition the lease-expiry check ([`crate::drive::check_lease_deadline`]), the loop's
-    /// wake ([`crate::drive::lease_wake_deadline`]) and a keepalive paced by the adopted lease
-    /// ([`crate::drive::keepalive_wake_deadline`]) read, as every task of zenoh-pico's transport
-    /// reads its one `_common._lease`.
+    /// The lease this link is let go for once its peer is quiet, in milliseconds: the one the
+    /// peer's Open said, longer or shorter than the link's own, as a peer paces what it sends by
+    /// the lease it said (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `other_lease: open_ack.lease,`). The link's own before the Open. The one definition the
+    /// lease-expiry check ([`crate::drive::check_lease_deadline`]) and the loop's wake
+    /// ([`crate::drive::lease_wake_deadline`]) read.
     pub fn adopted_lease_ms(&self) -> u64 {
-        self.adopted_lease_of(|| self.lease_terms().own_ms)
+        match self.peer_lease_word() {
+            NO_STAMP => self.lease_terms().own_ms,
+            said => said,
+        }
     }
 
-    /// [`Self::adopted_lease_ms`] of a link whose own lease is `own_ms`, read only where the
-    /// session's `link-lease` asks it.
-    fn adopted_lease_of(&self, own_ms: impl FnOnce() -> u64) -> u64 {
-        let advertised = crate::runtime_cell::WordCell::load(
+    /// The lease the peer's Open said, `NO_STAMP` before it: above every lease one can say.
+    fn peer_lease_word(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(
             &self.peer_open_lease_ms,
             core::sync::atomic::Ordering::Acquire,
-        );
-        match self.params.policy.link_lease() {
-            crate::policy::LinkLease::Peers if advertised != NO_STAMP => advertised,
-            // The word of a peer that advertised none is above every lease, so it leaves the own one.
-            _ => advertised.min(own_ms()),
-        }
+        )
     }
 
     /// What the link's lease and keep-alives are read from: its own lease and the keep-alives in
@@ -18006,7 +17998,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 own_ms: pace_lease_ms(pace).unwrap_or(self.params.lease_ms),
                 keep_alive: crate::session_init_params::KeepAliveConf {
                     per_lease: pace_keep_alive(pace).unwrap_or(self.params.keep_alive.per_lease),
-                    ..self.params.keep_alive
                 },
             }
         }
@@ -18030,38 +18021,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The keepalive interval in milliseconds: the session's
     /// [`KeepAliveConf`](crate::session_init_params::KeepAliveConf) applied to
-    /// its own lease or to [`Self::adopted_lease_ms`], as the interface it
-    /// stands for divides one or the other. The one definition the keepalive
+    /// the smaller of the two leases the link's ends said, whichever interface
+    /// it stands for. The one definition the keepalive
     /// wake (`drive::keepalive_wake_deadline`, a build with
     /// `transport-keepalive`) and every pacer read.
     pub fn keepalive_interval_ms(&self) -> u64 {
         let terms = self.lease_terms();
         terms
             .keep_alive
-            .interval_ms(terms.own_ms, self.paced_lease_of(terms.own_ms))
+            .interval_ms(self.paced_lease_of(terms.own_ms))
     }
 
-    /// The lease a keepalive paced by the adopted lease divides, for a link whose own lease is
-    /// `own_ms`: the smaller of the link's own and the one it holds its peer for
-    /// ([`Self::adopted_lease_ms`]). The peer lets this end go after one of the two leases
-    /// advertised, the one this end sent under `link-lease` = `peers` and possibly its own under
-    /// `dialler-adopts`, so a pace by the smaller keeps the link under either, where the lease
-    /// held under `peers` may be the longer.
+    /// The lease the link's keepalive divides, for a link whose own lease is
+    /// `own_ms`: the smaller of the two the link's ends said. The peer lets this end go after one
+    /// of them, zenoh after the one this end said and a zenoh-pico dialler after the smaller
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`),
+    /// so a pace by the smaller keeps the link with either.
     fn paced_lease_of(&self, own_ms: u64) -> u64 {
-        self.adopted_lease_of(|| own_ms).min(own_ms)
+        self.peer_lease_word().min(own_ms)
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
     /// its peer for ([`Self::paced_lease_of`]), leaves past the intervals
-    /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a message that may not be dropped keeps the
-    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]). Read on every such
-    /// send, from one reading of the terms.
+    /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a
+    /// message that may not be dropped keeps the link's KeepAlive behind its wait
+    /// ([`crate::lease::lease_left_us`]). Read on every such send, from one reading of the terms.
     pub fn lease_left_us(&self) -> u64 {
         let terms = self.lease_terms();
         let paced = self.paced_lease_of(terms.own_ms);
         crate::lease::lease_left_us(
             paced,
-            terms.keep_alive.interval_ms(terms.own_ms, paced),
+            terms.keep_alive.interval_ms(paced),
             self.params.policy.keep_alive_pace(),
         )
     }
