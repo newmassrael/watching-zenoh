@@ -1626,6 +1626,15 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A listening peer under rules (`interceptors`) or a namespace (`routing-namespace`) opens as a node
+# (`router`), as one that answers its peers' Interests (`interest-answer`) alone can be one.
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one|"
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222 interceptors" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222 interest-answer" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222 router" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:14519222 routing-namespace" = ""
+
 # A node that joins one group opens with it, and one that joins a second is refused by name, which
 # only a build with the router, the reader and groups reaches.
 "wz-capi-coop:open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name:6b60b6ea" = "wz-capi-coop|hook|open_plan::tests::a_node_joins_one_group_and_is_refused_a_second_by_name|"

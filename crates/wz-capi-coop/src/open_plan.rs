@@ -1188,14 +1188,12 @@ mod tests {
     /// that leaves such a peer to become a node (`opens_as_node`), which it never would.
     #[cfg(all(
         feature = "router",
-        any(feature = "interceptors", feature = "routing-namespace")
+        feature = "interest-answer",
+        feature = "interceptors",
+        feature = "routing-namespace"
     ))]
     #[test]
     fn a_listening_peer_whose_links_do_a_nodes_part_opens_as_one() {
-        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
-        {
-            return;
-        }
         let opens = |listens: &str, extra: &str| {
             let document = alone("peer", extra).replacen("[]", listens, 1);
             let config = opened(&document, Some("peer"), &[]).config;
@@ -1204,9 +1202,7 @@ mod tests {
         const PORT: &str = r#"["tcp/127.0.0.1:0"]"#;
         assert_eq!(opens(PORT, ""), (false, true), "CONTROL: neither stated");
         for stated in [
-            #[cfg(feature = "interceptors")]
             r#"access_control: { enabled: true, default_permission: "deny" }"#,
-            #[cfg(feature = "routing-namespace")]
             r#"namespace: "apart""#,
         ] {
             assert_eq!(opens(PORT, stated), (true, false), "{stated}");
