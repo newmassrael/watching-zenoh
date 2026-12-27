@@ -8053,7 +8053,12 @@ mod path_lease;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
-#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    feature = "std",
+    feature = "declare"
+))]
 mod direct_receive_host;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;

@@ -4385,7 +4385,12 @@ pub(crate) struct Takes {
     /// What a test runs on the read's thread at the end of each Declare a take of units handed,
     /// the session still held: where another thread comes to wait for it (`direct`,
     /// `DirectSink::end_declare`).
-    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    #[cfg(all(
+        feature = "std",
+        feature = "threads",
+        feature = "push",
+        feature = "declare"
+    ))]
     pub(crate) at_declares_end: crate::engine::once_call::OnceCall<Box<dyn FnMut() + Send>>,
     /// What a test runs once, with the session held, on the thread that is the next to take it.
     #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
@@ -4695,7 +4700,12 @@ impl Takes {
 
     /// Run what a test set to run at the end of each Declare of a take (`at_declares_end`), taken
     /// out before it runs and set again after, as the one thread that ends a Declare calls it.
-    #[cfg(all(feature = "std", feature = "threads", feature = "push"))]
+    #[cfg(all(
+        feature = "std",
+        feature = "threads",
+        feature = "push",
+        feature = "declare"
+    ))]
     fn declare_ends(&self) {
         if let Some(mut hook) = self.at_declares_end.take() {
             hook();
@@ -19805,7 +19815,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a thread sleeps on the session's lock, held by the calling thread: what a test that
     /// holds it waits for another thread to come to.
-    #[cfg(all(test, feature = "std", feature = "threads", feature = "push"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "threads",
+        feature = "push",
+        feature = "declare"
+    ))]
     pub(crate) fn lock_is_awaited(&self) -> bool {
         // SAFETY: read only; the lock is neither taken nor let go of through it.
         wz_host_sync::RawMutex::is_awaited(unsafe { self.lock.raw() })
