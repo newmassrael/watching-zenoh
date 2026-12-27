@@ -323,7 +323,8 @@
                 </if>
                 <if cond="network.arm.declaration.arm.entity_id === told_id">
                   <assign location="undeclared" expr="true"/>
-                  <else/>
+                </if>
+                <if cond="network.arm.declaration.arm.entity_id !== told_id">
                   <assign location="mistaken" expr="true"/>
                 </if>
               </if>
