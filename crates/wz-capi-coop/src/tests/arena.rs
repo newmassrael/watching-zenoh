@@ -4633,10 +4633,11 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face and an image's room for keys: a block an image holds is sized by the
-    // sessions it opens, and the build's bound of faces and a host's room for keys are no session's
-    // here.
+    // The dial role's one face, and an image's room for keys and for those its peer names by id: a
+    // block an image holds is sized by the sessions it opens, and the build's bound of faces and a
+    // host's room for keys are no session's here.
     let limits = super::entity_tables::lowered(|l| {
+        l.select_max_peer_keyexpr_aliases(Quota::at_most(16))?;
         l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
             caps::KEY_ARENA_BYTES,
         ))

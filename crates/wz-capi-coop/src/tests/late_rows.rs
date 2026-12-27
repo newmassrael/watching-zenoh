@@ -25,7 +25,7 @@ use super::CatchAll;
 use crate::arena::{
     AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom, RegionSet, ROWS_BESIDE,
 };
-use crate::{EngineHold, OpenError};
+use crate::{CoopConfig, EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
 #[derive(Default)]
@@ -130,9 +130,20 @@ impl ArenaMemory for Guarded {
 
 static GUARDED: Guarded = Guarded;
 
+/// The config of a session of `sim` under `limits`, of as many faces as they admit.
+fn config_under(sim: &Sim, limits: SessionLimits) -> super::Stated {
+    sim.config().under(limits).with(|config| CoopConfig {
+        max_faces: limits
+            .max_faces()
+            .most()
+            .map_or(config.max_faces, |most| config.max_faces.min(most)),
+        ..config
+    })
+}
+
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
-    let config = || sim.config().under(limits);
+    let config = || config_under(sim, limits);
     let regions = IpEngine::open_regions(limits, [Ok(config().shape())], HeldPlaces::NONE);
     assert_eq!(
         regions.refused(),
@@ -187,7 +198,7 @@ fn shared(sim: &Sim, limits: SessionLimits) -> usize {
     if !ROWS_BESIDE {
         return 0;
     }
-    let config = sim.config().under(limits);
+    let config = config_under(sim, limits);
     let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
     let region = regions.region_at(0).expect("the limits lay a region out");
     let (stride, room, kept) = region.plan().peers().pools.beside_slots();
