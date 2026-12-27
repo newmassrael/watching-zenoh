@@ -251,7 +251,7 @@ and moves no behaviour; a moved behaviour names the test that holds it.
 | GQ-2 | the request a leg of the one send | `GetSend::send_to`, `RequestNow`, `RequestLeg::on_no_link`, `own_after_take`, `request_pass`, `GetSend`'s outcome cells | the `GetSend` tests of `engine.rs` re-pointed at the send's report |
 | GQ-3 | the groups sent beside the links as a put's are | `ask_legs`'s rounds | section 9 of `get-one-life.md`'s group tests |
 | GQ-4 | one retirement | `take_get`'s three removals, `retire_marked` apart, `get_call_ended` | the G3 tests, `a_cancellation_takes_the_session_once_for_each_get_it_ends` |
-| GQ-5 | the replies held per key (OL-2c) | the held chain's consolidation | `reply_hold`'s tests, `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says` |
+| GQ-5 | the replies held per key (OL-2c) | the held chain's consolidation | `reply_hold`'s tests, `a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends` |
 | GQ-6 | the answer once: the queryable's reply as one body (OL-8e's `pin_request`) | `Dispatch::pin_request`, `reply_query`'s second look-up | `local_query.rs`, `tests/get.rs` |
 
 The rows in `deploy/size-steps/register/`: `GQ-1` to `GQ-6`; OL-3c, OL-2c and OL-8e are folded
