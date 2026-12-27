@@ -495,36 +495,59 @@ def moved_names(now: str | None, before: str | None) -> set[str] | None:
     return None if "" in moved else moved
 
 
+class Said(NamedTuple):
+    """What some statements of a module say of the others: each `import` with the name it gives, each name of each `from`,
+    each name a value or an attribute is read of, and how often each name stands by itself."""
+    imports: tuple[tuple[str, str], ...]
+    froms: tuple[tuple[str, str], ...]
+    attributes: tuple[tuple[str, str], ...]
+    alone: frozenset[str]
+
+
+@functools.lru_cache(maxsize=None)
+def _said(source: str) -> tuple[Said, Said] | None:
+    """What a module's text says in what it defines, and in what it does as a program alone; None where it does not parse.
+    Read once, for a change of several modules asks it of each."""
+    tree = _parsed(source)
+    if tree is None:
+        return None
+    out: list[Said] = []
+    for program in (False, True):
+        imports: list[tuple[str, str]] = []
+        froms: list[tuple[str, str]] = []
+        attributes: list[tuple[str, str]] = []
+        alone: set[str] = set()
+        of_one: set[int] = set()
+        for node in (node for part in tree.body if _of_program(part) is program for node in ast.walk(part)):
+            if isinstance(node, ast.Import):
+                imports += [(alias.name, alias.asname or alias.name) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                froms += [(node.module, alias.name) for alias in node.names]
+            # A node is walked before what it holds, so an attribute of a name before the name.
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                attributes.append((node.value.id, node.attr))
+                of_one.add(id(node.value))
+            elif isinstance(node, ast.Name) and id(node) not in of_one:
+                alone.add(node.id)
+        out.append(Said(tuple(imports), tuple(froms), tuple(attributes), frozenset(alone)))
+    return out[0], out[1]
+
+
 def names_used(source: str, stem: str) -> tuple[set[str], set[str]] | None:
     """The names of the module `stem` that `source`, which imports it, says: in what it defines, and in what it does as a
     program alone. None where that is not told by them: it hands the module itself on (`getattr`, a value, a star), asks
     where its file is, or names it in no import of its code."""
-    tree = _parsed(source)
-    if tree is None:
+    read = _said(source)
+    if read is None:
         return None
-    parts_of_it = ([node for node in tree.body if not _of_program(node)], [node for node in tree.body if _of_program(node)])
-    said: tuple[set[str], set[str]] = (set(), set())
-    names: set[str] = set()
-    found = False
-    walked = [[node for statement in statements for node in ast.walk(statement)] for statements in parts_of_it]
-    for out, nodes in zip(said, walked):
-        for node in nodes:
-            if isinstance(node, ast.Import):
-                names |= {alias.asname or alias.name for alias in node.names if alias.name == stem}
-            elif isinstance(node, ast.ImportFrom) and node.module == stem and not node.level:
-                out |= {alias.name for alias in node.names}
-                found = True
-    for out, nodes in zip(said, walked):
-        of_it: set[int] = set()
-        for node in nodes:
-            # A node is walked before what it holds, so an attribute of the module before the module's name.
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in names:
-                out.add(node.attr)
-                of_it.add(id(node.value))
-            elif isinstance(node, ast.Name) and node.id in names and id(node) not in of_it:
-                return None
-    whole_of_it = {name for out in said for name in out if name == "*" or (name.startswith("__") and name != "__doc__")}
-    return None if whole_of_it or not (found or names) else (said[0], said[1] - said[0])
+    names = {name for said in read for module, name in said.imports if module == stem}
+    if any(names & said.alone for said in read):
+        return None
+    code, program = ({name for module, name in said.froms if module == stem} | {name for whose, name in said.attributes if whose in names}
+                     for said in read)
+    if not (names or code or program) or any(name == "*" or (name.startswith("__") and name != "__doc__") for name in code | program):
+        return None
+    return code, program - code
 
 
 #: What a module does as a program, where that is the end of its text: a line at the margin begins it and only indented ones follow.
@@ -538,6 +561,17 @@ def reached_names(source: str, stem: str) -> tuple[set[str], set[str]] | None:
     if end is not None and re.search(rf"\b{stem}\b", source[:end.start()]) is None:
         return names_used(source[end.start():], stem)
     return names_used(source, stem)
+
+
+def says_none_of(source: str, stem: str, moved: set[str]) -> bool:
+    """Whether the text of an importer of `stem` shows by itself, before it is parsed, that no name of `moved` is said there
+    and the module is not handed on: none of them is a word of it, and the module's name, or the one an import gives it, is
+    followed by a name of its own wherever it stands outside an import. A comment that breaks that costs a parse."""
+    if moved.intersection(re.findall(r"\w+", source)) or re.search(rf"\bfrom[ \t]+{stem}[ \t]+import[ \t(]*\*", source):
+        return False
+    called = {stem, *re.findall(rf"\b{stem}[ \t]+as[ \t]+(\w+)", source)}
+    name = "|".join(map(re.escape, sorted(called)))
+    return re.search(rf"(?m)^(?![ \t]*(?:import|from)[ \t][^;\n]*$).*?\b(?:{name})\b(?!\.[A-Za-z]\w*)", source) is None
 
 
 def importers(changed: list[str], read, modules: list[str], was=lambda rel: None) -> tuple[list[Arm], list[str]]:
@@ -559,7 +593,10 @@ def importers(changed: list[str], read, modules: list[str], was=lambda rel: None
             continue
         why = ""
         for hit in imported:
-            used, names = reached_names(source, Path(hit).stem), moved[hit]
+            names = moved[hit]
+            if names is not None and says_none_of(source, Path(hit).stem, names):
+                continue
+            used = reached_names(source, Path(hit).stem)
             if used is None:
                 why = f"it imports {hit}"
             elif names is None:
@@ -1464,6 +1501,14 @@ def selftest() -> int:
                              ("a text whose program is not its end", "X = 1" + start + "import base\nbase.apart()\n", ({"apart"}, {"make"}))):
         got = reached_names(text, "base")
         expect(f"names used: {said}", got == want and got == names_used(text, "base"), got)
+    for said, text, want in (
+            ("another name of it", "import base\n# base.py says why\nbase.f(base.C)\n", True), ("no name of it, taken by name", "from base import f, C\nf(C)\n", True),
+            ("the moved name", "import base\nbase.f(base.LIMIT)\n", False), ("the moved name in a string", "import base\nrun(base.f, 'LIMIT')\n", False),
+            ("every name", "from base import *\n", False), ("the module handed on", "import base\nrun(base)\n", False),
+            ("the module handed on by another name", "import base as b\nrun(b)\n", False), ("it on the line that imports it", "import base; run(base)\n", False),
+            ("where its file is", "import base\nopen(base.__file__)\n", False), ("another name of it, by another name", "import base as b\nb.f()\n", True)):
+        expect(f"said by the text alone: {said}", says_none_of(text, "base", {"LIMIT"}) is want
+               and (not want or not {"LIMIT"} & set().union(*names_used(text, "base") or ({"LIMIT"},))), text)
     asked = {"scripts/lib/base.py": before.replace("LIMIT = 3", "LIMIT = 4"), "scripts/lib/other.py": "Y = 2\n",
              "scripts/lib/calls.py": f"import base\nbase.outer(1)\n{word}", "scripts/lib/idle.py": f"import base\nbase.make()\n{word}",
              "scripts/lib/text.py": f"import base\ngetattr(base, name)\n{word}", "scripts/lib/two.py": f"import base\nimport other\nbase.make(other.Y)\n{word}",
