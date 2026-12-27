@@ -10149,16 +10149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_leaders))]
             &mut seat,
             ended,
-            partial.unwrap_or(false),
-        )?;
-        #[cfg(feature = "listen")]
-        if partial.is_some() {
-            self.open_besides(
-                #[cfg(not(wz_leaders))]
-                &mut seat,
-            )?;
-        }
-        Ok(())
+            partial,
+        )
     }
 
     /// The first turn of the session's links, made in the reader's seat its caller holds: the
@@ -10384,30 +10376,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::look`'s `opened`), and each group's first JOIN left, as zenoh-pico's open of a
     /// group writes its JOIN before it returns
     /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
-    /// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); or with why the session `ended`, by a
-    /// look that kept why: the open's own or a read's. The handshake is read by a program's reads
+    /// `ret = _z_link_send_t_msg(zl, &jsm, NULL);`); then, of a session that dials, each endpoint
+    /// that face left (`Self::besides_wait_us`); or with why the session `ended`, by a look that
+    /// kept why: the open's own or a read's. The handshake is read by a program's reads
     /// (`Self::open_read`), so a port the open bound takes a connection meanwhile, as upstream
     /// zenoh's runtime accepts on its listeners while its open dials. `partial`: whether an end of
-    /// the dial role's walk is the open's partial connectivity (`dial_refusal`).
+    /// the dial role's walk is the open's partial connectivity (`dial_refusal`), `None` where the
+    /// session dials nothing.
     ///
-    /// What a link took off its stack with the answer the open waited for is read here too, with no
-    /// wait (`Self::reads_held`): a peer writes what it declares right behind its answer, and a
-    /// program's first call finds it told, whenever the session's reader comes to run. A session
-    /// such input ends, by the peer's Close, is no session to open.
+    /// What a link took off its stack with the last answer the open waited for is read here too, with
+    /// no wait (`Self::holds_input`): a peer writes what it declares right behind its answer, and a
+    /// program's first call finds it told, whenever the session's reader comes to run. That takes as
+    /// many reads as read through a link's whole buffer at most, so a peer that keeps sending holds no
+    /// open. A session such input ends, by the peer's Close, is no session to open.
     #[cfg_attr(not(feature = "group"), inline(always))]
     fn read_until_open(
         &self,
         #[cfg(not(wz_leaders))] own: &mut ReaderOwn,
         mut ended: bool,
-        partial: bool,
+        partial: Option<bool>,
     ) -> Result<(), OpenError> {
         let mut walks = WALKS_OF_A_BUFFER;
+        // Until when the open waits for the faces its gossip names, set as it first waits for them.
+        #[cfg(all(feature = "listen", feature = "gossip"))]
+        let mut told_until_us = None;
+        // Whether the endpoints the dial role's face left fell short, as the last look at them read.
+        #[cfg(feature = "listen")]
+        let mut short = false;
         while !ended {
-            let most_us = if !self.dial_opened.load(Ordering::Acquire) || self.groups_open() {
-                NO_STEP_BOUND_US
-            } else if self.reads_held(&mut walks) {
-                0
-            } else {
+            let mut waits_us = None;
+            if !self.dial_opened.load(Ordering::Acquire) || self.groups_open() {
+                waits_us = Some(NO_STEP_BOUND_US);
+            }
+            #[cfg(feature = "listen")]
+            if waits_us.is_none() && partial.is_some() {
+                waits_us = self.besides_wait_us(
+                    #[cfg(feature = "gossip")]
+                    &mut told_until_us,
+                    &mut short,
+                );
+            }
+            if waits_us.is_none() && walks != 0 && self.holds_input() {
+                walks = walks.wrapping_sub(1);
+                waits_us = Some(0);
+            }
+            let Some(most_us) = waits_us else {
                 break;
             };
             ended = self
@@ -10419,19 +10432,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_err();
         }
         if ended {
-            return Err(self.why_the_open_ended(partial));
+            return Err(self.why_the_open_ended(partial.unwrap_or(false)));
+        }
+        #[cfg(feature = "listen")]
+        if short {
+            return Err(OpenError::PartialConnectivity);
         }
         Ok(())
-    }
-
-    /// Whether the open reads on, with no wait, what the session's links hold (`Self::holds_input`):
-    /// `walks` counts the reads left for it, as many as read through a link's whole buffer, so a
-    /// peer that keeps sending holds no open.
-    #[inline(always)]
-    fn reads_held(&self, walks: &mut usize) -> bool {
-        let reads = *walks != 0 && self.holds_input();
-        *walks = walks.wrapping_sub(usize::from(reads));
-        reads
     }
 
     /// Why the session ended while its open read (`Self::read_until_open`), as its open answers it.
@@ -10483,52 +10490,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Read until each endpoint the dial role's face left (`DialSet::Every`), dialled as a face of
-    /// its own by the look that found that face up or held (`Self::look`), answered or was given
-    /// up, as zenoh-pico's peer open adds each peer before it returns: a face that is not reached
-    /// is passed over, and the open goes on. The open reads them as it read its handshake
-    /// (`Self::open_read`). The faces it dials meanwhile to the nodes its gossip names are waited
-    /// for no longer than the gossip's window from here (`AddedFaces::told_until_us`), each read
-    /// then bounded by what is left of it, and the open returns past it with them still under way.
-    /// What came with the last answer is read before it returns, as `Self::read_until_open` reads it.
+    /// How long the open's next read may wait for the endpoints the dial role's face left
+    /// (`DialSet::Every`), dialled as faces of their own by the look that found that face up or held
+    /// (`Self::look`): until each answered or was given up, as zenoh-pico's peer open adds each peer
+    /// before it returns; a face that is not reached is passed over. The faces dialled meanwhile to
+    /// the nodes the session's gossip names are waited for no longer than the gossip's window from the
+    /// first ask (`AddedFaces::told_until_us`), kept in `told_until_us`, and the open returns past it
+    /// with them still under way. `None` where it waits for none, `short` then told whether they are
+    /// fewer than the open is to reach (`AddedFaces::besides_short`). The session is let go of before
+    /// the read.
     #[cfg(feature = "listen")]
-    fn open_besides(&self, #[cfg(not(wz_leaders))] own: &mut ReaderOwn) -> Result<(), OpenError> {
+    #[inline(always)]
+    fn besides_wait_us(
+        &self,
+        #[cfg(feature = "gossip")] told_until_us: &mut Option<u64>,
+        short: &mut bool,
+    ) -> Option<u64> {
+        let live = self.live()?;
         #[cfg(feature = "gossip")]
-        let told_until_us = self.live().map_or(0, |live| {
-            let since_us = live.0.engine.clock.now_us();
-            live.0.told_until_us(since_us)
-        });
-        let mut walks = WALKS_OF_A_BUFFER;
-        loop {
-            // How long the next read may wait, the session's hold let go of before it reads.
-            let waits = self.live().and_then(|live| {
-                if live.0.besides_pending() {
-                    return Some(NO_STEP_BOUND_US);
-                }
-                #[cfg(feature = "gossip")]
-                {
-                    let left_us = told_until_us.saturating_sub(live.0.engine.clock.now_us());
-                    if left_us > 0 && live.0.told_pending() {
-                        return Some(left_us);
-                    }
-                }
-                None
-            });
-            let waits = waits.or_else(|| self.reads_held(&mut walks).then_some(0));
-            let Some(most_us) = waits else {
-                break;
-            };
-            self.open_read(
-                #[cfg(not(wz_leaders))]
-                own,
-                most_us,
-            )
-            .map_err(|SessionClosed| OpenError::NoEndpoint)?;
+        let now_us = live.0.engine.clock.now_us();
+        #[cfg(feature = "gossip")]
+        let until_us = *told_until_us.get_or_insert_with(|| live.0.told_until_us(now_us));
+        if live.0.besides_pending() {
+            return Some(NO_STEP_BOUND_US);
         }
-        if self.live().is_some_and(|live| live.0.besides_short()) {
-            return Err(OpenError::PartialConnectivity);
+        #[cfg(feature = "gossip")]
+        {
+            let left_us = until_us.saturating_sub(now_us);
+            if left_us > 0 && live.0.told_pending() {
+                return Some(left_us);
+            }
         }
-        Ok(())
+        *short = live.0.besides_short();
+        None
     }
 
     /// A read the program makes, its step (`Session::step_at`), its `zp_spin_once`
@@ -10758,12 +10752,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         bytes
     };
 
-    /// Where the words a step that finds nothing reads lie ([`Self::door`]), each run as its
-    /// address and its bytes: the session's, and those of the first face's row, from the counts of
-    /// its link's writes to what it owes. What the test of a build's own layout counts their lines by.
+    /// Where the words a step that finds nothing reads lie ([`Self::door`]): the address the
+    /// session's block starts at, and each run as how far into the block it starts and its bytes, the
+    /// session's and those of the first face's row, from the counts of its link's writes to what it
+    /// owes. What the test of a build's own layout counts their lines by.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[doc(hidden)]
-    pub fn step_words(&self) -> Option<[(usize, usize); 2]> {
+    pub fn step_words(&self) -> Option<(usize, [(usize, usize); 2])> {
+        let block = self.live()?.0.holds.arena.block_at();
         let face = self.direct.get(0)?;
         const PAST_COUNTS: usize = size_of::<wz_runtime_coop::faces::SiteFacts>() - 8;
         let counts = core::ptr::from_ref(face.site.facts())
@@ -10772,10 +10768,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = core::ptr::from_ref(&face.words.owes)
             .addr()
             .wrapping_add(size_of::<u64>());
-        Some([
-            (core::ptr::from_ref(&*self.direct).addr(), Self::STEP_WORDS),
-            (counts, owes.wrapping_sub(counts)),
-        ])
+        let session = core::ptr::from_ref(&*self.direct).addr();
+        Some((
+            block,
+            [
+                (session.wrapping_sub(block), Self::STEP_WORDS),
+                (counts.wrapping_sub(block), owes.wrapping_sub(counts)),
+            ],
+        ))
     }
 
     /// The read the read task makes, over and over, as one of the reads that lead and follow each
