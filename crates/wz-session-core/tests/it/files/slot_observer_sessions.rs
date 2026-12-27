@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex};
 
 use wz_session_core::caps;
 use wz_session_core::driver_loop::{lend_batch, IterationEvent};
+use wz_session_core::limit_binding::Quota;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::PeerTables;
@@ -149,12 +151,15 @@ fn a_session_that_filled_its_alias_table_loses_its_own_pushes_and_no_one_elses()
     let (mut observer, seen) = observer();
     let (mut flooded, mut quiet) = (PeerTables::new(), PeerTables::new());
     let (mut rf, mut rq) = (Req::new(), Req::new());
-    // An alias id is an `ExprId` on the wire, so the table's bound plus one must
-    // be one too.
-    let n = ExprId::try_from(caps::MAX_PEER_KEYEXPR_ALIASES)
-        .ok()
-        .filter(|n| *n < ExprId::MAX)
-        .expect("the alias table's bound leaves room for one more wire id");
+    // A bound the test fills, below the most ids the wire names, so there is one more.
+    let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(16);
+    let n = ExprId::try_from(bound).expect("sixteen at most");
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_max_peer_keyexpr_aliases(Quota::at_most(bound))
+        .expect("the build's domain holds it");
+    flooded.limit_to(&limits);
+    quiet.limit_to(&limits);
 
     // The flooded peer declares one alias more than its table holds.
     let declares: Vec<NetworkMessage> = (1..=n + 1)

@@ -4229,6 +4229,7 @@ mod tests {
             faces,
             PeerPoolRows {
                 aliases: 16,
+                shared_aliases: 0,
                 remote_decls: 16,
                 shared_decls: 0,
                 interests: 16,
@@ -4353,6 +4354,7 @@ mod tests {
     fn the_dial_faces_set_holds_no_row_of_its_own() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4373,6 +4375,7 @@ mod tests {
     fn the_sets_part_holds_a_place_for_each_set_the_plan_counts() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4437,6 +4440,7 @@ mod tests {
     fn faces_that_come_take_nothing_more_of_the_arena() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,

@@ -1255,8 +1255,7 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
 /// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
-pub type PeerAliases<P = Profile> =
-    <P as Storage>::Ids<PeerAliasRow<P>, { caps::MAX_PEER_KEYEXPR_ALIASES }>;
+pub type PeerAliases<P = Profile> = <P as Storage>::KeyIds<PeerAliasRow<P>>;
 
 /// A row of the peer's keyexpr aliases of the policy `P`: its key's text in the policy's form, and
 /// the key's plan where the policy keeps one.

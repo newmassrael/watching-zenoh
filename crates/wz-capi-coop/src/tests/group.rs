@@ -8786,7 +8786,7 @@ mod member_keyexprs {
         });
     }
 
-    /// The first member declares as many keyexprs as one peer may, then the second declares one
+    /// The first member declares as many keyexprs as the session lets one peer, then the second declares one
     /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
     /// holds the second member's too and the put arrives; one of zenoh-pico's default
     /// (`GroupDeclarations::Entities`) holds one peer's for the whole group, so the put names an
@@ -8800,13 +8800,12 @@ mod member_keyexprs {
             let turns = Turns::new(seed);
             use wz_capi_port::group::GroupDeclarations;
             use wz_session_core::caps;
+            use wz_session_core::limit_binding::Quota;
             use wz_session_core::push_build::build_push_literal;
 
-            let most = u16::try_from(caps::MAX_PEER_KEYEXPR_ALIASES).expect("the bound fits an id");
-            if caps::MAX_PEER_KEYEXPR_ALIASES > caps::MAX_MEMBER_KEYEXPRS {
-                // One member may not declare as many as one peer's bound: the face is never full.
-                return;
-            }
+            // No more than one member may declare, so one fills the face of one peer's bound.
+            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::MAX_MEMBER_KEYEXPRS);
+            let most = u16::try_from(bound).expect("the bound fits an id");
             let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
                 fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
             };
@@ -8815,7 +8814,10 @@ mod member_keyexprs {
                 (GroupDeclarations::Entities, false),
             ] {
                 let network = Arc::new(Network::default());
-                let mut config = member_config(1, GROUP);
+                let limits = crate::tests::entity_tables::lowered(|limits| {
+                    limits.select_max_peer_keyexpr_aliases(Quota::at_most(bound))
+                });
+                let mut config = member_config(1, GROUP).under(limits);
                 for join in &mut config.groups {
                     join.declarations = told;
                 }

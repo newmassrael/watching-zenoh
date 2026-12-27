@@ -6193,7 +6193,8 @@ kconfig = "WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"
 kind = "bound"
 driven = "remote"
 on_heap = "advisory"
-default = 16
+# Every id a declaration's `u16` names but zero, which names no key.
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6205,7 +6206,12 @@ wire = "none"
 help = '''
 The key expressions one peer may have declared to this session at a time,
 to name them by a short id. One more is refused and counted, and a message
-that names it is dropped, as one naming an undeclared id is.
+that names it is dropped, as one naming an undeclared id is. The default is
+every id the wire can name. The cooperative engine keeps 16 for every peer,
+and those past them are shared by its peers
+(SESSION_MAX_PEER_KEYEXPR_ALIASES): address space a host reserves at the
+open and touches only as a peer declares. A build whose faces keep their
+rows in themselves holds 16 where this is more than 1024.
 '''
 
 [limit.pico]
@@ -6216,6 +6222,10 @@ reason = "zenoh-pico keeps the key expressions a peer declared on its heap, boun
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that declares a few keys, and each row of the table is memory the image reserves for every link whether a peer declares or not."
 
 [[limit]]
 id = "MAX_SHARED_KEY_IDS"
@@ -7084,8 +7094,8 @@ and counted, and a message that names it is dropped, as one naming an
 undeclared id is. The group's face reserves this many aliases for each of
 its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
 zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
-peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
+A session with that policy off holds one peer's for the whole group
+(MAX_PEER_KEYEXPR_ALIASES).
 '''
 
 [limit.pico]
@@ -7628,7 +7638,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7641,11 +7651,11 @@ help = '''
 The key expressions all the peers of a session may have declared to it at
 a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 refused and counted as one past a peer's own bound is. The cooperative
-engine keeps them in one pool its faces share, the fewer of this and as
-many as its faces could hold, so a peer that declares few leaves its share
-to the others. The default is MAX_PEER_KEYEXPR_ALIASES for each face of
-the default MAX_FACES and the dial's, so it refuses nothing a face's bound
-admits.
+engine keeps them in one pool its faces share: 16 rows for every face, and
+more that any face takes for what its peer declares past them. The pool
+holds the fewer of this and as many as its faces could hold. The default
+is the most rows one pool names, and a microcontroller's image has 16 for
+each face of the default MAX_FACES and the dial's.
 '''
 
 [limit.pico]
@@ -7656,6 +7666,10 @@ reason = "zenoh-pico keeps the key expressions its peers declared on its heap, b
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids each peer declared in a map of its face that grows with each declaration, and bounds the session by its heap."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16016
+reason = "A microcontroller's image keeps MAX_PEER_KEYEXPR_ALIASES (16) for each face of the default MAX_FACES and the dial's, so this refuses nothing a face's bound admits, and an image of fewer faces reserves what they could hold."
 
 [[limit]]
 id = "SESSION_MAX_REMOTE_DECLS"

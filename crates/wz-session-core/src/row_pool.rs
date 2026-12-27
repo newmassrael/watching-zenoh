@@ -123,7 +123,9 @@ pub const OWN_ROWS: usize = WALKED_ROWS as usize;
 
 /// Whether a peer may hold more rows in one table of this build than a walk is cheap over.
 /// The tests hang rows in every build.
-const INDEXES: bool = cfg!(test) || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize;
+const INDEXES: bool = cfg!(test)
+    || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize
+    || crate::caps::MAX_PEER_KEYEXPR_ALIASES > WALKED_ROWS as usize;
 
 /// The `first` of a table that holds no row. A head names its first row by the row's index plus
 /// one, so a table of no rows is all zero bytes.

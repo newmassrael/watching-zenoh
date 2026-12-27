@@ -1191,7 +1191,8 @@ mod enforcement {
     #[test]
     fn max_peer_keyexpr_aliases_with_nothing_stated_admits_what_the_build_admitted() {
         declarations_admit_what_the_build_admitted(
-            caps::MAX_PEER_KEYEXPR_ALIASES,
+            // A table that grows is handed one past this, still an id of the wire.
+            caps::MAX_PEER_KEYEXPR_ALIASES.min(usize::from(u16::MAX) - 1),
             alias,
             alias_tally,
         );

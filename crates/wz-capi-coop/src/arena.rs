@@ -1820,6 +1820,7 @@ impl Count {
 const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
     PeerPoolRows {
         aliases: pools.aliases.get(),
+        shared_aliases: pools.shared_aliases.get(),
         remote_decls: pools.remote_decls.get(),
         shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
@@ -2312,6 +2313,7 @@ impl SessionRows {
         dial_set: false,
         peer_pools: PeerPoolRows {
             aliases: Count::NONE,
+            shared_aliases: Count::NONE,
             remote_decls: Count::NONE,
             shared_decls: Count::NONE,
             interests: Count::NONE,
@@ -3264,6 +3266,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.laid.session.dial_set = shape.dial_role();
         self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
+            shared_aliases: self.held(pools.shared_aliases),
             remote_decls: self.held(pools.remote_decls),
             shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
@@ -4608,7 +4611,8 @@ impl EntityRows {
 /// A session lends a pool of each kind its faces share, a session of one face among them: the
 /// session's value of the kind's limit under the build's, and no more than the faces could hold
 /// together, each at the bound of one peer the session resolved, and `groups` of them, the faces
-/// of groups whose members' keyexprs are each their own, at `GROUP_FACE_ALIASES` aliases.
+/// of groups whose members' keyexprs are each their own, at `GROUP_FACE_ALIASES` aliases where
+/// that is more.
 ///
 /// A pool names its rows by `u16`, so a count past [`MAX_POOL_ROWS`] refuses the open by the limit
 /// that set it. Refused too when a limit is over the build's value.
@@ -4621,9 +4625,17 @@ const fn pool_rows(
         // A build whose faces keep what their peers write inline lends no pool and no span.
         return Ok(NO_POOL_ROWS);
     }
-    let face_aliases = tried!(limit_rows::<{ caps::MAX_PEER_KEYEXPR_ALIASES }>(
-        ALIAS_LIMITS.face,
-        limits.max_peer_keyexpr_aliases(),
+    let (aliases, shared_aliases) = tried!(alias_rows(
+        faces,
+        groups,
+        tried!(limit_rows::<{ caps::MAX_PEER_KEYEXPR_ALIASES }>(
+            ALIAS_LIMITS.face,
+            limits.max_peer_keyexpr_aliases(),
+        )),
+        tried!(limit_rows::<{ caps::SESSION_MAX_PEER_KEYEXPR_ALIASES }>(
+            ALIAS_LIMITS.session,
+            limits.session_max_peer_keyexpr_aliases(),
+        )),
     ));
     let (remote_decls, shared_decls) = tried!(decl_rows(
         faces,
@@ -4637,15 +4649,8 @@ const fn pool_rows(
         )),
     ));
     Ok(PeerPoolRows {
-        aliases: tried!(rows_within(
-            faces_aliases(faces, groups, face_aliases.1),
-            faces,
-            face_aliases,
-            tried!(limit_rows::<{ caps::SESSION_MAX_PEER_KEYEXPR_ALIASES }>(
-                ALIAS_LIMITS.session,
-                limits.session_max_peer_keyexpr_aliases(),
-            )),
-        )),
+        aliases,
+        shared_aliases,
         remote_decls,
         shared_decls,
         interests: tried!(kind_rows(
@@ -4695,12 +4700,17 @@ pub(crate) const GROUP_FACE_ALIASES: usize =
     caps::MAX_GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
-/// `GROUP_FACE_ALIASES` instead.
+/// `GROUP_FACE_ALIASES` where that is more.
 pub(crate) const fn faces_aliases(faces: usize, groups: usize, face: usize) -> usize {
     #[cfg(feature = "multicast-declarations")]
     {
+        let group = if face > GROUP_FACE_ALIASES {
+            face
+        } else {
+            GROUP_FACE_ALIASES
+        };
         face.saturating_mul(faces.saturating_sub(groups))
-            .saturating_add(GROUP_FACE_ALIASES.saturating_mul(groups))
+            .saturating_add(group.saturating_mul(groups))
     }
     #[cfg(not(feature = "multicast-declarations"))]
     {
@@ -4768,14 +4778,41 @@ pub(crate) const fn decl_rows(
     } else {
         bounds
     };
+    let past = face.1.saturating_sub(own).saturating_mul(faces);
+    Ok((kept, rows_shared(past, most, every_kind)))
+}
+
+/// The rows of the aliases the peers of a session of `faces` faces declare, `groups` of them a
+/// group's ([`faces_aliases`]): those kept, [`OWN_ROWS`] a face or the bound of one where that is
+/// less, and those any face takes past them. A face alone may then hold its bound, and the faces
+/// together theirs, the session's limit or what a pool names, whichever is the least. Refused as
+/// [`kind_rows`] is.
+pub(crate) const fn alias_rows(
+    faces: usize,
+    groups: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let past = faces_aliases(faces, groups, face.1).saturating_sub(kept);
+    Ok((kept, rows_shared(past, session.1, kept)))
+}
+
+/// The rows a pool lends any face past the `kept` ones: the `past` its faces could take, within
+/// `most` rows in all and those a pool names.
+const fn rows_shared(past: usize, most: usize, kept: usize) -> usize {
     let within = if most < MAX_POOL_ROWS {
         most
     } else {
         MAX_POOL_ROWS
     };
-    let left = within.saturating_sub(every_kind);
-    let past = face.1.saturating_sub(own).saturating_mul(faces);
-    Ok((kept, if past < left { past } else { left }))
+    let left = within.saturating_sub(kept);
+    if past < left {
+        past
+    } else {
+        left
+    }
 }
 
 /// [`kind_rows`] of `faces` faces that hold `all` rows together at most.
@@ -5575,6 +5612,7 @@ const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 /// What the peers write, no row of it: a build whose faces keep it inline, or a refused plan.
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     aliases: 0,
+    shared_aliases: 0,
     remote_decls: 0,
     shared_decls: 0,
     interests: 0,
