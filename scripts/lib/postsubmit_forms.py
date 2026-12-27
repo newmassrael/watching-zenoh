@@ -99,9 +99,15 @@ Beside its units a plan says, on standard error, whether the turn before ended, 
 came, and that of the legs how many go first, how many the landings reach, how many owe an answer, and the legs of the changed
 packages that are asked for neither by it nor by one since the package changed.
 
+The units red for one cause, the same first error at the same place, are asked for by one of them: the others would say the
+same again, and on 2026-12-27 one import held 69 of a turn's 232 forms. The stamp of a red asked for again says the cause it was
+red for (`RED_MARK`), and bx hands it back with the answer. Once a unit asked so passed, the others red for that cause since before
+are all asked for by the next turn, and `--show` counts them as no red of main meanwhile. One that is red for it again after
+that stands. A red that names no place in a file is a cause of its own.
+
 A unit whose last answer, a pass or a red, was of the same stamp is left out: the stamp is the digest of its command and
 of every file it reads (`leg_forms.read_key`, a lane's own digest), which its line carries and bx hands back. An answer
-of the whole tree (its run read past its inputs) is of no stamp. A red is never cut. What
+of the whole tree (its run read past its inputs) is of no stamp. No red is cut for room. What
 a landing asks for is, since a turn answers its landings together and the next one waits for its last unit: a turn that asks for
 more than it has time for does not say which of them it answers.
 
@@ -119,7 +125,8 @@ bx's record on the remote is the one place it is kept, of these sets and of any 
 reads the same. `--show`, which land.sh prints at the end of a submission and in `--status`, is one table of them, a line
 for each cause: the first error's place, or the words of a red that names none. It says how many units are red for it, the
 commit last answered and how long ago that landed, what they came in with (an item of the queue and its branch, where bx
-narrowed the red to a landing), and the command that asks one of them again. A unit of the static gates is a line for each gate
+narrowed the red to a landing), and the command that asks one of them again. Those whose cause is mended, a unit red for it having
+passed at a later landing, stand apart below. A unit of the static gates is a line for each gate
 its last line names, with the landings since that gate alone came to be named (`gates_of`). An answer whose file a landing has changed
 since says nothing of main as it is, so those stand apart below. The forms main does not compile in by the judge of the
 queue's tip (queue_forms.py) are in the same table, and its open items that are red or were not judged above it. The last
@@ -165,6 +172,7 @@ import argparse
 import contextlib
 import datetime as dt
 import functools
+import hashlib
 import io
 import itertools
 import json
@@ -178,7 +186,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Collection, Iterable, Iterator, NamedTuple
+from typing import Callable, Collection, Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -324,12 +332,17 @@ _BEFORE_CAUSE = re.compile(r"^(preflight: first error: |runci_plan: \S+ is red(,
 _NO_CAUSE = re.compile(r"run-ci: full log|^nondefault-tests: (build|run|planned)\b")
 _PLACE = re.compile(r"((?:[\w.+-]+/)+[\w.+-]+\.\w+):\d+")
 _COLUMN = re.compile(r"(\.\w+:\d+):\d+\b")
+#: What the same error has beside it in another run: the leg that met it, and the number of the thread it ended.
+_ITS_RUN = re.compile(r"^leg \S+: (?=error(?:\[\w+\])?: )|(?<=') \(\d+\)(?= panicked)")
+#: What stands between a unit's stamp and the cause it was red for when it was asked for.
+RED_MARK = ",red="
 
 
 class Last(NamedTuple):
     """What bx knows of a unit: the stamp its last answer holds for ("" for none, or one of the whole tree) and when
     that was; whether it is red; whether it was asked for and is `running` or `unanswered`, and at which stamp; the
-    commits it answered and was asked for at; and the last it passed at."""
+    commits it answered and was asked for at; the last it passed at; and the cause it is red for, or was when it was asked for
+    and passed (`cause_key`)."""
     stamp: str = ""
     at: float = 0.0
     red: bool = False
@@ -338,6 +351,7 @@ class Last(NamedTuple):
     commit: str = ""
     asked_commit: str = ""
     green: str = ""
+    cause: str = ""
 
 
 def _moment(at: object) -> float:
@@ -359,22 +373,44 @@ def known_units(text: str) -> dict[str, Last]:
             state = asked.get("state", "")
             if state not in ("", "running", "unanswered"):
                 raise ValueError(f"the state {state!r}")
-            out[str(row["unit"])] = Last("" if last.get("whole_tree") else str(last.get("stamp") or ""),
-                                         _moment(last["at"]) if last else 0.0, bool(row.get("red_since")),
-                                         state, str(asked.get("stamp") or ""), str(last.get("commit") or ""),
-                                         str(asked.get("commit") or ""), str(row.get("green") or ""))
+            stamp, _, was = str(last.get("stamp") or "").partition(RED_MARK)
+            red = bool(row.get("red_since"))
+            out[str(row["unit"])] = Last("" if last.get("whole_tree") else stamp, _moment(last["at"]) if last else 0.0, red,
+                                         state, str(asked.get("stamp") or "").partition(RED_MARK)[0], str(last.get("commit") or ""),
+                                         str(asked.get("commit") or ""), str(row.get("green") or ""),
+                                         cause_key((last.get("lines") or [""])[-1]) if red else was)
         except (AttributeError, KeyError, TypeError, ValueError) as err:
             raise ValueError(f"line {number} of what is known is not a unit's: {err!r}") from err
     return out
 
 
+def one_a_cause(units: Iterable[str], known: dict[str, Last]) -> list[str]:
+    """`units` without those red for the cause of one before them, where nothing red for it passed at another landing since they
+    were answered."""
+    passed: dict[str, Last] = {}
+    for last in known.values():
+        if last.cause and not last.red and last.at > passed.get(last.cause, Last()).at:
+            passed[last.cause] = last
+    out, asked = [], set()
+    for unit in units:
+        last = known.get(unit, Last())
+        if last.red and last.cause:
+            since = passed.get(last.cause)
+            if since is None or since.at <= last.at or since.commit == last.commit:
+                if last.cause in asked:
+                    continue
+                asked.add(last.cause)
+        out.append(unit)
+    return out
+
+
 def to_judge(known: dict[str, Last], packages: dict[str, str], called: list[str],
              stamps: Callable[[list[str]], dict[str, str]], most: int = FILL, ahead: Iterable[str] = (),
-             places: int = AHEAD, front: int = sys.maxsize) -> list[tuple[str, str]]:
+             places: int = AHEAD, front: int = sys.maxsize, by_cause: bool = False) -> list[tuple[str, str]]:
     """The units a turn judges, each with its stamp, in the order asked for ("The plan of a turn bx takes"):
     `packages` is every unit of the tree with its package, `called` those the landing asks for, `ahead` those that wait in
     front of the others, in their order, up to `places`, a unit named twice there once. Of the called whose answer is due the first `front` are judged, and one past
-    them waits as any other unit does, by its own last answer. `stamps` is asked for the units looked at alone, and for those that only wait a few packages at a
+    them waits as any other unit does, by its own last answer. `by_cause` asks for one of the units red for one cause (`one_a_cause`). `stamps` is asked for the units looked at alone, and for those that only wait a few packages at a
     time."""
     made: dict[str, str] = {}
 
@@ -391,6 +427,9 @@ def to_judge(known: dict[str, Last], packages: dict[str, str], called: list[str]
     first = [*(u for u in asked if u not in late), *oldest(u for u, last in known.items() if last.red or last.asked)]
     first = [u for u in dict.fromkeys(first) if u in packages]
     out = moved(first)
+    if by_cause:
+        due = dict(out)
+        out = [(u, due[u]) for u in one_a_cause(due, known)]
     held = set(first)
     sooner, places, placed = [u for u in dict.fromkeys(ahead) if u in packages and u not in held], min(places, most), []
     batch_of = max(2 * AHEAD, places)
@@ -728,12 +767,17 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         unread = [u for u in units if u not in forms and u not in lines]
         if unread:
             of_lanes(unread)
-        return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
+        with step("keys"):
+            return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
 
     if legs and read:
         tell(f"{len(lost)} unit(s) asked for and never answered go first, then the {len(reached)} build(s) of legs the landings reach by turns with those "
              f"that waited longest, {min(places, most)} a turn at most beside what is red; {len(owed)} of {len(legs)} owe an answer")
-    judged = to_judge(known, packages, called, stamps, most, waiting, places, front)
+    judged = to_judge(known, packages, called, stamps, most, waiting, places, front, by_cause=True)
+    causes = {u: known[u].cause for u, _ in judged if u in known and known[u].red and known[u].cause}
+    alike = sum(last.red and last.cause in causes.values() and u in packages and u not in causes for u, last in known.items())
+    if alike:
+        tell(f"{alike} red unit(s) wait for one red for the same cause to pass, {len(set(causes.values()))} cause(s) being asked for")
     if read and SET in of:
         now = sum(u in forms for u, _ in judged)
         tell(f"{len(asked)} form(s) are of what the landings changed, of which the first {front} whose files moved go now" if len(asked) > front
@@ -743,7 +787,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         left = sorted((set(own) & set(owed)) - {u for u, _ in judged})
         tell(f"of {len(own)} build(s) of legs of the packages that changed {sum(u in own for u, _ in judged)} are asked for; {len(left)} asked for "
              f"neither now nor since their package changed" + (f": {', '.join(leg.name for u in left for leg in legs[u])}" if left else ""))
-    return [{**form_line(forms[u], tree), "stamp": stamp} if u in forms else lane_line(lines[u], stamp) for u, stamp in judged]
+    said = {u: stamp + (RED_MARK + causes[u] if u in causes else "") for u, stamp in judged}
+    return [{**form_line(forms[u], tree), "stamp": said[u]} if u in forms else lane_line(lines[u], said[u]) for u, _ in judged]
 
 
 def night_left(now: float) -> float:
@@ -1163,13 +1208,25 @@ class Red(NamedTuple):
     leg: str = ""
 
 
+def reason_of(said: str) -> str:
+    """What the last line of a red says it is red for, without the column; "" where the run kept no reason."""
+    text = _BEFORE_CAUSE.sub("", said.strip())
+    return "" if _NO_CAUSE.search(text) else _COLUMN.sub(r"\1", text)
+
+
+def cause_key(said: str) -> str:
+    """A short name of the cause the last line of a red says, the same in every unit red for it; "" where it names no place in a
+    file, which says too little to hold two reds for one."""
+    text = _ITS_RUN.sub("", reason_of(said))
+    return hashlib.sha256(text.encode()).hexdigest()[:12] if _PLACE.search(text) else ""
+
+
 def cause_of(red: Red) -> tuple[str, str]:
     """What a red says it is red for, without the column, and the file it names ("" for none). A run that kept no reason
     is told by its lane, so that those of one lane are one line."""
-    text = _BEFORE_CAUSE.sub("", red.said.strip())
-    if not text or _NO_CAUSE.search(text):
+    text = reason_of(red.said)
+    if not text:
         return f"{ledger.split_id(red.unit)[0]}: the run kept no reason", ""
-    text = _COLUMN.sub(r"\1", text)
     place = _PLACE.search(text)
     if place is None:
         return text, ""
@@ -1214,6 +1271,45 @@ def table(root: Path, reds: list[Red], main: str, now: float, items_of: Callable
         (old if path and changed and path in changed else stands).append(" | ".join(row))
     out = [f"main={main}", f"{len(reds)} red unit(s) of {len(causes)} cause(s); {len(stands)} as main is, for all that is known:", COLUMNS, *stands]
     return out + ([f"{len(old)} answered before a landing changed the file named: ask again first", COLUMNS, *old] if old else [])
+
+
+def passes_of(sets: dict[str, dict]) -> dict[str, list[tuple[str, str]]]:
+    """By the cause each was red for when it was asked for again, the units of bx's account that passed, with the commit."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for kept in sets.values():
+        for unit, marks in kept.get("units", {}).items():
+            green = marks.get("green") or {}
+            if cause := str(green.get("stamp") or "").partition(RED_MARK)[2]:
+                out.setdefault(cause, []).append((unit, green["commit"]))
+    return out
+
+
+def mended(root: Path, reds: list[Red], passed: dict[str, list[tuple[str, str]]]) -> dict[Red, tuple[str, str]]:
+    """Those of `reds` whose cause a unit red for the same passed (`passes_of`) at a landing after their answer, each with that
+    unit and its commit."""
+    @functools.lru_cache(maxsize=None)
+    def after(commit: str, answered: str) -> bool:
+        try:
+            return commit != answered and git(root, "merge-base", commit, answered).decode().strip() == answered
+        except GitError:
+            return False
+
+    out = {}
+    for red in reds:
+        by = next((one for one in passed.get(cause_key(red.said), ()) if red.commit and after(one[1], red.commit)), None)
+        if by is not None:
+            out[red] = by
+    return out
+
+
+def mended_lines(of: dict[Red, tuple[str, str]]) -> list[str]:
+    """What is said of the reds whose cause is mended: how many, and a line for each cause."""
+    causes: dict[str, list[Red]] = {}
+    for red in of:
+        causes.setdefault(cause_key(red.said), []).append(red)
+    rows = [f"{cause_of(reds[0])[0][:CAUSE_MOST]} | {len(reds)} | {of[reds[0]][0]} passed at {of[reds[0]][1][:12]}" for reds in causes.values()]
+    return [f"{len(of)} unit(s) of {len(rows)} mended cause(s), no red of main and to be asked again: one red for the same passed since",
+            "cause | units | what passed", *rows] if of else []
 
 
 def holes(name: str, turns: list[dict], chain: list[tuple[str, int]], now: float) -> list[str]:
@@ -1289,12 +1385,14 @@ def apart(root: Path, red: Red, landing: str, items_of: Callable[[str], str]) ->
             f"{'; '.join(met[:CAME_NAMED]) or 'no other it is built of'}{f'; {len(met) - CAME_NAMED} more' if len(met) > CAME_NAMED else ''} | {ask_of(red)}")
 
 
-def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[str]]:
+def queue_reds(kept: dict, waiting: dict[str, dict], moved: Mapping[str, str]) -> tuple[list[Red], list[str]]:
     """What the judge of the queue's tip knows (queue_forms.py): the forms main does not compile in, and a line for each
-    item still in the queue that is red or was not judged."""
+    item still in the queue that is red or was not judged. A form of `moved` (`queue_forms.stale_reds`) is no red of main as it is,
+    and its line says so."""
     reds = [Red(SET, name, told["error"] or "", "", told["since"], told["branch"] or told["item"] or "no item known")
-            for name, told in kept.get("main", {}).items()]
-    lines = [line for told in kept.get("failing", {}).values() for line in queue_forms.failing_lines(told)]
+            for name, told in kept.get("main", {}).items() if name not in moved]
+    lines = [moved[name] for name in kept.get("main", {}) if name in moved]
+    lines += [line for told in kept.get("failing", {}).values() for line in queue_forms.failing_lines(told)]
     for item, row in kept["items"].items():
         if item not in waiting:
             continue
@@ -1306,12 +1404,15 @@ def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[st
 
 
 def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: dict | None = None,
-         answered: frozenset[str] = frozenset(), gates: dict[str, dict] | None = None) -> list[str]:
+         answered: frozenset[str] = frozenset(), gates: dict[str, dict] | None = None,
+         passed: dict[str, list[tuple[str, str]]] | None = None) -> list[str]:
     """What the queue's document says of the sets judged after its landings, and `kept`, the verdicts of the queue's tip,
-    of its open items and of main; `answered` is every unit the legs' set has given an answer of, and `gates` what bx's
-    account keeps of each unit of the static gates."""
+    of its open items and of main; `answered` is every unit the legs' set has given an answer of, `gates` what bx's
+    account keeps of each unit of the static gates, and `passed` the units that passed by the cause they were red for (`passes_of`)."""
     items = {item["seq"]: item for item in doc.get("items") or []}
-    reds, out = queue_reds(kept or {"items": {}}, {item["id"]: item for item in items.values() if item.get("state") == "open"})
+    kept = kept or {"items": {}}
+    reds, out = queue_reds(kept, {item["id"]: item for item in items.values() if item.get("state") == "open"},
+                           queue_forms.stale_reds(root, kept, chain[0][0]) if kept.get("main") and chain else {})
     after = doc.get("after")
     if not isinstance(after, dict):
         unread = doc.get("unread")
@@ -1342,9 +1443,12 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: 
                 continue
             reds += gates_of(root, one, (gates or {}).get(one.unit, {}), items_of) if one.set == GATES_SET else [one]
     out = [*broken, *out]
+    no_more = mended(root, reds, passed or {})
+    reds = [red for red in reds if red not in no_more]
     if reds:
         # A form both judges hold red is one unit.
         out += table(root, list({(red.unit, red.leg): red for red in reds}.values()), chain[0][0], now, items_of)
+    out += mended_lines(no_more)
     if gone:
         out.append(f"{len(gone)} unit(s) red once and asked for by no turn any more, {gone[0]['unit']} the first")
     return out or [f"no unit judged after a landing is red; the last turn is at {turns[-1]['landing'][:12]}"]
@@ -1419,6 +1523,7 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
     doc, why = queue(root)
     answered: frozenset[str] = frozenset()
     gates: dict[str, dict] = {}
+    passed: dict[str, list[tuple[str, str]]] = {}
     asked = f"what {COMPILES_SET} asked was not read"
     planned: list[str] = []
     try:
@@ -1426,13 +1531,14 @@ def print_show(root: Path, now: float, queue: Callable[[Path], tuple[dict | None
         asked = lately(kept["turns"], now)
         gates = kept["sets"].get(GATES_SET, {}).get("units", {})
         planned = plans(kept["sets"])
+        passed = passes_of(kept["sets"])
         waited = waits(root, kept, chain_of(root)[0][0], now)
         answered = frozenset(u for u, marks in kept["sets"].get(LEGS_SET, {}).get("units", {}).items() if answers_of(marks))
     except (GitError, KeyError, TypeError, ValueError) as err:
         waited = f"how long the legs wait was not read: {err!r}"
     try:
         lines = [f"RED: what was judged after main's landings was not read ({why})"] if doc is None else \
-            show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered, gates)
+            show(root, doc, chain_of(root), now, queue_forms.read(queue_forms.home(root)), answered, gates, passed)
     except (GitError, KeyError, TypeError, ValueError) as err:
         lines = [f"RED: what was judged after main's landings does not read: {err!r}"]
     lines += [waited, asked, *planned]
@@ -1556,6 +1662,23 @@ def selftest() -> int:
                            ("nondefault-tests: build a:b -> 17s", ("C0: the run kept no reason", "")), ("", ("C0: the run kept no reason", ""))):
             expect(f"the cause of {said!r}", cause_of(red_of("C0:x", said)) == want, cause_of(red_of("C0:x", said)))
         broken = f"preflight: first error: error: gone --> {engine}:3:"
+        # Red if two builds red for one error are two causes, or two that only share a place, or say no place, are one.
+        thread = "runci_plan: C1 is red: thread 'a::b' ({}) panicked at " + engine + ":3:1"
+        expect("one error at one place is one cause, whatever run met it", cause_key(broken + "1") == cause_key(f"runci_plan: C1 is red: leg x.y: error: gone --> {engine}:3:9")
+               != "" and cause_key(thread.format(1)) == cause_key(thread.format(22)) != "", (cause_key(broken + "1"), cause_key(thread.format(1))))
+        expect("another error there is another, and one that names no place is none that two share", cause_key(broken + "1") != cause_key(f"error: lost --> {engine}:3:1")
+               and [cause_key(said) for said in ("", "leg a: FAIL two", "run-ci: full log -> run-ci-1.log")] == [""] * 3)
+        # Red if a red stands for main while its cause is seen mended, or is taken for mended by a pass no landing after its answer gave.
+        marked = passes_of({SET: {"units": {app: {"green": {"commit": two, "stamp": f"s{RED_MARK}{cause_key(broken + '1')}"}}, plain: {"green": {"commit": two, "stamp": "s"}},
+                                            extra: {"red": [{"commit": two, "stamp": f"s{RED_MARK}{cause_key(broken + '1')}"}]}}}})
+        expect("a unit asked for by its cause that passed says so, and no other", marked == {cause_key(broken + "1"): [(app, two)]}, marked)
+        same = [red_of(unit, broken + "1", at) for unit, at in (("C0:x", first), ("C0:y", one), ("C0:z", two), ("C0:w", filed), ("C0:v", "0" * 40), ("C0:u", ""))]
+        same.append(red_of("C0:t", "error: lost --> a/b.rs:1", first))
+        folded = mended(root, same, marked)
+        expect("the reds of its cause answered before it are mended, and none answered at it, after it, where nothing says when, or for another",
+               folded == dict.fromkeys(same[:2], (app, two)), folded)
+        expect("they are said in a line a cause", mended_lines(folded)[2:] == [f"error: gone --> {engine}:3 | 2 | {app} passed at {two[:12]}"]
+               and mended_lines(folded)[0].startswith("2 unit(s) of 1 mended cause(s)") and mended_lines({}) == [], mended_lines(folded))
         told = table(root, [red_of("C0:x", broken + "1"), red_of(app, broken + "9"), red_of("C0:y", "FAIL y"), red_of("C1bnl:z", "", name=LANES_SET)],
                      filed, 1000.0 + 7200, items_of)
         # Red if a unit of one cause is a line of its own, or an answer older than the landing that changed its file stands as main's.
@@ -1574,11 +1697,13 @@ def selftest() -> int:
         judged = {"items": {"id5": {**row, "state": queue_forms.UNJUDGED}, "id6": {**row, "state": queue_forms.RED}, "id7": {**row, "state": queue_forms.PASSED},
                             "old": {**row, "state": queue_forms.RED}},
                   "main": {extra: {"error": broken, "since": 900.0, "branch": "b", "item": "id1"}}}
-        reds, lines = queue_reds(judged, dict.fromkeys(("id5", "id6", "id7"), {}))
+        reds, lines = queue_reds(judged, dict.fromkeys(("id5", "id6", "id7"), {}), {})
         # Red if the verdicts of every item the queue ever held are said again.
         expect("of the queue's items the open ones that are red or not judged are said, and main's forms are reds of the table",
                reds == [Red(SET, extra, broken, "", 900.0, "b")] and lines[0].startswith("item 5 (id5): unjudged")
                and sum("does not compile" in x for x in lines) == 1, (reds, lines))
+        expect("a form whose files moved since it was red is no red of main, and is said",
+               queue_reds(judged, {}, {extra: "it moved"}) == ([], ["it moved"]), queue_reds(judged, {}, {extra: "it moved"}))
         expect("a form main's judge asks again at each main is as main is", "main as the queue judged it" in table(root, reds, filed, 1000.0, items_of)[3])
 
         # The hole. `turns` are oldest first.
@@ -1611,6 +1736,12 @@ def selftest() -> int:
         expect("each set judged after a landing is said, not these alone", "another-set" in show(root, doc, chain, late)[0])
         doc["after"]["red"].append({"set": "another-set", "unit": "C0:x", "since": {"commit": filed}, "between": [], "green": {"commit": one}})
         expect("and its red units", any("1 red unit(s)" in x for x in show(root, doc, chain, late)))
+        a_red = {"set": SET, "unit": app, "said": broken + "1", "since": {"commit": first}, "between": [], "green": None}
+        of_two = {"items": [], "after": {"turns": both, "red": [a_red, {**a_red, "unit": plain, "since": {"commit": two}}]}}
+        told = show(root, of_two, chain, late, passed=marked)
+        expect("a red whose cause is mended is counted apart from those of main", any(x.startswith("1 red unit(s) of 1 cause(s)") for x in told)
+               and any(x.startswith("1 unit(s) of 1 mended cause(s)") for x in told), told)
+        expect("and with nothing that passed both are red", any(x.startswith("2 red unit(s) of 1 cause(s)") for x in show(root, of_two, chain, late)))
         doc["after"]["red"][-1]["said"], doc["items"] = f"{engine}:1:2: x", [{"seq": 7, "id": "id7", "commit": breaks, "branch": "its-branch", "state": "landed"}]
         doc["after"]["red"][-1].update(since={"commit": first}, last={"commit": first}, green=None)
         doc["after"]["turns"] = [{**t, "landing": filed} for t in both]
@@ -1815,6 +1946,30 @@ def selftest() -> int:
                in_turn_of(ranked_known, "a1 b1! c1! d1! e1!", "a1 b1! c1! d1! e1!", 0, 1) == ["b1!", "e1!"], looked)
         expect("one past them is among those that wait, the oldest answer first",
                in_turn_of(ranked_known, "a1 b1! c1! d1! e1!", "a1 b1! c1! d1! e1!", 1, 1) == ["b1!", "e1!", "d1!"])
+        # Red if a turn asks for each unit red for one cause, if the others are asked for before one of them passed, or if they
+        # are not once it did.
+        def of_cause(*rows: str, called: str = "", by_cause: bool = True) -> list[str]:
+            return [u for u, _ in to_judge(known_units("\n".join(rows)), dict.fromkeys(("a1!", "b1!", "c1!", "d1!", "e1"), "p"), called.split(), stamps_of, 0,
+                                           by_cause=by_cause)]
+
+        def red_at(unit: str, at: int, said: str, commit: str = "c") -> str:
+            return line(unit, last={"verdict": "failed", "commit": commit, "at": at, "stamp": "s", "lines": ["x", said]}, red_since="x")
+
+        gone_there, lost_there = "error: gone --> a/b.rs:3:1", "error: lost --> a/b.rs:9:1"
+        three = [red_at("a1!", 5, gone_there), red_at("b1!", 4, gone_there), red_at("c1!", 6, lost_there), red_at("e1", 1, gone_there)]
+        expect("of the reds of a cause the one that waited longest is asked for, of those whose files moved", of_cause(*three) == ["b1!", "c1!"], of_cause(*three))
+        expect("or the one a landing asks for", of_cause(*three, called="a1!") == ["a1!", "c1!"], of_cause(*three, called="a1!"))
+        expect("a set that does not ask by cause asks for each", of_cause(*three, by_cause=False) == ["b1!", "a1!", "c1!"])
+        key = cause_key(gone_there)
+        for what, at, commit, stamp, want in (("once one passed at a later landing the others are", 9, "d", f"s{RED_MARK}{key}", ["b1!", "a1!", "c1!"]),
+                                              ("a pass before they were red says nothing", 3, "d", f"s{RED_MARK}{key}", ["b1!", "c1!"]),
+                                              ("nor one at the commit they were red at", 9, "c", f"s{RED_MARK}{key}", ["b1!", "c1!"]),
+                                              ("nor one asked for with no cause", 9, "d", "s", ["b1!", "c1!"])):
+            rows_there = [*three, line("d1!", last={"verdict": "passed", "commit": commit, "at": at, "stamp": stamp})]
+            expect(what, of_cause(*rows_there) == want, of_cause(*rows_there))
+        unsaid = [red_at(u, n, "leg x: FAIL y") for n, u in enumerate(("a1!", "b1!"))]
+        expect("reds that name no place are each asked for", of_cause(*unsaid) == ["a1!", "b1!"], of_cause(*unsaid))
+        expect("the mark of a stamp is none of the stamp", of_cause(line("e1", last={"verdict": "passed", "commit": "c", "at": 1, "stamp": f"s{RED_MARK}{key}"}), called="e1") == [])
         # Red if a form the landings ask for behind the first at every turn is never judged: here every file moves at every
         # turn, and the forms are ranked alike in each.
         sixty = [f"x{n:02}" for n in range(60)]
@@ -2202,6 +2357,11 @@ def selftest() -> int:
         expect("a unit that waits for two reasons takes one place", quiet_legs(line(by_leg[one], asked={"commit": tail, "state": "unanswered"}), 2)
                in ([by_leg[one], by_leg[two]], [by_leg[one], narrow]))
         expect("and a red takes no place", quiet_legs(line(by_leg[two], **pass_at(3, commit=tail), red_since="x"), 0) == [by_leg[two]])
+        alike, told_alike = known_units("\n".join(red_at(by_leg[leg], n, gone_there, tail) for n, leg in enumerate((one, two), 1))), []
+        lines_alike = plan(root, tip, tail, alike, lane_rows, parts_of, called_by_any([]), 0, of=(LEGS_SET,), places=0, tell=told_alike.append)
+        # Red if the plan asks for both, or for the one with no word of its cause, by which its pass would say nothing of the other.
+        expect("of two legs red for one cause one is asked for, by it", [(u["name"], u["stamp"].partition(RED_MARK)[2]) for u in lines_alike] == [(by_leg[one], key)]
+               and any(x.startswith("1 red unit(s) wait for one red for the same cause to pass, 1 cause(s)") for x in told_alike), (lines_alike, told_alike))
 
         midnight = 1_798_156_800.0 - NIGHT_ZONE_SECS
         expect("the night is its hours on Korea's clock", [night_left(midnight + h * 3600) for h in (0.99, 1, 6.5, 7, 13)] == [0.0, 6.0, 0.5, 0.0, 0.0])
@@ -2430,9 +2590,9 @@ def selftest() -> int:
         expect("a build that passed before is asked for by no turn, whatever moved", planned(tip, {library: Last("s", 4.0), "compile:app": Last("s", 4.0)}) == [])
         expect("one that was asked for and got no answer is", planned(tip, {library: Last("s", 4.0, asked="unanswered")}) == [library])
         # Red if a build that failed is not asked for again by the landing that mends it, whoever changed what.
-        mended = fx.commit({"app/src/lib.rs": "//! mended\n"})
+        repaired = fx.commit({"app/src/lib.rs": "//! mended\n"})
         expect("a red one is asked for once what it is built of moved",
-               planned(mended, {"compile:app": Last(stamp, 5.0, red=True), "compile:tool": Last("s", 5.0)}) == ["compile:app"])
+               planned(repaired, {"compile:app": Last(stamp, 5.0, red=True), "compile:tool": Last("s", 5.0)}) == ["compile:app"])
         expect("and while it did not move the red stands", planned(tip, {"compile:app": Last(stamp, 5.0, red=True)}) == [])
         (fx.root / "known").write_text(json.dumps({"unit": "compile:gone", "last": {"verdict": "pass", "commit": base, "at": 9, "stamp": "s"}}) + "\n",
                                        encoding="utf-8")

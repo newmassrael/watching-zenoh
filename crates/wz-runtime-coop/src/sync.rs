@@ -125,6 +125,11 @@ pub trait LockKind: 'static {
     /// (`SessionRuntime::SENDS_END_IN_CALL`).
     const SENDS_END_IN_CALL: bool = false;
 
+    /// Whether one hold covers a send of a session of this kind whole
+    /// (`SessionRuntime::SENDS_UNDER_ONE_HOLD`): a kind whose values have no lock of their own,
+    /// reached under the one their engine holds around the send.
+    const SENDS_UNDER_ONE_HOLD: bool = false;
+
     /// Whether a session of this kind is handed a key expression's message to go in the frame of
     /// the one made on it (`SessionRuntime::KEYS_GO_BESIDE`).
     const KEYS_GO_BESIDE: bool = true;
@@ -838,6 +843,7 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 impl<O: ConfinedOwner> LockKind for Confined<O> {
     const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = O::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = true;
     const KEYS_GO_BESIDE: bool = O::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -942,6 +948,7 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksLent<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = K::SENDS_UNDER_ONE_HOLD;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -1050,6 +1057,7 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksPiped<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = K::SENDS_UNDER_ONE_HOLD;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -1295,6 +1303,15 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         let rank = place_waited::<K, _>(&self.place);
         let (hold, notes) = self.place.lock_noted();
         (PlaceHold { hold, _rank: rank }, notes)
+    }
+
+    /// [`Self::hold_place_noted`] within `wait_ns` of waiting: `None` once that time ran out with
+    /// another thread holding the place, the notes left to it that thread's still.
+    #[inline]
+    pub fn hold_place_noted_for(&self, wait_ns: u64) -> Option<(PlaceHold<'_, K, T>, u8)> {
+        let rank = place_waited::<K, _>(&self.place);
+        let (hold, notes) = self.place.try_lock_noted_for(wait_ns)?;
+        Some((PlaceHold { hold, _rank: rank }, notes))
     }
 
     /// Leave `notes` to the place's holder ([`wz_host_sync::NotedRawMutex::leave`]), waiting for

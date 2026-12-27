@@ -773,9 +773,8 @@ fn too_deep(form: &[u8]) -> bool {
 /// from one place: the canon judgement ([`canon_status`]), the in-place canonizer and the
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
-/// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_EINVAL` for a length no object has, at which nothing is read; `Z_EINVAL`
-/// for a text that is not UTF-8; `Z_EINVAL` for an object of a text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
+/// The doors' answers: `Z_ERR_NULL` for no object, no length or no text; `Z_EINVAL` for a length
+/// no object has, at which nothing is read; `Z_EINVAL` for a text that is not UTF-8; `Z_EINVAL` for an object of a text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound
 /// (`MAX_KEYEXPR_BYTES`) and for a key deeper than the build relates ([`too_deep`]); the
 /// canonizer's status for a text no canonizing makes a key of.
 /// An owned key is null and a view empty before anything is read, so a refusal leaves them so, where
@@ -815,23 +814,19 @@ unsafe fn key_from(
         return Z_EINVAL;
     }
     let bytes = core::slice::from_raw_parts(text.cast::<u8>(), len);
-    // A checked view's form is judged as its text is read, and one of ASCII bytes is UTF-8 with no
-    // second reading; an owned key's form is judged where the key is stored. A view is not held to
-    // the bound of a stored key.
-    let ascii = if has(how::CHECK) && !has(how::OWNED) {
-        match canon_status(bytes) {
-            Ok(read) => read == CanonBytes::Ascii,
-            Err(_) => return Z_EINVAL,
-        }
+    // The form of a text that stays where it lies is judged as the text is read, and one of ASCII
+    // bytes is UTF-8 with no second reading; an owned key's form is judged where the key is stored.
+    // A view is not held to the bound of a stored key.
+    let form = if has(how::CHECK | how::CANONIZE) && !has(how::OWNED) {
+        canon_status(bytes).ok()
     } else {
-        false
+        None
     };
-    if !ascii && crate::abi::text_of(bytes).is_none() {
-        return if has(how::OWNED) {
-            Z_ERR_NULL
-        } else {
-            Z_EINVAL
-        };
+    if form.is_none() && has(how::CHECK) && !has(how::OWNED) {
+        return Z_EINVAL;
+    }
+    if form != Some(CanonBytes::Ascii) && crate::abi::text_of(bytes).is_none() {
+        return Z_EINVAL;
     }
     if has(how::OWNED) {
         // The text is the one part of a key with nothing on its left, so it is judged or
@@ -855,10 +850,12 @@ unsafe fn key_from(
             len_at,
         );
     }
-    let len = if has(how::CANONIZE) {
-        // Over the caller's own bytes, as pico canonizes them, of any length: the form never
-        // grows, so it takes no buffer and no bound. What is written is in canon form, and is
-        // text, each cut being at an ASCII byte, so it is not read again.
+    let len = if has(how::CANONIZE) && form.is_none() {
+        // A text in canon form already is written nowhere: it may lie in memory no one writes to,
+        // as a string literal does. Any other is canonized over the caller's own bytes, as pico
+        // canonizes them, of any length: the form never grows, so it takes no buffer and no bound.
+        // What is written is in canon form, and is text, each cut being at an ASCII byte, so it is
+        // not read again.
         let bytes = core::slice::from_raw_parts_mut(text.cast::<u8>(), len);
         let written =
             match wz_session_core::keyexpr_canon::canonize_in_place(bytes, KeyexprDialect::Pico) {
@@ -1414,8 +1411,9 @@ pub unsafe extern "C" fn z_keyexpr_clone(
             return Z_ERR_NULL;
         }
         *dst = z_owned_keyexpr_t::null_value();
+        // The copy of a key of no text is one, as pico's is.
         let Some(text) = keyexpr_str(src) else {
-            return Z_ERR_NULL;
+            return crate::abi::vacant_code(src, Z_OK);
         };
         // A copy is the key extended by nothing. One its declaration's count or the heap has no
         // room for is refused, and `dst` stays null.
@@ -1534,8 +1532,9 @@ enum KeyParts {
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_canonize((char *)key->_keyexpr._slice.start, &key->_keyexpr._slice.len),`),
 /// and every refusal of parts taken as given with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the one
 /// refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). `Z_ERR_NULL` for no object, and for a key on either side
-/// that cannot be read; `Z_EINVAL` for bytes that are not UTF-8. `out` is null before anything is
+/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). `Z_ERR_NULL` for no object, and for no key on either side;
+/// a key of no text is read as the empty text it is, as pico reads it; `Z_EINVAL` for bytes that are
+/// not UTF-8, and for no bytes where `len` states some. `out` is null before anything is
 /// read, so a refusal leaves it so. The form's length is written at `len_at` on success where it
 /// is not null.
 ///
@@ -1556,22 +1555,20 @@ unsafe fn key_make(
         return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
-    let head = if matches!(parts, KeyParts::Whole | KeyParts::Taken) {
-        ""
+    let joined = parts == KeyParts::Joined;
+    if (left.is_null() && (joined || parts == KeyParts::Appended)) || (joined && right.is_null()) {
+        return Z_ERR_NULL;
+    }
+    // Null for a whole text, whose left is no key.
+    let head = keyexpr_str(left).unwrap_or("");
+    let (seam, tail, form): (&[u8], &str, PartsForm) = if joined {
+        let tail = keyexpr_str(right.cast()).unwrap_or("");
+        (b"/".as_slice(), tail, PartsForm::Canonized)
     } else {
-        match keyexpr_str(left) {
-            Some(head) => head,
-            None => return Z_ERR_NULL,
-        }
-    };
-    let (seam, tail, form): (&[u8], &str, PartsForm) = if parts == KeyParts::Joined {
-        match keyexpr_str(right.cast()) {
-            Some(tail) => (b"/".as_slice(), tail, PartsForm::Canonized),
-            None => return Z_ERR_NULL,
-        }
-    } else {
-        let tail = if right.is_null() || len == 0 {
+        let tail = if len == 0 {
             ""
+        } else if right.is_null() {
+            return Z_EINVAL;
         } else {
             match crate::abi::text_of(core::slice::from_raw_parts(right, len)) {
                 Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
@@ -1826,12 +1823,16 @@ pub unsafe extern "C" fn z_keyexpr_canonize(start: *mut c_char, len: *mut usize)
 }
 
 /// Canonize a NUL-terminated buffer in place, re-terminating it (pico
-/// `z_keyexpr_canonize_null_terminated`).
+/// `z_keyexpr_canonize_null_terminated`). No text is answered as the empty one, as pico answers it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `size_t len = (start != NULL) ? strlen(start) : 0;`).
 ///
 /// # Safety
 /// `start` must be null or a valid NUL-terminated, WRITABLE buffer.
 #[no_mangle]
 pub unsafe extern "C" fn z_keyexpr_canonize_null_terminated(start: *mut c_char) -> ZResult {
+    if start.is_null() {
+        return crate::result::Z_KEYEXPR_CANON_EMPTY_CHUNK;
+    }
     key_from(
         core::ptr::null_mut(),
         start,
@@ -2299,8 +2300,9 @@ mod key_from_tests {
         (code, holds, len)
     }
 
-    /// Each door, over each of [`TEXTS`], answers what it answered before it was a call of
-    /// [`key_from`]: the code, what its object holds and the length it hands back. Turned red by
+    /// Each door, over each of [`TEXTS`], answers the code, what its object holds and the length it
+    /// hands back that its row says. Turned red by an owned constructor that answers a text that is
+    /// not UTF-8 as it answers none (`Z_ERR_NULL` in [`key_from`]), by
     /// one door's flags mapped wrong: a checked view that canonizes makes a key of the rewritten
     /// text, an unchecked one that checks refuses it, an owned constructor that reads no length
     /// back leaves it as it was, and a checked view emptied once its text is judged leaves `x`.
@@ -2326,20 +2328,20 @@ mod key_from_tests {
             (None, None, 3),
             (None, None, 0),
         ];
-        let canonized = |len: [usize; 2], not_text: Option<ZResult>| -> Row {
+        let canonized = |len: [usize; 2], no_text: Option<ZResult>| -> Row {
             [
                 (OK, Some("a/b"), len[0]),
                 (OK, Some("demo/*/x"), len[1]),
                 (EMPTY_CHUNK, None, 10),
-                (not_text, None, 3),
-                (NULL, None, 0),
+                (EINVAL, None, 3),
+                (no_text, None, 0),
             ]
         };
         let taken_owned: Row = [
             (OK, Some("a/b"), 3),
             (EINVAL, None, 9),
             (EINVAL, None, 10),
-            (NULL, None, 3),
+            (EINVAL, None, 3),
             (NULL, None, 0),
         ];
         let table: [(Door, Row); 13] = [
@@ -2347,8 +2349,8 @@ mod key_from_tests {
             (Door::ViewSubstr, refused_view),
             (Door::ViewStrUnchecked, unchecked_view),
             (Door::ViewSubstrUnchecked, unchecked_view),
-            (Door::ViewStrAuto, canonized([3, 9], EINVAL)),
-            (Door::ViewSubstrAuto, canonized([3, 8], EINVAL)),
+            (Door::ViewStrAuto, canonized([3, 9], NULL)),
+            (Door::ViewSubstrAuto, canonized([3, 8], NULL)),
             (Door::OwnedStr, taken_owned),
             (Door::OwnedSubstr, taken_owned),
             (Door::OwnedStrAuto, canonized([3, 9], NULL)),
@@ -2363,8 +2365,8 @@ mod key_from_tests {
                     (NULL, None, 0),
                 ],
             ),
-            (Door::Canonize, canonized([3, 8], EINVAL)),
-            (Door::CanonizeNul, canonized([3, 9], EINVAL)),
+            (Door::Canonize, canonized([3, 8], NULL)),
+            (Door::CanonizeNul, canonized([3, 9], EMPTY_CHUNK)),
         ];
         for (door, row) in table {
             for (text, (code, holds, len)) in TEXTS.into_iter().zip(row) {
@@ -2376,6 +2378,34 @@ mod key_from_tests {
                 );
             }
         }
+    }
+
+    /// A text in canon form already is written nowhere by the doors that canonize it where it lies,
+    /// so one in memory no one writes to, a string literal, is taken. Turned red by a canonizer run
+    /// over a text already in canon form (`has(how::CANONIZE)` alone in [`key_from`]), which ends
+    /// the run by a signal, or by its NUL written again.
+    #[test]
+    fn a_literal_in_canon_form_is_canonized_without_a_write() {
+        static LITERAL: &core::ffi::CStr = c"demo/example/a";
+        let at = LITERAL.as_ptr().cast_mut();
+        let mut len = LITERAL.count_bytes();
+        let mut view = z_view_keyexpr_t {
+            _start: core::ptr::null(),
+            _len: 0,
+            _pad: [0usize; 4],
+        };
+        // SAFETY: a view and a length of this frame, and a static text no door is to write.
+        unsafe {
+            assert_eq!(z_keyexpr_canonize(at, &mut len), Z_OK);
+            assert_eq!(z_keyexpr_canonize_null_terminated(at), Z_OK);
+            assert_eq!(z_view_keyexpr_from_str_autocanonize(&mut view, at), Z_OK);
+            assert_eq!(view._start, at.cast());
+            assert_eq!(
+                z_view_keyexpr_from_substr_autocanonize(&mut view, at, &mut len),
+                Z_OK
+            );
+        }
+        assert_eq!((view._len, len), (14, 14));
     }
 
     /// A door handed no object answers `Z_ERR_NULL` and writes nothing. One that reads its length
@@ -2730,10 +2760,12 @@ mod bound_tests {
     }
 
     /// A concatenation and a join, one body, refuse what they cannot read as each refused it
-    /// alone: no object, and a key on either side that cannot be read, `Z_ERR_NULL`; appended
-    /// bytes that are not UTF-8, `Z_EINVAL`; each leaving the destination null. Turned red by
-    /// a join that reads its right key as appended bytes (a null right key would then be an empty
-    /// tail, and the join made), or by the forms of the two doors swapped.
+    /// alone: no object, and no key on either side, `Z_ERR_NULL`; appended bytes that are not
+    /// UTF-8, or none where a length states some, `Z_EINVAL`; each leaving the destination null. A
+    /// key of no text is the empty text: joined it makes an empty chunk, refused, and appended to
+    /// it a key is that key. Turned red by a join that reads its right key as appended bytes (a
+    /// null right key would then be an empty tail, and the join made), by the forms of the two
+    /// doors swapped, or by a key of no text refused as no key (`None => return Z_ERR_NULL`).
     #[test]
     fn a_concatenation_and_a_join_refuse_what_they_cannot_read() {
         unsafe {
@@ -2767,6 +2799,32 @@ mod bound_tests {
                 z_keyexpr_concat(&mut out, core::ptr::null(), c, 1),
                 Z_ERR_NULL
             );
+            assert_eq!(
+                z_keyexpr_concat(&mut out, z_keyexpr_loan(&ab), core::ptr::null(), 1),
+                Z_EINVAL,
+                "no bytes, and a length of one"
+            );
+            assert!(!z_internal_keyexpr_check(&out), "nothing is left behind");
+            let none = z_owned_keyexpr_t::null_value();
+            for (left, right) in [(&none, &ab), (&ab, &none)] {
+                assert_eq!(
+                    z_keyexpr_join(&mut out, z_keyexpr_loan(left), z_keyexpr_loan(right)),
+                    crate::result::Z_KEYEXPR_CANON_EMPTY_CHUNK
+                );
+                assert!(!z_internal_keyexpr_check(&out), "nothing is left behind");
+            }
+            assert_eq!(
+                z_keyexpr_concat(&mut out, z_keyexpr_loan(&none), c, 1),
+                Z_OK
+            );
+            assert_eq!(keyexpr_str(z_keyexpr_loan(&out)), Some("c"));
+            z_keyexpr_drop(z_keyexpr_move(&mut out));
+            assert_eq!(z_keyexpr_clone(&mut out, z_keyexpr_loan(&none)), Z_OK);
+            assert!(
+                !z_internal_keyexpr_check(&out),
+                "a copy of a key of no text is one"
+            );
+            assert_eq!(z_keyexpr_clone(&mut out, core::ptr::null()), Z_ERR_NULL);
             let not_text = [b'/', 0xff];
             assert_eq!(
                 z_keyexpr_concat(

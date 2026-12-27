@@ -1,6 +1,7 @@
 # One walk of the config's document (DR)
 
-Status: a structural replacement in five steps, DR-1 to DR-5, designed 2026-12-27. DR-2 is built.
+Status: a structural replacement in five steps, DR-1 to DR-5, designed 2026-12-27. DR-2, DR-3 and
+DR-1 are built.
 Family `open-close`. The figures marked (M) are read from the line tables of a first session's
 prepare under a profile at `c25880f5e96`; those marked (E) are estimates, and no step is measured
 on its own here.
@@ -34,8 +35,12 @@ snapshot, into the kept document, and into the policies of the open.
   policies and of limits among them. A member of one word or one whole number is handed to the
   document's reader as it was read, so what a value may be is one `match` and no reader opens an
   object of its own. Every refusal leaves the loop by its one exit.
-- **One value** (DR-1). The document read is one immutable value the configs point to, and the
-  policies are composed once, at the open, in the open's room and not in a frame.
+- **One composition** (DR-1). A config holds the values its doors and its document state and two bits
+  a policy for which of them did; no door composes a snapshot. The open composes them once over the
+  profile in force and holds what it composed in its reading, and a config that states no policy
+  points it at the image's row of its profile. What a document states apart from its rows is one
+  value of plain words, kept for the next config and stated again by one copy. The text of a
+  document lies already where its dictionary or its config's place is, so no block is made for it.
 - **The dictionary by the same loop** (DR-4), only where its instructions and its lines both fall.
 - **One body for the config's doors** (DR-5): a door states one value and leaves the rest as it was.
 
@@ -45,7 +50,7 @@ snapshot, into the kept document, and into the policies of the open.
 |---|---|
 | DR-2 | `PolicyEntry::place_by`, `order_by_id` and `id_bytes`; `LimitEntry::place_by`, `place_in` and `order_by_id`; the walk of `Profile::find`; `Table::members` and `Table::name` of the members' table; `halve`, `order_of` and `comes_before` of `id_order` |
 | DR-3 | `Walk::read_node` and `Walk::read_members`; `read_version`, `read_transport`, `read_profile`, `read_owned_address`, `read_policies` and `read_limits` |
-| DR-1 | the kept document beside the document's rows, and the snapshot composed as each member is read |
+| DR-1 | `StatedPolicies::start_from` and `document_past_doors`, the snapshot composed as each member is read; the members of the kept document moved one by one; the open's second place for the policies of a session its program steps |
 | DR-4 | the row reader `json5_rows::read_more_rows` and what it is read into |
 | DR-5 | the change of a whole statement made by each door that states one value |
 

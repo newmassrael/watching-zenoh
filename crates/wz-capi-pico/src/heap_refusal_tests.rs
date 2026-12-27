@@ -179,13 +179,14 @@ fn a_full_heap_is_answered_by_the_handler_doors() {
 /// `parts_to_bytes`, which ends the process on the refusal, or by a string boxed on the heap.
 #[test]
 fn a_full_heap_does_not_refuse_the_encoding_to_string_door() {
-    // SAFETY: the string is the test's own; the null encoding reads as the default.
+    // SAFETY: the string is the test's own, and the default encoding a constant.
     unsafe {
         let mut string = crate::abi::z_owned_string_t::null_value();
-        assert_eq!(z_encoding_to_string(core::ptr::null(), &mut string), Z_OK);
+        let encoding = crate::encoding::z_encoding_loan_default();
+        assert_eq!(z_encoding_to_string(encoding, &mut string), Z_OK);
         assert!(z_internal_string_check(&string));
         z_string_drop(z_string_move(&mut string));
-        let rendered = refused(|| z_encoding_to_string(core::ptr::null(), &mut string));
+        let rendered = refused(|| z_encoding_to_string(encoding, &mut string));
         assert_eq!(rendered, Z_OK);
         assert!(z_internal_string_check(&string));
         z_string_drop(z_string_move(&mut string));

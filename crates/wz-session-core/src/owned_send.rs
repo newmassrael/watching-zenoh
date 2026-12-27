@@ -8,6 +8,8 @@
 
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
+#[cfg(all(wz_data_send, feature = "codec-frame"))]
+use crate::transport_tx::LossAnswer;
 #[cfg(wz_data_send)]
 use crate::transport_tx::{size_hint, OutboundMessage};
 
@@ -70,7 +72,7 @@ impl Written {
                 ..self.outbound
             },
             count: self.count,
-            told: false,
+            told: LossAnswer::Untold,
             body: crate::tx_buf::WireWriter::new(&body),
         })
     }

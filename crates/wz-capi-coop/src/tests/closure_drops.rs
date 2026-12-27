@@ -1439,6 +1439,106 @@ pub(super) mod searches {
         );
     }
 
+    /// A start of a team of read threads made inside a callback, which the system gives one thread
+    /// fewer than it asks, returns the refusal though the session holds a message for a subscriber
+    /// whose callback waits for that very callback: the thread made already runs no call of the
+    /// program's, so the start that joins it waits for none. The thread's body runs on the test's
+    /// thread, and the thread the start joins ends with it. CONTROL: the session runs on, and its
+    /// next read hands the message over. Turned red, as a deadlock of the two, by a thread that
+    /// steps the session before its start stands (`Session::start_stands` in `ReaderBody::run`).
+    #[cfg(all(
+        feature = "push",
+        feature = "local-subscriber",
+        feature = "read-team",
+        wz_leaders,
+        not(wz_owners)
+    ))]
+    #[test]
+    fn a_start_inside_a_callback_refused_a_thread_waits_for_no_callback_of_those_it_made() {
+        use wz_capi_port::ReadTaskStartRefused;
+        use wz_platform::os;
+        use wz_session_core::policy::ConcurrentReads;
+        use wz_session_core::publish_options::PublishOptions;
+
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let mut policy = super::super::delivering_locally(&config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with a team admits it on");
+            let engine = sim.open_ip_under(config, policy);
+            sim.waits_block();
+            let started = Arc::<Parker>::default();
+            let calls = Arc::<AtomicUsize>::default();
+            let on_task = {
+                let (started, calls) = (started.clone(), calls.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    started.park();
+                })
+            };
+            declare(&engine, "demo/task/a", on_task).expect("declared");
+            let body = Arc::new(wz_host_sync::Mutex::new(None));
+            let (given, ended) = (Arc::<Parker>::default(), Arc::<Parker>::default());
+            let asked = Arc::<AtomicUsize>::default();
+            let on_put = {
+                let session = EngineHold::downgrade(&engine);
+                let (body, asked) = (body.clone(), asked.clone());
+                let (given, ended) = (given.clone(), ended.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let engine = session.upgrade().expect("the test holds the session");
+                    let refused = engine.start_reader(|made| {
+                        if asked.fetch_add(1, Ordering::SeqCst) > 0 {
+                            return Err(ReadTaskStartRefused::NoThread);
+                        }
+                        *body.lock() = Some(made);
+                        given.unpark();
+                        let ended = ended.clone();
+                        os::spawn(move || ended.park()).map_err(|_| ReadTaskStartRefused::NoThread)
+                    });
+                    assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
+                    started.unpark();
+                })
+            };
+            engine
+                .declare_entity_on_wire(
+                    "demo/task/b",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::SessionLocal, on_put),
+                )
+                .expect("declared");
+            router.send(Command::PushBatch("demo/task/a", 1));
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    engine
+                        .publish_on_wire_all(
+                            "demo/task/b",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::SessionLocal),
+                        )
+                        .expect("the publish is accepted");
+                });
+                given.park();
+                let made = body.lock().take().expect("the start gave its body");
+                made.run();
+                ended.unpark();
+                putting.join();
+            });
+            assert_eq!(asked.load(Ordering::SeqCst), 2, "CONTROL: a second thread");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "the thread ran no callback"
+            );
+            assert!(!SessionDrive::read_task_is_running(&*engine));
+            sim.reads_until(&engine, "the message", || calls.load(Ordering::SeqCst) == 1);
+            SessionDrive::close(&*engine);
+        });
+    }
+
     #[cfg(feature = "push")]
     std::thread_local! {
         /// Whether the thread runs a body as one of the program's callbacks ([`BodyCallbacks`]).

@@ -465,7 +465,7 @@ const WHATAMI_STRINGS: [&str; 8] = [
 /// `z_whatami_to_view_string`).
 ///
 /// Returns `Z_EINVAL` for 0 or an out-of-range mask AND still writes `"Other"`,
-/// which is upstream's contract verbatim (`api.c:753-762`).
+/// which is upstream's contract verbatim (`api.c:753-762`), and `Z_ERR_NULL` for a null `str_out`.
 ///
 /// # Safety
 /// `str_out` must point to writable `z_view_string_t` storage.
@@ -475,7 +475,7 @@ pub unsafe extern "C" fn z_whatami_to_view_string(
     str_out: *mut z_view_string_t,
 ) -> ZResult {
     if str_out.is_null() {
-        return crate::result::Z_EINVAL;
+        return crate::result::Z_ERR_NULL;
     }
     // zenoh-pico's index is the value's low byte (`api.c` @ `uint8_t idx = (uint8_t)whatami;`).
     let idx = usize::from(whatami as u8);
@@ -1074,7 +1074,11 @@ unsafe fn scout_for(
     };
     // The policies `z_open` opens the config under; a scout handed no config reads pico's
     // defaults, as one of a config that states nothing.
-    let policy = cfg.map_or(&crate::session::OPENING_POLICY, |cfg| cfg.policies.policy());
+    let policy = match cfg {
+        Some(cfg) => cfg.policies.policy(),
+        None => crate::config_policy::OpenPolicy::Held(&crate::session::OPENING_POLICY),
+    };
+    let policy = policy.get();
     let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
@@ -1176,6 +1180,9 @@ mod tests {
             !render(0x100).starts_with("0:"),
             "a low byte of 0 is an error"
         );
+        // SAFETY: a null view is the one the door refuses, and it writes nothing.
+        let nowhere = unsafe { z_whatami_to_view_string(1, core::ptr::null_mut()) };
+        assert_eq!(nowhere, crate::result::Z_ERR_NULL);
     }
 
     /// A scout takes its interface by the build's `endpoint-pair-rule`, `tout` and `join` read

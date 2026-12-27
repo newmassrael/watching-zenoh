@@ -53,8 +53,9 @@ inventory matches exactly one family. A function of no parameter has the one cel
 parameter counted from 1 (0 for `call`). The verdicts:
 
     compared <path>::<test>       the cell runs against zenoh-pico and the records are equal
-    stronger <path>::<test>       zenoh-pico's behaviour is undefined there; the test holds wz to
-                                  the stronger guarantee of the design's section 4.3
+    stronger <path>::<test>       zenoh-pico's behaviour is undefined there, or its refusal leaves a
+                                  plain out parameter half written; the test holds wz to the
+                                  stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
                                   promise; and where a session's policy decides it, then
@@ -106,8 +107,10 @@ file, and `--added` refuses a range that raises the count: what such a test hold
 
 ## The ratchet
 
-`NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function wz exports that no
-cell row names. A function of the inventory is compared whole (a row for every cell) or listed;
+`NOT_COMPARED`, a directory of row tables, `"<function>" = "not compared"`, one row a function wz
+exports that no cell row names. A file is a group of functions one change compares, so two changes
+that compare two groups touch no file in common: a name is in one file, and a file whose last row
+goes goes with it (one with no row is refused). A function of the inventory is compared whole (a row for every cell) or listed;
 one that is neither is red. A listed function that has rows, that the inventory no longer has or
 that wz does not export is red too, so the number the list states is the number measured.
 
@@ -157,18 +160,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import row_table  # noqa: E402  the form of the three tables
+import row_table  # noqa: E402  the form of the tables
 from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
 #: each held to the other, so a change of either is judged before it lands.
-ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/*",
+ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/**",
                          "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
-NOT_COMPARED = "deploy/capi-pico-differential/not-compared.toml"
+NOT_COMPARED = "deploy/capi-pico-differential/not-compared"
+#: The one file the list was, which the base of a range may still hold and the tree may not.
+NOT_COMPARED_BEFORE = NOT_COMPARED + ".toml"
 PICO_ROOT = "vendor/zenoh-pico/"
 #: The gitlink the reference is drawn at.
 PICO_PIN = PICO_ROOT.rstrip("/")
@@ -361,6 +366,13 @@ def enum_members(headers: list[str]) -> dict[str, list[tuple[str, str]]]:
         return out
 
     return {name: of(name) for name in members if name.endswith("_options_t")}
+
+
+def enumerators(headers: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """The enumerators a program states of each enum the texts of the headers declare, by the enum's
+    type, each with no condition: beside `enum_members`, what a parameter of an enum's type is made of."""
+    return {name: [(part.split("=")[0].strip(), "") for part in body.split(",") if part.strip()[:1] in _WRITABLE]
+            for text in headers for name, body in _declared("enum", text)}
 
 
 def header_texts(root: pathlib.Path) -> list[str]:
@@ -662,6 +674,22 @@ def table_rows(text: str, path: str) -> dict[str, str]:
         raise ValueError(f"{path}: {err}") from err
 
 
+def listed_rows(texts: dict[str, str]) -> dict[str, str]:
+    """The rows of the list's files, their texts by path; ValueError for a file with no row and for a
+    name two files hold."""
+    rows: dict[str, str] = {}
+    held: dict[str, str] = {}
+    for path, text in sorted(texts.items()):
+        group = table_rows(text, path)
+        if not group:
+            raise ValueError(f"{path}: a group with no function left: take the file out")
+        for fn, value in group.items():
+            if fn in held:
+                raise ValueError(f"{path}: {fn} is listed in {held[fn]} too")
+            held[fn], rows[fn] = path, value
+    return rows
+
+
 def tree_pin(root: pathlib.Path) -> str | None:
     """The commit the index's gitlink of zenoh-pico names, or None where it holds no gitlink there."""
     entry = _git(root, "ls-files", "-s", "--", PICO_PIN).decode("utf-8").split()
@@ -672,8 +700,11 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
     """The tree's inputs, and the findings of reading them: a reference that is not drawn, not in
     the form `--draw` writes, or drawn at another pin than the one `pin_of` reads of the tree
     (`tree_pin`; None leaves the pin unjudged, as the selftest, which runs no git, does)."""
-    tables = [table_rows((root / path).read_text(encoding="utf-8"), path)
-              for path in (FAMILIES, CELLS, NOT_COMPARED)]
+    if (root / NOT_COMPARED_BEFORE).exists():
+        raise ValueError(f"{NOT_COMPARED_BEFORE}: the list is the files of {NOT_COMPARED}/: move its rows there")
+    tables = [table_rows((root / path).read_text(encoding="utf-8"), path) for path in (FAMILIES, CELLS)]
+    tables.append(listed_rows({f"{NOT_COMPARED}/{at.name}": at.read_text(encoding="utf-8")
+                               for at in (root / NOT_COMPARED).glob("*")}))
     path = root / REFERENCE
     if not path.is_file():
         return Inputs({}, *tables), [f"{REFERENCE}: no reference is drawn, so there is no inventory: draw it from a "
@@ -785,12 +816,14 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
 
 
 def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, dict[str, str]]:
-    """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
-    its drawn reference (None where it has none) and its cell rows."""
-    present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
+    """At the commit `rev`: the rows of the list (None where it has neither list nor cell, as before
+    both were born), the functions and values of its drawn reference (None where it has none) and its
+    cell rows."""
+    present = set(_git(root, "ls-tree", "-r", "--name-only", rev, "--", NOT_COMPARED, NOT_COMPARED_BEFORE, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
-    rows = table_rows(blobs[NOT_COMPARED].decode("utf-8"), f"{rev[:12]}:{NOT_COMPARED}") if NOT_COMPARED in present else None
+    groups = {f"{rev[:12]}:{path}": blobs[path].decode("utf-8") for path in present - {REFERENCE, CELLS}}
+    rows = listed_rows(groups) if groups or CELLS in present else None
     drawn = None
     if REFERENCE in present:
         doc = json.loads(blobs[REFERENCE])
@@ -1151,6 +1184,7 @@ TYPICAL = {
     "bytes-target": ("valid",),
     "cursor": ("fresh",),
     "view-read": ("typical",),
+    "enum": ("each-enumerator",),
     "boolean": ("true",),
     "floating": ("one",),
 }
@@ -1182,6 +1216,15 @@ LENGTH_OF = {
     ("ze_serializer_serialize_buf", 3): 2,
     ("ze_serializer_serialize_substr", 3): 2,
 }
+#: A role: a parameter that points at the length of the text another one points to, which the call
+#: writes the text's new length back to, by (function, parameter).
+LENGTH_AT = {
+    ("z_keyexpr_canonize", 2): 1,
+    ("z_keyexpr_from_substr_autocanonize", 3): 2,
+    ("z_view_keyexpr_from_substr_autocanonize", 3): 2,
+}
+#: A role: a timestamp the call reads a clock for, so no two runs are told one time.
+CLOCKED = frozenset({("z_timestamp_new", 1)})
 #: A role: a parameter that is a key of a config, whose typical value is one a config has.
 CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
 #: A role: a config the call opens a session by, whose live one names the peer of the cell.
@@ -1276,6 +1319,9 @@ _LIVE = {
     "cancellation_token": ("z_cancellation_token_new(&{v})",
                            "(z_cancellation_token_new(&{v}), z_cancellation_token_cancel(z_cancellation_token_loan_mut(&{v})))",
                            None),
+    # An encoding is empty of its schema, its name being an id; a text of no name is a schema whole.
+    "encoding": ('z_encoding_from_str(&{v}, "text/plain;live")', 'z_encoding_from_str(&{v}, "text/plain")',
+                 'z_encoding_from_str(&{v}, "a")'),
     "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
     "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
@@ -1393,6 +1439,11 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     stem = stem_m.group(2) if stem_m else ""
     if family == "text":
         text, length = _TEXT[cls]
+        if spelling == "char *" and cls != "null":
+            # A text the call may write lies in memory the cell may write, and is read after it.
+            decls, held = ([], text) if cls == "over-limit" else ([f"char {v}[] = {text};"], v)
+            size = next((f"a{n}" for (name, n), of in LENGTH_AT.items() if (name, of) == (fn, at)), f"strlen({held})")
+            return Made(decls, held, after=[f"if ({_P}_ok) {_P}_hex({key}, \"{f}.text\", {held}, {size});"], length=length)
         return Made([], text, length=length)
     if family == "bytes-read":
         data, length = _BYTES[cls]
@@ -1414,6 +1465,18 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made([], f"{_P}_on_{named.group(1)}")
         counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted"}.get(spelling)
         return Made([], counting) if counting else f"a callback of the type {spelling} is not made yet"
+    if family == "enum":
+        names = [name for name, _ in enums.get(spelling, ())]
+        if not names:
+            return f"no header read declares the enumerators of {spelling}"
+        if cls == "each-enumerator":
+            return Made([], names[0])
+        past = {"below-least": f"{v}_least - 1", "above-greatest": f"{v}_greatest + 1"}[cls]
+        return Made([f"const long long {v}_of[] = {{{', '.join(names)}}};", f"long long {v}_least = {v}_of[0], {v}_greatest = {v}_of[0];",
+                     f"for (size_t {v}_i = 0; {v}_i < sizeof {v}_of / sizeof *{v}_of; {v}_i++) {{",
+                     f"    if ({v}_of[{v}_i] < {v}_least) {v}_least = {v}_of[{v}_i];",
+                     f"    if ({v}_of[{v}_i] > {v}_greatest) {v}_greatest = {v}_of[{v}_i];", "}",
+                     f"(void){v}_least, (void){v}_greatest;"], f"({spelling})({past})")
     if family in ("unsigned", "signed"):
         ctype = spelling
         if (fn, at) in LENGTH_OF:
@@ -1543,8 +1606,11 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         ctype = plain.group(1)
         decls = [f"{ctype} {v};"]
         if family == "out-value":
-            decls += [f"memset(&{v}, {JUNK}, sizeof {v});", f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+            told = f"{v} = {buffers.get(LENGTH_AT[(fn, at)], 0)};" if (fn, at) in LENGTH_AT else f"memset(&{v}, {JUNK}, sizeof {v});"
+            decls += [told, f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
             readers = [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS.get(ctype, ())]
+            if (fn, at) in CLOCKED:
+                readers[0] = f'{_P}_int({key}, "{f}.timed", z_timestamp_ntp64_time(&{v}) != 0);'
             after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
                      f"if ({_P}_ok) {{", *("    " + r for r in readers or (f'{_P}_hex({key}, "{f}.value", &{v}, sizeof {v});',)), "}"]
             return Made(decls, f"&{v}", f"&{v}", after)
@@ -1577,17 +1643,139 @@ def _return_type(fn: str, proto: str) -> str:
     return proto[:proto.index(f"{fn}(")].strip()
 
 
+#: The functions zenoh-pico's platform answers, whose answer is the machine's (design, 4.4): of
+#: each, what its cells record is a property a program leans on, told by the program's own reading of
+#: the same clock or by the bytes of its own buffer, and never the machine's number.
+_MACHINES = re.compile(r"z_(?P<now>clock|time)_now|z_(?P<elapsed>clock|time)_elapsed_(?P<e_unit>us|ms|s)"
+                       r"|zp_clock_elapsed_(?P<s_unit>us|ms|s)_since|z_clock_advance_(?P<a_unit>us|ms|s)"
+                       r"|z_sleep_(?P<z_unit>us|ms|s)|z_random_(?P<bits>u8|u16|u32|u64)"
+                       r"|z_random_fill|z_malloc|z_realloc|z_free|z_time_now_as_str")
+#: A unit of time by the suffix that names it, in nanoseconds.
+_UNITS = {"us": 1_000, "ms": 1_000_000, "s": 1_000_000_000}
+#: The clocks a program is handed a reading of, by the word that names their functions: the type of a
+#: reading, the system's clock it is a reading of, the member below a second and its nanoseconds.
+_CLOCKS = {"clock": ("z_clock_t", "CLOCK_MONOTONIC", "tv_nsec", 1), "time": ("z_time_t", "CLOCK_REALTIME", "tv_usec", 1_000)}
+#: What a length or a duration of each class is, where one of these is asked it.
+_AMOUNTS = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": "ULONG_MAX - 1", "max": "ULONG_MAX"}
+PAST_RUN = "a sleep of this length ends in no run"
+
+
+def _machine_body(fn: str, asked: re.Match[str], varied: int, cls: str, key: str) -> list[str]:
+    """The C statements of the cell 'cls' of parameter 'varied' of 'fn', a function of `_MACHINES`
+    ('asked'), which print its record under 'key'."""
+    void = f'{_P}_say({key}, "ret", "void");'
+    amount = _AMOUNTS.get(cls, _AMOUNTS["typical"])
+    if clock := asked["now"]:
+        ctype, of, part, nanos = _CLOCKS[clock]
+        return [f"unsigned long long before = {_P}_nanos({of}) / {nanos} * {nanos};", f"{ctype} at = {fn}();",
+                f"unsigned long long after = {_P}_nanos({of});",
+                f"unsigned long long said = (unsigned long long)at.tv_sec * 1000000000ULL + (unsigned long long)at.{part} * {nanos};",
+                f'{_P}_say({key}, "ret", before <= said && said <= after ? "now" : "another time");']
+    if clock := asked["elapsed"]:
+        if cls == "null":
+            return [f'{_P}_size({key}, "ret", {fn}(NULL));']
+        # A reading at a whole second: the parts of the two readings borrow nothing of each other, which
+        # is a scene of its own (`scene-nanosecond-borrow`).
+        ctype, of, part, nanos = _CLOCKS[clock]
+        unit = _UNITS[asked["e_unit"]]
+        return [f"unsigned long long before = {_P}_nanos({of}) / {nanos} * {nanos};", f"{ctype} at;", "memset(&at, 0, sizeof at);",
+                "at.tv_sec = (time_t)(before / 1000000000ULL) - 2;",
+                "unsigned long long since = (unsigned long long)at.tv_sec * 1000000000ULL;",
+                f"unsigned long long ret = {fn}(&at);", f"unsigned long long after = {_P}_nanos({of});",
+                f'if (ret >= (before - since) / {unit} && ret <= (after - since) / {unit}) {_P}_say({key}, "ret", "the time between");',
+                f'else {_P}_size({key}, "ret", (size_t)ret);']
+    if asked["s_unit"]:
+        first, second = ("NULL" if varied == at and cls == "null" else f"&{name}" for at, name in ((1, "at"), (2, "epoch")))
+        return ["z_clock_t at, epoch;", "memset(&at, 0, sizeof at);", "memset(&epoch, 0, sizeof epoch);",
+                "at.tv_sec = 7, at.tv_nsec = 500000000;", "epoch.tv_sec = 5, epoch.tv_nsec = 250000000;",
+                f'{_P}_size({key}, "ret", {fn}({first}, {second}));']
+    if asked["a_unit"]:
+        if cls == "null":
+            return [f"{fn}(NULL, {amount});", void]
+        return ["z_clock_t at;", "memset(&at, 0, sizeof at);", "at.tv_sec = 5, at.tv_nsec = 999000000;",
+                f"{fn}(&at, {amount});", void, f'{_P}_int({key}, "a1.seconds", (long long)at.tv_sec);',
+                f'{_P}_int({key}, "a1.nanoseconds", (long long)at.tv_nsec);']
+    if unit := asked["z_unit"]:
+        if cls.startswith("max"):
+            return [f'{_P}_say({key}, "unmade", "{PAST_RUN}");']
+        # Two seconds are as typical as 42 and let the cell end. A sleep counted on the wall clock in
+        # parts of a second may end a millisecond early, so what is asked of that unit is less by two.
+        amount = "2" if unit == "s" and cls == "typical" else amount
+        early = 2_000_000 if unit == "ms" else 0
+        return [f"unsigned long long before = {_P}_nanos(CLOCK_MONOTONIC);", f"z_result_t rc = {fn}({amount});",
+                f"unsigned long long slept = {_P}_nanos(CLOCK_MONOTONIC) - before;", f'{_P}_int({key}, "rc", (long long)rc);',
+                f'{_P}_int({key}, "slept", slept + {early} >= {amount} * {_UNITS[unit]}ULL);']
+    if bits := asked["bits"]:
+        return [f"uint{bits[1:]}_t first = {fn}();", "int varies = 0;", f"for (int n = 0; n < 64; n++) varies |= {fn}() != first;",
+                f'{_P}_int({key}, "ret.varies", varies);']
+    if fn == "z_time_now_as_str":
+        return _now_as_str_body(fn, varied, cls, key, amount)
+    if fn == "z_free":
+        return [f"{fn}({'NULL' if cls == 'null' else 'z_malloc(8)'});", void]
+    placed = f'{_P}_say({key}, "ret", p == NULL ? "null" : "non-null");'
+    if fn == "z_random_fill":
+        if cls.startswith("max"):
+            return [f'{_P}_say({key}, "unmade", "{PAST_BUFFER}");']
+        if cls == "null":
+            return [f"{fn}(NULL, {amount});", void]
+        # A byte is filled when one of many fills changed it: one fill may write what stood there.
+        return ["unsigned char was[64], buf[64], changed[64] = {0};", f"memset(was, {JUNK}, sizeof was);",
+                "for (int n = 0; n < 64; n++) {", "    memcpy(buf, was, sizeof buf);", f"    {fn}(buf, {amount});",
+                "    for (size_t at = 0; at < sizeof buf; at++) changed[at] |= buf[at] != was[at];", "}", void,
+                "size_t filled = 0, past = 0;", f"for (size_t at = 0; at < sizeof buf; at++) *(at < {amount} ? &filled : &past) += changed[at];",
+                f'{_P}_size({key}, "a1.filled", filled);', f'{_P}_size({key}, "a1.past", past);']
+    # The compiler is not told what is asked: it refuses a constant no object is as large as.
+    write = [] if cls.startswith("max") else [f"if (p != NULL) memset(p, {JUNK}, asked);"]
+    if fn == "z_malloc" or cls == "null":
+        return [f"volatile size_t asked = {amount};", f"void *p = {fn}({'NULL, ' if fn != 'z_malloc' else ''}asked);", *write, placed, "z_free(p);"]
+    # Of a block of eight bytes, those the new one has room for are the old one's, and a refusal
+    # leaves the old block the program's.
+    refused = [f'if (p == NULL) {_P}_int({key}, "a1.kept", memcmp(was, "of-eight", 8) == 0);', "if (p == NULL) z_free(was);"]
+    return [f"volatile size_t asked = {amount};", "char *was = (char *)z_malloc(8);", 'memcpy(was, "of-eight", 8);',
+            f"char *p = (char *){fn}(was, asked);", placed,
+            f'if (p != NULL) {_P}_int({key}, "ret.kept", memcmp(p, "of-eight", asked < 8 ? asked : 8) == 0);',
+            *(refused if cls.startswith("max") else ()), "z_free(p);"]
+
+
+def _now_as_str_body(fn: str, varied: int, cls: str, key: str, amount: str) -> list[str]:
+    """The C statements of a cell of the text of the time, whose buffer holds what its class says
+    before the call. The two libraries write one time where the local one is UTC, which the cell is run
+    in; `scene-away-from-utc` parts them elsewhere."""
+    out = ['setenv("TZ", "UTC0", 1);', "tzset();", "char buf[64], was[64];", "memset(buf, 'a', sizeof buf);"]
+    if varied == 1 and cls not in ("null", "over-limit"):
+        out.append(f"strncpy(buf, {_TEXT[cls][0]}, sizeof buf);")
+    out += ["memcpy(was, buf, sizeof buf);", "time_t before = time(NULL);",
+            f"const char *p = {fn}({'NULL' if cls == 'null' else 'buf'}, {amount});",
+            f'{_P}_say({key}, "ret", p == NULL ? "null" : p == buf ? "arg1" : "other");']
+    if cls == "null":
+        return out + ["(void)before, (void)was;"]
+    if varied == 2 and cls in ("zero", "one"):
+        # No time fits: what the room holds is no text, so all a program can ask is that it ends.
+        return out + ["(void)before;", f'{_P}_int({key}, "a1.ended", {amount} == 0 || buf[0] == 0);',
+                      f'{_P}_int({key}, "a1.past", memcmp(buf + {amount}, was + {amount}, sizeof buf - {amount}) != 0);']
+    return out + ["int now = 0;", "for (time_t at = before; !now && at <= time(NULL); at++) {", "    char want[64];", "    struct tm of;",
+                  '    strftime(want, sizeof want, "%Y-%m-%dT%H:%M:%SZ", gmtime_r(&at, &of));', "    now = strncmp(buf, want, sizeof buf) == 0;", "}",
+                  f'if (now) {_P}_say({key}, "a1", "the time of the call");', f'else {_P}_hex({key}, "a1", buf, strnlen(buf, sizeof buf));']
+
+
 def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]],
-              enums: dict[str, list[tuple[str, str]]]) -> list[str]:
-    """The C statements of one cell, which print its record under the key '<fn> <cell>'."""
+              enums: dict[str, list[tuple[str, str]]], stated: str | None = None) -> list[str]:
+    """The C statements of one cell, which print its record under the key '<fn> <cell>'. A cell of each
+    enumerator is a call for each, 'stated' the one of this call."""
     key = f'"{fn} {cell}"'
     params = parameters(fn, proto) or []
     at, _, cls = cell.partition(" ")
     varied = int(at)
+    if asked := _MACHINES.fullmatch(fn):
+        return _machine_body(fn, asked, varied, cls, key)
+    if cls == "each-enumerator" and stated is None and (names := enums.get(params[varied - 1])):
+        return [line for name, _ in names for line in
+                ("{", f'    {_P}_say({key}, "of", "{name}");',
+                 *("    " + inner for inner in cell_body(fn, proto, cell, families, enums, name)), "}")]
     # A length is made after the buffer it is the length of, and an aliased argument after the
     # one it aliases.
     aliased = varied if cls == "aliased" else None
-    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or i == aliased, i))
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or (fn, i) in LENGTH_AT or i == aliased, i))
     made: dict[int, Made] = {}
     buffers: dict[int, int] = {}
     used = []
@@ -1599,7 +1787,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         elif i == varied:
-            got = make(fn, i, spelling, family, cls, key, buffers, enums)
+            got = Made([], stated) if stated else make(fn, i, spelling, family, cls, key, buffers, enums)
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
         else:
@@ -1617,6 +1805,10 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     if (fn, varied) in KEPT_LENGTH and cls.startswith("max"):
         for one in made.values():
             one.after = [line for line in one.after or () if ".data" not in line]
+    # A text is read by the length its other parameter points at, so of a call told none it is not.
+    for (name, i), of in LENGTH_AT.items():
+        if name == fn and made[i].base is None:
+            made[of].after = None
     ret = _return_type(fn, proto)
     args = ", ".join(made[i].arg for i in range(1, len(params) + 1))
     out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
@@ -1696,6 +1888,7 @@ _PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; co
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "zenoh-pico.h"
@@ -1719,6 +1912,12 @@ static void @_hex(const char *k, const char *f, const void *p, size_t n) {
     printf("[");
     for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
     printf("]\n");
+}
+// The system's clock, which a cell of a clock of the library is held to.
+static unsigned long long @_nanos(clockid_t of) {
+    struct timespec at;
+    clock_gettime(of, &at);
+    return (unsigned long long)at.tv_sec * 1000000000ULL + (unsigned long long)at.tv_nsec;
 }
 static void @_bytes(const char *k, const char *f, const void *p, size_t n) {
     for (size_t at = 0; at < n; at += 64) {
@@ -1791,6 +1990,14 @@ static void @_slices(const char *k, const char *f, z_bytes_slice_iterator_t *i) 
     snprintf(part, sizeof part, "%s.left", f);
     @_size(k, part, n);
 }
+// The length of a payload and its first bytes as a reader gives them: a copy of the whole would ask
+// the library for a block of its own, and answer for that block's room and not for the payload.
+static void @_read(const char *k, const char *f, const z_loaned_bytes_t *b) {
+    uint8_t some[64];
+    z_bytes_reader_t r = z_bytes_get_reader(b);
+    z_bytes_reader_read(&r, some, sizeof some);
+    @_hex(k, f, some, z_bytes_len(b));
+}
 // What a writer wrote is told by finishing it, so this read is the last of the writer's value.
 static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_t *l) {
     z_owned_bytes_writer_t w;
@@ -1801,7 +2008,7 @@ static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_
         return;
     }
     z_bytes_writer_finish(z_bytes_writer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_serialized(const char *k, const char *f, const ze_loaned_serializer_t *l) {
@@ -1813,7 +2020,7 @@ static void @_serialized(const char *k, const char *f, const ze_loaned_serialize
         return;
     }
     ze_serializer_finish(ze_serializer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
@@ -2046,10 +2253,15 @@ static const z_loaned_keyexpr_t *@_key_of(const char *text) {
     return z_view_keyexpr_loan(&k);
 }
 @CLOSURES
-static void @_told(z_result_t rc, const char *what) {
+static char @_came(z_result_t rc, const char *what) {
     char told = 1;
     if (rc != 0) @_no_world(what, (int)rc);
-    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
+    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1) @_no_world(what, 1);
+    return told;
+}
+static void @_told(z_result_t rc, const char *what) {
+    char told = @_came(rc, what);
+    if (told != 0) @_no_world(what, told);
 }
 // What a message may state besides its payload, each once: a source (the id b0b1, the entity 7, the
 // number 9), the encoding 4 with a schema, a timestamp (one second, of the id b0b1), an attachment.
@@ -2075,8 +2287,11 @@ static void @_say_put(const char *payload) {
 }
 // A query on a key of one byte asks bare; any other states parameters, a source, a value and an attachment.
 static void @_query(z_owned_query_t *v, const char *key) {
-    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03}, full[] = {0xc3},
-                         value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'}, attached[] = {0x45};
+    // A request of a peer is numbered apart from every other it has open, and a cell may hold two queries.
+    static uint8_t rid = 1;
+    const uint8_t asks[] = {0x25, 0x00, 0x7c, rid++, 0x00};
+    static const uint8_t query[] = {0x03}, full[] = {0xc3}, value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'},
+                         attached[] = {0x45};
     @_say_of(asks, sizeof asks);
     @_text_of(key);
     if (key[1] != 0) {
@@ -2177,7 +2392,7 @@ static void @_link_event(z_owned_link_event_t *v, int going) {
     @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
     memcpy(v, &@_taken_link_event, sizeof *v);
 }
-// A node that answers each Scout with one Hello of the first 'locators' of its two.
+// A node that answers each Scout it hears with one Hello of the first 'locators' of its two.
 static void @_answers(int s, int locators) {
     static const char *const at[] = {"tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"};
     static const uint8_t hello[] = {0x02, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3};
@@ -2191,7 +2406,7 @@ static void @_answers(int s, int locators) {
     }
     for (int i = 0; i < locators; i++) @_text_of(at[i]);
     alarm(@SECONDS);
-    if (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
+    while (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
         sendto(s, @_tells.said, @_tells.n, 0, (struct sockaddr *)&from, len);
     _exit(0);
 }
@@ -2210,16 +2425,24 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     close(s);
     char where[48];
     snprintf(where, sizeof where, "udp/127.0.0.1:%u#iface=lo", (unsigned)ntohs(at.sin_port));
-    z_owned_config_t c;
-    z_config_default(&c);
-    zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
-    z_moved_closure_hello_t *taking = @_taking_hello();
     z_scout_options_t o;
     memset(&o, 0, sizeof o);
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
-    o.timeout_ms = 500;
-    z_result_t rc = z_scout(z_config_move(&c), taking, &o);
-    @_told(rc, "no-hello");
+    o.timeout_ms = 100;
+    // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
+    // is taken; the cell's alarm ends one that never is.
+    for (;;) {
+        z_owned_config_t c;
+        z_config_default(&c);
+        zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
+        z_moved_closure_hello_t *taking = @_taking_hello();
+        char told = @_came(z_scout(z_config_move(&c), taking, &o), "no-hello");
+        if (told == 0) break;
+        if (told != @NONE_CAME) @_no_world("no-hello", told);
+        close(@_asked[--@_askings].told[0]);
+        close(@_asked[@_askings].told[1]);
+    }
+    kill(node, SIGKILL);
     memcpy(v, &@_taken_hello, sizeof *v);
 }
 static void @_matching(z_owned_matching_listener_t *v) {
@@ -2274,7 +2497,7 @@ def _world() -> str:
                    f"    z_closure_{kind}(&c, {_P}_takes_{kind}, {_P}_untaken, a);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
     return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS)).replace("@OVER", str(OVER_LIMIT))
-            .replace("@NO_WORLD", str(NO_WORLD)).replace("@ASK", '"harness/ask"').replace("@", _P))
+            .replace("@NO_WORLD", str(NO_WORLD)).replace("@NONE_CAME", str(NONE_CAME)).replace("@ASK", '"harness/ask"').replace("@", _P))
 
 
 #: The cells run, each in a child that records into a file of its own: what it wrote before a crash
@@ -2392,12 +2615,21 @@ def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
 _MAKES_A_CLOSURE = re.compile(r"ze?_closure_[a-z_]+")
 
 
-def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str]) -> str | None:
-    """Why 'record', wz's in the cell of 'fn' zenoh-pico leaves undefined, is not the stronger guarantee."""
+def _refused_and_wrote(record: list[str]) -> str | None:
+    """The code of 'record', zenoh-pico's, when it refused the call and wrote a plain out parameter
+    all the same: what a program finds there is no value, so nothing can lean on it."""
+    fields = dict(part.partition("=")[::2] for part in record)
+    wrote = any(name.endswith(".untouched") and value == "0" for name, value in fields.items())
+    return fields["rc"] if wrote and fields.get("rc", "").startswith("-") else None
+
+
+def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str], reference: list[str]) -> str | None:
+    """Why 'record', wz's in the cell of 'fn' whose answer 'reference' of zenoh-pico is undefined or
+    leaves a plain out parameter half written, is not the stronger guarantee."""
     fields = dict(part.partition("=")[::2] for part in record)
     if "signal" in fields or "exit" in fields:
         return "it ended by a signal or an exit"
-    want = own.get("err-null") if cls == "null" else own.get("err-invalid")
+    want = _refused_and_wrote(reference) or (own.get("err-null") if cls == "null" else own.get("err-invalid"))
     if "rc" in fields and fields["rc"] != want:
         return f"rc={fields['rc']}, not {want}"
     held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
@@ -2470,7 +2702,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
         elif verdict == "stronger":
-            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
+            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own, expected)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
     told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped, {counts['stopped']} not measured")
@@ -2489,7 +2721,8 @@ def run_program(root: pathlib.Path, out: str, functions: list[str]) -> int:
         for line in findings + unknown:
             print(f"capi-pico-differential: {line}", file=sys.stderr)
         return 2
-    pathlib.Path(out).write_text(program(inputs, functions, enum_members(header_texts(root))), encoding="utf-8")
+    headers = header_texts(root)
+    pathlib.Path(out).write_text(program(inputs, functions, enum_members(headers) | enumerators(headers)), encoding="utf-8")
     return 0
 
 
@@ -2783,6 +3016,21 @@ def selftest() -> int:
             or held_refusals(decl, set(), frozenset())):
         failures.append("a switch a policy holds is refused off only where the package carries its capability")
 
+    # The list's files.
+    group = '# A group.\n\n"{}" = "not compared"\n'.format
+    if listed_rows({"n/a.toml": group("z_a"), "n/b.toml": group("z_b")}) != dict.fromkeys(("z_a", "z_b"), NOT_COMPARED_VALUE):
+        failures.append("the rows of the list's files are not the rows of the list")
+    for what, texts, needle in (
+        ("a name two files hold", {"n/a.toml": group("z_a"), "n/b.toml": group("z_a")}, "n/b.toml: z_a is listed in n/a.toml too"),
+        ("a file with no row left", {"n/a.toml": group("z_a"), "n/b.toml": "# A group.\n\n"}, "n/b.toml: a group with no function left"),
+    ):
+        try:
+            got = str(listed_rows(texts))
+        except ValueError as err:
+            got = str(err)
+        if needle not in got:
+            failures.append(f"the list's files, {what}: expected {needle!r}, got {got!r}")
+
     # The cause of a line the list gains (--added).
     listed = {"z_old": NOT_COMPARED_VALUE}
     grown = {**listed, "z_new": NOT_COMPARED_VALUE}
@@ -2895,7 +3143,7 @@ def selftest() -> int:
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
 #: parameter the runner makes, one whose live values only a session makes, one whose argument
 #: aliases another, one that returns a pointer that is no loan, and those of a session, of what one
-#: declares and of a closure.
+#: declares and of a closure; then one of each kind the machine answers.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
@@ -2903,7 +3151,12 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
                      "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
-                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators")
+                     "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
+                     "z_keyexpr_canonize", "z_keyexpr_canonize_null_terminated", "z_encoding_clone",
+                     "z_timestamp_new", "z_whatami_to_view_string",
+                     "z_clock_now", "z_time_elapsed_s", "zp_clock_elapsed_ms_since", "z_clock_advance_us",
+                     "z_sleep_ms", "z_sleep_s", "z_random_u16", "z_random_fill", "z_malloc", "z_realloc", "z_free",
+                     "z_time_now_as_str")
 
 
 def _range_selftest(same: str, stronger: str) -> list[str]:
@@ -2935,15 +3188,23 @@ def _range_selftest(same: str, stronger: str) -> list[str]:
             commit({CELLS: row(stronger)})
             commit({record: 'change = "meaning"\n'})
             commit({record: None, REGISTER: "revision = 2\n"})
-            for what, range_, want in (
-                ("an answer that parts", "HEAD~3..HEAD~2", 1),
-                ("one a record says", "HEAD~3..HEAD~1", 0),
-                ("one the register says", "HEAD~3..HEAD", 0),
+            one = '# A group.\n\n"z_a" = "not compared"\n'
+            commit({NOT_COMPARED_BEFORE: one + '"z_b" = "not compared"\n'})
+            commit({NOT_COMPARED_BEFORE: None, f"{NOT_COMPARED}/a.toml": one, f"{NOT_COMPARED}/b.toml": one.replace("z_a", "z_b")})
+            commit({f"{NOT_COMPARED}/a.toml": None, f"{NOT_COMPARED}/b.toml": None})
+            commit({f"{NOT_COMPARED}/a.toml": one})
+            for what, range_, want, needle in (
+                ("an answer that parts", "HEAD~7..HEAD~6", 1, "z_put 0 call: `compared` at the base"),
+                ("one a record says", "HEAD~7..HEAD~5", 0, ""),
+                ("one the register says", "HEAD~7..HEAD~4", 0, ""),
+                ("the list parted into files", "HEAD~3..HEAD~2", 0, "adds 0 line(s)"),
+                ("the last of its files taken out", "HEAD~2..HEAD~1", 0, "adds 0 line(s)"),
+                ("a line where the base's list is empty", "HEAD~1..HEAD", 1, "z_a: a line the range adds"),
             ):
                 said = io.StringIO()
                 with contextlib.redirect_stdout(said):
                     got = run_added(root, range_)
-                if got != want or (want == 1) != ("z_put 0 call: `compared` at the base" in said.getvalue()):
+                if got != want or needle not in said.getvalue():
                     failures.append(f"--added over a range, {what}: ended {got}, expected {want}: {said.getvalue()!r}")
     finally:
         os.environ.update(saved)
@@ -2984,6 +3245,16 @@ def _runner_selftest() -> list[str]:
          run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
         ("a stronger row whose plain out value stood", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of a value zenoh-pico's own refusal half wrote", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of such a value answered with another code", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-127, not -76"),
+        ("a stronger row of such a value wz wrote as well", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
+        ("a stronger row of a refusal that wrote nothing", run((k, "rc=-76"), (k, "a2.untouched=1")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-76, not -127"),
+        ("a stronger row of a value zenoh-pico read", run((k, "rc=0"), (k, "a2.untouched=0")),
+         run((k, "rc=0"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=0, not -127"),
         ("a stronger row whose view was emptied", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
         ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
@@ -3036,6 +3307,7 @@ def _runner_selftest() -> list[str]:
     reached = [member for member, _ in enums.get("z_subscriber_options_t", [])]
     if reached != ["held.mode", "late"]:
         failures.append(f"the members of an enum's type, held, under a condition: got {reached}")
+    enums |= enumerators(["typedef enum z_whatami_t { Z_ONE = 0x01, Z_FOUR = 0x04, } z_whatami_t;\n"])
     text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS), enums)
     keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
     missing = [key for key in keys if f'{{"{key}", ' not in text]
@@ -3061,6 +3333,15 @@ def _runner_selftest() -> list[str]:
         ('"z_sample_timestamp 1 typical", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
          "a value the callee may lack is placed as lent or not"),
         ('"z_sample_kind 1 typical", "ret", (long long)', "a returned enumerator is its number"),
+        ('char a1[] = "demo/example/a";', "a text the call may write lies in memory it may write"),
+        ("size_t a2;\n    a2 = 14;", "a length the call writes back is the text's"),
+        ('"a1.text", a1, a2);', "a canonized text is read by the length written back"),
+        ('"a1.text", a1, strlen(a1));', "a canonized text of no length is read to its end"),
+        ('z_encoding_from_str(&o2, "text/plain;live");', "an encoding is made of a name and a schema"),
+        ('"a1.timed", z_timestamp_ntp64_time(&a1) != 0);', "a time a clock gave is read as given or not"),
+        ("z_whatami_to_view_string(Z_FOUR, &a2)", "a call is made of each enumerator"),
+        ("z_whatami_to_view_string((z_whatami_t)(a1_least - 1), &a2)", "a value below every enumerator is asked"),
+        ("z_whatami_to_view_string((z_whatami_t)(a1_greatest + 1), &a2)", "a value past every enumerator is asked"),
         ('"z_publisher_id 1 typical", "ret.eid"', "a returned id is read by its two parts"),
         ('_strings("z_hello_locators 2 junk", "a2"', "an array of strings is read whole"),
         ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
@@ -3069,6 +3350,22 @@ def _runner_selftest() -> list[str]:
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
         ('    ' + _P + '_int("z_bytes_get_contiguous_view 1 typical", "a2.empty", ',
          "a view is read for being empty whatever the call answers"),
+        ('"z_clock_now 0 call", "ret", before <= said && said <= after ? "now"', "a clock is read between two readings of the system's"),
+        ("ret >= (before - since) / 1000000000 && ret <= (after - since) / 1000000000",
+         "the time since a reading is held between what the system's clock says before and after"),
+        ("zp_clock_elapsed_ms_since(&at, NULL)", "the time between two readings is asked of a null one"),
+        ("z_clock_advance_us(&at, ULONG_MAX - 1);", "a clock is moved by the longest durations"),
+        ('"z_sleep_s 1 max", "unmade", "' + PAST_RUN, "a sleep that ends in no run is not run"),
+        ("z_sleep_s(2);", "a sleep of seconds lets its cell end"),
+        ("slept + 2000000 >= 42 * 1000000ULL", "a sleep is as long as it was asked, but for the two milliseconds"),
+        ("varies |= z_random_u16() != first;", "a random number is asked until it differs"),
+        ('"z_random_fill 2 max", "unmade", "' + PAST_BUFFER, "a fill past its buffer is not run"),
+        ("z_random_fill(NULL, 42);", "a fill of a null buffer is asked bytes"),
+        ("void *p = z_realloc(NULL, asked);", "a reallocation of nothing is one"),
+        ('"z_realloc 2 max", "a1.kept"', "a refused reallocation leaves the old block"),
+        ("z_free(z_malloc(8));", "what is let go of was allocated"),
+        ("z_time_now_as_str(NULL, 42);", "the text of the time is asked into no buffer"),
+        ('"z_time_now_as_str 2 one", "a1.ended"', "a buffer the time does not fit is read for its end alone"),
         ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
@@ -3093,6 +3390,8 @@ def _runner_selftest() -> list[str]:
         (f"begun < n && going < {CELLS_AT_ONCE}", "cells run at once, up to a bound"),
         ("if (recv(given, ", "the peer is told what to say at every asking"),
         (".said[1] = sn++;", "each frame the peer says has a number of its own"),
+        ("0x7c, rid++, 0x00}", "each query the peer asks has a number of its own"),
+        (f"if (told != {NONE_CAME}) {_P}_no_world(\"no-hello\", told);", "a node is scouted again until it answers"),
         (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
         (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
@@ -3103,6 +3402,7 @@ def _runner_selftest() -> list[str]:
         ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
         ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
         ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
+        ('"z_keyexpr_canonize 2 null", "a1.text"', "a text is read by a length the call was not told"),
         ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
     ):
         if needle in text:

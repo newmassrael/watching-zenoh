@@ -54,6 +54,10 @@ It is said by `--watch` with no item, to whoever hands reds on, and at the end o
 to a lane that meets it: neither refuses anything. Each judging ends by compiling main's red forms at main again
 (`asked_again`), and one that compiles there is main's red no more.
 
+A red is of the files its compile read. It is kept with them and the commit it was seen at (`noted`), and once a landing moves
+one of them it says nothing of main: whoever reads it is told so, it counts as no red, and the next judging asks it before the
+queue's items. One whose files did not move is not asked again, since its answer is the one that is known.
+
 No verdict of the queue waits for this one. scripts/land.sh starts it once an item is submitted and ends.
 One runs at a time in a clone, and one more waits for it, which reads the queue when its turn comes, so
 an item is never missed and a third call has nothing to add. The units ask for the lowest band of the
@@ -87,7 +91,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Iterator, NamedTuple
+from typing import Callable, Container, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -172,8 +176,52 @@ def keep(at: Path, doc: dict) -> None:
     made = at / f"{VERDICTS}.{os.getpid()}.tmp"
     made.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(made, at / VERDICTS)
-    made.write_text("".join(f"{line}\n" for line in main_lines(doc)), encoding="utf-8")
+    made.write_text(json.dumps([red._asdict() for red in known_reds(doc)], indent=1) + "\n", encoding="utf-8")
     os.replace(made, at / preflight.MAIN_RED[1])
+    # Written before the reds had a commit, and read by a worktree that has not merged main since: they were said as today's there.
+    (at / "main-red").unlink(missing_ok=True)
+
+
+def known_reds(doc: dict) -> list[preflight.KnownRed]:
+    """Main's red forms as who reads them is told of them."""
+    return [preflight.KnownRed(name, main_lines({"main": {name: told}}), told.get("seen", ""), told.get("reads"))
+            for name, told in sorted(doc.get("main", {}).items(), key=lambda t: (t[1]["since"], t[0]))]
+
+
+def stale_reds(root: Path, doc: dict, main: str) -> dict[str, str]:
+    """Those of main's red forms that say nothing of `main`, each with the line that says so."""
+    return {red.unit: preflight.moved_line(red) for red in known_reds(doc) if preflight.reads_moved(root, red, main)}
+
+
+def reads_of(root: Path, form: leg_forms.Form, commit: str) -> list[str] | None:
+    """What the form's compile reads at `commit`, as patterns; every file where that cannot be said, None where the form or the
+    commit is not there."""
+    try:
+        tree = GitTree(root, commit)
+        there = at_tree(form, tree)
+        if there is None:
+            return None
+        read = leg_forms.reads(there, tree)
+        return leg_forms.patterns(tree.entries, read.files, read.links, set())
+    except leg_forms.Unread:
+        return ["**"]
+    except GitError:
+        return None
+
+
+def form_of(told: dict) -> leg_forms.Form:
+    return leg_forms.Form(**{k: tuple(v) if isinstance(v, list) else v for k, v in told["form"].items()})
+
+
+def noted(root: Path, doc: dict) -> dict:
+    """The verdicts 'doc' with what each of main's red forms reads where it was last seen red."""
+    out = {}
+    for name, told in doc.get("main", {}).items():
+        seen = told["red_at"] or told.get("tip", "")
+        if seen and told.get("seen") != seen:
+            told = {**told, "seen": seen, "reads": reads_of(root, form_of(told), seen)}
+        out[name] = told
+    return {**doc, "main": out}
 
 
 # -- the tip ----------------------------------------------------------------------------------------
@@ -380,16 +428,18 @@ def main_reds(root: Path, doc: dict, main: str) -> dict:
             # A row of before the form was kept cannot be asked again, and would be red for good.
             if "form" in told:
                 held.setdefault(told["unit"], {**told, "item": i, "branch": row.get("branch", ""), "since": row["at"],
-                                               "red_at": ""})
+                                               "red_at": "", "tip": row["tip"]})
     return {**doc, "items": items, "main": held}
 
 
 def asked_again(root: Path, doc: dict, main: str, run=leg_forms.bx_run) -> dict:
     """The verdicts 'doc' with main's red forms compiled at 'main': one that compiles there, or whose package or
-    features are gone, is red no more; one that was not measured stays."""
+    features are gone, is red no more; one that was not measured stays. One seen red on main itself is asked only where what it
+    reads moved since."""
     held = doc.get("main", {})
-    asked = {name: leg_forms.Form(**{k: tuple(v) if isinstance(v, list) else v for k, v in told["form"].items()})
-             for name, told in held.items() if told["red_at"] != main}
+    changed = stale_reds(root, doc, main)
+    asked = {name: form_of(told) for name, told in held.items()
+             if told["red_at"] != main and (name in changed or not told["red_at"] or told.get("reads") is None)}
     if not asked:
         return doc
     got = compiled(root, main, list(asked.values()), run)
@@ -494,17 +544,23 @@ def judge_queue(root: Path, base: str) -> int:
         if fetched_main(root, MAIN_REF) != base:
             return EXIT_MOVED
         preflight.fetch_items(root, queue)
-        doc = judge(root, base, queue, read(at), time.time(), time.monotonic, early=lambda known: keep(at, known))
+        # First, those main's landings moved: what is known of them is of no use to anyone until they are asked.
+        doc = noted(root, read(at))
+        keep(at, doc)
+        if stale_reds(root, doc, base):
+            doc = noted(root, asked_again(root, doc, base))
+            keep(at, doc)
+        doc = judge(root, base, queue, doc, time.time(), time.monotonic, early=lambda known: keep(at, known))
         try:
             # An item may have landed while its forms compiled.
             main = fetched_main(root, MAIN_REF)
         except GitError:
             keep(at, doc)
             raise
-        doc = main_reds(root, doc, main)
+        doc = noted(root, main_reds(root, doc, main))
         keep(at, doc)
         # Last, so that no new item's verdict waits for it.
-        keep(at, asked_again(root, doc, main))
+        keep(at, noted(root, asked_again(root, doc, main)))
     except (GitError, preflight.TookTooLong, subprocess.CalledProcessError) as err:
         print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -527,9 +583,10 @@ def row_of(doc: dict, item: str) -> tuple[str, dict] | None:
     return next(((i, row) for i, row in doc["items"].items() if item in (i, str(row["seq"]))), None)
 
 
-def news(doc: dict, item: str) -> dict[str, list[str]]:
+def news(doc: dict, item: str, old: Container[str] = ()) -> dict[str, list[str]]:
     """What a wait for `item`, or for any where it is "", has to say, each by the name it is told once under. Who waits
-    for any is another than who waits for one, so neither is told in the other's place."""
+    for any is another than who waits for one, so neither is told in the other's place. `old` are main's forms whose red says
+    nothing of main as it is (`stale_reds`)."""
     if item:
         found = row_of(doc, item)
         rows = [found] if found is not None else []
@@ -540,7 +597,7 @@ def news(doc: dict, item: str) -> dict[str, list[str]]:
     for name, told in doc.get("failing", {}).items():
         out[f"any-{name.replace(':', '_')}-{told['tip'][:12]}"] = failing_lines(told)
     for name, told in doc.get("main", {}).items():
-        if not told["item"]:
+        if not told["item"] and name not in old:
             out[f"any-{name.replace(':', '_')}-{told['since']}"] = main_lines({"main": {name: told}})
     return out
 
@@ -548,7 +605,9 @@ def news(doc: dict, item: str) -> dict[str, list[str]]:
 def watch(root: Path, item: str, pause: Callable[[float], None] = time.sleep) -> int:
     at = home(root)
     while True:
-        new = {name: lines for name, lines in news(read(at), item).items() if not (at / TOLD / name).exists()}
+        doc = read(at)
+        old = {} if item or not doc.get("main") else stale_reds(root, doc, MAIN_REF)
+        new = {name: lines for name, lines in news(doc, item, old).items() if not (at / TOLD / name).exists()}
         if new:
             for line in itertools.chain(*new.values()):
                 print(f"queue-forms: {line}", file=sys.stderr)
@@ -738,7 +797,9 @@ def selftest() -> int:
             with open(os.devnull, "w", encoding="utf-8") as none, contextlib.redirect_stdout(none):
                 return asked_again(root, json.loads(json.dumps(doc)), commit, fleet)
 
-        red_still = on(gone.commit, {"w/app/src/lib.rs": app + "\npub fn first() {\n    engine::Engine.table();\n}\n"})
+        # With what a form's reads are read by (`reads_of`).
+        red_still = on(gone.commit, {"w/app/src/lib.rs": app + "\npub fn first() {\n    engine::Engine.table();\n}\n", "scripts/run-ci.sh": "",
+                                     ".github/workflows/ci.yml": "jobs: {}\n", "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": ""})
         still = again_at(red_still, taken)
         expect("a form main still does not compile in stays main's", still["main"].keys() == {unit}
                and asked == [(red_still, [unit])] and still["main"][unit]["red_at"] == red_still, (still, asked))
@@ -749,6 +810,23 @@ def selftest() -> int:
         mended = again_at(gone.commit, still)
         expect("one that compiles again is main's no more, and does not come back by the item it came in by",
                mended["main"] == {} and main_reds(root, mended, with_it)["main"] == {}, mended)
+        # A red is of the files its form read. Red if one is asked again where none of them moved, or stands where one did.
+        seen = noted(root, still)
+        expect("a red of main is kept with the commit it was seen at and what its form reads there",
+               seen["main"][unit]["seen"] == red_still and "w/app/**" in seen["main"][unit]["reads"]
+               and "**" not in seen["main"][unit]["reads"]
+               and noted(root, seen) == seen, seen["main"][unit])
+        beside_it = on(red_still, {"docs/note.md": "x\n"})
+        expect("it stands where no file it reads moved, and is not asked again", stale_reds(root, seen, beside_it) == {}
+               and again_at(beside_it, seen)["main"] == seen["main"] and asked == [], asked)
+        mending = on(red_still, {"w/app/src/lib.rs": app})
+        expect("where one moved it says nothing of main, and is asked again", stale_reds(root, seen, mending).keys() == {unit}
+               and red_still[:12] in stale_reds(root, seen, mending)[unit] and again_at(mending, seen)["main"] == {}
+               and asked == [(mending, [unit])], (stale_reds(root, seen, mending), asked))
+        expect("and nobody is told of it as main's", "any-u-1" in news({"items": {}, "main": {"u": {**seen["main"][unit], "item": "", "since": 1}}}, "")
+               and news({"items": {}, "main": {"u": {**seen["main"][unit], "item": "", "since": 1}}}, "", {"u"}) == {})
+        landed_red = noted(root, taken)["main"][unit]
+        expect("one that came with an item is of the tip it was judged at", landed_red["seen"] == taken["items"]["id2"]["tip"], landed_red)
         # Red if a run that measured nothing is a pass, or a red.
         asked.clear()
         stacked_tip = stack(root, main, [gone, calls], {}, lambda: 0.0).tip
@@ -794,7 +872,7 @@ def selftest() -> int:
         keep(at, {**taken, "items": {**taken["items"], "old": {**old["items"]["id2"], "at": 1}},
                   "main": {**taken["main"], name: already["main"][name]}})
         expect("what is known of main's red is left where the preflight reads it",
-               preflight.main_red(root) == main_lines(read(at)) != [])
+               preflight.main_red(root, main) == (main_lines(read(at)), []) != ([], []))
         with io.StringIO() as heard, contextlib.redirect_stderr(heard):
             any_red = watch(root, "", give_up)
             words = heard.getvalue()

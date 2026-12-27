@@ -8,7 +8,7 @@
 //! `--compare`), which read the inventory, the families and the cell rows, so the cells run here
 //! are the cells its check counts. This file compiles the program once, links it twice, runs both
 //! and hands the two records to the judgement. A cell whose row says compared, stronger or
-//! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
+//! pico-defect is held to that row; a cell of a function still in not-compared/ is told with
 //! both records and judges nothing, which is what its rows are written from.
 //!
 //! A cell whose row says pico-defect has zenoh-pico's place and the promise it breaks in the row
@@ -66,7 +66,7 @@ use wz_integration_tests::common::{
     zenoh_pico_shared_library, PicoHeaderArm,
 };
 
-/// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
+/// The functions whose cells run here. One leaves not-compared/ when every cell of it has a
 /// row in cells.toml that names this file's test.
 const FUNCTIONS: [&str; 271] = [
     "z_keyexpr_is_canon",
@@ -456,6 +456,212 @@ const SESSIONS: [&str; 105] = [
 /// `Z_FEATURE_ADMIN_SPACE`: run on the arm of upstream's integration workflow.
 const ADMIN_SPACE: [&str; 2] = ["zp_start_admin_space", "zp_stop_admin_space"];
 
+/// The functions of what names a thing: key expressions, encodings, identifiers and timestamps.
+const NAMES: [&str; 107] = [
+    "z_declare_keyexpr",
+    "z_encoding_application_cbor",
+    "z_encoding_application_cdr",
+    "z_encoding_application_coap_payload",
+    "z_encoding_application_java_serialized_object",
+    "z_encoding_application_json",
+    "z_encoding_application_json_patch_json",
+    "z_encoding_application_json_seq",
+    "z_encoding_application_jsonpath",
+    "z_encoding_application_jwt",
+    "z_encoding_application_mp4",
+    "z_encoding_application_octet_stream",
+    "z_encoding_application_openmetrics_text",
+    "z_encoding_application_protobuf",
+    "z_encoding_application_python_serialized_object",
+    "z_encoding_application_soap_xml",
+    "z_encoding_application_sql",
+    "z_encoding_application_x_www_form_urlencoded",
+    "z_encoding_application_xml",
+    "z_encoding_application_yaml",
+    "z_encoding_application_yang",
+    "z_encoding_audio_aac",
+    "z_encoding_audio_flac",
+    "z_encoding_audio_mp4",
+    "z_encoding_audio_ogg",
+    "z_encoding_audio_vorbis",
+    "z_encoding_clone",
+    "z_encoding_drop",
+    "z_encoding_equals",
+    "z_encoding_from_str",
+    "z_encoding_from_substr",
+    "z_encoding_image_bmp",
+    "z_encoding_image_gif",
+    "z_encoding_image_jpeg",
+    "z_encoding_image_png",
+    "z_encoding_image_webp",
+    "z_encoding_loan",
+    "z_encoding_loan_default",
+    "z_encoding_loan_mut",
+    "z_encoding_move",
+    "z_encoding_set_schema_from_str",
+    "z_encoding_set_schema_from_substr",
+    "z_encoding_take",
+    "z_encoding_take_from_loaned",
+    "z_encoding_text_css",
+    "z_encoding_text_csv",
+    "z_encoding_text_html",
+    "z_encoding_text_javascript",
+    "z_encoding_text_json",
+    "z_encoding_text_json5",
+    "z_encoding_text_markdown",
+    "z_encoding_text_plain",
+    "z_encoding_text_xml",
+    "z_encoding_text_yaml",
+    "z_encoding_to_string",
+    "z_encoding_video_h261",
+    "z_encoding_video_h263",
+    "z_encoding_video_h264",
+    "z_encoding_video_h265",
+    "z_encoding_video_h266",
+    "z_encoding_video_mp4",
+    "z_encoding_video_ogg",
+    "z_encoding_video_raw",
+    "z_encoding_video_vp8",
+    "z_encoding_video_vp9",
+    "z_encoding_zenoh_bytes",
+    "z_encoding_zenoh_serialized",
+    "z_encoding_zenoh_string",
+    "z_id_to_string",
+    "z_internal_encoding_check",
+    "z_internal_encoding_null",
+    "z_internal_keyexpr_check",
+    "z_internal_keyexpr_null",
+    "z_keyexpr_as_view_string",
+    "z_keyexpr_canonize",
+    "z_keyexpr_canonize_null_terminated",
+    "z_keyexpr_clone",
+    "z_keyexpr_concat",
+    "z_keyexpr_drop",
+    "z_keyexpr_equals",
+    "z_keyexpr_from_str",
+    "z_keyexpr_from_str_autocanonize",
+    "z_keyexpr_from_substr",
+    "z_keyexpr_from_substr_autocanonize",
+    "z_keyexpr_includes",
+    "z_keyexpr_intersects",
+    "z_keyexpr_join",
+    "z_keyexpr_loan",
+    "z_keyexpr_loan_mut",
+    "z_keyexpr_move",
+    "z_keyexpr_relation_to",
+    "z_keyexpr_take",
+    "z_keyexpr_take_from_loaned",
+    "z_source_info_new",
+    "z_timestamp_new",
+    "z_undeclare_keyexpr",
+    "z_view_keyexpr_empty",
+    "z_view_keyexpr_from_str",
+    "z_view_keyexpr_from_str_autocanonize",
+    "z_view_keyexpr_from_str_unchecked",
+    "z_view_keyexpr_from_substr",
+    "z_view_keyexpr_from_substr_autocanonize",
+    "z_view_keyexpr_from_substr_unchecked",
+    "z_view_keyexpr_is_empty",
+    "z_view_keyexpr_loan",
+    "z_view_keyexpr_loan_mut",
+    "z_whatami_to_view_string",
+];
+
+/// The functions of what a session hands over whole, a sample, a reply, a query, a Hello, a node, a
+/// link and an event of either, of a cancellation token, and of the defaults of the enums.
+const VALUES: [&str; 90] = [
+    "z_cancellation_token_clone",
+    "z_cancellation_token_drop",
+    "z_cancellation_token_loan",
+    "z_cancellation_token_loan_mut",
+    "z_cancellation_token_move",
+    "z_cancellation_token_new",
+    "z_cancellation_token_take",
+    "z_hello_clone",
+    "z_hello_drop",
+    "z_hello_loan",
+    "z_hello_loan_mut",
+    "z_hello_move",
+    "z_hello_take",
+    "z_hello_take_from_loaned",
+    "z_internal_cancellation_token_check",
+    "z_internal_cancellation_token_null",
+    "z_internal_hello_check",
+    "z_internal_hello_null",
+    "z_internal_link_check",
+    "z_internal_link_event_check",
+    "z_internal_link_event_null",
+    "z_internal_link_null",
+    "z_internal_query_check",
+    "z_internal_query_null",
+    "z_internal_reply_check",
+    "z_internal_reply_err_check",
+    "z_internal_reply_err_null",
+    "z_internal_reply_null",
+    "z_internal_sample_check",
+    "z_internal_sample_null",
+    "z_internal_transport_check",
+    "z_internal_transport_event_check",
+    "z_internal_transport_event_null",
+    "z_internal_transport_null",
+    "z_link_clone",
+    "z_link_drop",
+    "z_link_event_clone",
+    "z_link_event_drop",
+    "z_link_event_loan",
+    "z_link_event_loan_mut",
+    "z_link_event_move",
+    "z_link_event_take",
+    "z_link_event_take_from_loaned",
+    "z_link_loan",
+    "z_link_loan_mut",
+    "z_link_move",
+    "z_link_take",
+    "z_link_take_from_loaned",
+    "z_priority_default",
+    "z_query_clone",
+    "z_query_consolidation_default",
+    "z_query_drop",
+    "z_query_loan",
+    "z_query_loan_mut",
+    "z_query_move",
+    "z_query_take",
+    "z_query_take_from_loaned",
+    "z_query_target_default",
+    "z_reliability_default",
+    "z_reply_clone",
+    "z_reply_drop",
+    "z_reply_err_drop",
+    "z_reply_err_move",
+    "z_reply_keyexpr_default",
+    "z_reply_loan",
+    "z_reply_loan_mut",
+    "z_reply_move",
+    "z_reply_take",
+    "z_reply_take_from_loaned",
+    "z_sample_clone",
+    "z_sample_drop",
+    "z_sample_loan",
+    "z_sample_loan_mut",
+    "z_sample_move",
+    "z_sample_take",
+    "z_sample_take_from_loaned",
+    "z_transport_clone",
+    "z_transport_drop",
+    "z_transport_event_clone",
+    "z_transport_event_drop",
+    "z_transport_event_loan",
+    "z_transport_event_loan_mut",
+    "z_transport_event_move",
+    "z_transport_event_take",
+    "z_transport_event_take_from_loaned",
+    "z_transport_loan",
+    "z_transport_loan_mut",
+    "z_transport_move",
+    "z_transport_take",
+    "z_transport_take_from_loaned",
+];
+
 /// The functions of payloads, texts and slices, and of what serializes into and out of them.
 const PAYLOADS: [&str; 145] = [
     "z_bytes_clone",
@@ -605,6 +811,36 @@ const PAYLOADS: [&str; 145] = [
     "ze_serializer_take_from_loaned",
 ];
 
+/// The functions zenoh-pico's platform answers: its clocks, sleeps, random numbers and memory.
+const SYSTEM: [&str; 26] = [
+    "z_clock_advance_ms",
+    "z_clock_advance_s",
+    "z_clock_advance_us",
+    "z_clock_elapsed_ms",
+    "z_clock_elapsed_s",
+    "z_clock_elapsed_us",
+    "z_clock_now",
+    "z_free",
+    "z_malloc",
+    "z_random_fill",
+    "z_random_u16",
+    "z_random_u32",
+    "z_random_u64",
+    "z_random_u8",
+    "z_realloc",
+    "z_sleep_ms",
+    "z_sleep_s",
+    "z_sleep_us",
+    "z_time_elapsed_ms",
+    "z_time_elapsed_s",
+    "z_time_elapsed_us",
+    "z_time_now",
+    "z_time_now_as_str",
+    "zp_clock_elapsed_ms_since",
+    "zp_clock_elapsed_s_since",
+    "zp_clock_elapsed_us_since",
+];
+
 /// A function whose cells run in every program: a canon key is canon on the reference, so a run that
 /// does not say so is of no cell.
 const CONTROL: &str = "z_keyexpr_is_canon";
@@ -614,7 +850,7 @@ fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
     wz_codegen_build::data("deploy/capi-pico-differential/families.toml");
     wz_codegen_build::data("deploy/capi-pico-differential/cells.toml");
-    wz_codegen_build::data("deploy/capi-pico-differential/not-compared.toml");
+    wz_codegen_build::data_dir("deploy/capi-pico-differential/not-compared");
     wz_codegen_build::data_dir("docs/abi/capi-pico");
     Command::new("python3")
         .arg("-I")
@@ -763,10 +999,34 @@ fn cells_of_the_admin_spaces_functions_hold_their_rows_against_real_libzenohpico
     );
 }
 
+/// The gate of the cells of `NAMES`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_names_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&NAMES);
+}
+
+/// The gate of the cells of `VALUES`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&VALUES);
+}
+
 /// The gate of the cells of `PAYLOADS`, judged as [`functions_hold_their_rows`] says.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_payloads_functions_hold_their_rows_against_real_libzenohpico() {
     functions_hold_their_rows(&PAYLOADS);
+}
+
+/// The gate of the cells of `SYSTEM`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&SYSTEM);
 }

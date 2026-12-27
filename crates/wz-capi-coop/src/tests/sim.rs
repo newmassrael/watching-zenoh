@@ -3923,8 +3923,19 @@ impl Sim {
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
+        self.open_stating_under(config, statements, policy)
+    }
+
+    /// [`Self::open_stating`] under `policy`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating_under(
+        &self,
+        config: crate::tests::Stated,
+        statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine = Session::open_made_in(
             self.links(),
             self.clock(),
@@ -4303,7 +4314,13 @@ impl Sim {
     /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
     /// its program drives over the world's streams, whose handshake the test's steps bring up and
     /// whose links are given room by those steps alone.
-    #[cfg(all(feature = "push", feature = "app-transport"))]
+    #[cfg(all(
+        feature = "push",
+        any(
+            feature = "app-transport",
+            all(feature = "listen", feature = "threads", feature = "model")
+        )
+    ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         use crate::open_source::OpenSource;
         opening(&config);
