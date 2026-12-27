@@ -243,7 +243,8 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// Commit the rows the open lent the half of the placed registry region at `at`
     /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows and
     /// past them in the block's `bytes`, the rest of each a chunk at a time as the table first adds
-    /// a row there, and the far blocks of `keys` as a key first lies there. `false` when the memory has no page to give, and then the open is refused.
+    /// a row there, and the far blocks of `keys` as a key first lies there. `false` when the memory
+    /// has no page to give, and then the open is refused.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows [`AfterArena::rows_in`] finds
