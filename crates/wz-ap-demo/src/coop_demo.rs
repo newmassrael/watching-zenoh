@@ -278,17 +278,19 @@ pub(crate) struct ConnectPhase {
     pub(crate) timeout: Option<wz::runtime_tokio::startup_phase::PhaseBudget>,
 }
 
+/// The value of a `retry` key that states the schedule `retry`.
+pub(crate) fn retry_json(retry: wz::runtime_tokio::retry_period::RetryPolicy) -> String {
+    format!(
+        "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
+        retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
+    )
+}
+
 impl ConnectPhase {
     pub(crate) fn members(&self) -> Vec<(&'static str, String)> {
         let mut members = Vec::new();
         if let Some(retry) = self.retry {
-            members.push((
-                "connect/retry",
-                format!(
-                    "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
-                    retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
-                ),
-            ));
+            members.push(("connect/retry", retry_json(retry)));
         }
         if let Some(timeout) = self.timeout {
             members.push(("connect/timeout_ms", timeout.as_ms().to_string()));
@@ -344,14 +346,25 @@ impl<'a> DialTransport<'a> {
         if let Some(namespace) = self.namespace {
             members.push(("namespace", json_text(namespace)));
         }
-        members.push(("transport/unicast/qos/enabled", self.qos.to_string()));
-        members.push(("transport/unicast/lowlatency", self.lowlatency.to_string()));
-        members.push((
-            "transport/unicast/compression/enabled",
-            self.compression.to_string(),
-        ));
+        members.extend(mode_members(self.qos, self.lowlatency, self.compression));
         members
     }
+}
+
+/// The members that state the transport modes and the compression a handshake offers.
+pub(crate) fn mode_members(
+    qos: bool,
+    lowlatency: bool,
+    compression: bool,
+) -> [(&'static str, String); 3] {
+    [
+        ("transport/unicast/qos/enabled", qos.to_string()),
+        ("transport/unicast/lowlatency", lowlatency.to_string()),
+        (
+            "transport/unicast/compression/enabled",
+            compression.to_string(),
+        ),
+    ]
 }
 
 /// The certificate material the arguments name, as upstream's one `transport/link/tls` block
@@ -588,16 +601,21 @@ impl<'a> RoleAsks<'a> {
         members.extend(scouting_members(self.answers, self.lookup));
         #[cfg(feature = "zenoh-config")]
         if let Some(south) = self.south {
-            // Stated as the `gateway` block, which upstream's configuration reads whole: it has no
-            // key below it.
-            let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
-            members.push(("gateway", format!("{{ south: {south} }}")));
+            members.push(south_member(south));
         }
         if let Some(aggregation) = self.aggregation {
             members.extend(aggregation_members(aggregation));
         }
         members
     }
+}
+
+/// The member that states `south`: the `gateway` block, which upstream's configuration reads
+/// whole, having no key below it.
+#[cfg(feature = "zenoh-config")]
+pub(crate) fn south_member(south: &SouthPartition) -> (&'static str, String) {
+    let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
+    ("gateway", format!("{{ south: {south} }}"))
 }
 
 /// The partition of a dialler that states one; the preset `auto`, the key's default, is stated by
@@ -614,7 +632,9 @@ fn south_of(role: &Role) -> Option<&SouthPartition> {
 
 /// The members of the configuration that state `aggregation`: the list of each side that names a
 /// key.
-fn aggregation_members(aggregation: &DeclarationAggregation) -> Vec<(&'static str, String)> {
+pub(crate) fn aggregation_members(
+    aggregation: &DeclarationAggregation,
+) -> Vec<(&'static str, String)> {
     [
         ("aggregation/subscribers", aggregation.subscribers()),
         ("aggregation/publishers", aggregation.publishers()),
@@ -651,6 +671,13 @@ fn scouting_members(
             members.push(("zext/policies/lookup-after-loss", json_text("on")));
         }
     }
+    members.extend(scout_socket_members(socket));
+    members
+}
+
+/// The members that state the group, the interface and the hop limit `socket` names.
+pub(crate) fn scout_socket_members(socket: &ScoutSocketArgs) -> Vec<(&'static str, String)> {
+    let mut members = Vec::new();
     if let Some(address) = socket.address {
         members.push((
             "scouting/multicast/address",
