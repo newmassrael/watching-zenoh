@@ -10392,6 +10392,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Until when the open waits for the faces its gossip names, set as it first waits for them.
         #[cfg(all(feature = "listen", feature = "gossip"))]
         let mut told_until_us = None;
+        // Whether the endpoints the dial role's face left fell short, as the last look at them read.
+        #[cfg(feature = "listen")]
+        let mut short = false;
         while !ended {
             let mut waits_us = None;
             if !self.dial_opened.load(Ordering::Acquire) || self.groups_open() {
@@ -10402,6 +10405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 waits_us = self.besides_wait_us(
                     #[cfg(feature = "gossip")]
                     &mut told_until_us,
+                    &mut short,
                 );
             }
             if waits_us.is_none() && walks != 0 && self.holds_input() {
@@ -10423,7 +10427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(self.why_the_open_ended(partial.unwrap_or(false)));
         }
         #[cfg(feature = "listen")]
-        if partial.is_some() && self.live().is_some_and(|live| live.0.besides_short()) {
+        if short {
             return Err(OpenError::PartialConnectivity);
         }
         Ok(())
@@ -10484,13 +10488,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before it returns; a face that is not reached is passed over. The faces dialled meanwhile to
     /// the nodes the session's gossip names are waited for no longer than the gossip's window from the
     /// first ask (`AddedFaces::told_until_us`), kept in `told_until_us`, and the open returns past it
-    /// with them still under way. `None` where it waits for none. The session is let go of before the
-    /// read.
+    /// with them still under way. `None` where it waits for none, `short` then told whether they are
+    /// fewer than the open is to reach (`AddedFaces::besides_short`). The session is let go of before
+    /// the read.
     #[cfg(feature = "listen")]
     #[inline(always)]
     fn besides_wait_us(
         &self,
         #[cfg(feature = "gossip")] told_until_us: &mut Option<u64>,
+        short: &mut bool,
     ) -> Option<u64> {
         let live = self.live()?;
         #[cfg(feature = "gossip")]
@@ -10507,6 +10513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Some(left_us);
             }
         }
+        *short = live.0.besides_short();
         None
     }
 
