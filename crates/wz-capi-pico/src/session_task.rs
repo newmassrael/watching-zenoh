@@ -184,8 +184,8 @@ pub unsafe extern "C" fn zext_session_task_arm(
 /// a NULL session; `Z_EINVAL` for an index past the count, a task not armed, or one whose run
 /// began already; `ZEXT_ERR_SESSION_NOT_STARTED` for a session `zext_open` left prepared and
 /// not started, the task still armed; `Z_ERR_SESSION_CLOSED` for a session closed before the run
-/// began, or one whose open returned before its links (`link-activation` `at-first-run`) and
-/// whose links did not come up, which closes it;
+/// began; the code `z_open` would have answered for one whose open returned before its links
+/// (`link-activation` `at-first-run`) and whose links did not come up, which closes it;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine. The library holds nothing of the thread once this
 /// returns.
 ///
@@ -208,7 +208,9 @@ pub unsafe extern "C" fn zext_session_task_run(
         };
         match ran {
             Ok(()) => Z_OK,
-            Err(ProgramTaskRefused::Stopped) if handle.is_closed() => Z_ERR_SESSION_CLOSED,
+            Err(ProgramTaskRefused::Stopped) if handle.is_closed() => {
+                handle.closed_code(Z_ERR_SESSION_CLOSED)
+            }
             Err(ProgramTaskRefused::Stopped) => Z_OK,
             Err(ProgramTaskRefused::NotStarted) => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
             Err(_) => Z_EINVAL,

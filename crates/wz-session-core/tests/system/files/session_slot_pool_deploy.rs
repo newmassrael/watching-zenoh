@@ -268,8 +268,9 @@ fn a_changed_number_is_named_by_the_comparison() {
 /// states: each key the validator reports for the machine equals the constant the
 /// table is compiled with, so an editor that raises `remote_decls` to 32 while the
 /// code holds 16 is a red test and not a table that is silently smaller than the
-/// file says. `remote_decls` is a board's number, which a build of growable tables
-/// has another of, so it is held where the tables are a board's.
+/// file says. `peer_keyexpr_aliases` and `remote_decls` are a board's numbers, which a
+/// build of growable tables has others of, so they are held where the tables are a
+/// board's.
 #[test]
 fn the_peer_table_limits_are_the_deploy_files_numbers() {
     use wz_session_core::caps;
@@ -277,6 +278,7 @@ fn the_peer_table_limits_are_the_deploy_files_numbers() {
     let limits = &report["limits"];
     let mut drift = Vec::new();
     for (key, constant) in [
+        #[cfg(feature = "bounded-heapless")]
         ("peer_keyexpr_aliases", caps::MAX_PEER_KEYEXPR_ALIASES),
         #[cfg(feature = "bounded-heapless")]
         ("remote_decls", caps::MAX_REMOTE_DECLS),

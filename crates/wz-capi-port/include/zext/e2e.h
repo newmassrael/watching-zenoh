@@ -159,6 +159,11 @@ typedef uint8_t zext_e2e_has_t;
  * THREADS. One supervisor may be called from several threads, each function
  * under its lock. The time base and the closure run inside that lock on the
  * thread that polls, so neither may call a function of its own supervisor.
+ * @arm(multi-threaded)
+ * One such call is answered: zext_stream_supervisor_stop_task while the
+ * library's task runs, refused with ZEXT_ERR_GENERIC on whichever thread
+ * polls, and the task goes on.
+ * @arm-end
  * @arm(single-threaded)
  * A call of a session's functions on another thread meanwhile is a second call
  * at once (session.h).
@@ -293,7 +298,8 @@ zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_);
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor; Z_EINVAL for a period of 0 or a task already
  * running; ZEXT_ERR_GENERIC when the host gave no thread. Stopping waits for the
- * task, and is refused with ZEXT_ERR_GENERIC from the task itself. */
+ * task, and is refused with ZEXT_ERR_GENERIC from the callback and the time
+ * base (THREADS). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
                                   uint32_t period_ms);
@@ -536,10 +542,16 @@ typedef struct zext_e2e_verdict_t {
   zext_e2e_status_t status;       /* ZEXT_E2E_OK ... _NO_NEW_DATA */
   zext_e2e_failed_t failed;       /* ZEXT_E2E_FAILED_* bits */
   zext_e2e_has_t has;             /* ZEXT_E2E_HAS_* bits */
-  bool timeout;                   /* the silence before it exceeded the
-                                     profile's timeout; never when the
-                                     profile's timeout_ms is 0, which states
-                                     no timeout */
+  bool timeout;                   /* the stream is silent past the profile's
+                                     timeout, this frame judged: never for one
+                                     that ends the silence (_OK, _FIRST,
+                                     _OUT_OF_RANGE), whose silence_ms says how
+                                     long it was; a repeated frame and one that
+                                     failed a check end none. A silence is told
+                                     while it lasts by
+                                     zext_e2e_receiver_judge_no_data. Never
+                                     when the profile's timeout_ms is 0, which
+                                     states no timeout */
   zext_e2e_unslotted_t unslotted; /* ZEXT_E2E_SLOTTED, _NOT_LISTED or
                                      _SLOTS_FULL */
   uint8_t reserved[3];
