@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A listener's kind is stated beside its callback, and a door's rare arms lie behind it
+
+The one write of an entity's row told the kind of a listener three times from its callback, where the declaration that asks for the row knows the kind already; it now hands it down. The door that declares an entity marks what most declarations do not run as rare: its refusals, the background form, a listener of the session's own links and a publisher's stated room. The block's handle is written by one body, of the door and of an entity an open declares.
+'''
+changes = '''
+- RowWrite::Listener carries the row's kind, which debug builds hold to its callback's
+- door::write_handle takes the session's weak hold once and writes the handle of either form of block
+- Docs section 59 of docs/size/steps/decl-receive.md names what lay unrun among the door's lines
+'''
+verification = '''
+- On 957ba523e0, the tip merged with main and with the one ask of an entity: cargo test -p wz-session-core --lib by session_tables, row_pool and key_arena, 486 passed with all features and 390 with tx-lend-only alone; cargo test -p wz-capi-pico with open-declared, publisher-metadata and connectivity by door, open_declared, publisher_record, entity_handle and matching, 94 passed
+- On the same commit: cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread, 18 static gates and the landing preflight, exit 0
+- On 74a05631df: cargo clippy -p wz-capi-pico --all-targets in the default form and with those three features, cargo clippy -p wz-session-core --all-targets with all features, exit 0
+'''
+carry = '''
+- The instructions and lines of a declaration are not measured; the estimate is 3 to 5 lines and 15 to 30 instructions
+'''
