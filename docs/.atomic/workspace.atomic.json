@@ -7255,6 +7255,23 @@
       "carry_forward_bullets": [
         "a put of zenoh-c over a link was seen to take a block once a hundred rounds in Layer C1cc; the order that takes it is being looked for"
       ]
+    },
+    "Round 8126": {
+      "decision_summary": "A turn of the lanes gave its units out by the seconds each takes, so a lane whose parts are long waited behind the others turn after turn, and its parts were spread over the turn.\n\nEach line of the plan says a rank now: the place of its lane by the oldest answer among the parts asked for. bx gives the smallest rank out first, and within one the unit whose answer is the oldest.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: the plan of the lanes' set ranks each line by its lane's oldest answer; the account of the order bx gives a turn out in is put right"
+      ],
+      "verification_bullets": [
+        "postsubmit_forms.py --selftest: exit 0, 347 cases. New: the lane with the oldest answer is first and its parts together, a lane with a part never answered goes before every lane that answered, and lanes that waited alike go in the order of their table",
+        "The landing preflight's --tip: exit 0. The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0",
+        "Not run: no turn has been taken with the ranks"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
