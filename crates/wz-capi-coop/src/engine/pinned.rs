@@ -660,7 +660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
                 if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
                     self.deliveries
-                        .hand(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
+                        .within(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());

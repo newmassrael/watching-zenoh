@@ -20313,7 +20313,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         self.deliveries
-            .hand(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
+            .within(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
     }
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
