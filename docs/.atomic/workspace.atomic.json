@@ -9056,6 +9056,71 @@
       "carry_forward_bullets": [
         "The loop of calls stands twice in a build with subscribers and queryables: its bytes are read over main after this lands, with what the deleted arm of the hand-out gives back, and what remains is written in the step's register row with the step that pays it. The three frames of a query's hand-out, 848 bytes in the one-thread profile at 93ca8c4dc79, are expected at about 580 and are the measuring lane's to read. The chain is judged when it is under 3,096."
       ]
+    },
+    "Round 8212": {
+      "decision_summary": "A plan of the forms' turn spent most of its unnamed time on the keys of the forms. A key holds the names in some five hundred directories, and each directory was read by scanning every path of the tree; and what a build reads and what of it the compiler leaves unopened each walked the same closure. The paths of a tree are now sorted once and each directory is read once, and the two readings of a build share the closure. The keys are the same, so no answer is lost.\n\nA form main did not compile in was said as main's red until the judge of the queue asked it again, last of all, so lanes met reds that had been mended hours before. A red is now kept with the commit it was seen at and what its compile read there. Once a landing moved one of those files it says nothing of main: the preflight and the table of reds say it apart, it is counted as no red, and the next judging of the queue asks it first. One whose files did not move is not asked again, since its answer is known.",
+      "changes_bullets": [
+        "scripts/lib/leg_forms.py: Below, the names below the directories of a tree's sorted paths, kept for the two trees read last; key_of takes it.",
+        "scripts/lib/lane_digest.py: _reached, the closure of one package's build, read by _leg_reach and _build_inputs.",
+        "scripts/lib/queue_forms.py: a red of main is kept with its commit and its reads (noted, reads_of); stale_reds; judge_queue asks those first and asked_again only those whose reads moved; news and --watch leave them out.",
+        "scripts/lib/land_preflight.py: KnownRed, reads_moved and main_red, which gives the standing reds and the moved ones apart.",
+        "scripts/lib/postsubmit_forms.py: the table of reds counts no moved one; the plan names the seconds of its keys."
+      ],
+      "verification_bullets": [
+        "the keys of all 1,243 forms of one tree, by the code before and after: identical. 777 CPU seconds before, 235 after, each in one process over a kept store of analyses.",
+        "selftests of leg_forms, lane_digest, queue_forms, land_preflight and postsubmit_forms: pass.",
+        "not run: a plan of a turn on the integrator's machine, whose seconds the next turn says."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8213": {
+      "decision_summary": "A peer that died was found up to two of its leases after its last word. zenoh-pico's lease task turns once a lease and keeps a peer heard since its last turn, and wz did the same by arithmetic under lease-expiry = once-a-lease, the default of the pico interface. The lease a peer says is how long it may be quiet, so a dead one was held for up to twice what it asked.\n\nA peer is let go a lease after the last message read from it, in every build. zenoh does so. It costs the receive path nothing: a message stamped its time under either value already, and the receive read no rule. The step that waits for the lease wakes at that instant, since the wake and the judgement read one value.\n\nWith that nothing is left to choose, and the policy lease-expiry goes with both its values. Where zenoh-pico differs it is judged a defect, in the cell z_open 0 scene-dead-peer. The name is refused by the policy door as an unknown one, by the owner's word of 2026-12-26 on the public interface. The capability lease-expiry-close, which says what a session sends as it lets a peer go, is another thing and stays.",
+      "changes_bullets": [
+        "The lease's expiry is the last receipt, or the establishment where nothing came, plus the lease the peer said (lease_deadlines of wz-session-core); the wake is read from the same value.",
+        "Deleted: the enum LeaseExpiry with its two values, LeaseExpiry::lost_at and its arithmetic of turns, the test helpers LeaseExpiry::of_the_build and LeaseExpiry::lapse_ms, and LinkState::heard_words, whose reader takes one word now.",
+        "The policy lease-expiry is retired from the configuration, the profiles and the C headers' policy door.",
+        "A judged cell, z_open 0 scene-dead-peer, names zenoh-pico's line and zenoh's, and a program over both originals and both wz libraries times it."
+      ],
+      "verification_bullets": [
+        "Red first on 2ce86661a50: wz-capi-coop, every feature, 0 passed and 1 failed (a peer of a 600 ms lease still held 910 ms after it went silent). The test of the same rule in wz-session-core was not seen red: its red run took a form that leaves that module out and ran no test.",
+        "wz-session-core on 351df21fa35, the form of its tx-lend-only leg with codec-response, the modules bundle_tests, policy, policy_binding and multicast_dispatch: 207 passed, 0 failed. They hold the lease's facts of the landing before this one too, which its own run with every feature left out.",
+        "wz-capi-coop on 351df21fa35, every feature, the twenty-three modules that state a lease or a link's facts: 569 passed, 1 failed, 10 ignored. The one, multilink_join each_row_of_a_joined_face_says_what_its_own_link_lost, counts losses that pico's queue tells its sender since 234420fe497; it is repaired in an item of its own.",
+        "cargo check --all-targets in the default form of wz-capi-pico, wz-capi-c, wz-ap-demo, wz-runtime-tokio and wz-integration-tests: exit 0 each, on 351df21fa35. The eighteen static gates and the preflight of the tip: exit 0.",
+        "Sizes against b735396b24e: nostd, api and pdef flash -64 each, RAM 0 in all three; the one symbol that moved is lease_deadlines (-59), so no body of the receive path did. The landing before this one owes its own growth, so the two are read as a sum.",
+        "Not run at the submission: the tests of wz-capi-pico, wz-runtime-tokio, wz-capi-c, wz-ap-demo and wz-open-plan, clippy, the size of the shipped library, and the timed scene of a dead peer over real sockets, which the lease leg of C1cc runs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8214": {
+      "decision_summary": "Five more scenes are asked, chosen where an implementation is likely to err. TP-DECL-11 has two links declare two key expressions under one expression id, and one of them undeclare its own and close: the id of the other must stand for its own key expression before and after (B-NET-2, B-NET-3, B-DECL-7). TP-DECL-12 declares 17 key expressions under 17 ids at once, and the first and the last must both be read (B-DECL-3). TP-REQ-14 has two links ask under one request id, and one close before the user answers: the other must read the reply to its own query alone and one ResponseFinal (B-RESP-3, B-CLOSE-5). TP-FRAG-20 sends a message in Fragments right after one with a Fragment missing, which must be read whole (B-FRAG-4, B-FRAG-5). TP-INT-8 restricts an Interest to a key expression after an id its sender declared (B-INT-1). wz fails one of them: it holds 16 key expressions of one peer and drops the 17th and the Push that names it, which its limit says and the definition does not. zenoh-pico fails two: it sends the answers to the query of one link to every link, and it ends the session over the Fragments that come after a gap, the cause TP-FRAG-2 has already recorded. The note of B-DECL-3 now says how wz reads the scope of a key declaration, which the definition leaves open: as the side's that alone declared the id, and not at all where the two differ.",
+      "changes_bullets": [
+        "TP-DECL-11, TP-DECL-12, TP-REQ-14, TP-FRAG-20 and TP-INT-8, with their documents, their expected verdicts on the six libraries with the causes of the fails, their made faults and their records",
+        "the template of an Interest in subscribers whose key expression follows an id its sender declared",
+        "the made implementation holds the declarations and the queries of each link apart, answers a query on its link, and reads a restricted Interest after an id; it has four faults more: it ends what it holds of every session with one, holds 16 key expressions of its peer and no more, knows a query by the id of its Request alone, and takes no Fragment after a gap until a Frame has come",
+        "the note of B-DECL-3 says how wz reads the scope of a key declaration, and the row of unasked.toml for the option M of an Interest is gone"
+      ],
+      "verification_bullets": [
+        "wz-conformance-run: interpreted and catalog 73 passed, kept records 4 passed; wz-conformance-suite: 51 passed",
+        "live on the clock of the tests, one run of each group on the six libraries before the expected verdicts were recorded: the 816 verdicts observed are those the expected files now state; no run of the two groups has passed on the recorded files yet",
+        "clippy with warnings denied on wz-conformance-run and wz-conformance-suite: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-DECL-12 expects wz-pico, wz-zenoh and wz-zenoh-c to fail: when the limit of the key expressions of one peer is raised, the three become pass, their cause leaves the expected file, and the record of wz-zenoh-c is made again",
+        "a key expression declared under the scope of another is still asked by no case: it waits for the definition to say whose declarations that scope is read in"
+      ]
     }
   },
   "inventory_entries": {
