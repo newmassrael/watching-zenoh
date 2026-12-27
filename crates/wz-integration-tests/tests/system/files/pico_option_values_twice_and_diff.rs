@@ -6,7 +6,8 @@
 //! its own callbacks were told. Each value named here has the one cell `<value> 0 scene`.
 //!
 //! The two libraries saying one thing is not the whole of it: two that both dropped an option would
-//! say one thing too. So the values of one option are also held to say as many things as they are.
+//! say one thing too. So the values of one option are also held to say as many things as they are, or
+//! to do what they name.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -21,6 +22,7 @@ use wz_integration_tests::common::{
     zenoh_pico_integration_library_dir, zenoh_pico_library_dir, zenoh_pico_shared_library,
     PicoHeaderArm, PicoLibraryForm,
 };
+use wz_integration_tests::two_libraries::lines_agree;
 
 use super::one_dialled_peer::run_dialling;
 
@@ -375,21 +377,31 @@ fn printed(on: &(PathBuf, PathBuf), args: &[&str]) -> String {
 
 /// What `told` reads of each of `values` on both libraries is one thing, and the values of the option
 /// are as many things on zenoh-pico as they are.
-fn each_value_is_told_alike<T: Ord + Debug>(
+fn each_value_is_told_alike<T: Debug>(
     probes: &Probes,
     values: &[&str],
     told: impl Fn(&(PathBuf, PathBuf), &str) -> T,
 ) {
     let mut on_pico = BTreeSet::new();
     for value in values {
-        let pico = told(&probes.on_pico, value);
-        assert_eq!(told(&probes.on_wz, value), pico, "{value}, wz's first");
+        let said = |on| format!("{:02x?}", told(on, value));
+        let (wz, pico) = (said(&probes.on_wz), said(&probes.on_pico));
+        lines_agree(&[value, &wz], &[value, &pico]);
         on_pico.insert(pico);
     }
     assert_eq!(
         on_pico.len(),
         values.len(),
-        "CONTROL: zenoh-pico tells the values of {values:?} apart: {on_pico:02x?}"
+        "CONTROL: zenoh-pico tells the values of {values:?} apart: {on_pico:?}"
+    );
+}
+
+/// wz printed what zenoh-pico did, `own`, which is what the option is for.
+fn both_print(own: &str, wz: &str, pico: &str) {
+    assert_eq!(pico, own, "CONTROL: zenoh-pico does what the option is for");
+    lines_agree(
+        &wz.lines().collect::<Vec<_>>(),
+        &pico.lines().collect::<Vec<_>>(),
     );
 }
 
@@ -467,17 +479,19 @@ fn a_puts_locality_says_whom_it_reaches_on_both_libraries() {
             run_dialling(|address| command(on, &[&format!("tcp/{address}")]));
         assert!(status.success(), "the probe failed, and said:\n{printed}");
         let reached = ["to-the-remote", "to-any", "to-this-session"].map(|payload| {
-            said.windows(payload.len())
-                .any(|bytes| bytes == payload.as_bytes())
+            let sent = said
+                .windows(payload.len())
+                .any(|bytes| bytes == payload.as_bytes());
+            format!("sent {payload}={sent}\n")
         });
-        (printed, reached)
+        printed + &reached.concat()
     };
-    let own = (
-        String::from("put=0\nput=0\nput=0\nheard=to-any\nheard=to-this-session\n"),
-        [true, true, false],
+    both_print(
+        "put=0\nput=0\nput=0\nheard=to-any\nheard=to-this-session\n\
+         sent to-the-remote=true\nsent to-any=true\nsent to-this-session=false\n",
+        &told(&probes.on_wz),
+        &told(&probes.on_pico),
     );
-    assert_eq!(told(&probes.on_pico), own, "zenoh-pico");
-    assert_eq!(told(&probes.on_wz), own, "wz");
 }
 
 /// A scout asks for the kinds of node the program named, in the same bytes on both libraries and in
@@ -546,7 +560,6 @@ fn an_advanced_publishers_heartbeats_go_by_their_mode_on_both_libraries() {
     ] {
         let own = format!("declare=0\nsampled=1\nbeat={beat}\nagain={again}\n");
         let told = |on| printed(on, &[mode, "tcp/127.0.0.1:7447"]);
-        assert_eq!(told(&probes.on_pico), own, "zenoh-pico, {mode}");
-        assert_eq!(told(&probes.on_wz), own, "wz, {mode}");
+        both_print(&own, &told(&probes.on_wz), &told(&probes.on_pico));
     }
 }

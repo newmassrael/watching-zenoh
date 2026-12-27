@@ -675,6 +675,13 @@ zenoh-pico's: it lends a reply's sample or error whichever the reply holds, call
 queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
 any, and says an error reply of no byte it copied is not valid.
 
+The 26 functions of the platform came next, each cell a property (4.4), and moved nothing in wz. What
+stays apart is zenoh-pico's: a null clock or time crashes it, a fill of no bytes or of no buffer never
+returns, a clock offset by the greatest numbers of seconds goes back, and a time that does not fit its
+buffer is answered as a text with no end. The values of the options' enums that no scene had played
+followed (`pico_option_values_twice_and_diff.rs`): what is held equal is the Push of a put and its
+Frame, the bytes of a scout, and what a program's own callbacks hear; all of them are.
+
 ## 10. What each part would have caught, and what it still would not
 
 | Example | Caught by | How |
