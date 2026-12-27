@@ -60,10 +60,10 @@ extern "C" {
  * and by no size class.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (gets and liveliness_gets) are per session and are
- * multiplied by sessions; the rest are for all sessions together. A
- * publisher, a querier, a subscriber, a queryable, a liveliness token, a
- * liveliness subscriber, a matching listener, a declaration watch and a
+ * The counts of gets and liveliness_gets are per session and are multiplied
+ * by sessions; the rest are for all sessions together. A publisher, a
+ * querier, a subscriber, a queryable, a liveliness token, a liveliness
+ * subscriber, a matching listener, a declaration watch and a
  * transport and a link events listener take no slot: the handle of one is
  * its session and its row in that session's table (a publisher's and a
  * querier's, its write filter's; a transport or a link events listener's,
@@ -75,14 +75,14 @@ extern "C" {
  * declared key expression take a slot: it is the program's own
  * z_owned_keyexpr_t, its text in its session's key arena and its declaration
  * a row MAX_DECLARED_KEYEXPRS bounds, so keyexprs is accepted with any value
- * and has no effect. A session's pending gets and liveliness gets are bounded
- * by the limits it opens under (MAX_PENDING_QUERIES,
- * MAX_PENDING_LIVELINESS_GETS): a count of
- * one of those left 0 takes its limit's bound, a count above the bound is
- * held to it, and a count left 0 whose limit holds no bound is refused. The
- * other counts are as stated, 0 being none, so a program that reserves its
- * own pools states the configs it opens from and the bytes of the payload
- * arena its payloads take. A count of an object the build has none of is not read.
+ * and has no effect. A session's pending gets, liveliness gets among them,
+ * are bounded by the one limit it opens under (MAX_PENDING_QUERIES), so gets
+ * and liveliness_gets are added up: a sum above the limit's bound is held to
+ * it, either count left 0 takes the bound for the two, and a count left 0
+ * whose limit holds no bound is refused. The other counts are as stated, 0
+ * being none, so a program that reserves its own pools states the configs it
+ * opens from and the bytes of the payload arena its payloads take. A count of
+ * an object the build has none of is not read.
  *
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
@@ -90,8 +90,7 @@ extern "C" {
  * until its last handle and the last get it was handed to let go. A program
  * whose struct_size ends before cancellation_tokens holds one for each get its
  * sessions hold pending (gets and liveliness_gets as they are read); the
- * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES and
- * MAX_PENDING_LIVELINESS_GETS. The pool has no number of
+ * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES. The pool has no number of
  * zext_object_pool_get_kind: its size class reports it.
  *
  * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
@@ -165,7 +164,7 @@ typedef struct zext_object_pool_counts_t {
   size_t encodings;
   /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
   size_t gets;
-  size_t liveliness_gets;
+  size_t liveliness_gets; /* added to gets (THE COUNTS) */
   size_t matching_listeners; /* as subscribers */
   size_t decl_watches; /* as subscribers */
   size_t transport_events_listeners; /* as subscribers */

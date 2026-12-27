@@ -498,7 +498,6 @@ const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS]
         None,
         None,
         None,
-        None,
         advanced_publisher,
         advanced_subscriber,
         None,
@@ -1557,12 +1556,7 @@ mod tests {
             .into_iter()
             .flatten()
             .filter_map(|kind| Some(entity_place(kind)?.0))
-            .any(|entity| {
-                matches!(
-                    entity,
-                    EntityKind::PendingGet | EntityKind::PendingLivelinessGet
-                )
-            });
+            .any(|entity| matches!(entity, EntityKind::PendingGet));
         assert!(!placed, "a pending get keeps no place");
         #[cfg(any(feature = "query", feature = "advanced"))]
         {

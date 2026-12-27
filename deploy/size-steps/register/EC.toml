@@ -1,0 +1,14 @@
+title = "a plain link reads no config, no statement and no link it has not"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.11"
+status = "branch"
+branch = "plain-links-1226"
+change = "I5a0a7137946eda7f86f8e499736e7f60c8feab2e"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the lines the second session's first link runs: about 28 of code, an estimate.
+estimate = [-128, 32]
+measured = ["nostd=-32", "pdef=-92", "api=-176", "ship=-240"]
+deletes = []
+adds = ["offer_stated", "state_on", "read_stand_by"]

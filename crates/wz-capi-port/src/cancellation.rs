@@ -610,12 +610,10 @@ impl Drop for TokenLink {
 /// How many tokens a kernel's build on the fixed storage policy holds at once, read off the
 /// build's limits: a token is held to cancel gets, and a process has at most this many gets
 /// pending at once, each of its engines' rows ([`caps::ENGINE_ROWS`]) as many as its session's
-/// tables admit, queries and a querier's queries in one ([`caps::MAX_PENDING_QUERIES`]) and
-/// liveliness gets in the other ([`caps::MAX_PENDING_LIVELINESS_GETS`]). A program holding a token
+/// table of them admits ([`caps::MAX_PENDING_QUERIES`]). A program holding a token
 /// for each get it has pending is never refused one; the next past them is, as a full heap refuses
 /// pico's. Moved as those limits are, by the build's configuration.
-pub const TOKEN_PLACES: usize = caps::ENGINE_ROWS
-    .saturating_mul(caps::MAX_PENDING_QUERIES.saturating_add(caps::MAX_PENDING_LIVELINESS_GETS));
+pub const TOKEN_PLACES: usize = caps::ENGINE_ROWS.saturating_mul(caps::MAX_PENDING_QUERIES);
 
 /// The token `make` writes, where the build's storage policy places a kernel's tokens
 /// ([`TokenSource`]), or [`NoPlace`] when there is no room for it.
@@ -1190,7 +1188,7 @@ mod tests {
         static TABLE: StaticPlaces<CancellationToken, TOKEN_PLACES> = StaticPlaces::new();
         assert_eq!(
             TOKEN_PLACES,
-            caps::ENGINE_ROWS * (caps::MAX_PENDING_QUERIES + caps::MAX_PENDING_LIVELINESS_GETS),
+            caps::ENGINE_ROWS * caps::MAX_PENDING_QUERIES,
             "the bound is the gets a process can have pending"
         );
         let make = |place: NonNull<CancellationToken>| {

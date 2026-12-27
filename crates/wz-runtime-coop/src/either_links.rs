@@ -631,7 +631,7 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
 
     // One stack's own set; where the program's links lie beside the system's no set holds both,
     // and the session's reader waits on them as it gathers its waits.
-    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+    fn ready_set(&self) -> Option<crate::session_drive::AnySet> {
         match &self.0 {
             Sides::System(system) => system.ready_set(),
             Sides::Program(program) => program.ready_set(),
