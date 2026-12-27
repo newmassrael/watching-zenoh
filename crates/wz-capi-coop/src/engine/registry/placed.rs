@@ -524,7 +524,10 @@ mod tests {
             into + first.over <= After::PAGE,
             "the reply's row ends past it"
         );
-        assert!(After::MEET >= first.beside, "and the first declaration's");
+        // A difference: in a build whose tables lie apart the place is 0, which every length is at
+        // or past.
+        let left = After::MEET.checked_sub(first.beside);
+        assert!(left.is_some(), "and the first declaration's");
     }
 
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
@@ -923,7 +926,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The region's placed registry with its application's half bound, the sets of its places,
     /// the key arena they keep their keys in and the dial role's row, which an engine keeps beside
     /// the region: what a test makes a face's set from.
@@ -938,7 +941,7 @@ mod tests {
         _block: Block,
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     impl Placed {
         fn new(limits: SessionLimits) -> Self {
             let mut block = Block::zeroed();
@@ -984,7 +987,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The dial role's set, made by the region's source as its face is, holds its peer's tables to
     /// the session's limits and keeps what its peer declares in the rows the region keeps for the
     /// place, its key in the region's key arena. Turned red by a set whose tables are not placed
@@ -1027,7 +1030,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face that goes leaves its place's set to the next face's: the set made again at the place
     /// holds nothing the face before declared, and keeps a declaration of its own. Turned red by a
     /// build that writes the set over what the last face left (its subscriber is still held).
@@ -1054,7 +1057,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face's tables keep every key through their set's one handle and give each back through it
     /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
     /// table that keeps a key past its set (a block stays used).

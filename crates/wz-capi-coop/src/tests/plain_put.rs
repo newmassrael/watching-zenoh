@@ -2718,6 +2718,7 @@ fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) 
 /// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
 /// read its policy (`Declarations::peers`), or a peer's tables that do not take a stamped answer for
 /// one (`RemoteDeclPeer::interest_named`).
+#[cfg(feature = "declare")]
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
     each_seed(|seed| {
@@ -2815,7 +2816,7 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
 /// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
 /// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
 /// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
-#[cfg(not(wz_interest_answer))]
+#[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
 fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
     each_seed(|seed| {

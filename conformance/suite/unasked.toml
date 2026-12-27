@@ -368,14 +368,6 @@ why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
-text = "bit 6 M"
-because = "unwritten"
-why = '''
-The Interests the cases send have their key expression whole, with no id that is anyone's.
-'''
-
-[[unasked]]
-requirement = "B-INT-1"
 text = "Then the extensions when Z is set ... node id 0x3)."
 because = "unwritten"
 why = "No case sends or judges one of them."
