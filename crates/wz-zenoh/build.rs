@@ -76,6 +76,7 @@ const ENGINE_DOORS: &[&str] = &[
     "advanced-host",
     "atomic-publish",
     "declaration-watch",
+    "govern-multicast",
     "link-restriction",
     "open-policies",
     "session-lifecycle",

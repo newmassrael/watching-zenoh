@@ -238,7 +238,7 @@ pub(in crate::engine) fn reserve_session<
 >(
     links: M,
     plan: &OpenRows,
-    memory: &'static dyn ArenaMemory,
+    memory: crate::arena::AnyMemory,
     asks: ReserveAsks<'_, C>,
 ) -> Result<OpenReserved<L, C, Abi>, OpenError> {
     let ReserveAsks {
@@ -436,7 +436,7 @@ pub(in crate::engine) fn reserve_session<
 /// was asked before ([`reserve_session`]), so **nothing here refuses and the answer has no refusal to
 /// give**: a part that could refuse is taken there. All it reads lies where the engine keeps it, the
 /// config among it. The region holds the state's own tables in fields of it (`StatePlaces`), and the
-/// application's tables, which their maker binds. Inlined into the build's one body
+/// application's tables, which the prepare bound. Inlined into the build's one body
 /// (`Session::build_over`), its one caller: a call between them packed what the build decided into
 /// values and the lend unpacked them again. The plan is read where it lies, so the build's frame never
 /// holds or moves it. What was lent is written where the engine keeps it, at the engine's place in the
@@ -470,15 +470,28 @@ pub(in crate::engine) unsafe fn lend_session<
     let core = unsafe { Session::state_place(engine_at) }.as_ptr();
     // SAFETY: the prepare wrote each of these fields whole at its place, which stands while the
     // engine is held, and nothing writes one of them again before the engine is whole.
-    let (limits, keys, arena, state) = unsafe {
-        (
-            (*core).engine.limits,
-            (*core).keys,
-            &*addr_of_mut!((*core).holds.arena),
-            (*core).holds._state.as_ptr(),
-        )
-    };
+    let (keys, arena) = unsafe { ((*core).keys, &*addr_of_mut!((*core).holds.arena)) };
+    // SAFETY: as above.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        feature = "connectivity"
+    ))]
+    let limits = unsafe { (*core).engine.limits };
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        feature = "connectivity"
+    ))]
     let limits: &SessionLimits = &limits;
+    // SAFETY: as above.
+    #[cfg(any(
+        feature = "queryable",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        feature = "connectivity"
+    ))]
+    let state = unsafe { (*core).holds._state.as_ptr() };
     // SAFETY: as above.
     #[cfg(feature = "reassembly-router")]
     let policy = unsafe { (*core).engine.policy };
@@ -642,11 +655,6 @@ pub(in crate::engine) unsafe fn lend_session<
     // engine's place holds.
     #[cfg(not(wz_face_spans))]
     let sets = registry::Sets::region(keys);
-    // The application's tables are the region's, placed above (`RegistryRegion`).
-    // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
-    // its application's half yet; the block is held after the handle (`StateHolds`).
-    let app =
-        unsafe { RegistryRegion::bind(StateRegion::registry_at(state), limits, counts.tables) };
     // SAFETY: the reserve made the links whole at their place in the engine's transport, which
     // nothing else reaches until the engine is handed out, and the borrow ends before the table of
     // the endpoints beside them is read.
@@ -682,7 +690,6 @@ pub(in crate::engine) unsafe fn lend_session<
         #[cfg(wz_face_spans)]
         let rows = sets.row_places();
         sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)), rows);
-        addr_of_mut!((*core).app).write(app);
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);

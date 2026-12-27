@@ -16,10 +16,9 @@
 //!   the lists of the watchers of what a peer declares, two for each plane that has them
 //!   (`MAX_DECL_OBSERVERS` rows each), one row of their spans;
 //! - the legs of the session's gets, one relation the faces share, a share of it
-//!   (`MAX_PENDING_QUERIES`, and with `liveliness-get` `MAX_PENDING_LIVELINESS_GETS`) for each
-//!   face the session may hold at once, and with `local-queryable` or `liveliness-to-self` with `liveliness-get` one for
-//!   those pending on the session itself, which no face holds, and with
-//!   `query` a row for the end of each get those tables hold, waiting for its delivery;
+//!   (`MAX_PENDING_QUERIES`) for each face the session may hold at once, and with `local-queryable`
+//!   or `liveliness-to-self` with `liveliness-get` one for those pending on the session itself,
+//!   which no face holds, and with `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
 //!   when the face comes and given back when it goes ([`FacePeers`]): the `Final`s owed to its
 //!   queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
@@ -165,7 +164,7 @@ use wz_runtime_coop::session_drive::LentRows;
 #[cfg(wz_queues_parted)]
 use wz_session_core::app_link_table::FurtherQueues;
 #[cfg(feature = "app-transport")]
-use wz_session_core::app_link_table::LinkQueueMemory;
+use wz_session_core::app_link_table::{AnyQueueMemory, LinkQueueMemory};
 #[cfg(feature = "app-transport")]
 use wz_session_core::app_link_table::{LentQueues, QueueRows};
 #[cfg(wz_links_lent)]
@@ -275,7 +274,6 @@ laid_limits! {
     max_matching_listeners: Quota,
     max_peer_keyexpr_aliases: Quota,
     max_pending_finals: Quota,
-    max_pending_liveliness_gets: Quota,
     max_pending_queries: Quota,
     max_pending_replies: Quota,
     max_publishers: Quota,
@@ -807,7 +805,6 @@ const fn kind_bound(kind: EntityKind) -> usize {
         EntityKind::LivelinessSubscriber => caps::MAX_LIVELINESS_SUBSCRIPTIONS,
         EntityKind::Querier => caps::MAX_QUERIERS,
         EntityKind::PendingGet => caps::MAX_PENDING_QUERIES,
-        EntityKind::PendingLivelinessGet => caps::MAX_PENDING_LIVELINESS_GETS,
         EntityKind::MatchingListener => caps::MAX_MATCHING_LISTENERS,
         EntityKind::DeclWatch => caps::MAX_DECL_WATCHES,
         EntityKind::TransportEventsListener => caps::MAX_TRANSPORT_EVENTS_LISTENERS,
@@ -828,7 +825,6 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
         EntityKind::Queryable => cfg!(feature = "queryable"),
         EntityKind::Token | EntityKind::LivelinessSubscriber => cfg!(feature = "liveliness"),
         EntityKind::PendingGet => cfg!(feature = "query"),
-        EntityKind::PendingLivelinessGet => cfg!(feature = "liveliness-get"),
         EntityKind::DeclWatch => cfg!(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
@@ -1012,7 +1008,6 @@ const fn kind_limit(kind: EntityKind) -> ArenaLimit {
         EntityKind::LivelinessSubscriber => ArenaLimit::MaxLivelinessSubscriptions,
         EntityKind::Querier => ArenaLimit::MaxQueriers,
         EntityKind::PendingGet => ArenaLimit::MaxPendingQueries,
-        EntityKind::PendingLivelinessGet => ArenaLimit::MaxPendingLivelinessGets,
         EntityKind::MatchingListener => ArenaLimit::MaxMatchingListeners,
         EntityKind::DeclWatch => ArenaLimit::MaxDeclWatches,
         EntityKind::TransportEventsListener => ArenaLimit::MaxTransportEventsListeners,
@@ -1047,7 +1042,7 @@ impl Default for HeldPlaces {
 pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
     /// The memory the session's one block is reserved from: its arena, after the region where the
     /// build fixes the session's shape.
-    pub memory: &'static dyn ArenaMemory,
+    pub memory: AnyMemory,
     /// Where the rows of the session's tables, and those of the places held after them, come
     /// from.
     pub plan: PlanFrom<S>,
@@ -1584,7 +1579,6 @@ pub enum ArenaLimit {
     HandedLegBytes,
     MaxDeclObservers,
     MaxPendingQueries,
-    MaxPendingLivelinessGets,
     MaxPendingReplies,
     MaxPendingFinals,
     AdvancedCacheBytes,
@@ -1659,7 +1653,6 @@ limit_names! {
     HandedLegBytes => "HANDED_LEG_BYTES",
     MaxDeclObservers => "MAX_DECL_OBSERVERS",
     MaxPendingQueries => "MAX_PENDING_QUERIES",
-    MaxPendingLivelinessGets => "MAX_PENDING_LIVELINESS_GETS",
     MaxPendingReplies => "MAX_PENDING_REPLIES",
     MaxPendingFinals => "MAX_PENDING_FINALS",
     AdvancedCacheBytes => "ADVANCED_CACHE_BYTES",
@@ -2500,7 +2493,7 @@ impl ProgramLinks {
     pub(crate) fn lent(
         &self,
         laid: &Laid,
-        #[cfg(wz_queues_parted)] apart: Option<&'static dyn LinkQueueMemory>,
+        #[cfg(wz_queues_parted)] apart: Option<AnyQueueMemory>,
     ) -> Option<LentQueues> {
         let links = self.links()?;
         #[cfg(wz_queues_parted)]
@@ -4500,20 +4493,12 @@ impl EntityRows {
             ArenaLimit::MaxMatchingListeners,
             limits.max_matching_listeners(),
         ));
-        // As many as the session's table of pending gets holds rows of each: a get the
-        // ABI holds pending takes one row of it, so no more are pending at once.
+        // As many as the session's table of pending gets holds rows: a get the ABI holds
+        // pending, a query or a liveliness snapshot, takes one row of it.
         let pending_gets = if build_keeps(EntityKind::PendingGet) {
             tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
                 ArenaLimit::MaxPendingQueries,
                 limits.max_pending_queries(),
-            ))
-        } else {
-            0
-        };
-        let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
-            tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-                ArenaLimit::MaxPendingLivelinessGets,
-                limits.max_pending_liveliness_gets(),
             ))
         } else {
             0
@@ -4567,7 +4552,6 @@ impl EntityRows {
                 liveliness_subscribers,
                 queriers,
                 pending_gets,
-                pending_liveliness_gets,
                 matching_listeners,
                 decl_watches,
                 transport_events_listeners,
@@ -4584,7 +4568,7 @@ impl EntityRows {
     /// back: those of the kinds moved onto it, none of the others.
     const fn table_rows(&self, held_replies: usize) -> TableRows {
         // Each get the ABI holds pending, a query's or a liveliness snapshot's, is a row of the
-        // tables' gets, each kind held to its own count there, and the replies the gets hold back
+        // tables' gets, and the replies the gets hold back
         // rows of the tables' held replies.
         TableRows {
             keyexprs: self.keyexprs,
@@ -4597,8 +4581,7 @@ impl EntityRows {
             queriers: self.of_kind(EntityKind::Querier),
             matching_listeners: self.of_kind(EntityKind::MatchingListener),
             key_listeners: self.key_listeners(),
-            pending_queries: self.of_kind(EntityKind::PendingGet),
-            pending_snapshots: self.of_kind(EntityKind::PendingLivelinessGet),
+            pending_gets: self.of_kind(EntityKind::PendingGet),
             held_replies,
         }
     }
@@ -5643,7 +5626,7 @@ pub trait ArenaMemory: Sync {
     /// every queue out in the arena, where a memory laid out when the build is compiled holds them.
     /// Asked on a target whose system gives pages at run time alone, as no other has such a memory.
     #[cfg(feature = "app-transport")]
-    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
+    fn link_queues(&self) -> Option<AnyQueueMemory> {
         None
     }
 
@@ -5663,6 +5646,198 @@ pub trait ArenaMemory: Sync {
     /// `base` is what [`Self::reserve`] gave for `layout`, it is given back once, and nothing
     /// uses it after.
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout);
+}
+
+/// An [`ArenaMemory`] of any type, as a value: the memory's place, which its program keeps for
+/// good, and the one function that answers what is asked of it. What a `&'static dyn ArenaMemory`
+/// is, but for the table of the type's calls, which a library loaded at any address holds one of
+/// for each type and the loader writes: this one is made where the memory is named, by code.
+#[derive(Clone, Copy)]
+pub struct AnyMemory {
+    /// The memory ([`Self::of`]).
+    at: NonNull<()>,
+    /// [`Self::answer`] of the memory's type.
+    answer: Answer,
+}
+
+/// [`AnyMemory::answer`]: the memory, the ask's own place, and a size and an alignment. The size and
+/// the alignment of a block, with no place, reserve it, and with one give back the block that lies
+/// there. An alignment of zero, which no block has, asks what the size numbers of the memory itself
+/// ([`MemoryFact`]). Each is passed in a register where the platform has that many, so an ask writes
+/// no record of itself.
+type Answer = unsafe fn(NonNull<()>, *mut (), usize, usize) -> Option<NonNull<u8>>;
+
+/// Set in the alignment of a block to reserve with the pages of its rows left to its owner
+/// ([`ArenaMemory::reserve_late`]), whose door is written at the ask's place, an
+/// `Option<CommitDoor>`. No alignment of a layout holds it: a block is no larger than an `isize`.
+#[cfg(feature = "commit-rows")]
+const RESERVED_LATE: usize = 1 << (usize::BITS - 1);
+
+// SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
+// address of a function.
+unsafe impl Send for AnyMemory {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for AnyMemory {}
+
+/// What an [`AnyMemory`] asks of its memory itself, each the [`ArenaMemory`] call of its name. A yes
+/// is answered by a block, which nothing reads, and a no by none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum MemoryFact {
+    ReservesZeroed,
+    #[cfg(feature = "host-pages")]
+    TakesAhead,
+    /// The memory of the queues is written at the ask's place, an `Option<AnyQueueMemory>`.
+    #[cfg(feature = "app-transport")]
+    LinkQueues,
+    #[cfg(wz_reads_out_beside)]
+    GoesBackAtTheDrop,
+}
+
+impl AnyMemory {
+    /// `memory`, of a type its readers do not name.
+    pub const fn of<M: ArenaMemory>(memory: &'static M) -> Self {
+        Self {
+            at: NonNull::from_ref(memory).cast(),
+            answer: Self::answer::<M>,
+        }
+    }
+
+    /// Answer what `size` and `align` ask ([`Answer`]) of the memory at `at`.
+    ///
+    /// # Safety
+    /// `at` is an `M` that is never moved nor dropped. `align` is zero, `size` then a
+    /// [`MemoryFact`], or the two are those of a layout, `align` with [`RESERVED_LATE`] or without.
+    /// `place` is what the ask says of it: writable where the answer is written there, null where a
+    /// block is reserved whole, and a block given back is under the contract of
+    /// [`ArenaMemory::release`].
+    unsafe fn answer<M: ArenaMemory>(
+        at: NonNull<()>,
+        place: *mut (),
+        size: usize,
+        align: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let memory = unsafe { at.cast::<M>().as_ref() };
+        if align == 0 {
+            #[cfg(feature = "app-transport")]
+            if size == MemoryFact::LinkQueues as usize {
+                let queues = memory.link_queues();
+                // SAFETY: the caller's.
+                unsafe { place.cast::<Option<AnyQueueMemory>>().write(queues) };
+                return None;
+            }
+            #[cfg(feature = "host-pages")]
+            if size == MemoryFact::TakesAhead as usize {
+                return memory.takes_ahead().then_some(NonNull::dangling());
+            }
+            #[cfg(wz_reads_out_beside)]
+            if size == MemoryFact::GoesBackAtTheDrop as usize {
+                return memory
+                    .goes_back_at_the_drop()
+                    .then_some(NonNull::dangling());
+            }
+            return memory.reserves_zeroed().then_some(NonNull::dangling());
+        }
+        #[cfg(feature = "commit-rows")]
+        if align & RESERVED_LATE != 0 {
+            // SAFETY: the caller's: past the mark, the size and the alignment are a layout's.
+            let layout = unsafe { Layout::from_size_align_unchecked(size, align & !RESERVED_LATE) };
+            let (block, door) = memory.reserve_late(layout)?;
+            // SAFETY: the caller's.
+            unsafe { place.cast::<Option<CommitDoor>>().write(door) };
+            return Some(block);
+        }
+        // SAFETY: the caller's: the size and the alignment are a layout's.
+        let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+        let Some(block) = NonNull::new(place) else {
+            return memory.reserve(layout);
+        };
+        // SAFETY: the caller's.
+        unsafe { memory.release(block.cast(), layout) };
+        None
+    }
+
+    /// What the memory answers to `fact`, whose place is `place`.
+    ///
+    /// # Safety
+    /// `place` is what the fact says of it, and writable there.
+    unsafe fn told(self, fact: MemoryFact, place: *mut ()) -> bool {
+        // SAFETY: `answer` is that of the type of the memory `at` refers to for good
+        // (`Self::of`); the place is the caller's.
+        unsafe { (self.answer)(self.at, place, fact as usize, 0) }.is_some()
+    }
+
+    /// Whether the memory answers yes to `fact`, which has no place.
+    fn says(self, fact: MemoryFact) -> bool {
+        // SAFETY: the fact writes nothing.
+        unsafe { self.told(fact, core::ptr::null_mut()) }
+    }
+
+    /// See [`ArenaMemory::reserve`].
+    pub fn reserve(self, layout: Layout) -> Option<NonNull<u8>> {
+        // SAFETY: as [`Self::told`]'s; the size and the alignment are the layout's.
+        unsafe {
+            (self.answer)(
+                self.at,
+                core::ptr::null_mut(),
+                layout.size(),
+                layout.align(),
+            )
+        }
+    }
+
+    /// See [`ArenaMemory::reserves_zeroed`].
+    pub fn reserves_zeroed(self) -> bool {
+        self.says(MemoryFact::ReservesZeroed)
+    }
+
+    /// See [`ArenaMemory::reserve_late`].
+    #[cfg(feature = "commit-rows")]
+    pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        let mut door: Option<CommitDoor> = None;
+        let place = core::ptr::from_mut(&mut door).cast();
+        let align = layout.align() | RESERVED_LATE;
+        // SAFETY: as [`Self::reserve`]'s; the place is the door's own.
+        let block = unsafe { (self.answer)(self.at, place, layout.size(), align) }?;
+        Some((block, door))
+    }
+
+    /// See [`ArenaMemory::takes_ahead`].
+    #[cfg(feature = "host-pages")]
+    pub fn takes_ahead(self) -> bool {
+        self.says(MemoryFact::TakesAhead)
+    }
+
+    /// See [`ArenaMemory::link_queues`].
+    #[cfg(feature = "app-transport")]
+    pub fn link_queues(self) -> Option<AnyQueueMemory> {
+        let mut queues: Option<AnyQueueMemory> = None;
+        // SAFETY: the place is the answer's own.
+        unsafe {
+            self.told(
+                MemoryFact::LinkQueues,
+                core::ptr::from_mut(&mut queues).cast(),
+            )
+        };
+        queues
+    }
+
+    /// See `ArenaMemory::goes_back_at_the_drop`.
+    #[cfg(wz_reads_out_beside)]
+    pub fn goes_back_at_the_drop(self) -> bool {
+        self.says(MemoryFact::GoesBackAtTheDrop)
+    }
+
+    /// See [`ArenaMemory::release`].
+    ///
+    /// # Safety
+    /// As that call's.
+    pub unsafe fn release(self, base: NonNull<u8>, layout: Layout) {
+        let place = base.as_ptr().cast();
+        // SAFETY: as [`Self::reserve`]'s; the block and its contract are the caller's.
+        unsafe { (self.answer)(self.at, place, layout.size(), layout.align()) };
+    }
 }
 
 /// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
@@ -5747,8 +5922,8 @@ impl ArenaMemory for HostPages {
     /// and the resident pages of a session grow with the links it holds, not with those its limits
     /// admit.
     #[cfg(feature = "app-transport")]
-    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
-        Some(&HostLinkPages)
+    fn link_queues(&self) -> Option<AnyQueueMemory> {
+        Some(AnyQueueMemory::of(&HostLinkPages))
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
@@ -5850,6 +6025,143 @@ impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> 
         unsafe { base.as_ptr().write_bytes(0, layout.size()) };
         if let Some(held) = self.held.get(index) {
             held.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod any_memory_tests {
+    use super::{AnyMemory, ArenaMemory, StaticBlocks};
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+
+    /// One block, of a memory that answers yes to every question the trait answers no to by itself.
+    struct Says {
+        blocks: StaticBlocks<1, 32>,
+    }
+
+    impl ArenaMemory for Says {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.blocks.reserve(layout)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            true
+        }
+
+        #[cfg(feature = "commit-rows")]
+        fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<super::CommitDoor>)> {
+            Some((self.blocks.reserve(layout)?, Some(door)))
+        }
+
+        #[cfg(feature = "host-pages")]
+        fn takes_ahead(&self) -> bool {
+            true
+        }
+
+        #[cfg(feature = "app-transport")]
+        fn link_queues(&self) -> Option<super::AnyQueueMemory> {
+            Some(super::AnyQueueMemory::of(&QUEUES))
+        }
+
+        #[cfg(wz_reads_out_beside)]
+        fn goes_back_at_the_drop(&self) -> bool {
+            true
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.blocks.release(base, layout) };
+        }
+    }
+
+    #[cfg(feature = "commit-rows")]
+    unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+        bytes == 7
+    }
+
+    /// A memory of queues that gives each block at one address and takes back that one alone.
+    #[cfg(feature = "app-transport")]
+    struct Queues(core::sync::atomic::AtomicUsize);
+
+    #[cfg(feature = "app-transport")]
+    static QUEUES: Queues = Queues(core::sync::atomic::AtomicUsize::new(0));
+
+    #[cfg(feature = "app-transport")]
+    impl super::LinkQueueMemory for Queues {
+        fn reserve(&self, bytes: usize) -> Option<NonNull<u8>> {
+            self.0.store(bytes, core::sync::atomic::Ordering::Relaxed);
+            Some(NonNull::from_ref(&self.0).cast())
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, bytes: usize) {
+            assert_eq!(base, NonNull::from_ref(&self.0).cast());
+            self.0
+                .fetch_sub(bytes, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// One block, of a memory that states nothing of itself.
+    struct Silent(StaticBlocks<1, 32>);
+
+    impl ArenaMemory for Silent {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.0.reserve(layout)
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.0.release(base, layout) };
+        }
+    }
+
+    /// A memory held as a value answers each call as its type does: the blocks it gives and refuses
+    /// and takes back, and each question, where the type says yes and where it says nothing. Turned
+    /// red by an ask of the value answered by another call of the memory.
+    #[test]
+    fn a_memory_held_as_a_value_answers_as_its_type() {
+        static SAYS: Says = Says {
+            blocks: StaticBlocks::new(),
+        };
+        static SILENT: Silent = Silent(StaticBlocks::new());
+        let layout = Layout::new::<[u8; 32]>();
+        for (memory, says) in [
+            (AnyMemory::of(&SAYS), true),
+            (AnyMemory::of(&SILENT), false),
+        ] {
+            let block = memory.reserve(layout).expect("the one block");
+            assert_eq!(memory.reserve(layout), None, "it is held");
+            // SAFETY: the block was given for the layout, and is given back once.
+            unsafe { memory.release(block, layout) };
+            assert_eq!(memory.reserves_zeroed(), says);
+            #[cfg(feature = "commit-rows")]
+            {
+                let (late, commits) = memory.reserve_late(layout).expect("it was given back");
+                assert_eq!(late, block);
+                assert_eq!(commits.is_some(), says);
+                if let Some(commits) = commits {
+                    // SAFETY: the test's door reads nothing at the place.
+                    assert!(unsafe { commits(late, 7) }, "the memory's own door");
+                }
+                // SAFETY: as above.
+                unsafe { memory.release(late, layout) };
+            }
+            #[cfg(feature = "host-pages")]
+            assert_eq!(memory.takes_ahead(), says);
+            #[cfg(wz_reads_out_beside)]
+            assert_eq!(memory.goes_back_at_the_drop(), says);
+            #[cfg(feature = "app-transport")]
+            {
+                let queues = memory.link_queues();
+                assert_eq!(queues.is_some(), says);
+                if let Some(queues) = queues {
+                    let queue = queues.reserve(9).expect("a queue");
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 9);
+                    // SAFETY: the queue was given for the bytes, and is given back once.
+                    unsafe { queues.release(queue, 9) };
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 0);
+                }
+            }
         }
     }
 }
@@ -6030,7 +6342,7 @@ impl SessionArena {
     #[cfg(test)]
     pub(crate) fn reserve<const ROWS: usize>(
         plan: &LaidPlan<ROWS>,
-        memory: &'static dyn ArenaMemory,
+        memory: AnyMemory,
     ) -> Result<Self, ArenaRefused> {
         #[cfg(wz_queues_parted)]
         let bytes = plan.reserved_over(memory.link_queues().is_some());
@@ -6043,10 +6355,7 @@ impl SessionArena {
     /// once: the arena keeps the block. Refused, having taken nothing, when the memory has none to
     /// give.
     #[cfg(test)]
-    pub(crate) fn of_bytes(
-        bytes: usize,
-        memory: &'static dyn ArenaMemory,
-    ) -> Result<Self, ArenaRefused> {
+    pub(crate) fn of_bytes(bytes: usize, memory: AnyMemory) -> Result<Self, ArenaRefused> {
         let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], crate::image::NoChildren>(
             0,
             bytes,
@@ -6330,7 +6639,8 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn a_session_arena_lends_its_buffers_without_writing_them() {
-        let arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
+        let arena =
+            SessionArena::of_bytes(4096, AnyMemory::of(&Marked)).expect("the memory answers");
         assert!(
             Arena::cells_body_bytes(1008, 3).is_some_and(|bytes| bytes <= 4096 - 1024),
             "CONTROL: the body holds the table's links and cells"
@@ -6521,7 +6831,7 @@ mod tests {
         rows: &[PlaceRow],
         kinds: &KindRows,
     ) -> alloc::vec::Vec<usize> {
-        let arena = SessionArena::reserve(plan, &AllocatorMemory).expect("an arena");
+        let arena = SessionArena::reserve(plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, which laid each table out from its places'
         // offset, and is lent through these tables alone.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -6694,10 +7004,7 @@ mod tests {
     /// The links `plan` laid out, lent of an arena `memory` gave for it, and the memory they take
     /// their further queues of.
     #[cfg(feature = "app-transport")]
-    fn lent_program_links(
-        plan: &ArenaPlan,
-        memory: &'static dyn ArenaMemory,
-    ) -> Option<LentQueues> {
+    fn lent_program_links(plan: &ArenaPlan, memory: AnyMemory) -> Option<LentQueues> {
         let arena = SessionArena::reserve(plan, memory).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, whose one table is made of it once.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -6720,7 +7027,7 @@ mod tests {
         let mut unbounded = empty_plan();
         lay_program_links(&mut unbounded, QueueRows::of(3, 1, Quota::UNBOUNDED));
         assert_eq!(unbounded.rows().count(), 0, "a bound of none");
-        assert!(lent_program_links(&unbounded, &AllocatorMemory).is_none());
+        assert!(lent_program_links(&unbounded, AnyMemory::of(&AllocatorMemory)).is_none());
         let mut past = empty_plan();
         lay_program_links(&mut past, QueueRows::of(usize::MAX, 1, queue));
         assert_eq!(past.rows().count(), 0, "rows past the address space");
@@ -6758,7 +7065,8 @@ mod tests {
                 LentQueues::bytes(QueueRows::of(3, 1, queue)).expect("a span")
             )]
         );
-        let lent = lent_program_links(&plan, &AllocatorMemory).expect("a table laid out");
+        let lent =
+            lent_program_links(&plan, AnyMemory::of(&AllocatorMemory)).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         let mut alone = empty_plan();
         lay_program_links(&mut alone, QueueRows::of(1, 0, queue));
@@ -6770,7 +7078,7 @@ mod tests {
             cfg!(wz_queues_parted) as usize,
             "a session of one link lays no further queue"
         );
-        assert!(lent_program_links(&alone, &AllocatorMemory).is_some());
+        assert!(lent_program_links(&alone, AnyMemory::of(&AllocatorMemory)).is_some());
     }
 
     /// The plan of a session that listens at the build's limits, the links of whose stack keep
@@ -6854,7 +7162,7 @@ mod tests {
         let queue = Quota::at_most(64);
         let mut plan = empty_plan();
         lay_program_links(&mut plan, QueueRows::of(3, 1, queue));
-        let lent = lent_program_links(&plan, &HostPages).expect("a table laid out");
+        let lent = lent_program_links(&plan, AnyMemory::of(&HostPages)).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         assert_eq!(
             plan.reserved_over(true),
@@ -6947,7 +7255,8 @@ mod tests {
         };
         let mut plan = links();
         plan.holding_cells(48).expect("the cells fit");
-        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let arena =
+            SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
         let records = plan
             .transport()
@@ -6958,7 +7267,8 @@ mod tests {
         );
 
         let none = links();
-        let arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
+        let arena =
+            SessionArena::reserve(&none, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: as above, of `none`.
         let laid = unsafe { arena.laid(none.head_bytes()) };
         assert!(none.transport().links_from(&laid).cells.is_none());
@@ -7130,7 +7440,8 @@ mod tests {
             if plan.reserved_bytes() == Some(0) {
                 continue;
             }
-            let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+            let arena =
+                SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
             // SAFETY: the arena was reserved by `plan`, each of whose tables is made once.
             let laid = unsafe { arena.laid(plan.head_bytes()) };
             let body_from = plan.head_bytes();
@@ -7622,7 +7933,6 @@ mod tests {
             HandedLegBytes,
             MaxDeclObservers,
             MaxPendingQueries,
-            MaxPendingLivelinessGets,
             MaxPendingReplies,
             MaxPendingFinals,
             AdvancedCacheBytes,
@@ -7715,7 +8025,8 @@ mod tests {
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
         assert_eq!(plan.rows().count(), 1, "the span, once");
-        let arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
+        let arena =
+            SessionArena::reserve(&plan, AnyMemory::of(&CountedReleases)).expect("the host has it");
         // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
         let at = unsafe { arena.laid(plan.head_bytes()) }.span(At::START, bytes);
         // SAFETY: the plan laid the span out for this runtime alone.

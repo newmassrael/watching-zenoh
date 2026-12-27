@@ -13,8 +13,8 @@ use wz_session_core::bounded::Arena;
 use super::client_config;
 use super::sim::{IpEngine, Sim, SESSION_HOST};
 use crate::arena::{
-    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, HeldPlaces, OpenRegions, OpenStorage,
-    PlanFrom, SessionArena,
+    AllocatorMemory, AnyMemory, ArenaMemory, ArenaPlan, ArenaRefused, HeldPlaces, OpenRegions,
+    OpenStorage, PlanFrom, SessionArena,
 };
 use crate::image::{ImageHead, Taken};
 use crate::region::StateRegion;
@@ -82,7 +82,7 @@ impl ArenaMemory for NoMemory {
 }
 
 /// A session of `sim`'s config opened in a block of `memory`, laid out by a region of its shape.
-fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine> {
+fn opened_in(sim: &Sim, memory: AnyMemory) -> EngineHold<IpEngine> {
     let regions = region_of(&sim.config());
     IpEngine::open_made_in(
         sim.ip_links(SESSION_HOST),
@@ -103,8 +103,19 @@ fn opened_in(sim: &Sim, memory: &'static dyn ArenaMemory) -> EngineHold<IpEngine
 /// tables made: by the rows of a region of its shape, or by those a walk of its config lays out.
 fn prepared_in(
     sim: &Sim,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     walked: bool,
+) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    prepared_under(sim, memory, walked, &policy)
+}
+
+/// [`prepared_in`] under `policy`.
+fn prepared_under(
+    sim: &Sim,
+    memory: AnyMemory,
+    walked: bool,
+    policy: &wz_session_core::policy::SessionPolicy,
 ) -> crate::Prepared<super::sim::SimIpLinks, super::sim::SetClock> {
     use crate::open_source::OpenSource;
 
@@ -124,7 +135,7 @@ fn prepared_in(
                 sim.clock(),
                 sim.entropy(),
                 input.written_at(&mut core::mem::MaybeUninit::uninit()),
-                &wz_session_core::policy::SessionPolicy::defaults(),
+                policy,
                 crate::OpenKeyIds::none(),
                 OpenStorage { memory, plan },
             )
@@ -141,7 +152,7 @@ fn a_prepared_session_let_go_of_unbuilt_gives_its_block_back() {
     for walked in [false, true] {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e70);
-        let prepared = prepared_in(&sim, memory, walked);
+        let prepared = prepared_in(&sim, AnyMemory::of(memory), walked);
         assert_eq!(memory.counts(), (1, 0), "walked {walked}: one block taken");
         drop(prepared);
         assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
@@ -159,7 +170,7 @@ fn the_build_of_a_prepared_session_takes_no_memory() {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e71);
         let _router = sim.stand_in(CatchAll::None);
-        let prepared = prepared_in(&sim, memory, walked);
+        let prepared = prepared_in(&sim, AnyMemory::of(memory), walked);
         let mut built = None;
         let allocations = counted(|| built = Some(prepared.build().engine));
         assert_eq!(allocations, 0, "walked {walked}: the heap");
@@ -170,40 +181,141 @@ fn the_build_of_a_prepared_session_takes_no_memory() {
     }
 }
 
-/// A session parked where it was prepared is held by nobody until it is built there, and is built of
-/// what its prepare was told: it waits for the start it was given, which opens its links, and its
-/// block goes back with its last holder. The memory and the heap are asked for nothing. Turned red
-/// by a promised holder counted before the build (the weak holder reaches an engine with no
-/// tables), by a parked place left with what lay there (the runtime made over it), or by a build
-/// that forgets what the prepared session's links wait for.
+/// What is declared into a prepared session stands in it as its engine is made, before anything else
+/// it declares: each subscriber's row and its key's declaration in the order they were declared. The
+/// session is held by nobody until then, waits for the start it was given, and gives its block back
+/// with its last holder; the build asks neither the memory nor the heap for anything. A declaration
+/// the session refuses leaves its order with the caller. Turned red by a holder counted before the
+/// build (the weak holder reaches an engine with no tables), by a build that makes the application's
+/// tables over, or one that forgets what the prepared session's links wait for.
 #[test]
-fn a_parked_session_is_held_by_nobody_until_it_is_built_where_it_was_prepared() {
-    use super::{redial_heap::counted, CatchAll};
+fn a_prepared_session_is_built_of_what_was_declared_into_it() {
+    use super::{own_key, redial_heap::counted, CatchAll};
     use crate::{AfterStart, OpenUntil};
+    use wz_capi_port::{ListenerAsk, OwnPrefix, SubscriberSink};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::session_tables::own_key::RowAsk;
+    use wz_session_core::sink::SampleRef;
 
+    let ask = || {
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        Some(ListenerAsk::subscriber(Locality::Any, sink))
+    };
     for walked in [false, true] {
         let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
         let sim = Sim::new(0x5eed_9e72);
         let _router = sim.stand_in(CatchAll::None);
-        let mut prepared = prepared_in(&sim, memory, walked);
+        let mut prepared = prepared_in(&sim, AnyMemory::of(memory), walked);
         prepared.hold_links_to_start(AfterStart::Open(OpenUntil::LinkUp));
-        // SAFETY: the holder is read through below only once the session is built, and is let go of
+        // SAFETY: the holder is read through below only once the engine is made, and is let go of
         // after that; the weak holder is the one taken of it before.
-        let engine = unsafe { prepared.park() };
+        let engine = unsafe { prepared.first_holder() };
         let weak = EngineHold::weak(&engine);
-        assert!(weak.hold().is_none(), "walked {walked}: not built");
-        // SAFETY: what `park` answered, handed once, by the one thread that has it.
-        let allocations = counted(|| unsafe { IpEngine::build_parked(&engine) });
+        let declared = |key: &str| {
+            let mut order = ask();
+            // SAFETY: the engine is not made until every declaration below returned.
+            let made = unsafe {
+                IpEngine::declare_prepared(
+                    &engine,
+                    key,
+                    own_key(OwnPrefix::Whole, None),
+                    EntityLinks::ANY,
+                    RowAsk::Listener(&mut order),
+                )
+            };
+            (made.map(|(row, _)| row), order.is_some())
+        };
+        let (first, _) = declared("demo/first");
+        let (second, _) = declared("demo/second");
+        let (refused, left) = declared(&"k".repeat(1 << 17));
+        assert!(refused.is_err(), "walked {walked}: a key past every bound");
+        assert!(left, "walked {walked}: a refused order stays its caller's");
+        assert!(weak.hold().is_none(), "walked {walked}: no engine yet");
+
+        // SAFETY: what this session answered, handed once, by the one thread that has it.
+        let allocations = counted(|| unsafe { prepared.build_held(&engine) });
         assert_eq!(allocations, 0, "walked {walked}: the heap");
         assert_eq!(memory.counts(), (1, 0), "walked {walked}: the memory");
-        assert!(weak.hold().is_some(), "CONTROL: walked {walked}: built");
+        assert!(weak.hold().is_some(), "CONTROL: walked {walked}: made");
+        let mut order = ask();
+        let (third, _) = engine
+            .declare_row(
+                "demo/third",
+                own_key(OwnPrefix::Whole, None),
+                EntityLinks::ANY,
+                RowAsk::Listener(&mut order),
+            )
+            .expect("CONTROL: the made session declares");
+        let texts: Vec<String> = engine
+            .keyexpr_declarations()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(texts, ["demo/first", "demo/second", "demo/third"]);
+        let first = first.expect("a session prepared takes a subscriber");
+        let second = second.expect("and another");
+        assert!(first != second && second != third && first != third);
+
         assert!(engine.waits_for_start(), "walked {walked}: held back");
         engine.start_held_links().expect("the session starts");
         assert!(!engine.waits_for_start(), "walked {walked}: started");
+        for row in [third, second, first] {
+            engine.undeclare_entity(row);
+        }
+        assert!(
+            engine.keyexpr_declarations().is_empty(),
+            "walked {walked}: each declaration went with its entity"
+        );
         drop(engine);
         assert!(weak.hold().is_none(), "walked {walked}: one holder");
         drop(weak);
         assert_eq!(memory.counts(), (1, 1), "walked {walked}: given back once");
+    }
+}
+
+/// A prepared session is ruled by its policy before anything is declared into it: an entity limited to
+/// a set of links is declared where `entity-link-restriction` honours one, and refused at the set
+/// where it does not. Turned red by tables ruled as the session's links are opened, which refuse
+/// every set an open declares.
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
+    use super::{link_sets, own_key};
+    use wz_capi_port::{ListenerAsk, OwnPrefix, SubscriberSink};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::{EntityLinkRestriction, SessionPolicy};
+    use wz_session_core::session_tables::own_key::RowAsk;
+    use wz_session_core::sink::SampleRef;
+
+    let mut refuses = SessionPolicy::defaults();
+    refuses
+        .select_entity_link_restriction(EntityLinkRestriction::Off)
+        .expect("the test build's domain holds every value");
+    for (policy, honoured) in [(link_sets::sets_policy(), true), (refuses, false)] {
+        let memory: &'static Counted = Box::leak(Box::new(Counted::new()));
+        let sim = Sim::new(0x5eed_9e73);
+        let prepared = prepared_under(&sim, AnyMemory::of(memory), false, &policy);
+        // SAFETY: the holder is read through by nothing until the engine is made.
+        let engine = unsafe { prepared.first_holder() };
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+        // SAFETY: the engine is made below.
+        let declared = unsafe {
+            IpEngine::declare_prepared(
+                &engine,
+                "demo/set",
+                own_key(OwnPrefix::Whole, None),
+                EntityLinks::of(link_sets::slots([1])),
+                RowAsk::Listener(&mut order),
+            )
+        };
+        assert_eq!(declared.is_ok(), honoured);
+        // SAFETY: what this session answered, handed once.
+        unsafe { prepared.build_held(&engine) };
+        drop(engine);
+        assert_eq!(memory.counts(), (1, 1), "given back once");
     }
 }
 
@@ -261,7 +373,7 @@ impl ArenaMemory for Paged {
 #[cfg(wz_open_ahead)]
 pub(crate) fn taken_ahead<R>(
     guessed: &crate::tests::Stated,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> crate::open_ahead::OpenAhead<R> {
     let storage = OpenStorage {
         memory,
@@ -281,7 +393,7 @@ fn opened_ahead(
     sim: &Sim,
     config: impl Fn() -> crate::tests::Stated,
     guessed: &crate::tests::Stated,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
     let own = region_of(&config());
     let mut ahead = Some(taken_ahead::<()>(guessed, memory));
@@ -319,8 +431,8 @@ fn a_session_lies_in_the_block_its_config_was_read_into() {
     static PAGES: Paged = Paged::new();
     let sim = Sim::new(0x5eed_9e64);
     let _router = sim.stand_in(CatchAll::None);
-    let engine =
-        opened_ahead(&sim, || sim.config(), &sim.config(), &PAGES).expect("the session opens");
+    let engine = opened_ahead(&sim, || sim.config(), &sim.config(), AnyMemory::of(&PAGES))
+        .expect("the session opens");
     assert_eq!(PAGES.counts(), (1, 0), "one block, taken before the config");
     drop(engine);
     assert_eq!(PAGES.counts(), (1, 1));
@@ -353,7 +465,7 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
         let config = || tune(sim.config());
         let regions = region_of(&config());
         let over = || OpenStorage {
-            memory: &PAGES,
+            memory: AnyMemory::of(&PAGES),
             plan: PlanFrom::Regions { regions, at: 0 },
         };
         let rows = IpEngine::ahead_rows(&config().limits).expect("a build that takes blocks");
@@ -450,7 +562,8 @@ fn a_session_of_another_size_takes_its_own_block() {
     let _router = sim.stand_in(CatchAll::None);
     let mut guessed = sim.config();
     guessed.set_dial((0..3).map(|n| alloc::format!("udp/10.0.0.{n}:7447")));
-    let engine = opened_ahead(&sim, || sim.config(), &guessed, &PAGES).expect("the session opens");
+    let engine = opened_ahead(&sim, || sim.config(), &guessed, AnyMemory::of(&PAGES))
+        .expect("the session opens");
     assert_eq!(PAGES.counts(), (2, 1), "its own, and the first given back");
     drop(engine);
     assert_eq!(PAGES.counts(), (2, 2));
@@ -476,7 +589,7 @@ fn an_open_refused_gives_back_the_block_it_took_ahead() {
             config(),
             wz_session_core::policy::SessionPolicy::defaults(),
         );
-        let ahead = opened_ahead(&sim, config, &sim.config(), &PAGES);
+        let ahead = opened_ahead(&sim, config, &sim.config(), AnyMemory::of(&PAGES));
         let (Err(apart), Err(ahead)) = (apart, ahead) else {
             panic!("both opens are refused");
         };
@@ -520,7 +633,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
             #[cfg(wz_rows_late)]
             false,
             None,
-            &OPENED,
+            AnyMemory::of(&OPENED),
         )
         .expect("the host has it");
     let arena = SessionArena::over(tail);
@@ -575,7 +688,7 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
             #[cfg(wz_rows_late)]
             false,
             None,
-            &NoMemory
+            AnyMemory::of(&NoMemory)
         )
         .err(),
         Some(ArenaRefused::NoMemory {
@@ -598,7 +711,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e61);
     let _router = sim.stand_in(CatchAll::None);
-    let engine = opened_in(&sim, &BLOCK);
+    let engine = opened_in(&sim, AnyMemory::of(&BLOCK));
     assert_eq!(
         BLOCK.counts(),
         (1, 0),
@@ -647,7 +760,7 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     static BLOCK: Marked = Marked(Counted::new());
     let sim = Sim::new(0x5eed_9e63);
     let _router = sim.stand_in(CatchAll::None);
-    let engine = opened_in(&sim, &BLOCK);
+    let engine = opened_in(&sim, AnyMemory::of(&BLOCK));
     let keys = Arena::span(wz_session_core::caps::KEY_ARENA_BYTES).expect("keys in the space");
     let bytes = crate::engine::AfterArena::<wz_capi_port::PortCallbacks>::BYTES + keys;
     let ahead = BLOCK.0.last.load(Ordering::SeqCst) - bytes;
@@ -667,7 +780,7 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
         }
         pages
     };
-    assert_eq!(written(), [], "the open wrote past its arena");
+    assert_eq!(written(), [] as [usize; 0], "the open wrote past its arena");
     let dropped = Arc::new(AtomicUsize::new(0));
     let declare = |key: &str| {
         super::entity_tables::declare_subscriber(&engine, key, &dropped)
@@ -729,7 +842,7 @@ fn an_open_writes_no_row_that_says_its_first_user_does() {
     let _router = sim.stand_in(CatchAll::None);
     let plan = super::arena::plan_over::<SimIpLinks, super::sim::SetClock>(&sim.config())
         .expect("the client's limits lay an arena out");
-    let _engine = opened_in(&sim, &BLOCK);
+    let _engine = opened_in(&sim, AnyMemory::of(&BLOCK));
     let head = Arena::span(IpEngine::IMAGE_BYTES).expect("an image in the space");
     let mut at = BLOCK.0.at.load(Ordering::SeqCst).wrapping_add(head);
     let mut wrote = [0_usize; 2];
@@ -774,7 +887,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e62);
     let _router = sim.stand_in(CatchAll::None);
-    let engine = opened_in(&sim, &BLOCK);
+    let engine = opened_in(&sim, AnyMemory::of(&BLOCK));
     let mut total = MemoryTotal::NONE;
     let mut rows: Vec<MemoryRow> = Vec::new();
     engine.memory_rows(&mut |row| {
@@ -869,14 +982,17 @@ fn a_walked_sessions_report_is_of_the_rows_its_open_laid_out() {
             wz_session_core::policy::SessionPolicy::defaults(),
             crate::OpenKeyIds::none(),
             OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: PlanFrom::config(),
             },
         )
         .expect("the session opens by its config")
     };
     let build = reported(&|sim| walked(sim, sim.config()));
-    assert_eq!(build, reported(&|sim| opened_in(sim, &AllocatorMemory)));
+    assert_eq!(
+        build,
+        reported(&|sim| opened_in(sim, AnyMemory::of(&AllocatorMemory)))
+    );
 
     // The first moves a row where the arena lends the links their buffers, the second one of the
     // peers' pools in every build.

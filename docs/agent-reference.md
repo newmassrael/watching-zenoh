@@ -123,7 +123,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
-  whether the C interface compiles with every feature a host holds at once and the
+  whether the C interface compiles with every feature a host holds at once, the engine under it
+  with its tests and as one thread steps it, and the
   session core with none, and again what stands red of its builds. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`
@@ -478,6 +479,14 @@ Each test no leg runs, as the last night's census read it, a line each (`<packag
 id=$(gh api "repos/{owner}/{repo}/actions/artifacts?name=tests-owed-a-leg&per_page=1" --jq '.artifacts[0].id')
 gh api "repos/{owner}/{repo}/actions/artifacts/$id/zip" > owed.zip && unzip -p owed.zip
 ```
+
+### A test run by hand
+
+`cargo test <filter>` exits 0 when the filter selects no test, so a run typed by hand goes through the
+door the legs go through:
+`bx -- python3 scripts/lib/test_sets.py --run -- cargo test --manifest-path Cargo.toml -p <package> [--features ...] <filter>`.
+It fails unless each filter selects a test and those pass, and for one that selects none it prints where
+the tests so named stand, the features they are compiled under and the command that runs them.
 
 ### Oracles a machine builds once (the oracle store)
 

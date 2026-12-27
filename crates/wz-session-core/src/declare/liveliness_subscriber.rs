@@ -107,7 +107,7 @@ use crate::id_map::IdRead;
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
-use crate::keyexpr_match::keyexpr_intersects;
+use crate::keyexpr_match::{keyexpr_intersects, AskedKey};
 use crate::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
@@ -373,6 +373,8 @@ pub struct TokenNews {
     link: FaceLink,
     /// The last entity id the session handed out as the token was read ([`Self::read_after`]).
     given: crate::wire_id::EntityId,
+    /// Whether a row stands to hear it ([`Self::heard`]).
+    heard: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -385,6 +387,7 @@ impl Default for TokenNews {
             key: KeyexprRow::new_static(),
             link: FaceLink::UNNAMED,
             given: 0,
+            heard: true,
         }
     }
 }
@@ -406,6 +409,13 @@ impl TokenNews {
     /// Unsaid, every history reads the token.
     pub fn read_after(&mut self, given: crate::wire_id::EntityId) {
         self.given = given;
+    }
+
+    /// Whether a liveliness subscriber stands to hear the token, said under the hold the token is
+    /// taken in, before it is: with none the token is bound or let go of and leaves no news. Unsaid,
+    /// one does.
+    pub fn heard(&mut self, heard: bool) {
+        self.heard = heard;
     }
 
     /// What the news does to the holders of its key: a token bound, let go of, or retracted
@@ -456,8 +466,8 @@ impl TokenNews {
     }
 
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
-    /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
-    /// of the same bound always does.
+    /// whether a row stands to hear it ([`Self::heard`]) and the key fits, which a key the peer's
+    /// table held or a resolver composed in a buffer of the same bound always does.
     fn write(
         &mut self,
         holding: Holding,
@@ -466,6 +476,9 @@ impl TokenNews {
         historical: bool,
         link: FaceLink,
     ) -> bool {
+        if !self.heard {
+            return false;
+        }
         self.key.clear();
         if self.key.push_str(keyexpr).is_err() {
             return false;
@@ -1641,7 +1654,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         let (peer, keys) = peer.parts();
         peer.next_known_token(
             keys,
-            self.pattern_of(interest_id)?,
+            &AskedKey::new(self.pattern_of(interest_id)?),
             crate::wire_id::EntityId::MAX,
             after,
         )
@@ -1825,7 +1838,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     /// `caps::MAX_REMOTE_DECLS` rows.
     pub fn next_known_token(
         self,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'v str)> {
@@ -2568,7 +2581,8 @@ impl<P: Storage> RemoteTokens<P> {
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
         while let Some((token_id, keyexpr)) = subs.pattern_of(interest_id).and_then(|pattern| {
-            self.next_known_token(keys, pattern, crate::wire_id::EntityId::MAX, after)
+            let pattern = AskedKey::new(pattern);
+            self.next_known_token(keys, &pattern, crate::wire_id::EntityId::MAX, after)
         }) {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
@@ -2599,7 +2613,7 @@ impl<P: Storage> RemoteTokens<P> {
     pub(crate) fn next_known_token<'a>(
         &'a self,
         keys: &'a P::Keys,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'a str)> {
@@ -2626,7 +2640,7 @@ impl<P: Storage> RemoteTokens<P> {
                     continue;
                 }
                 let keyexpr = row.keyexpr.as_ref();
-                if keyexpr_intersects(pattern, keyexpr) {
+                if pattern.meets(keyexpr) {
                     next = Some((token_id, keyexpr));
                 }
             }
@@ -2990,7 +3004,7 @@ mod tests {
     #[test]
     fn a_taken_tokens_key_is_composed_in_the_callers_room() {
         use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
         let mut aliases: HashMap<u64, String> = HashMap::new();
         aliases.insert(3, "liveliness/base".to_string());
         let mut room = KeyexprRow::new_static();
@@ -3038,8 +3052,10 @@ mod tests {
 
     /// A token taken for a caller that tells it later is said to be refused where the rows counted
     /// it, and for no other that leaves no news: not for a repeat, nor for one whose key does not
-    /// resolve. The CONTROL is the rows' own count, read about each. Turned red by a refusal
-    /// answered as no news alone (`RemoteTokens::told_declared`), or by a miss answered as one.
+    /// resolve. With none to hear it the same tokens are bound and refused, and none leaves news.
+    /// The CONTROL is the rows' own count, read about each. Turned red by a refusal answered as no
+    /// news alone (`RemoteTokens::told_declared`), by a miss answered as one, or by news written
+    /// for none (`TokenNews::heard`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_taken_token_is_said_refused_where_the_rows_counted_it() {
@@ -3050,57 +3066,75 @@ mod tests {
             // A build whose domain is one value states no lower quota.
             return;
         }
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
-        let aliases: HashMap<u64, String> = HashMap::new();
-        let mut room = KeyexprRow::new_static();
-        peers
-            .views_mut()
-            .remote
-            .into_tokens()
-            .limit_to(limits.max_remote_decls_held());
-        for (step, (id, base, came, counted)) in [
-            (1, 0, DeclareCame::MOVED, 0),
-            (1, 0, DeclareCame::NOTHING, 0),
-            (2, 9, DeclareCame::NOTHING, 0),
-            (3, 0, DeclareCame::REFUSED, 1),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let suffix = "liveliness/token";
-            let wire = Declare {
-                body: LentVariant::CodecZenohDeclToken(DeclToken {
-                    id,
-                    keyexpr: Wireexpr {
-                        body: WireexprVariant::WireexprLocal(WireexprLocal {
-                            id: base,
-                            suffix_len: Some(suffix.len() as u64).into(),
-                            suffix: Some(
-                                sce_forge_runtime::codec::Text::try_from(suffix)
-                                    .expect("a key's text"),
-                            )
-                            .into(),
-                        }),
+        for heard in [true, false] {
+            let mut peers =
+                crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+            let aliases: HashMap<u64, String> = HashMap::new();
+            let mut room = KeyexprRow::new_static();
+            peers
+                .views_mut()
+                .remote
+                .into_tokens()
+                .limit_to(limits.max_remote_decls_held());
+            for (step, (id, base, came, counted)) in [
+                (
+                    1,
+                    0,
+                    if heard {
+                        DeclareCame::MOVED
+                    } else {
+                        DeclareCame::NOTHING
                     },
+                    0,
+                ),
+                (1, 0, DeclareCame::NOTHING, 0),
+                (2, 9, DeclareCame::NOTHING, 0),
+                (3, 0, DeclareCame::REFUSED, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let suffix = "liveliness/token";
+                let wire = Declare {
+                    body: LentVariant::CodecZenohDeclToken(DeclToken {
+                        id,
+                        keyexpr: Wireexpr {
+                            body: WireexprVariant::WireexprLocal(WireexprLocal {
+                                id: base,
+                                suffix_len: Some(suffix.len() as u64).into(),
+                                suffix: Some(
+                                    sce_forge_runtime::codec::Text::try_from(suffix)
+                                        .expect("a key's text"),
+                                )
+                                .into(),
+                            }),
+                        },
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
+                }
+                .encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                let mut tokens = peers.views_mut().remote.into_tokens();
+                let mut news = TokenNews::default();
+                news.heard(heard);
+                let answer = tokens.take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                );
+                assert_eq!(answer, came, "heard {heard}, step {step}");
+                assert_eq!(
+                    tokens.shared().refusals(),
+                    counted,
+                    "CONTROL: heard {heard}, step {step}"
+                );
             }
-            .encode_to_vec();
-            let declare = wz_codecs::declare::DeclareView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-            )
-            .expect("it decodes");
-            let mut tokens = peers.views_mut().remote.into_tokens();
-            let answer = tokens.take_token_view(
-                &declare.body,
-                &aliases,
-                false,
-                (&mut room).into(),
-                &mut TokenNews::default(),
-            );
-            assert_eq!(answer, came, "step {step}");
-            assert_eq!(tokens.shared().refusals(), counted, "CONTROL: step {step}");
         }
     }
     use wz_session_core_test_support::*;
@@ -4049,7 +4083,7 @@ mod tests {
         assert!(take(peer, 7, "t/a", since - 1));
         assert!(take(peer, 9, "t/b", since));
         assert!(!take(peer, 7, "t/a", since), "a repeat");
-        let read = |key: &str, given| peer.next_known_token(&keys, key, given, None);
+        let read = |key, given| peer.next_known_token(&keys, &AskedKey::new(key), given, None);
         assert_eq!(read("t/a", since - 1), Some((7, "t/a")));
         assert_eq!(read("t/a", since - 2), None);
         assert_eq!(read("t/b", since - 1), None);
@@ -4058,6 +4092,32 @@ mod tests {
             Some((9, "t/b")),
             "CONTROL"
         );
+    }
+
+    /// A walk asked with a key whose facts are read already finds a token on that key and reads neither
+    /// text again. CONTROL: the same key asked with none is read once. Turned red by the walk asking
+    /// with the key's text alone (`RemoteTokens::next_known_token`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_walk_asked_with_a_keys_facts_reads_no_key() {
+        use crate::keyexpr_match::{keys_read, KeyFacts};
+        let keys = crate::bounded::InlineKeys;
+        let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+        let peer: &mut RemoteTokens = decls.kind_mut();
+        assert!(peer.take_token(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a"))),
+            &HashMap::new(),
+            false,
+            &mut TokenNews::default(),
+        ));
+        let read = |key| peer.next_known_token(&keys, &key, crate::wire_id::EntityId::MAX, None);
+        let known = AskedKey::known("t/a", KeyFacts::of("t/a"));
+        let start = keys_read();
+        assert_eq!(read(known), Some((7, "t/a")));
+        assert_eq!(keys_read(), start);
+        assert_eq!(read(AskedKey::new("t/a")), Some((7, "t/a")));
+        assert_eq!(keys_read(), start + 1, "CONTROL");
     }
 
     /// A token's news says what it does to the holders of its key, as the subscribers told at once

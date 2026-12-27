@@ -308,7 +308,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
 mod tests {
     use super::super::FaceRow;
     use super::*;
-    use crate::arena::{table_rows, AllocatorMemory, SessionArena};
+    use crate::arena::{table_rows, AllocatorMemory, AnyMemory, SessionArena};
     use crate::region::StateRegion;
     use core::mem::size_of;
     use core::ptr::addr_of;
@@ -341,7 +341,7 @@ mod tests {
                             SessionLimits::BUILD.key_arena_bytes(),
                         )
                         .expect("the build's keys in the address space"),
-                    &AllocatorMemory,
+                    AnyMemory::of(&AllocatorMemory),
                 )
                 .expect("the host has the memory"),
             }
@@ -666,8 +666,7 @@ mod tests {
             ("queriers", rows.queriers, zero.queriers),
             ("matching", rows.matching_listeners, zero.matching_listeners),
             ("key listeners", rows.key_listeners, zero.key_listeners),
-            ("queries", rows.pending_queries, zero.pending_queries),
-            ("snapshots", rows.pending_snapshots, zero.pending_snapshots),
+            ("gets", rows.pending_gets, zero.pending_gets),
         ] {
             assert!(
                 counted == held || counted == 0,

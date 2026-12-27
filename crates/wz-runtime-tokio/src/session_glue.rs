@@ -4890,14 +4890,6 @@ mod negotiated_mtu_tests {
     }
 }
 
-/// R311ke — unicast RX SN gate: handshake seeding + the reassembly
-/// chain-clear a channel-gate rejection triggers. The half-window admit
-/// logic itself is unit-tested in `wz_session_core::sn` (RxSn) and the
-/// dispatcher wiring in the core's `session_fsm_driver_loop.rs` tests; these pin
-/// the two stateful seams — OpenAck `initial_sn` seeds the gate through
-/// the production `handle_inbound` path (peer.c:212-214 parity), and a
-/// `RxSnRejected` outcome clears the channel's in-progress chain through
-/// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
 /// (zenoh's `compute_sn`, `io/zenoh-transport/src/unicast/establishment/mod.rs` @
 /// `pub(super) fn compute_sn(`, at both Open seams),
@@ -7014,8 +7006,6 @@ mod link_congestion_tests {
         let actions =
             super::new_session_actions(link, params, crate::runtime_impl::TokioTime::new())
                 .expect("the heap has room");
-        actions
-            .fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
         actions.enter_established();
         actions
     }
@@ -7054,8 +7044,9 @@ mod link_congestion_tests {
 
     /// R2926 — a droppable chain that finds no room part-way is ABANDONED as
     /// upstream abandons it: the fragments already out are followed by a stop
-    /// fragment carrying the Drop extension, on the next sequence number, and
-    /// the message is a congestion drop, closing nothing.
+    /// fragment carrying the Drop extension, one sequence number past the
+    /// fragment that did not leave, and the message is a congestion drop,
+    /// closing nothing.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_droppable_chain_that_runs_out_mid_way_ends_with_a_drop_stop_fragment() {
@@ -7073,8 +7064,8 @@ mod link_congestion_tests {
         assert_eq!(frames.len(), 3, "two fragments, then the stop fragment");
         assert_eq!(
             frames[2],
-            wz_session_core::frame_encode::build_fragment_drop_wire(9, true, None),
-            "the stop fragment names the SN the third fragment would have had"
+            wz_session_core::frame_encode::build_fragment_drop_wire(10, true, None),
+            "the stop fragment leaves out the SN the third fragment would have had"
         );
         assert!(
             !actions.take_congestion_close(),
@@ -7087,8 +7078,8 @@ mod link_congestion_tests {
             .expect("push");
         assert_eq!(
             link.frames()[3][1],
-            10,
-            "the stop fragment spent SN 9; the next frame carries 10"
+            11,
+            "the stop fragment spent SN 10; the next frame carries 11"
         );
     }
 

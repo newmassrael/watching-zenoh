@@ -779,14 +779,9 @@ fn hold_to_policy(
         InterceptorConfig::default()
             .with_acl(crate::sessions_access::deny_policy(&policy.access.acl_deny)),
     );
-    say(&format!(
-        "access: deny {} -- {}",
-        policy.access.acl_deny,
-        if session.policy().govern_multicast() {
-            "the group is held to it"
-        } else {
-            "installed, and the group is left alone (govern-multicast is off)"
-        }
+    say(&crate::sessions_access::access_line(
+        &policy.access.acl_deny,
+        session.policy().govern_multicast(),
     ));
 }
 

@@ -316,7 +316,8 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+            tests = "test" in self.words
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib"} if tests else {"lib", "bins"}), tests)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -747,9 +748,10 @@ class Sources:
                                for m in TRAIT.finditer(self.tree.text(p) or "")}
         return self._traits[d]
 
-    def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
+    def placed(self, d: str, besides: bool = True) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
-        under) of every source a target of the package in d loads."""
+        under) of every source a target of the package in d loads; without `besides` the targets beside
+        the library are not read."""
         out: list[tuple[str, bool, tuple[tuple, ...]]] = []
         prefix = f"{d}/" if d else ""
         lib = f"{prefix}src/lib.rs"
@@ -757,9 +759,11 @@ class Sources:
         roots |= {p for p in self.tree.under(d) if p in (lib, f"{prefix}src/main.rs")
                   or re.fullmatch(re.escape(prefix) + r"src/bin/(?:[^/]+\.rs|[^/]+/main\.rs)", p)}
         for root in sorted(roots):
+            beside = root != lib and not (lib not in roots and "/src/" in root)
+            if beside and not besides:
+                continue
             files, _ = surface.walk(PurePosixPath(root), lambda p: self.source(str(p)),  # type: ignore[arg-type]
                                     lambda p: self.has(str(p)))
-            beside = root != lib and not (lib not in roots and "/src/" in root)
             out += [(str(src.path), beside, ctx) for src, ctx in files]
         return out
 
@@ -2179,6 +2183,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             if p.member and len(p.dirs) == 1 and (switched := moved_features(tip, base, p.dirs[0])):
                 named.setdefault(root, {})[key] = switched
                 at.setdefault(root, set()).add(key)
+    owners = lane_graph.owners_in(spaces)
     for path, change in sorted(changed.items()):
         shift = Moved()
         said = cfg_features(sources.source(path), change.new) if path in tip.entries else set()
@@ -2187,7 +2192,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         if before is not None and before.has(path) and path in tip.entries:
             shift = moved_places(before.source(path), sources.source(path), change)
             shifts[path] = shift
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if not spaces[root].packages[key].member:
                 beyond_root.setdefault(root, set()).add(key)
                 continue
@@ -2354,14 +2359,15 @@ def users(tip, changed: dict[str, Change], listed: Iterable[row_table.Leg]) -> U
     spaces, sources = lane_graph.workspaces(tip), Sources(tip)
     under: dict[tuple[str, str], dict[frozenset[tuple], str]] = {}
     homes: dict[tuple[str, str], list[str]] = {}
+    owners = lane_graph.owners_in(spaces)
     for path in sorted(p for p in changed if p in tip.entries):
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if spaces[root].packages[key].member and len(spaces[root].packages[key].dirs) == 1:
                 homes.setdefault((root, key), []).append(path)
     for (root, key), paths in homes.items():
         # What a target beside the library loads, no other package builds.
-        for path, beside, ctx in sources.placed(spaces[root].packages[key].dirs[0]):
-            if beside or path not in paths:
+        for path, _, ctx in sources.placed(spaces[root].packages[key].dirs[0], besides=False):
+            if path not in paths:
                 continue
             src = sources.source(path)
             starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
@@ -2445,6 +2451,34 @@ def of_files(root: Path, paths: list[str]) -> tuple[GitTree, None, dict[str, Cha
             raise ValueError(f"{path} is no Rust source of HEAD, named from the root of the repository")
         out[path] = Change(frozenset(), frozenset(range(1, text.count("\n") + 2)))
     return tip, None, out
+
+
+def tests_of(leg: row_table.Leg) -> str:
+    """The `cargo test` of the build a leg is of, every test of the package."""
+    form = Form("crates", "", leg.package, leg.tokens)
+    env = f"env {' '.join(form.env)} " if form.env else ""
+    words = (["test", "--manifest-path", "crates/Cargo.toml", "-p", form.package] + ([] if form.default else ["--no-default-features"])
+             + (["--features", ",".join(form.features)] if form.features else []))
+    return f"bx -- {env}cargo {' '.join(words)}"
+
+
+def command_of(tree, unit: str) -> list[str]:
+    """What a unit judged after a landing, named by a digest, builds: the command of a form, or of a build of legs its command and
+    the filter of each leg; none for a name the tree has no such unit of."""
+    set_of, _, name = unit.partition(":")
+    listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    if set_of != FORM_UNIT:
+        of = row_table.legs_by_part(listed).get(name, [])
+        return [tests_of(of[0]), *(f"  {leg.name}: {leg.filter or 'every test'}" for leg in of)] if of else []
+    spaces = lane_graph.workspaces(tree)
+    lints = linted(tree, spaces)
+    package = name.rpartition(".")[0]
+    for root, space in sorted(spaces.items()):
+        keys = {k for k, p in space.packages.items() if p.member and p.name == package}
+        for form in (*forms_of(tree, spaces, root, keys, listed, root in lints)[2], *shipped_forms(tree, root, space)):
+            if form.unit_id() == unit:
+                return [form.command()]
+    return []
 
 
 def main(root: Path, span: str | None, paths: list[str], first: int | None = None, after: int | None = None,
@@ -2922,6 +2956,18 @@ def selftest() -> None:
         # Red if the forms of the tier, or a landing's, are held to a lint no lane asks for, or spared one.
         assert {(f.root, f.verb) for f in some} == {(r, "clippy" if r in lints else "check") for r in homes}, some
     assert ("x",) in {f.tokens for f in every_form(built)}
+    # Red if a unit named by a digest is not told by the command it builds, or a name the tree has no unit of by some command.
+    for form in every_form(built):
+        assert command_of(built, form.unit_id()) == [form.command()], form
+    rows = ["pe|hook|-default,@env:WZ_A=1,x|t::|", "pe|lane|@env:WZ_A=1,-default,x||", "pe|hook|x|t::|"]
+    legs_tree = MemoryTree({**trees, row_table.LEGS_TABLE: row_table.legs_text(rows)})
+    names = list(row_table.legs_by_part(row_table.legs(row_table.parse(row_table.legs_text(rows)))))
+    told = [command_of(legs_tree, f"C1bnl:{name}") for name in names]
+    of_pe, with_x = ["test", "--manifest-path", "crates/Cargo.toml", "-p", "pe"], ["--features", "x"]
+    assert [t[0].split() for t in told] == [["bx", "--", "env", "WZ_A=1", "cargo", *of_pe, "--no-default-features", *with_x],
+                                            ["bx", "--", "cargo", *of_pe, *with_x]], told
+    assert [line.rpartition(": ")[2] for line in told[0][1:]] == ["every test", "t::"], told
+    assert not any(command_of(legs_tree, gone) for gone in ("C1bnl:pe.000000000000", "form:pe.00000000", "form:gone.00000000", "C0"))
     # Red if a tree whose lints were not read asks less than a lane does.
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)

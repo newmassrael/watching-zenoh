@@ -1476,10 +1476,16 @@ admin-space = [
 # it holds, through queryables the ABI declares (`queryable`). Each query is told whom the key of
 # the link it came in on proved, so the verbs compile beside a secure channel alone (the session
 # core's `secure-channel`, which a TLS or QUIC feature turns on). wz's own, off everywhere else.
+# With `router` the node opens a session to a peer named by its zid too, and dials it again after
+# each loss: the peers it holds are driven from a periodic job (`ticker`, `shared-sinks`), and
+# dialled at the locators the router's graphs hold for them (`router-connect-reconcile`).
 session-close-ingress = [
     "std",
     "threads",
     "queryable",
+    "ticker",
+    "wz-capi-port/shared-sinks",
+    "wz-router-core?/router-connect-reconcile",
     "wz-session-core/session-close-ingress",
 ]
 # The admin space's metrics compressed as upstream's are, gzipped unless a GET states

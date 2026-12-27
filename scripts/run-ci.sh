@@ -416,6 +416,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/bash-floor.sh" 4 4 || exit 2
 SKIP_CODEGEN=0
 ONLY_LAYER=""
 RESUME=""
+_RUNCI_ARGV=("$@")
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-codegen) SKIP_CODEGEN=1; shift ;;
@@ -453,6 +454,13 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# ─── the night's audit ─────────────────────────────────────────────
+# A lane the night's plan drew runs under a tracer in this run's place, and what it read is held to
+# its key (scripts/lib/traced_lane.py). A lane that is not drawn asks nothing.
+if [[ -n "$ONLY_LAYER" && "${WZ_TRACED_UNITS:-}" == *"\"${GITHUB_JOB:-}/$ONLY_LAYER"[\"/]* ]]; then
+    exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/lib/traced_lane.py" --lane "$ONLY_LAYER" -- "$BASH" "$0" "${_RUNCI_ARGV[@]}"
+fi
 
 # ─── cwd discovery ─────────────────────────────────────────────────
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
@@ -1859,22 +1867,40 @@ _runci_legs_selftest() {
     } 2>&1 )"
     _rl_expect "a leg assigns the lane's variable" "seen=lane" "$_rl_out"
 
+    # Wait for a file another leg leaves; fail where it never comes. No case reads how long a leg took.
+    _rl_await() {
+        local turns=0
+        until [[ -e "$1" ]]; do
+            turns=$((turns + 1))
+            if (( turns > 1200 )); then
+                return 1
+            fi
+            sleep 0.05
+        done
+    }
+
     # At a width the ledger reads as the order written does: what each leg
     # printed in the order declared, the red leg named, its dependents skipped
     # in a chain, a leg's own redirection held, and the same count at the close.
+    # The slow leg ends after the quick one is said: a leg after that one starts once it was, and
+    # leaves what the slow one waits for.
     _rl_out="$( {
         _RUNCI_LEGS_LANE=""
+        _rl_marks="$(mktemp -d)" || exit 9
+        _rl_slow() { _rl_await "$_rl_marks/quick-said" && echo first; }
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 3 || exit 9
-        _runci_leg slow -- bash -c 'sleep 0.3; echo first'
+        _runci_leg slow -- _rl_slow
         _runci_leg quick -- echo second
         _runci_leg red -- false
         _runci_leg after-red --after red -- echo never
         _runci_leg after-skip --after after-red -- echo never
         _runci_leg after-slow --after slow -- echo third
         _runci_leg quiet -- echo hidden >/dev/null
+        _runci_leg after-quick --after quick -- touch "$_rl_marks/quick-said"
         _runci_legs_close
         echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        rm -rf "$_rl_marks"
     } 2>&1 )"
     _rl_expect "a leg at a width is said as it ends, before a slower one declared ahead of it" \
         "runci legs passed: FX quick" "${_rl_out%%$'\n'first*}"
@@ -1891,7 +1917,7 @@ _runci_legs_selftest() {
     _rl_refuse "a leg's own redirection holds at the close" "hidden" "$_rl_out"
     _rl_expect "the close at a width names the red and counts the skips" \
         "close=1 verdict=failed legs red; 2 skipped" "$_rl_out"
-    _rl_expect "and the legs that passed" "4 of 7 leg(s) passed" "$_rl_out"
+    _rl_expect "and the legs that passed" "5 of 8 leg(s) passed" "$_rl_out"
 
     # Two legs that each wait for the other's mark pass only when they run at
     # the same time: the width is a fact of the run and not only of its output.
@@ -1899,15 +1925,8 @@ _runci_legs_selftest() {
         _RUNCI_LEGS_LANE=""
         _rl_marks="$(mktemp -d)" || exit 9
         _rl_meet() {
-            local turns=0
             : >"$_rl_marks/$1"
-            until [[ -e "$_rl_marks/$2" ]]; do
-                turns=$((turns + 1))
-                if (( turns > 200 )); then
-                    return 1
-                fi
-                sleep 0.05
-            done
+            _rl_await "$_rl_marks/$2"
         }
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 2 || exit 9
@@ -4402,6 +4421,9 @@ layer_c0_test_discipline() {
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
+    # The run the audit reads: a drawn lane under the tracer, its verdict, and each unit it cannot measure
+    # named (docs/design/hosted-verdict-flow.md 2.7).
+    _runci_leg traced_lane.selftest --after lane_input_closure.selftest -- python3 -I scripts/lib/traced_lane.py --selftest
     # Layer Cmut's table (docs/mutation-testing.md): the gate's own fixtures, then its scopes and
     # rows. The mutants themselves run nightly; this is what a push can afford of them.
     _runci_leg mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --selftest
@@ -6835,7 +6857,7 @@ layer_c0det_python_selftest_determinism() {
 #
 # Every lane scripts/lib/lanes.toml declares has a digest at this tree, no presubmit lane is
 # opaque, and three planned changes move the lanes they may move and no other
-# (scripts/lib/lane_digest.py, `check`).
+# (scripts/lib/lane_digest_check.py).
 #
 # A lane of its own, judged by the change run (nightly.yml, `lane-digests`): as a leg of C0 it took
 # 1143 and 1291 s of the 1800 of `gate-provenance` (hosted runs 51349712913 and 51379115088), which
@@ -6844,7 +6866,7 @@ layer_c0det_python_selftest_determinism() {
 # table and the jobs (`lanes_gate.py`), both in C0.
 layer_c0ld_lane_digests() {
     _runci_legs_open C0ld || return 1
-    _runci_leg lane_digest -- python3 scripts/lib/lane_digest.py --check
+    _runci_leg lane_digest -- python3 scripts/lib/lane_digest_check.py --check
     _runci_legs_close
 }
 
@@ -10184,6 +10206,11 @@ layer_c1ay_cargo_test_router_hat() {
     wz_test_args wz-ap-demo peer_gateway_south_binary
     _runci_leg peer-gateway-south-binary -- _runci_guarded_test "C1AY peer_gateway_south_binary" \
         cargo test -p wz-ap-demo --features routing-peer,zenoh-config "${WZ_TEST_ARGS[@]}" --quiet
+    # The flag on a one-shot client, on each engine of the build: the node it dials is told where
+    # the client's rules put it.
+    wz_test_args wz-ap-demo client_partition_binary
+    _runci_leg client-partition-binary -- _runci_guarded_test "C1AY client_partition_binary" \
+        cargo test -p wz-ap-demo --features engine-coop,zenoh-config "${WZ_TEST_ARGS[@]}" --quiet
     # `--client-node`, the client that listens and dials (upstream's `start_client` binds its
     # listen endpoints before it connects): refused without a router to dial and beside `--peer`,
     # and bound when it has one.
@@ -10261,9 +10288,10 @@ layer_c1ay_cargo_test_router_hat() {
     # over a link in memory, the cooperative one's (`engine-coop`) in a simulated world under each
     # seed of the run. With them the roles behind a build feature, the survey the `scout` role asks
     # (`scouting-active`), and the `--coop-engine` single run's own meetings (`coop_demo`), whose
-    # late subscriber is given the cached history (`advanced`).
+    # late subscriber is given the cached history (`advanced`) and whose client keeps its south
+    # apart as `--gateway-south` says (`zenoh-config`, the reader of the flag).
     _runci_leg sessions-driver-roles -- _runci_guarded_test "C1AY sessions_driver roles" \
-        cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active \
+        cargo test -p wz-ap-demo --features engine-coop,advanced,group,scouting-active,zenoh-config \
         --bin wz-ap-demo "${WZ_TEST_TARGET[@]}" --no-fail-fast --quiet -- sessions_driver coop_demo::
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
@@ -14567,31 +14595,16 @@ _c1cn_stand_in_build() {
     }
 }
 
-# ─── Layer C1cn — every crate LINTS CLEAN behind its non-default ────
-#                 features
+# ─── Layer C1cn — the tests only a feature build reaches, and the ────
+#                 builds no clippy of a member makes
 #
-# R2133, unregistered open-debt item 176. C1cf's mirror: that lane asks whether
-# a crate survives its defaults being turned OFF, and nothing asked whether the
-# code behind a feature that is off BY DEFAULT is handed to rustc at all. It is
-# not — pre-push gate 3 is `cargo test -p <pkg>` with default features — so a
-# crate's non-default modules are not merely untested, they are never compiled.
-#
-# R2243 widened the verb from `cargo check` to `cargo clippy … -- -D warnings`
-# after measuring that the lint half of this blind spot cost FIVE of the eight
-# red jobs in run 33468082489, on two lines. The gate's own header carries the
-# measurement; nothing about the population or the tiers moved.
-#
-# The class has now fired THREE times at the same shape, twice at the same two
-# fixtures in `wz-ap-demo`:
-#   R2095 added `PeerOpts.offer` and missed the `cfg(all(test, routing-peer,
-#         quic))` fixtures; R2096 repaired it after the fact.
-#   R2112 added `PeerOpts.timestamping` and missed the SAME two; it was still
-#         broken when this lane was written, and this lane is what found it.
-#   y839  is the instance item 176 was filed on — a probe reported green
-#         because the dissector was never compiled.
-#
-# Like C1cf it is a LANE and not only a pre-push arm, for the same reason: a
-# changed-crate filter cannot see a crate broken by a change elsewhere.
+# Whether the code behind a feature that is off by default compiles, and lints
+# clean, is Layer C1bf's: it clippies every member with every target at its
+# largest feature sets. This layer held a clippy of each member with such a
+# feature too, each command one of C1bf's, and that was 1434 s of the 1625 s its
+# builds took on nightly run 52006432981. What is left here is what C1bf does not
+# answer: which test of that code no leg runs (the census), the facade's domain
+# bundles, the builds the lifecycle guard refuses, and the stand-in build.
 layer_c1cn_nondefault_features() {
     # Hosted CI shards what the crates hold (WZ_CENSUS_SHARD of WZ_CENSUS_SHARDS, see
     # nondefault-tests-census.sh); with the layer unsplit, the builds
@@ -14603,9 +14616,9 @@ layer_c1cn_nondefault_features() {
     # `census` runs the census slice and none of the builds, `builds` runs the
     # builds and no census, and unset (or `all`) is the layer as it always was,
     # with the builds in the last shard. The last shard read 1689 s of its 1800 s
-    # (93 percent) on run 40429162789 against 880 s for the first: the builds are
-    # about 1400 s of it and the census slice is the rest, so moving census
-    # positions between shards cannot balance them, and the builds get a job of
+    # (93 percent) on run 40429162789 against 880 s for the first: the builds were
+    # about 1400 s of it and the census slice the rest, so moving census
+    # positions between shards could not balance them, and the builds got a job of
     # their own. `join` runs the census's verdict alone, over the units the census
     # shards wrote and the names Layer C1bnl's shards listed, which the job gathered into
     # `WZ_CENSUS_JOIN_DIR`: no other part builds a leg, so none says which leg runs a test.
@@ -14627,10 +14640,7 @@ layer_c1cn_nondefault_features() {
             ;;
     esac
     _runci_legs_open C1cn || return 1
-    if [[ $_shard0 -eq 1 ]]; then
-        _runci_leg nondefault-features-gate -- bash scripts/lib/nondefault-features-gate.sh
-    fi
-    # R2156 (unregistered open-debt item 543) — the CENSUS half. The gate above
+    # R2156 (unregistered open-debt item 543) — the CENSUS half. Layer C1bf
     # asks whether feature-gated code COMPILES; the census asks whether anything RUNS
     # it, and refuses a test that only a feature build reaches when no leg runs
     # it and no SKIPS row excuses it by name. This leg lists what each crate holds and
@@ -14638,8 +14648,7 @@ layer_c1cn_nondefault_features() {
     # so the leg is named for what it judges.
     #
     # It lives here rather than in pre-push because it builds every crate twice
-    # (`-- --list` at default features and again at `--all-features`), which is
-    # the cost this lane is already paying on the check side.
+    # (`-- --list` at default features and again at `--all-features`).
     #
     # Its FIRST run put a number on what item 542 shipped without: 2519 tests in
     # 11 crates that only a feature build reaches, of which the table then ran
@@ -18138,6 +18147,9 @@ layer_c1st_abi_stamp() {
     # what the runs asked of the operating system to the manifest's own `requires` (every run asks
     # for it) and `may_require` (no run asks outside it), with nothing unclassified.
     _runci_leg facility-trace.selftest -- python3 scripts/lib/facility_trace.py --selftest
+    # The tracer the night's audit runs a drawn lane under (scripts/lib/traced_lane.py), on the one job
+    # that has strace for a reason of its own: its verdicts are Layer C0's, over runs it makes up.
+    _runci_leg traced-lane.probe -- python3 -I scripts/lib/traced_lane.py --probe
     # The package above is the defconfigs', whose libraries leave off the doors the drivers state a
     # configuration's requirement through, so its runs are held to the build's bound alone. The
     # same libraries built with those doors (`device-requires`, `config-verdict`) are packaged
@@ -24133,7 +24145,9 @@ layer_z_zenohd_interop() {
     # run 44165924219 was the first to reach the leg since). Additive: the flag
     # it reads, `--stats-filters`, is absent from every other leg's argv. Both
     # restatements carry it.
-    _runci_leg demo.full -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress --quiet
+    # `engine-coop` is what the group-membership legs' cooperative forms read
+    # (`--coop-engine`); it changes no run without that flag. Both restatements carry it.
+    _runci_leg demo.full -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress,engine-coop --quiet
     # R311y442 review (REVIEWER 3, finding 3) added a clippy of the demo's
     # `advanced` arm right here, closing the `-D warnings` hole R311y433 closed
     # for transport-lowlatency and session-extcompression. R311y443-review
@@ -24356,7 +24370,7 @@ layer_z_zenohd_interop() {
     # carry it. `routing-routes` likewise, for the reason at the opening build.
     # D17 adds `session-close-ingress`: the heap peer hosts the lifecycle queries whose sealed
     # commands the leg after Zcmd sends through zenohd. Both restatements carry it.
-    _runci_leg demo.full-rebuilt -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress --quiet
+    _runci_leg demo.full-rebuilt -- _z_in_crates cargo build -p wz-ap-demo --features ws,unixsock,tls,quic,quic-datagram,udp-reliable,routing-router,routing-routes,router-hat-router,router-connect-reconcile,router-multicast-faces,routing-token-tables,namespace,transport-qos,time-hlc,transport-lowlatency,session-extcompression,session-extshm,transport-link-unixpipe,vsock,advanced,group,locator-iface,routing-peer,routing-interest-pending-gc,transport-multilink,transport-stats,zenoh-config,session-close-ingress,engine-coop --quiet
     # R311y435 — wz COMPOSED lowlatency x compression cross-impl: the measurement
     # R311y434 explicitly did NOT claim ("no leg dials zenohd with both modes,
     # because the demo cannot stage both offers"). The offer-SET widening of
@@ -25789,7 +25803,7 @@ layer_e4_router_reject() {
 # R311y447-review named the gap after R311y447 widened it by a field
 # (`recovery_periodic_ms`, which reached no gate at all).
 #
-# Needs the DEFAULT binary, hence its own lane immediately after E4's rebuild --
+# Needs a binary without the two features, hence its own lane after E4's rebuild --
 # on an `advanced` build all three tests fail (measured). Self-contained wz<->wz
 # (a second wz-ap-demo --listen is the peer), so there is no external prereq to
 # SKIP on and this is a hard gate.
@@ -25803,7 +25817,8 @@ layer_e4i_demo_inert_flags() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E4i || return 1
-    _runci_leg demo -- _e4i_cargo build -p wz-ap-demo --quiet
+    # `engine-coop` for the legs' runs under `--coop-engine`; it brings neither feature.
+    _runci_leg demo -- _e4i_cargo build -p wz-ap-demo --features engine-coop --quiet
     wz_test_args wz-integration-tests wz_ap_demo_inert_flags
     _runci_leg inert-flags --after demo -- _runci_guarded_test E4i cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1

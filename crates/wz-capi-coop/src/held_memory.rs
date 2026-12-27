@@ -52,10 +52,7 @@ const fn table_names(count: RowCount) -> (&'static CStr, &'static CStr) {
             c"write filters",
             c"MAX_PUBLISHERS + MAX_QUERIERS + MAX_MATCHING_LISTENERS",
         ),
-        RowCount::PendingGets => (
-            c"pending queries",
-            c"MAX_PENDING_QUERIES + MAX_PENDING_LIVELINESS_GETS",
-        ),
+        RowCount::PendingGets => (c"pending queries", c"MAX_PENDING_QUERIES"),
         RowCount::HeldReplies => (c"held replies", c"MAX_PENDING_REPLIES"),
         RowCount::DeclWatchers => (c"declaration watchers", c"MAX_DECL_OBSERVERS"),
         _ => (c"other rows", c""),

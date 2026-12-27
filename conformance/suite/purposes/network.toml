@@ -522,6 +522,32 @@ when = "The UT undeclares the subscriber; the LT sends a Request on e/f with req
 then = "Before the ResponseFinal of request id 8 the LT reads a Declare of the undeclaration of the id the subscriber was declared under, without an interest id."
 
 [[purpose]]
+id = "TP-INT-6"
+asks = [
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, answers with a Declare for each declaration of the kinds the Interest asks for"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a queryable on a/b and a subscriber on a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for queryables alone, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the queryable on a/b and none of a subscriber, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-7"
+asks = [
+    { of = "B-INT-4", words = ["A node aggregates its replies to an Interest whose option A is set"] },
+    { of = "B-INT-1", words = ["bit 7 A (aggregate the replies)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared subscribers on a/b and a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for subscribers, with the option A set and interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of a subscriber, on a/**, then the final declaration."
+
+[[purpose]]
 id = "TP-KE-1"
 asks = [
     { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },
@@ -630,3 +656,39 @@ primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared a subscriber on b/*, and lt1 one on b/x."
 when = "lt1 sends an Interest of mode current and future for the subscribers that match b/**."
 then = "lt1 reads the declaration of a subscriber on b/* with the id of its Interest, and none of one on b/x, before the final declaration of that id."
+
+[[purpose]]
+id = "TP-ROUTE-8"
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends a Request on to the faces of the queryables whose key expression intersects the Request's, as its target says:", "or the best matching one (best matching)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["a Request without the target extension is best matching"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a queryable on q/*, complete, and a subscriber on b/*."
+when = "lt1 sends a Request on q/1 without the target extension, which the one of lt2 and lt3 that reads it answers with one Response and its ResponseFinal; once it has ended, lt1 sends a Push on b/x."
+then = "One of lt2 and lt3 reads the Request, once; lt1 reads the Response, then the ResponseFinal of its request id; and both read the Push on b/x, with no Request before it at the other."
+
+[[purpose]]
+id = "TP-ROUTE-9"
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the subscribers that match b/**, and read the final declaration that ends the answer."
+when = "lt2 declares a subscriber on b/* and, once lt1 has read the declaration of it, undeclares it."
+then = "lt1 reads a declaration of a subscriber on b/* and then the undeclaration of its id, each without an interest id."
+
+[[purpose]]
+id = "TP-ROUTE-10"
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... by B-INT-2"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables), bit 3 T (tokens)"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x."
+when = "lt1 sends an Interest of mode current and future for the queryables and the tokens that match b/**."
+then = "lt1 reads one declaration of a queryable and one of a token on b/x, each with the id of its Interest, before the final declaration of that id."
