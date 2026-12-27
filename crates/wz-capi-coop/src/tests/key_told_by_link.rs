@@ -171,7 +171,9 @@ pub(super) fn publishes(listener: &IpEngine, key: &str) -> wz_capi_port::FilterI
             key,
             super::filter_key(None),
             wz_session_core::link_restriction::EntityLinks::ANY,
-            super::publisher_ask(super::levels_to(Locality::Remote), true),
+            wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                &mut super::publisher_ask(super::levels_to(Locality::Remote), true),
+            ),
         )
         .expect("a session with ids left declares")
         .0

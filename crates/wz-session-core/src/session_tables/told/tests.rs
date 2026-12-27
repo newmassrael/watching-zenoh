@@ -1305,7 +1305,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 #[test]
 #[cfg(feature = "declare-subscriber")]
 fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
-    use crate::session_tables::{FilterAsk, FilterNumber};
+    use crate::session_tables::own_key::{Asking, FilterAsk};
 
     let mut tables = faces_up();
     let key = declare_key(&mut tables, "demo/read");
@@ -1319,26 +1319,11 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
             0,
         )
         .expect("a row");
-    let quiet = FilterAsk {
-        plane: Plane::Subscribers,
-        key: "demo/read/quiet",
-        count_local: false,
-        count_peers: true,
-        schema: None,
-        entity: 0,
-        word: 0,
-        timeout_ms: 0,
-        #[cfg(feature = "publish-statements")]
-        node: None,
-        #[cfg(feature = "alloc")]
-        plain: false,
-    };
     let quiet = tables
         .put_filter(
-            &quiet,
-            FilterNumber::Names,
+            "demo/read/quiet",
             KeyForm::default(),
-            crate::session_tables::FilterOwner::Entity,
+            &FilterAsk::new(Plane::Subscribers, 0, Asking::Never),
             RowLinks::ANY,
         )
         .map(Declared::entity)

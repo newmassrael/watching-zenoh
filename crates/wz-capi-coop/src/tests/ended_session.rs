@@ -604,7 +604,9 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
                 "demo/ended/p",
                 super::filter_key(None),
                 wz_session_core::link_restriction::EntityLinks::ANY,
-                super::publisher_ask(super::levels_to(Locality::Remote), false),
+                wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                    &mut super::publisher_ask(super::levels_to(Locality::Remote), false),
+                ),
             )
             .expect("declared");
         end_by_a_step(&sim, router, &engine);

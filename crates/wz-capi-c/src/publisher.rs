@@ -44,7 +44,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishEncoding, PublishOptions, QosLevels};
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_tables::own_key::{Asking, KeyStated, OwnPrefix, RowAsk};
+use wz_session_core::session_tables::own_key::{Asking, FilterAsk, KeyStated, OwnPrefix, RowAsk};
 use wz_session_core::session_tables::{FilterFacts, KeyLoan, Plane, KEY_LOAN_WORDS};
 
 use crate::abi::{
@@ -999,6 +999,9 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             Asking::Never
         };
+        let mut filter = FilterAsk::new(Plane::Subscribers, word, asks);
+        filter.schema = encoding.and_then(|encoding| encoding.schema);
+        filter.plain = plain;
         let declared = engine.declare_row(
             ke,
             KeyStated {
@@ -1011,16 +1014,7 @@ pub(crate) unsafe fn declare_publisher_stated(
                 owner: core::ptr::null(),
             },
             links,
-            RowAsk::WriteFilter {
-                plane: Plane::Subscribers,
-                word,
-                timeout_ms: 0,
-                node: None,
-                aggregate: false,
-                asks,
-                schema: encoding.and_then(|encoding| encoding.schema),
-                plain,
-            },
+            RowAsk::WriteFilter(&mut filter),
         );
         let (row, loan) = match declared {
             Ok(declared) => declared,

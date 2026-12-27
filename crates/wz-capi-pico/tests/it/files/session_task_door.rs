@@ -627,8 +627,8 @@ mod link_activation {
     }
 
     /// Links that do not come up close the session, whoever steps it, and its state says what the
-    /// open would have answered: the program's run answers the session closed, and the start of the
-    /// library's task, which waits for no link, answers that it started. Turned red by a refusal
+    /// open would have answered: the program's run answers it too, and the start of the library's
+    /// task, which waits for no link, answers that it started. Turned red by a refusal
     /// told nowhere, or by an open that waits for the links. The CONTROL is `at-open`, whose open
     /// answers the refusal.
     #[cfg(feature = "unstable-api")]
@@ -646,9 +646,7 @@ mod link_activation {
                 assert_ne!(refused, Z_OK, "CONTROL: the open reached nobody");
                 z_session_drop(z_session_move(&mut opened));
             }
-            #[cfg(feature = "session-state")]
             let (refused, mut opened) = dial_without_task(&nobody, c"at-open", once);
-            #[cfg(feature = "session-state")]
             z_session_drop(z_session_move(&mut opened));
 
             // The program's run.
@@ -663,7 +661,8 @@ mod link_activation {
             assert_eq!(zext_session_task_arm(z_session_loan(&run), 0), Z_OK);
             assert_eq!(
                 zext_session_task_run(z_session_loan(&run), 0),
-                Z_ERR_SESSION_CLOSED
+                refused,
+                "the run answers as the open would have"
             );
             assert_eq!(
                 zext_session_task_arm(z_session_loan(&run), 0),
