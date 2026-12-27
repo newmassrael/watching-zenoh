@@ -69,9 +69,16 @@ is selected by its own source alone, as before.
 
 A module with no table is asked where a module it imports by name changes, one step up and no further: f4c0d61a446 took
 an attribute from a class of `gate_ledger.py`, a class of `dll_lanes.py` stood on that one, and only the selftest of
-`dll_lanes.py` said so, in Layer C0 after the landing (`importers`). Of the 354 items that changed a module in the three days to
-2026-12-27, half would have asked for 5 more selftests or fewer and the widest for 191; by the seconds each took a hosted
-runner, eight at once end within 6 s, and within 21 s at the widest. Those are the selftests that are a leg of the static gates' lane (Layer
+`dll_lanes.py` said so, in Layer C0 after the landing (`importers`). It is asked where a name it says of that module moved: one
+whose top-level statement says another thing than at the range's start, a comment aside, or uses a name that moved, to the end
+(`moved_names`). What cannot be told by names is asked: an importer that hands the module on (`getattr`, a value, a star), asks
+where its file is or does not parse, and every importer of a module that is new, gone, or changed in a statement that gives no
+name a value. Of those that say a moved name only in what they do as a program, as every tool starts under `tool_memory`, one is asked for
+all.
+
+Of the 345 items that changed a module in the three days to 2026-12-27, half would have asked for one selftest and the
+widest for 34; by the seconds each took a hosted runner, eight at once end within 2 s, and within 12 s at the widest.
+Choosing them took a second for half and 15 s at the widest. They are the selftests that are a leg of the static gates' lane (Layer
 C0), which build nothing, less the thirteen of `LONG`, which take longer than all the others together; a line names those left out.
 
 ## A declaration is measured, not believed (`--check`)
