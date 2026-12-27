@@ -379,6 +379,7 @@ fn listing_and_preparing_every_case_opens_nothing() {
         (IUT_LOCATORS, link.as_str()),
         (GROUP_LOCATOR, group.as_str()),
         (GROUP_INTERFACE, "127.0.0.1"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
     ]
     .map(|(item, answer)| (item.to_string(), answer.to_string()))
     .into();
