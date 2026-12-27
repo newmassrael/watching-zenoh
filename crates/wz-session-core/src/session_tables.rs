@@ -8938,11 +8938,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let ending = self.ending;
         let row = self.kept_pending_get_mut(handle)?;
         let stands = row.fate() == GetFate::Standing;
-        let reads_end = match settle {
+        // The face whose leg ends, and whether all it owes does.
+        let (at, whole) = match settle {
             // A loss takes the face's bit whatever the get's end, so the face that takes the place
             // next is owed nothing of it.
-            LegSettle::Lost { at } => row.owed.take(at) > 0 && stands,
-            _ if !stands => false,
+            LegSettle::Lost { at } => (Some(at), true),
+            _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
                 return Some(LegEnded::Owed);
@@ -8953,11 +8954,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             LegSettle::TakeBack { links } => {
                 row.owed.take_links(links);
-                true
+                (None, true)
             }
-            LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
+            LegSettle::Final { at, member } if row.answered_by(member) => (Some(at), false),
+            LegSettle::Final { .. } => return None,
         };
-        if !reads_end {
+        if at.is_some_and(|at| !row.owed.end(at, whole)) || !stands {
             return None;
         }
         if !row.owed.is_empty() {
@@ -9034,7 +9036,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
-    /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
+    /// when that face owes it one ([`crate::get_legs::LegColumn::end`]), a group's member taking
     /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
     /// [`Self::settle_leg`]'s [`LegSettle::Final`].
@@ -9056,7 +9058,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes
-    /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
+    /// ends what it owed ([`crate::get_legs::LegColumn::end`]: a link's one leg, a group's own
     /// count), the last ending a get answered, and no get keeps its bit, standing or ended
     /// ([`LegSettle::Lost`]).
     pub fn lose_face_legs(&mut self, at: usize) {

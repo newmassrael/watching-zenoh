@@ -38,19 +38,34 @@ pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
 }
 
 /// The Finals the members of the group at `place` still owe a get: none for an entry no group
-/// holds, so zero bytes are a column that owes nothing.
+/// holds, so zero bytes are a column that owes nothing. The entries that owe lie together at the front
+/// of the column's, so a get asked of no group reads the first alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GroupFinals {
     place: u16,
     finals: u16,
 }
 
-/// The count of the group at place `at` among `groups`, while it owes Finals.
-fn group_among(groups: &mut [GroupFinals], at: usize) -> Option<&mut GroupFinals> {
+/// Where the count of the group at place `at` lies among `groups`, while it owes Finals.
+fn group_among(groups: &[GroupFinals], at: usize) -> Option<usize> {
     let place = u16::try_from(at).ok()?;
     groups
-        .iter_mut()
-        .find(|group| group.finals > 0 && group.place == place)
+        .iter()
+        .take_while(|group| group.finals > 0)
+        .position(|group| group.place == place)
+}
+
+/// The count at `gone` of `groups` ends, and those behind it move up.
+fn end_group(groups: &mut [GroupFinals], gone: usize) {
+    for at in gone..groups.len() {
+        let next = groups.get(at.wrapping_add(1)).copied().unwrap_or_default();
+        if let Some(group) = groups.get_mut(at) {
+            *group = next;
+        }
+        if next.finals == 0 {
+            return;
+        }
+    }
 }
 
 impl<const WORDS: usize, const GROUPS: usize> Default for OwedLegs<WORDS, GROUPS> {
@@ -79,11 +94,6 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     /// Set the bit of place `at`: whether it was clear and could be set.
     fn set(&mut self, at: usize) -> bool {
         set_bit(rows_of_mut(&mut self.owed), at)
-    }
-
-    /// Clear the bit of place `at`: whether it was set.
-    fn clear(&mut self, at: usize) -> bool {
-        clear_bit(rows_of_mut(&mut self.owed), at)
     }
 
     /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
@@ -116,12 +126,10 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
     pub fn group_finals(&self, at: usize) -> u16 {
-        u16::try_from(at).map_or(0, |place| {
-            rows_of(&self.groups)
-                .iter()
-                .find(|group| group.finals > 0 && group.place == place)
-                .map_or(0, |group| group.finals)
-        })
+        let groups = rows_of(&self.groups);
+        group_among(groups, at)
+            .and_then(|group| groups.get(group))
+            .map_or(0, |group| group.finals)
     }
 
     /// The words of the column's places, a bit for each place owing.
@@ -362,15 +370,11 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// group's whole count among it: the legs a get's issue sent to nobody, in one write.
     fn take_links(&mut self, links: &[u64]);
 
-    /// A Final came from the face at place `at`: whether it ends one of the get's legs. A link's
-    /// clears its bit; a group member's takes one from its group's count, the bit clearing at the
-    /// last. A face that owes nothing ends none.
-    fn answer(&mut self, at: usize) -> bool;
-
-    /// The face at place `at` owes the get nothing from now on: its leg was not sent, or the face
-    /// was lost or left. The legs it still owed: a link's one, a group's remaining count, none for
-    /// a face that owed nothing.
-    fn take(&mut self, at: usize) -> u16;
+    /// The face at place `at` owes the get one Final less, or with `whole` nothing from now on: a
+    /// Final came from it, or it was lost. Whether it owed one. A link's leg clears its bit; a group
+    /// member's Final takes one from its group's count, the bit clearing at the last, and a group's
+    /// loss its whole count.
+    fn end(&mut self, at: usize, whole: bool) -> bool;
 }
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
@@ -389,9 +393,6 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
             LegOwes::Members(0) => None,
             LegOwes::Members(members) => {
                 let place = u16::try_from(at).ok()?;
-                if self.owes(at) {
-                    return None;
-                }
                 let free = rows_of(&self.groups)
                     .iter()
                     .position(|group| group.finals == 0)?;
@@ -415,14 +416,23 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
     }
 
     fn take_links(&mut self, links: &[u64]) {
-        let mut from = 0;
-        while let Some(at) = first_bit_from(links, from) {
-            from = at.saturating_add(1);
-            let _ = self.take(at);
+        for (word, taken) in rows_of_mut(&mut self.owed).iter_mut().zip(links) {
+            *word &= !taken;
+        }
+        let groups = rows_of_mut(&mut self.groups);
+        let mut at = 0;
+        while let Some(group) = groups.get(at).filter(|group| group.finals > 0) {
+            let taken = owed_bit(usize::from(group.place))
+                .is_some_and(|(word, bit)| links.get(word).is_some_and(|taken| taken & bit != 0));
+            if taken {
+                end_group(groups, at);
+            } else {
+                at = at.wrapping_add(1);
+            }
         }
     }
 
-    fn answer(&mut self, at: usize) -> bool {
+    fn end(&mut self, at: usize, whole: bool) -> bool {
         // Every Final of every get comes through here, so its word is found once, for the test of
         // its bit and the clear.
         let Some((word, bit)) = owed_bit(at) else {
@@ -436,23 +446,17 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
             return false;
         };
         if let Some(group) = group_among(groups, at) {
-            group.finals = group.finals.saturating_sub(1);
-            if group.finals > 0 {
+            if let Some(group) = groups
+                .get_mut(group)
+                .filter(|group| !whole && group.finals > 1)
+            {
+                group.finals = group.finals.wrapping_sub(1);
                 return true;
             }
+            end_group(groups, group);
         }
         *owed &= !bit;
         true
-    }
-
-    fn take(&mut self, at: usize) -> u16 {
-        if !self.clear(at) {
-            return 0;
-        }
-        match group_among(rows_of_mut(&mut self.groups), at) {
-            Some(group) => core::mem::take(&mut group.finals),
-            None => 1,
-        }
     }
 }
 
