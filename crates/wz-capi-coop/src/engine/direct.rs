@@ -17678,7 +17678,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Ask for the room of the link the query `row` names came by, for a program that goes on with its
     /// answer: whether it will be told (`Self::room_asked`), once the link's next look sent what it
-    /// was owed before. Not where the link's wait for room is spent, nor for a query no link brought.
+    /// was owed before. Not where the link's wait for room is spent or the link is gone, nor for a query
+    /// no link brought.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn ask_room(&self, row: wz_capi_port::QueryRow) -> bool {
         let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
@@ -17700,13 +17701,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|face| face.words.owes.asks_room())
     }
 
-    /// The face at the place the query `row` names came by.
+    /// The face whose link the query `row` names came by: `None` once that link is gone, and for a
+    /// query of a group.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     fn face_answered(&self, row: wz_capi_port::QueryRow) -> Option<&DirectFace<L, C, Abi>> {
         let at = self
             .plane
             .with_holds(|holds| holds.place_of(row.generation, row.rid))?;
-        self.direct.get(at)
+        let face = self.direct.get(at)?;
+        (face.generation() == row.generation).then_some(face)
     }
 
     /// Hold the reply of `parts` to the query `to` names, written over `actions` as `sent` says,

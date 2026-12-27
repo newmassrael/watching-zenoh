@@ -299,16 +299,19 @@ fn queries_that_come_while_a_long_answer_goes_on_wait_for_their_turn() {
         let third = ask(&pair.asker);
         pair.world.for_ms(50);
         pair.record(FRAMES);
-        let of = |asked: &Mutex<Asked>| {
-            let asked = asked.lock().unwrap();
-            (asked.bytes.len(), asked.done)
-        };
-        pair.trickle("the first answer", || of(&first).1);
+        let came = |asked: &Mutex<Asked>| asked.lock().unwrap().bytes.len();
+        // One write a turn is taken, on either link, so what came is what was sent till then.
+        pair.trickle("the first answer", || came(&first) >= FRAMES * FRAME_BYTES);
         assert!(first.lock().unwrap().bytes == joined(0..FRAMES), "CONTROL");
-        assert!(!of(&second).1, "the second is behind the first");
-        pair.trickle("the second answer", || of(&second).1);
-        assert!(!of(&third).1, "the third is behind the second");
-        pair.trickle("the third answer", || of(&third).1);
+        assert_eq!(came(&second), 0, "the second is behind the first");
+        pair.trickle("the second answer", || {
+            came(&second) >= FRAMES * FRAME_BYTES
+        });
+        assert_eq!(came(&third), 0, "the third is behind the second");
+        pair.trickle("the three finals", || {
+            let mut asked = [&first, &second, &third].into_iter();
+            asked.all(|asked| asked.lock().unwrap().done)
+        });
         // The oldest frame of the first instance gave its place to the new one.
         let ring = joined(1..FRAMES + 1);
         for asked in [&second, &third] {
