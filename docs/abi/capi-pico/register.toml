@@ -3035,6 +3035,30 @@ Z_EINVAL (-75) for a loan of no session, as zp_start_read_task does; it answered
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises 0 for a task that started, and a program that reads 0 waits for a session nothing reads.
 '''
 
+[[revision]]
+revision = 163
+major = 1
+records = ["listen-keys-behind"]
+summary = '''
+Under the policy `listen-in-background` `on` a peer or a router whose config states no listen key
+opens with no listener where its port is held, and listens on it again behind the open, as it dials an
+endpoint again whose dial was refused. Until now z_open failed with
+ZEXT_ERR_TRANSPORT_OPEN_FAILED. A stated key is read as stated: a listener or an endpoint stated
+required (`exit_on_failure` `true`) with no timeout stated is tried once and fails the open, where a
+required endpoint was dialled without end in the call. With the policy `off`, its value where a program
+states none, and for a client, every key means what it did.
+
+Of a session whose open returned before its links (`link-activation` `at-first-run`) and whose links
+did not come up, zext_session_step, zext_session_task_run, zp_read, zp_send_keep_alive and zp_send_join
+answer the code z_open would have, where they answered ZEXT_ERR_SESSION_CLOSED or
+_Z_ERR_TRANSPORT_NOT_AVAILABLE. Any other closed session answers as it did.
+A change of meaning, approved by the owner, 2026-12-26: a peer told to go on with its listeners behind its open had one reading of the unstated connect keys
+and another of the unstated listen keys, so it failed on the port the policy says it may wait for; and
+a program whose open answered Z_OK was told of the failed links by no call it makes but the state's.
+The owner's words are that the public ABI is put right at all times, with no release note: existing
+functions are corrected to the right behaviour without asking each time. It adds no function.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
