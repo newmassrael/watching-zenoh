@@ -6,13 +6,18 @@
 //! while the one on another key does. The count of samples is read once the denied put's own
 //! session has gone down, which the peer tells after everything that session sent.
 
-use wz_integration_tests::common::{run_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+};
 
 // wz-proves: access-acl pico->wz
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put CLI); Layer E6 runs via --ignored"]
 fn wz_peer_acl_denies_pico_zput_to_denied_keyexpr() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
+        &demo,
         "acl-peer",
         &["--subscribe", "**", "--acl-deny", "secret/**"],
         tempfile::tempfile().expect("a log file"),

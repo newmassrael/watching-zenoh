@@ -6,10 +6,12 @@
 //! is not the rule's.
 //!
 //! The rule's interval is ten times what the whole burst takes at `z_pub`'s own pace of one put a
-//! second (`vendor/zenoh-pico/examples/unix/c11/z_pub.c`), so which puts are due does not hang on
-//! how fast the machine is.
+//! second (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `z_sleep_s(1);`), so which puts are due
+//! does not hang on how fast the machine is.
 
-use wz_integration_tests::common::{run_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+};
 
 /// How many puts the burst is.
 const BURST: u32 = 3;
@@ -18,8 +20,11 @@ const BURST: u32 = 3;
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put/z_pub CLIs); Layer E6 runs via --ignored"]
 fn wz_peer_downsamples_a_pico_put_burst_to_the_rule_interval() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let hz = (1.0 / f64::from(10 * BURST)).to_string();
     let mut peer = MeshNode::spawn(
+        &demo,
         "downsample-peer",
         &[
             "--subscribe",

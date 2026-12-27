@@ -4289,17 +4289,13 @@ pub mod common {
     }
 
     impl MeshNode {
-        /// Start one given `args` beside its role, its log in `log`, and wait until it listens.
-        pub fn spawn(label: &str, args: &[&str], log: File) -> Self {
+        /// Start one of `demo` ([`mesh_node_binary`], which the test resolves and checks itself)
+        /// given `args` beside its role, its log in `log`, and wait until it listens.
+        pub fn spawn(demo: &std::path::Path, label: &str, args: &[&str], log: File) -> Self {
             let mut all = vec![COOP_ENGINE, "--peer", "127.0.0.1:0"];
             all.extend_from_slice(args);
-            let (guard, log, port) = spawn_on_ephemeral_port(
-                &mesh_node_binary(),
-                &all,
-                "peer: listening on 127.0.0.1:",
-                label,
-                log,
-            );
+            let (guard, log, port) =
+                spawn_on_ephemeral_port(demo, &all, "peer: listening on 127.0.0.1:", label, log);
             MeshNode {
                 label: label.to_owned(),
                 guard,

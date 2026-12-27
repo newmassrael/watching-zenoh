@@ -5,13 +5,18 @@
 //! node is told to listen on an address without a scheme, and zenoh-pico's `z_get` reads
 //! `tcp/<address>` in its admin space, so the scheme is not what the node was given.
 
-use wz_integration_tests::common::{run_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+};
 
 // wz-proves: locator-tcp wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,adminspace-introspection-handlers,engine-coop + zenoh-pico z_get CLI); Layer E6b runs via --ignored"]
 fn wz_peer_locator_render_decoded_by_pico_z_get() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
+        &demo,
         "locator-peer",
         &["--config-queryable"],
         tempfile::tempfile().expect("a log file"),

@@ -6,21 +6,27 @@
 //! of its attachment are what puts it over (upstream `net/routing/interceptor/low_pass.rs`), and a
 //! plain `z_put` inside the budget is let through.
 
-use wz_integration_tests::common::{run_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+};
 
 /// The value `z_pub_attachment` is given.
 const ATT_VALUE: &str = "att-put";
 
-/// What it prepends to the value (`"[%4d] %s"` in
-/// `vendor/zenoh-pico/examples/unix/c11/z_pub_attachment.c`) on its first put.
+/// What it prepends to the value on its first put
+/// (`vendor/zenoh-pico/examples/unix/c11/z_pub_attachment.c` @
+/// `snprintf(buf, sizeof(buf), "[%4d] %s", idx, value);`).
 const PICO_PUB_PREFIX: &str = "[   0] ";
 
 // wz-proves: access-quota pico->wz
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_put/z_pub_attachment CLIs); Layer E6 runs via --ignored"]
 fn wz_peer_low_pass_counts_a_pico_attachment_toward_the_budget() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let budget = PICO_PUB_PREFIX.len() + ATT_VALUE.len();
     let mut peer = MeshNode::spawn(
+        &demo,
         "low-pass-peer",
         &["--subscribe", "**", "--max-payload", &budget.to_string()],
         tempfile::tempfile().expect("a log file"),

@@ -6,13 +6,18 @@
 //! decodes no reply before it. The same get of a peer that grants it is
 //! `wz_peer_adminspace_decoded_by_pico_z_get`.
 
-use wz_integration_tests::common::{run_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, run_pico_client, MeshNode,
+};
 
 // wz-proves: adminspace-read wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,adminspace-read,engine-coop + zenoh-pico z_get CLI); Layer E6g runs via --ignored"]
 fn wz_peer_adminspace_read_deny_seen_by_pico_z_get() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let mut peer = MeshNode::spawn(
+        &demo,
         "denying-peer",
         &["--config-queryable", "--no-admin-read"],
         tempfile::tempfile().expect("a log file"),

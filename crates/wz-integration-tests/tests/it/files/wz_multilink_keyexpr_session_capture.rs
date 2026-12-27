@@ -51,7 +51,9 @@ use std::time::{Duration, Instant};
 
 use wz_capture::agg::UnresolvedCause;
 use wz_capture::Dissection;
-use wz_integration_tests::common::MeshNode;
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, MeshNode,
+};
 use wz_integration_tests::wire_tap::{synthesise_packets, tap_proxy, Recording, Side};
 
 /// The two synthesised port pairs, one per link.
@@ -99,7 +101,10 @@ fn both_directions(recording: &Recording, budget: Duration) -> bool {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features transport-multilink,engine-coop); run-ci Layer E6c runs it via --ignored"]
 fn wz_peer_multilink_capture_is_one_keyexpr_id_space() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let mut subscriber = MeshNode::spawn(
+        &demo,
         "peer-B",
         &["--subscribe", "demo/mesh", "--max-links", "2"],
         tempfile::tempfile().expect("a log file"),
@@ -110,6 +115,7 @@ fn wz_peer_multilink_capture_is_one_keyexpr_id_space() {
     let (tap_two_port, tap_two) = tap_proxy(subscriber.port);
     let dial_both = format!("127.0.0.1:{tap_one_port},127.0.0.1:{tap_two_port}");
     let publisher = MeshNode::spawn(
+        &demo,
         "peer-A",
         &[
             "--connect",

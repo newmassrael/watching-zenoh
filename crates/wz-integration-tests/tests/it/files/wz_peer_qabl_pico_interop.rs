@@ -4,7 +4,10 @@
 //! A query of a foreign client crosses two peers to a foreign queryable and its reply comes back:
 //! zenoh-pico's `z_queryable` is a client of one peer and its `z_querier` a client of the other.
 
-use wz_integration_tests::common::{read_captured, start_pico_client, MeshNode};
+use wz_integration_tests::common::{
+    assert_demo_binary_newer_than_sources, mesh_node_binary, read_captured, start_pico_client,
+    MeshNode,
+};
 
 // wz-proves: routing-peer wz->pico partial
 // wz-proves: codec-request pico->wz
@@ -17,9 +20,12 @@ use wz_integration_tests::common::{read_captured, start_pico_client, MeshNode};
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_queryable/z_querier); Layer E6 runs via --ignored"]
 fn wz_peer_hosts_a_pico_client_queryable_across_the_mesh() {
+    let demo = mesh_node_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let log = || tempfile::tempfile().expect("a log file");
-    let answering = MeshNode::spawn("the queryable's peer", &[], log());
+    let answering = MeshNode::spawn(&demo, "the queryable's peer", &[], log());
     let asking = MeshNode::spawn(
+        &demo,
         "the querier's peer",
         &["--connect", &answering.addr()],
         log(),
