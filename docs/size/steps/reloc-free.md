@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-21)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF5)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1527,12 +1527,23 @@ the whole line is gone.
 - **OD-19, the assembly's two halves run one after the other.** The config's half makes the
   engine's input and the links' parts in the open's room and returns; the engine's half prepares
   the session and makes its handle. The open's deepest chain in one thread is 3,144 B (M) with
-  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E).
+  `assemble_read`'s 1,328 under `prepare_over`'s 832, and about 2,216 without it (E). Built:
+  `state_open` writes what the session is made of in the room (`OpenStated`), and
+  `assemble_stated` prepares the engine and makes the handle. `assemble_read` is gone. The room
+  is the open's own and lies where the first link's buffer will, so no memory is added.
 - **OD-20, one loop over the document's one table.** The table names what each member is read into,
   but eight members open their own object, find their own names and step over their own commas. A
   row of the table says the value's form and its place, and one loop writes it there. The document
   is 240 code lines of a first session's prepare under a profile (M), about 111 so (E). The grammar
   and the refusals stay.
+- **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
+  by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
+  text was read twice. One loop now asks before each value whether the text is the last row's: it
+  steps over it by its bytes, or reads from there token by token. The row (168 B) lies once in the
+  reader's frame and is lent to its taker, where it lay about five times: `read_more_rows` 1,088 B
+  (M) to about 480 (E). The room a name is unescaped into goes from the frames of the walk, which
+  nests, to the look-up's: about 140 B over two levels (E). The deepest chain of a first session's
+  open in one thread, 3,336 B (M, `9d21e0ae7d4`), is owed below 2,824.
 
 ### 7.4 The rest of the cell, by owner
 

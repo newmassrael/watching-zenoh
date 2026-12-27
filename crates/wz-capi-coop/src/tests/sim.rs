@@ -3966,6 +3966,15 @@ impl Sim {
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.open_begun_under(config, policy)
+    }
+
+    /// [`Self::open_begun`] under `policy`.
+    pub(super) fn open_begun_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
         self.begun_over(self.links(), config, policy)
     }
 
@@ -4974,7 +4983,11 @@ impl Sim {
 
     /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
     /// on, as a secure channel's is; a host none is stated for proves nobody.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "listen",
+        feature = "query"
+    ))]
     pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
         self.net.state().proven.insert(host, zid);
     }

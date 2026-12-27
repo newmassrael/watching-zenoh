@@ -874,7 +874,7 @@ fn an_open_whose_link_comes_late_is_given_up_at_its_one_timeout() {
 /// it, and with both silent the open ends at the whole. The CONTROL is a session of zenoh-pico's,
 /// which gives each address the whole. Turned red by an address given the whole time in zenoh's
 /// dialect, which either keeps the open from the second or takes twice its time
-/// (`LinkSupervisor::answer_dial` not telling the life its addresses).
+/// (`LinkSupervisor::step_dial` not telling the life its addresses).
 #[cfg(all(feature = "link-times", feature = "listen"))]
 #[test]
 fn an_open_of_a_name_shares_its_one_timeout_among_the_addresses() {

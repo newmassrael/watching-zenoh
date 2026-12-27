@@ -1,0 +1,12 @@
+title = "a matching listener's verdict is walked for once, a change in its call left to the call"
+design = "docs/size/steps/decl-receive.md"
+section = "39"
+status = "branch"
+branch = "drx-verdict-1227"
+change = "Ia8debb6f7fad90a723c247580bc8f8f7454e14a2"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-42"]
+estimate = [0, 96]
+deletes = []

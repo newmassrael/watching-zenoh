@@ -159,7 +159,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if kind == ListenerKind::Samples {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
         }
-        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        self.count_declared(true);
         Ok(EntityChanged {
             id,
             kind,

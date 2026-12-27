@@ -1433,11 +1433,14 @@ impl CoopSession {
         )
     }
 
-    /// Tell `sink` each time a face comes up or goes down, from now on, until
-    /// [`Self::unwatch_faces`] is called with the id returned.
+    /// Tell `sink` each time a face or a link of one comes up or goes down, from now on, and with
+    /// `history` first of the faces that stand, until [`Self::unwatch_faces`] is called with the id
+    /// returned.
     #[cfg(feature = "unstable")]
-    pub(super) fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
-        SessionApi::watch_faces(self.drive.engine_ref(), port_glue::face_sink(sink))
+    pub(super) fn watch_faces(&self, sink: FaceSink, history: bool) -> ZResult<u64> {
+        self.drive
+            .engine_ref()
+            .watch_faces_with(port_glue::face_sink(sink), history)
             .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into())
     }
 

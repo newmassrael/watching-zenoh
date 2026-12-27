@@ -907,6 +907,10 @@ unsafe fn join_keys(base: NonNull<u8>, keys: KeySpace, at: &[usize]) {
 }
 
 impl KeyMaker<KeyRef> for LentKeys {
+    fn lends_rows(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Bytes past the session's `MAX_KEYEXPR_BYTES` the arena was lent with are refused before
     /// any room is asked ([`KeySpace::holds_key`]), as a row of the static policy refuses a key
     /// past its buffer; bytes the arena has no room for are refused and counted by the arena
