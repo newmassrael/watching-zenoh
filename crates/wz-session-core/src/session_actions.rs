@@ -6768,8 +6768,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // initiators rejected the session (R311fg).
                 // R311kj — min over the EFFECTIVE own advertisement (0 =
                 // unset would otherwise pin the InitAck to a literal 0 on
-                // the wire); the peer side is already 0-normalized by the
-                // from_init_body projection. The own side is what this node
+                // the wire). The own side is what this node
                 // advertises, link-capped, as zenoh's acceptor mins the
                 // InitSyn against its own link-capped size
                 // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
@@ -7180,11 +7179,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311kj — `0` ("unset") is an INTERNAL sentinel only: the own
     /// side reads [`Self::own_batch_advertisement`] (the same value the
     /// Init put on the wire — 0 never reaches a peer),
-    /// and the peer side reads the captured [`PeerInitCaps`], whose
-    /// `from_init_body` projection 0-normalizes a legacy/non-conforming
-    /// wire 0 defensively. zenoh-pico never advertises 0 (default
-    /// `_Z_DEFAULT_UNICAST_BATCH_SIZE = 65535`) and ADOPTS a literal 0
-    /// (transport.c:135-136), which is exactly why wz must not emit it.
+    /// and the peer side reads the captured [`PeerInitCaps`], the size as
+    /// the peer stated it. A stated 0 is refused at the Init
+    /// ([`Self::peer_takes_open`]), so no session is sized by it.
     ///
     /// R311kl — feature-independent: the peer projection honors the
     /// advertisement in every build (the former R311cb
@@ -7194,10 +7191,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The budget of the reliable frames: a link that carries best-effort frames apart
     /// bounds them by its own ([`BoxedLinkDriver::link_mtu_for`]).
     pub fn negotiated_batch_mtu(&self) -> usize {
-        // R311kj — both sides are 0-normalized at their SSOT
-        // (own: own_batch_advertisement, the same value the Init wire
-        // carried; peer: the from_init_body projection), so the min is
-        // a plain min — no sentinel arms here.
+        // R311kj — neither side holds the sentinel here (own:
+        // own_batch_advertisement, the same value the Init wire carried;
+        // peer: the size its Init stated, or the default of one that stated
+        // none), so the min is a plain min — no sentinel arms here.
         //
         // R311nw — the LINK MTU joins the min as a third bound. A
         // frame-bounded link (serial: `SERIAL_MTU` 1500) caps the TX
@@ -11423,12 +11420,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether this link, closed now, is closed with nothing on the wire: it never reached a
-    /// session, and the `establishment-failure` policy says nothing to the peer of one that fails.
-    /// The reason stays staged for the link's owner ([`Self::close_reason`]).
+    /// session, and the `establishment-failure` policy says nothing to the peer of one that fails,
+    /// or the peer stated a batch no Close fits in. The reason stays staged for the link's owner
+    /// ([`Self::close_reason`]).
     pub(crate) fn ends_establishment_silently(&self) -> bool {
         !self.link.reached_session()
-            && self.params.policy.establishment_failure()
+            && (self.params.policy.establishment_failure()
                 == crate::policy::EstablishmentFailure::Fin
+                || !self.peer_takes_close())
+    }
+
+    /// Whether a Close fits in the batch size the peer's Init stated.
+    fn peer_takes_close(&self) -> bool {
+        #[cfg(feature = "codec-close")]
+        {
+            self.fact_inbound_peer_init_caps(|caps| {
+                caps.is_none_or(|caps| {
+                    usize::from(caps.batch_size) >= crate::close_reason::CLOSE_BYTES
+                })
+            })
+        }
+        #[cfg(not(feature = "codec-close"))]
+        {
+            true
+        }
     }
 
     /// The node refused this link during its handshake, nothing declared over it by either end:
@@ -11552,11 +11567,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `CloseReason::Invalid`, the wire's "invalid parameters" close
     /// reason) instead of admitting `InitAckReceived`.
     ///
-    /// Validates the RAW wire fields the caller pulls off the decoded
-    /// InitAck body — NOT the captured [`PeerInitCaps`] slot, whose
-    /// defensive 0-normalization (wire 0 -> 65535, R311kj) would turn a
-    /// conforming literal 0 into exactly the enlargement this guard
-    /// rejects.
+    /// Validates the wire fields the caller pulls off the decoded InitAck
+    /// body: the captured [`PeerInitCaps`] slot holds nothing of an Init that
+    /// is not admitted yet.
     #[cfg(feature = "codec-init-body")]
     pub fn init_ack_caps_acceptable(&self, s: Option<(u8, u16)>) -> bool {
         !crate::peer_init_caps::init_ack_exceeds_advertisement(
@@ -11569,6 +11582,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.params.link_rx.wider_init_ack_batch,
             s,
         )
+    }
+
+    /// Whether the peer of `init` takes this session's Open in the batch size it stated, its cookie
+    /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
+    /// without (a KeepAlive is one byte, a Close two), counted with a number of the ring's widest,
+    /// which the head of the session's frames takes as well. An Init that states no size takes the
+    /// wire's default, which holds it. The peer's stated sizes are recorded where it does not, for
+    /// the Close that tells it so ([`Self::ends_establishment_silently`]).
+    ///
+    /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
+    /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let mtu = link.get_mtu();`).
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
+    #[cfg(all(
+        feature = "codec-init-body",
+        feature = "codec-open-body",
+        wz_frame_admission
+    ))]
+    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
+        let Some(stated) = init.s else {
+            return true;
+        };
+        let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
+        // The lease the Open announces: the one stated for the node this link answers, where one
+        // is stated for it, else the session's.
+        let lease_ms = self.params.lease_ms;
+        #[cfg(wz_answers_node)]
+        let lease_ms = init
+            .zid
+            .filter(|_| !init.is_ack)
+            .and_then(|zid| self.with_facts(|f| f.handshake.node_answers.of(&zid)))
+            .map_or(lease_ms, |node| node.lease(lease_ms));
+        let open = crate::handshake_encode::open_bytes(
+            lease_ms,
+            crate::sn::to_wire(self.sn_mask_for(Some(caps))),
+            init.is_ack
+                .then(|| init.cookie.unwrap_or(&self.params.cookie).len()),
+        );
+        let taken = open <= usize::from(caps.batch_size);
+        if !taken {
+            self.set_peer_init_caps(Some(caps));
+        }
+        taken
     }
 
     /// Names the node this session's dial is for (decision D4 of

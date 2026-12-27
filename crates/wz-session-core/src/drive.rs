@@ -217,6 +217,62 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
         _ => (None, None),
     };
+    // R311il — §2.7 dispatcher admission pre-classify. The
+    // accept-side caps (half-open + token bucket on
+    // init_syn; cookie HMAC on open_syn) depend on HOST
+    // state, not on the triggering frame's wire payload, so
+    // the engine-free FSM carries no `cond=` for them — the
+    // dispatcher evaluates admission and injects the event
+    // only when it passes. A denied InitSyn drops silently: no
+    // Close frame, no FSM advance (anti-amplification per the
+    // §2.7 trust-class matrix). A denied OpenSyn is answered as
+    // `handshake-stray-message` says, below. Engine-free successor
+    // of the retired Lua `cond="cookie_valid()"` transition guard.
+    let admit = match event {
+        // A build with no accept side has neither event (the session machine states
+        // that gate), no cookie to verify and no handshake to admit: a peer's InitSyn
+        // or OpenSyn maps to no event there, and `None` below drops it. Naming
+        // `cookie_valid` only under the accept feature is also what leaves the cookie
+        // decoder and its HMAC out of an initiator-only image.
+        #[cfg(feature = "session-unicast-accept")]
+        E::InitSynReceived => {
+            read_for.actions.half_open_cap_available() && read_for.actions.accept_rate_token()
+        }
+        #[cfg(feature = "session-unicast-accept")]
+        E::OpenSynReceived => read_for.actions.cookie_valid(),
+        _ => true,
+    };
+    if !admit {
+        // An OpenSyn whose cookie is refused in the step that awaits it is judged as a message
+        // out of its step, so under `fail` the attempt ends INVALID as upstream's acceptor answers
+        // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
+        // shorter than the OpenSyn it answers and goes back over a link that already took this
+        // node's InitAck.
+        #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
+        if matches!(event, E::OpenSynReceived) {
+            return refuse_awaited(
+                E::FramingError,
+                DriverLoopOutcome::HandshakeStrayRejected,
+                to_engine,
+                read_for.actions,
+            );
+        }
+        return DriverLoopOutcome::SideEffectOnly;
+    }
+    // A peer whose stated batch this session's Open does not fit in is refused before anything
+    // else of its Init is judged: every refusal below tells the peer by a Close, and what this one
+    // records of the peer is what keeps the Close within the batch. After the admission gate, as an
+    // InitSyn that gate turns away is dropped with no word.
+    #[cfg(all(feature = "codec-init-body", feature = "codec-open-body"))]
+    if let crate::inbound::ControlFacts::Init(init) = facts {
+        if !read_for.actions.peer_takes_open(init) {
+            let outcome = DriverLoopOutcome::InitBatchTooSmall;
+            note_refused(&outcome, read_for.actions);
+            *to_engine = Some(E::FramingError);
+            return outcome;
+        }
+    }
     // R311kc — initiator InitAck params validation (zenoh-pico
     // unicast/transport.c:123-140): an InitAck whose size
     // parameters exceed our InitSyn advertisement REJECTS the
@@ -290,49 +346,6 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 read_for.actions,
             );
         }
-    }
-    // R311il — §2.7 dispatcher admission pre-classify. The
-    // accept-side caps (half-open + token bucket on
-    // init_syn; cookie HMAC on open_syn) depend on HOST
-    // state, not on the triggering frame's wire payload, so
-    // the engine-free FSM carries no `cond=` for them — the
-    // dispatcher evaluates admission and injects the event
-    // only when it passes. A denied InitSyn drops silently: no
-    // Close frame, no FSM advance (anti-amplification per the
-    // §2.7 trust-class matrix). A denied OpenSyn is answered as
-    // `handshake-stray-message` says, below. Engine-free successor
-    // of the retired Lua `cond="cookie_valid()"` transition guard.
-    let admit = match event {
-        // A build with no accept side has neither event (the session machine states
-        // that gate), no cookie to verify and no handshake to admit: a peer's InitSyn
-        // or OpenSyn maps to no event there, and `None` below drops it. Naming
-        // `cookie_valid` only under the accept feature is also what leaves the cookie
-        // decoder and its HMAC out of an initiator-only image.
-        #[cfg(feature = "session-unicast-accept")]
-        E::InitSynReceived => {
-            read_for.actions.half_open_cap_available() && read_for.actions.accept_rate_token()
-        }
-        #[cfg(feature = "session-unicast-accept")]
-        E::OpenSynReceived => read_for.actions.cookie_valid(),
-        _ => true,
-    };
-    if !admit {
-        // An OpenSyn whose cookie is refused in the step that awaits it is judged as a message
-        // out of its step, so under `fail` the attempt ends INVALID as upstream's acceptor answers
-        // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-        // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
-        // shorter than the OpenSyn it answers and goes back over a link that already took this
-        // node's InitAck.
-        #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
-        if matches!(event, E::OpenSynReceived) {
-            return refuse_awaited(
-                E::FramingError,
-                DriverLoopOutcome::HandshakeStrayRejected,
-                to_engine,
-                read_for.actions,
-            );
-        }
-        return DriverLoopOutcome::SideEffectOnly;
     }
     // An InitSyn of another protocol version is refused before any
     // of its fields is negotiated, as upstream refuses it before
@@ -940,7 +953,9 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     use crate::transport_refusal::HandshakeLoss;
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
-        DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        DriverLoopOutcome::InitAckCapsRejected | DriverLoopOutcome::InitBatchTooSmall => {
+            HandshakeLoss::SizesRefused
+        }
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
         _ => return,
     };

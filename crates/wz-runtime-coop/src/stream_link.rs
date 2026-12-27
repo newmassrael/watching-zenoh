@@ -76,6 +76,7 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
 
+use wz_session_core::close_reason::CLOSE_BYTES;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
@@ -2326,9 +2327,6 @@ struct Wrote {
     /// whole.
     took: bool,
 }
-
-/// The length of a bare Close: its header and its reason.
-const CLOSE_BYTES: usize = 2;
 
 /// The mark a frame sent at `priority` is published with, which a stream that carries each
 /// priority apart writes it by ([`StreamSocket::write_lane`]).
