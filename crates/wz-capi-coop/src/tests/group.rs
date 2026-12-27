@@ -3195,8 +3195,11 @@ mod asked {
         pub(super) ended: bool,
     }
 
+    /// What the legs of a get saw, held by the test and by each leg's callback.
+    type SeenByLegs = Arc<Mutex<Seen>>;
+
     /// Owned by a leg's callback: the get is over when the last one is dropped.
-    struct Ends(Arc<Mutex<Seen>>);
+    struct Ends(SeenByLegs);
 
     impl Drop for Ends {
         fn drop(&mut self) {
@@ -3213,7 +3216,7 @@ mod asked {
     >(
         engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         ask_under(engine, keyexpr, Locality::Remote, None)
     }
 
@@ -3226,7 +3229,7 @@ mod asked {
         keyexpr: &str,
         destination: Locality,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = destination;
         opts.timeout_ms = 3_000;
@@ -3242,7 +3245,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let issued = ask_into(engine, keyexpr, opts, token, &seen);
         (issued, seen)
@@ -3258,7 +3261,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-        seen: &Arc<Mutex<Seen>>,
+        seen: &SeenByLegs,
     ) -> Result<usize, Refusal> {
         let into = Arc::clone(seen);
         into.lock().unwrap().open += 1;
@@ -3873,7 +3876,7 @@ mod asked {
                 opts.timeout_ms = 3_000;
                 opts
             };
-            let keys = |seen: &Arc<Mutex<Seen>>| {
+            let keys = |seen: &SeenByLegs| {
                 let mut keys: Vec<_> = seen
                     .lock()
                     .unwrap()
@@ -4469,7 +4472,7 @@ mod asked {
     fn ask_every_answer(
         member: &EngineHold<WorldMember>,
         keyexpr: &str,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let mut opts = QueryOptions::get()
             .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         opts.allowed_destination = Locality::Remote;
@@ -4479,7 +4482,7 @@ mod asked {
 
     /// The members whose answers `seen` holds, by their places of [`three_answering_members`], in
     /// their order, one that answered twice twice.
-    fn answers_of(seen: &Arc<Mutex<Seen>>) -> Vec<usize> {
+    fn answers_of(seen: &SeenByLegs) -> Vec<usize> {
         let mut from: Vec<usize> = seen
             .lock()
             .unwrap()
