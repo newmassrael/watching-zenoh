@@ -955,7 +955,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> bool;
 
     /// [`Self::announce`] of `declared`, a row the operation's own declaration made or moved to the
-    /// wire, told as `says` says (`own_key::Made::says`), its key the operation's (`Legs::about`),
+    /// wire, told as `says` says (`SessionTables::declare`), its key the operation's (`Legs::about`),
     /// with no look at the row; one `says` says nothing of is read as any other, and so is each
     /// where the operation has none.
     fn announce_made(
@@ -4359,6 +4359,14 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if let Some(made) = self.made.as_deref_mut() {
             made.says.get_or_insert(*says);
         }
+    }
+
+    /// Where the tables write what the operation's one declaration is told as
+    /// (`SessionTables::declare`), as [`Self::say`] keeps it: `None` for an operation that keeps
+    /// no rows, whose declarations are read where they are told.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn says_place(&mut self) -> Option<&mut Option<MadeSays>> {
+        self.made.as_deref_mut().map(|made| &mut made.says)
     }
 
     /// The operation takes back what it declared: each of its rows is read where it is told, which

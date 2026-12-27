@@ -744,6 +744,7 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
             &mut || false,
             &mut None,
             &mut left,
+            None,
         );
         (declared.map(|made| made.entity.id), left)
     };
@@ -17069,7 +17070,8 @@ const FACE: told::ToldFace = told::ToldFace::of(crate::link_restriction::FaceLin
 /// caller's, one that covers the cut and one that begins the key. An entity told to no peer and a
 /// write filter are left to the reader, a key of either told all the same. Turned red by a value
 /// that names a key by a declaration the peers were not told, measures it from the wrong end, or
-/// mixes up a fact (`SessionTables::declare`, `MadeSays::said`).
+/// mixes up a fact, or by a declaration made otherwise where its caller asks for no such value
+/// (`SessionTables::declare`, `MadeSays::said`).
 #[test]
 fn a_declaration_answers_what_its_rows_are_told_as() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
@@ -17131,13 +17133,13 @@ fn a_declaration_answers_what_its_rows_are_told_as() {
                         stated,
                         links: None,
                     };
-                    let made = declare_in(&mut tables, ask, Entity::Listener(order()))
+                    let (made, says) = declare_said(&mut tables, ask, Entity::Listener(order()))
                         .expect("a row with room");
                     let case = std::format!(
                         "{announce:?} {:?} {cut:?} {covers} {announced}",
                         made.entity.row.table
                     );
-                    let entity = said_as_read(&tables, &made.says, made.entity.row, key);
+                    let entity = said_as_read(&tables, &says, made.entity.row, key);
                     let asks = made.entity.row.table == DeclaredTable::LivelinessSubscribers;
                     // One announced on the caller's key while its row holds its own declaration may
                     // be told once the caller's went.
@@ -17157,7 +17159,7 @@ fn a_declaration_answers_what_its_rows_are_told_as() {
                     // The declaration made of the key here is spoken for, and no other.
                     let own = made.told[0].filter(|_| made.made);
                     for told in made.told.into_iter().flatten() {
-                        let said = said_as_read(&tables, &made.says, DeclaredRow::of(told), key);
+                        let said = said_as_read(&tables, &says, DeclaredRow::of(told), key);
                         assert_eq!(said.is_some(), Some(told) == own, "{case}");
                     }
                 }
@@ -17171,13 +17173,25 @@ fn a_declaration_answers_what_its_rows_are_told_as() {
         stated: own_stated(OwnPrefix::Whole, None, false),
         links: None,
     };
-    let made = declare_in(&mut tables, ask, numbered()).expect("a filter with room");
+    let (made, says) = declare_said(&mut tables, ask, numbered()).expect("a filter with room");
     let own = DeclaredRow::of(made.told[0].expect("its key is told"));
-    assert!(said_as_read(&tables, &made.says, own, key).is_some());
+    assert!(said_as_read(&tables, &says, own, key).is_some());
     assert_eq!(
-        said_as_read(&tables, &made.says, made.entity.row, key),
+        said_as_read(&tables, &says, made.entity.row, key),
         None,
         "a write filter's row is read"
+    );
+    // Asked for by none, the same declaration is made: what its caller tells by row is the same.
+    let mut tables = of_build::<Calls>();
+    let unsaid = declare_in(&mut tables, ask, numbered()).expect("a filter with room");
+    let tells = |made: own_key::Made| {
+        let entity = made.entity;
+        (entity.row, entity.id, made.made, made.again, made.told)
+    };
+    assert_eq!(
+        tells(unsaid),
+        tells(made),
+        "what a declaration says changes nothing it makes"
     );
 }
 
@@ -17452,6 +17466,27 @@ fn declare_told<'k, F: RowCallbacks, P: Storage>(
     (made, evicted)
 }
 
+/// [`declare_in`], beside it what its rows are told as.
+fn declare_said<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: Asked<'k>,
+    entity: Entity<'k, '_, F>,
+) -> Result<(own_key::Made, told::MadeSays), StepRefused<F>> {
+    let mut says = None;
+    let made = declare_into(
+        tables,
+        ask,
+        entity,
+        &mut || false,
+        &mut None,
+        Some(&mut says),
+    )?;
+    Ok((
+        made,
+        says.expect("a declaration made says what it is told as"),
+    ))
+}
+
 /// [`declare_in`], what the declaration reads beside the tables read of `side` and the
 /// declaration evicted for its room written to `evicted`.
 fn declare_routed<'k, F: RowCallbacks, P: Storage>(
@@ -17460,6 +17495,18 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     entity: Entity<'k, '_, F>,
     side: &mut impl own_key::DeclareSide,
     evicted: &mut Option<KeyexprGone>,
+) -> Result<own_key::Made, StepRefused<F>> {
+    declare_into(tables, ask, entity, side, evicted, None)
+}
+
+/// [`declare_routed`], what its rows are told as written to `says`.
+fn declare_into<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: Asked<'k>,
+    entity: Entity<'k, '_, F>,
+    side: &mut impl own_key::DeclareSide,
+    evicted: &mut Option<KeyexprGone>,
+    says: Option<&mut Option<told::MadeSays>>,
 ) -> Result<own_key::Made, StepRefused<F>> {
     let mut place;
     let mut entity = match entity {
@@ -17487,6 +17534,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             side,
             evicted,
             &mut left,
+            says,
         )
         .map_err(|at| StepRefused { at, left })
 }
@@ -17736,6 +17784,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
     let next = tables.next_entity_id();
     let mut evicted = None;
     let mut left = None;
+    let mut says = None;
     let refused = tables
         .declare(
             "demo/n",
@@ -17747,11 +17796,13 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &mut || false,
             &mut evicted,
             &mut left,
+            Some(&mut says),
         )
         .map(|_| ())
         .expect_err("a kind with no row");
     assert_eq!(refused, DeclareRefusal::Entity(Refusal::NotBuilt));
     assert!(evicted.is_none() && left.is_none(), "nothing to tell");
+    assert_eq!(says, None, "and nothing said of it");
     assert!(tables.keyexprs().is_empty(), "nothing declared");
     assert_eq!(tables.next_entity_id(), next, "no id taken");
 }

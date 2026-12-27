@@ -21620,6 +21620,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // numbered; its row holds the declaration its key is named by, so the entity keeps
             // no hold of its key and lends it from the row.
             let mut evicted = None;
+            // What the rows are told as is written where it is told from: the operation's rows, or,
+            // in a build that keeps none, here.
+            #[cfg(wz_told_at_once)]
+            let mut says = None;
+            #[cfg(wz_told_at_once)]
+            let place = Some(&mut says);
+            #[cfg(not(wz_told_at_once))]
+            let place = legs.says_place();
             let mut made = key_step(core, |tables, mut side| {
                 let made = tables.declare(
                     key,
@@ -21631,6 +21639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut side,
                     &mut evicted,
                     taken_back,
+                    place,
                 );
                 #[cfg(feature = "open-plan")]
                 {
@@ -21695,10 +21704,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 into.owes_history = owes.then_some(handle);
                 #[cfg(wz_told_at_once)]
                 {
-                    into.says = Some(made.says);
+                    into.says = says;
                 }
-                #[cfg(not(wz_told_at_once))]
-                legs.say(&made.says);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -21710,7 +21717,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     *held = core::mem::take(&mut made.told);
                 }
             }
-            let (rows, says) = (&made.told, &made.says);
+            let rows = &made.told;
+            #[cfg(wz_told_at_once)]
+            let says = says.as_ref();
+            #[cfg(not(wz_told_at_once))]
+            let says = None;
             let told = if refused_again {
                 0
             } else {
@@ -21718,7 +21729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|_| heard)
                     .position(|key| {
                         key.is_some_and(|key| {
-                            core.announce_made(DeclaredRow::of(key), Some(says), true, legs)
+                            core.announce_made(DeclaredRow::of(key), says, true, legs)
                         })
                     })
                     .unwrap_or(rows.len())
@@ -21730,7 +21741,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness"))]
             let asks_later = false;
             let failed = if told < rows.len()
-                || (heard && !asks_later && core.announce_made(row, Some(says), true, legs))
+                || (heard && !asks_later && core.announce_made(row, says, true, legs))
             {
                 // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
@@ -22011,6 +22022,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             &mut evicted,
             &mut refused,
+            // No face is up to be told.
+            None,
         );
         match made {
             Ok(made) => Ok((entity_row(app, made.entity.row), made.entity.loan)),

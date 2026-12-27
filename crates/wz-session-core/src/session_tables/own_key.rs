@@ -479,10 +479,6 @@ pub struct Made {
     /// The declarations of the key that go to the wire with the entity, in the order they are
     /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
-    /// What the entity and its own declaration are told as, for the caller to tell them by with no
-    /// look at their rows: nothing of a row told to no peer, of a write filter, nor of the
-    /// declaration the caller named the key by, which are read off their rows.
-    pub says: MadeSays,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -509,6 +505,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`DeclareSide::stands_on`]), and whether a peer's declaration already names a write filter's
     /// key, which is held back until one does where the session holds it for that
     /// ([`Self::holds_for_match`]).
+    ///
+    /// `says` is where a caller that tells the peers has what the entity and its own declaration are
+    /// told as written, to tell them by with no look at their rows: nothing of a row told to no peer,
+    /// of a write filter, nor of the declaration the caller named the key by, which are read off
+    /// their rows. A caller that tells no one hands none, and none of it is worked out.
     // Out of line, every kind's declaration this one body.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
@@ -523,6 +524,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         side: &mut impl DeclareSide,
         evicted: &mut Option<KeyexprGone>,
         left: &mut Option<TakenRow<F>>,
+        says: Option<&mut Option<MadeSays>>,
     ) -> Result<Made, DeclareRefusal> {
         let refused = |why| stated.refused(key, longest, why);
         let retract = or_refuse!(entity.retract(), why => refused(why));
@@ -745,35 +747,37 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(|&(given, _, told, _)| !told && !held_back && Some(given) != own_row)
             .and_then(|(given, ..)| self.tell_keyexpr(given));
         // What the telling says of the two rows, worked out of what the steps above found.
-        let mut says = MadeSays::on(links);
-        if let Some(own) = taken.as_ref().filter(|_| own_stands) {
-            says.tells_key(own, cut.prefix.len());
-        }
-        if let Some(facts) = told_with {
-            // The declaration the entity is announced on, whether the peers hold it, the bytes of
-            // the key it covers, and whether the entity's row holds it, so it stands as long.
-            let (id, stands, covers, held) = match (stated.announced, given) {
-                (false, _) => (own.id, own_stands, own_covers, true),
-                (true, Some((given, _, told, covers))) => {
-                    let own = Some(given) == own_row;
-                    let stands = told || given_told.is_some() || (own && own_stands);
-                    (named.id, stands, covers, own || own_row.is_none())
+        if let Some(place) = says {
+            let says = place.insert(MadeSays::on(links));
+            if let Some(own) = taken.as_ref().filter(|_| own_stands) {
+                says.tells_key(own, cut.prefix.len());
+            }
+            if let Some(facts) = told_with {
+                // The declaration the entity is announced on, whether the peers hold it, the bytes of
+                // the key it covers, and whether the entity's row holds it, so it stands as long.
+                let (id, stands, covers, held) = match (stated.announced, given) {
+                    (false, _) => (own.id, own_stands, own_covers, true),
+                    (true, Some((given, _, told, covers))) => {
+                        let own = Some(given) == own_row;
+                        let stands = told || given_told.is_some() || (own && own_stands);
+                        (named.id, stands, covers, own || own_row.is_none())
+                    }
+                    (true, None) => (0, false, None, true),
+                };
+                let named = match covers.filter(|_| stands) {
+                    Some(covers) => KeyShape::under(id, key.len().saturating_sub(covers)),
+                    None => KeyShape::WHOLE,
+                };
+                // A liveliness subscriber may be told in a later take, so it is spoken of only where
+                // its own row keeps the declaration it is named by.
+                if held || entity.row.table != DeclaredTable::LivelinessSubscribers {
+                    says.tells_entity(EntitySays {
+                        row: entity.row,
+                        id: entity.id,
+                        named,
+                        facts,
+                    });
                 }
-                (true, None) => (0, false, None, true),
-            };
-            let named = match covers.filter(|_| stands) {
-                Some(covers) => KeyShape::under(id, key.len().saturating_sub(covers)),
-                None => KeyShape::WHOLE,
-            };
-            // A liveliness subscriber may be told in a later take, so it is spoken of only where
-            // its own row keeps the declaration it is named by.
-            if held || entity.row.table != DeclaredTable::LivelinessSubscribers {
-                says.tells_entity(EntitySays {
-                    row: entity.row,
-                    id: entity.id,
-                    named,
-                    facts,
-                });
             }
         }
         Ok(Made {
@@ -781,7 +785,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             made,
             again,
             told: [own_told, given_told],
-            says,
         })
     }
 
