@@ -3496,7 +3496,8 @@ impl<D> Dial<D> {
     /// Take the step `turn` names of the dial (`crate::dial::step`): the link it made, held as `hold`
     /// holds one, the refusal, or `None` while it is under way. Each address is begun as an address
     /// of the endpoint the dial reaches: the one it names apart, or the session's own to dial in
-    /// `row` of `texts` ([`Self::endpoint_text`]).
+    /// `row` of `texts` ([`Self::endpoint_text`]). `late` answers whether the address under way is
+    /// out of its time.
     // One place serves every address of the step: a refused one wrote nothing in it.
     #[inline(always)]
     fn step_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
@@ -3506,14 +3507,15 @@ impl<D> Dial<D> {
         row: usize,
         texts: &EndpointTexts<Q>,
         turn: DialTurn,
+        late: impl Fn() -> bool,
     ) -> DialAnswer<H::Made, Refusal>
     where
         L: SessionLinks<N, Dial = D>,
     {
-        let peer = dial_peer(&self.named, row, texts);
-        let begun = &mut self.begun;
+        let (named, begun) = (&self.named, &mut self.begun);
+        let peer = || dial_peer(named, row, texts);
         let stepped = hold.open(&links.link_cells(), |place| {
-            let answer = crate::dial::step::<N, L>(peer, links, begun, turn, place);
+            let answer = crate::dial::step::<N, L>(peer, links, begun, turn, late, place);
             Ok((matches!(answer, Some(Ok(()))), answer))
         });
         match stepped {
@@ -4568,7 +4570,7 @@ impl<
         hold: &mut H,
     ) -> Result<Option<K::MadeBy>, Refusal> {
         let turn = DialTurn::Begin { over, asks: false };
-        dial.step_on::<N, L, Q, H>(&self.links, hold, 0, texts, turn)
+        dial.step_on::<N, L, Q, H>(&self.links, hold, 0, texts, turn, || false)
             .transpose()
     }
 
@@ -5379,16 +5381,20 @@ impl<
     ) -> Option<LinkInput> {
         let turn = match ask {
             DialAsk::Begun(over) => DialTurn::Begin { over, asks: true },
-            DialAsk::Read(now) => DialTurn::Ask {
-                late: row.life.dial_deadline().is_some_and(|at| now >= at),
-            },
+            DialAsk::Read(_) => DialTurn::Ask,
         };
         let endpoint_row = row.life.endpoint_row();
         // The faces lie apart from the links, so that a refused address can begin its host's next
         // on the links while its face is held.
         let dial = row.dial.as_mut()?;
         let left = dial.begun.walk.left();
-        let answer = dial.step_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, turn);
+        // The life counts a dial's time from the report of its first ask, so one begun now has none.
+        let life = &row.life;
+        let late = || match ask {
+            DialAsk::Begun(_) => false,
+            DialAsk::Read(now) => life.dial_deadline().is_some_and(|at| now >= at),
+        };
+        let answer = dial.step_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, turn, late);
         let Some(answer) = answer else {
             #[cfg(feature = "link-times")]
             row.life.dial_addresses(dial.begun.walk.left());
@@ -7566,7 +7572,8 @@ mod tests {
             &mut InCell,
             0,
             &texts_of(NAMED),
-            DialTurn::Ask { late: false },
+            DialTurn::Ask,
+            || false,
         )
     }
 
@@ -7795,9 +7802,9 @@ mod tests {
         let mut texts = lent_texts(2, 0);
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
-        let ask = DialTurn::Ask { late: false };
+        let ask = DialTurn::Ask;
         assert!(dial
-            .step_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, ask)
+            .step_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, ask, || false)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
