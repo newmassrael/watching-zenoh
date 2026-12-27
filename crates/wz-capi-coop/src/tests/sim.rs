@@ -1968,6 +1968,54 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
     }
 }
 
+/// How the peer of a stream leaves it ([`leave_stream_beside`]).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Leaves {
+    /// It sends its Close and reads nothing more, both halves of the stream left open.
+    Close,
+    /// It ends the stream.
+    End,
+    /// It resets the stream: what waited at the other end is gone, and a read of it fails.
+    Reset,
+}
+
+/// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
+/// borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
+    use wz_session_core::close_reason::CloseReason;
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let (id, other) = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, end)| (id, end.other))
+        .expect("a stream end is bound at the peer's address");
+    match leaves {
+        Leaves::Close => {
+            // A stream's unit is led by its length, two bytes little-endian.
+            let close = [
+                2,
+                0,
+                wz_codecs::wire_const::T_MID_CLOSE,
+                CloseReason::Expired as u8,
+            ];
+            assert_eq!(uncounted(|| net.write(id, &close)).ok(), Some(close.len()));
+        }
+        Leaves::End => net.end_stream(id),
+        Leaves::Reset => {
+            net.reset.insert(other);
+            if let Some(end) = net.streams.get_mut(&other) {
+                end.inbox.clear();
+            }
+            net.end_stream(id);
+        }
+    }
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it

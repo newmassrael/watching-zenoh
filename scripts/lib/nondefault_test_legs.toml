@@ -3548,6 +3548,63 @@
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
+# The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which wait for room with that
+# lock let go of.
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
+
+# The same calls where the faces share the send lock and a call waits for room with nothing held
+# (`reader-never-waits` without `face-send-places`).
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 -default" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 c-library-form" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 group-host" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-pages" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-sys" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lease-expiry-close" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness-get" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lookup-walk" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 publish-targets" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 query" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 queryable" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 reader-never-waits" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 request-put-del" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 scout" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 std" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 threads" = ""
+
+# The same calls where each face's send place is its own.
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb publish-targets" = ""
+
+# The calls that wait for room as their link's peer leaves, in a build whose one thread waits in
+# the write: the wait itself learns that the peer left.
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 query" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 std" = ""
+
 # The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
 # peer's naming is forgotten once a second link joined the face, though it went again.
 "wz-capi-coop:tests::multilink_join:::366ac4a4" = "wz-capi-coop|hook|tests::multilink_join::|"
