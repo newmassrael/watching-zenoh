@@ -91,6 +91,8 @@ struct Held {
     session: *const z_owned_session_t,
     publisher: z_owned_publisher_t,
     subscriber: z_owned_subscriber_t,
+    #[cfg(feature = "token-state")]
+    token: crate::liveliness::z_owned_liveliness_token_t,
     /// The drops of the closures made inside the send, and of the subscriber's.
     dropped_inside: AtomicUsize,
     dropped: AtomicUsize,
@@ -175,7 +177,24 @@ unsafe fn calls(held: *mut Held) -> Vec<(&'static str, ZResult)> {
         STEP_OF_NO_WAIT,
         zext_session_step(zs, 0, core::ptr::null_mut()),
     ));
+    #[cfg(feature = "token-state")]
+    answers.push(("zext_liveliness_token_get_state", token_state(held)));
     answers
+}
+
+/// What the state of `held`'s token is answered with, its phase read where the answer is a state.
+#[cfg(feature = "token-state")]
+unsafe fn token_state(held: *mut Held) -> ZResult {
+    use crate::token_state::{
+        zext_liveliness_token_get_state, zext_liveliness_token_state_t, ZEXT_TOKEN_CLOSED,
+    };
+    let mut state: zext_liveliness_token_state_t = core::mem::zeroed();
+    state.struct_size = core::mem::size_of::<zext_liveliness_token_state_t>();
+    state.phase = ZEXT_TOKEN_CLOSED;
+    let token = crate::liveliness::z_liveliness_token_loan(&raw const (*held).token);
+    let answered = zext_liveliness_token_get_state(token, &mut state);
+    assert_eq!(state.phase == ZEXT_TOKEN_CLOSED, answered != Z_OK);
+    answered
 }
 
 /// How many links of `node`'s session are up.
@@ -212,6 +231,8 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
                     session: node.place(),
                     publisher: core::mem::zeroed(),
                     subscriber: core::mem::zeroed(),
+                    #[cfg(feature = "token-state")]
+                    token: core::mem::zeroed(),
                     dropped_inside: AtomicUsize::new(0),
                     dropped: AtomicUsize::new(0),
                 }));
@@ -221,6 +242,16 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
                 );
                 assert_eq!(
                     subscribe(zs, &mut (*held).subscriber, &(*held).dropped),
+                    Z_OK
+                );
+                #[cfg(feature = "token-state")]
+                assert_eq!(
+                    crate::liveliness::z_liveliness_declare_token(
+                        zs,
+                        &raw mut (*held).token,
+                        &key(),
+                        core::ptr::null(),
+                    ),
                     Z_OK
                 );
                 AtHeld(held)
@@ -288,6 +319,10 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
                     assert_eq!(code, Z_OK, "CONTROL: {name}: {what}");
                 }
                 z_publisher_drop(z_publisher_move(&raw mut (*held.get()).publisher));
+                #[cfg(feature = "token-state")]
+                crate::liveliness::z_liveliness_token_drop(
+                    crate::liveliness::z_liveliness_token_move(&raw mut (*held.get()).token),
+                );
                 world.end([node, listening]);
                 assert_eq!(
                     (*held.get()).dropped_inside.load(Ordering::SeqCst),
