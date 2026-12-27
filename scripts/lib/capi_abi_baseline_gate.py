@@ -3064,11 +3064,14 @@ def judge_kept(old: dict | None, facts: dict, major: int, rev: int,
 
 def kept_findings(text: str, base: dict, facts: dict, major: int, rev: int) -> list[str]:
     """What tells the baseline 'base', whose file holds 'text', from the one --write would leave of
-    'facts' at the core's 'major' and 'rev': its numbers, each addition and break, and else its bytes."""
+    'facts' at the core's 'major' and 'rev': its numbers, each addition and break, and else its bytes, but
+    the digest under READ_FROM: that says what --write may take again without reading it, moves with this
+    file's own bytes, and is no fact of the surface."""
     adds, breaks = classify(base, as_held(base, facts), set(base.get("open_enums", [])))
     found = (document_findings(base, major, rev) + [f"break: {line}" for line in breaks]
              + [f"addition: {line}" for line in adds])
-    if not found and text != json.dumps(judge_kept(base, facts, major, rev, None)[0], indent=1) + "\n":
+    left = {**judge_kept(base, facts, major, rev, None)[0], READ_FROM: base.get(READ_FROM)}
+    if not found and text != json.dumps(left, indent=1) + "\n":
         found = ["not the bytes --write writes of it: rewrite it with --write"]
     return found
 
@@ -3813,6 +3816,13 @@ def selftest_kept(expect) -> None:
            and found(grown, facts("z_a", door=1)) == ["break: function zext_b removed"]
            and len(found(first, facts("z_a"), 8)) == 1
            and len(found(first, facts("z_a"), 7, json.dumps(first))) == 1)
+    dated = {**first, READ_FROM: "of another reader"}
+    # Red when a baseline whose declarations stand is refused for the digest of the program it was read of.
+    expect("a kept baseline read of a program of another digest holds the same surface",
+           found(dated, {**facts("z_a"), READ_FROM: "of this reader"}) == [])
+    expect("CONTROL: and is refused where one byte of a declaration is another, or of anything else it holds",
+           found(dated, {**facts("z_a"), "functions": {"z_a": "int z_a(voie)"}, READ_FROM: "of this reader"}) != []
+           and len(found(dated, facts("z_a"), 7, (json.dumps(dated, indent=1) + "\n").replace("z_a(void)", "z_a(voie)"))) == 1)
 
 
 def selftest_kept_door(expect) -> None:
