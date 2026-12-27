@@ -9595,6 +9595,25 @@
         "without close-tells-peers a build that keeps a frame's rest (keeps-rest) still ends a session with a full ring by the end of its link alone, now said at debug",
         "a second close made beside the first may return while the first still waits for a holder"
       ]
+    },
+    "Round 8237": {
+      "decision_summary": "One break of main reddens every build that reads the line it stands on, and each turn after a landing asked for all of them again: on 2026-12-27 one import of the session core held 69 of the 232 forms a turn asked for, and some forty units stayed red in the table for a while after the repair had landed.\n\nThe units red for one cause are asked for by one of them now. A cause is the first error a red says with its place in a file, whatever unit met it; a red that names no place is a cause of its own and is asked for as before. The stamp of a red that is asked for again says the cause it was red for, and bx hands the stamp back with the answer, so a pass says which cause was mended without a word more from bx. The next turn then asks for every other unit red for that cause since before, and the table of reds counts them apart meanwhile, as mended and to be asked again, across all the sets. One that is red for the cause again after that pass is a red of main as any other. Nothing is dropped: a unit bx holds red stays so there until it passes itself.\n\nThe set of the builds that ship and the sets of whole lanes ask for each of their reds as before.",
+      "changes_bullets": [
+        "scripts/lib/postsubmit_forms.py: cause_key, one_a_cause, passes_of, mended and mended_lines; to_judge takes by_cause, which the plans of the forms and the legs give",
+        "scripts/lib/postsubmit_forms.py: a planned red carries its cause behind its stamp (RED_MARK), which known_units takes off again"
+      ],
+      "verification_bullets": [
+        "scripts/lib/postsubmit_forms.py --selftest: exit 0, 366 cases",
+        "one_a_cause over the account of 2026-12-28: 50 red forms and legs are asked for by 13 units",
+        "the static gates and the four gates of tools/wz-verify a lane runs itself: exit 0",
+        "not run: a turn of the queue with this plan, no build, no lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
