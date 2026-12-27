@@ -2377,3 +2377,23 @@ and a build that sends none sends none, so the answer is the build's. It is writ
 
 The estimate is 4 lines and 25 to 35 instructions of each declaration of a publisher or a querier, and 200 bytes less in an
 image with an allocator; it is not measured.
+
+## 58. What the last steps left in the images, and the first of it paid: DRX-71
+
+The steps from 48 to 52 were measured as they landed, at 400fc1c579b against c9f8848a74f: 96 bytes in the client's image, 608
+and 704 in the two with a peer's tables, 672 in the shared library, and no RAM. It is owed at the replacement's finish. By the
+symbols of the image of 375,942 bytes (`pdef`):
+
+| body | bytes | why it is there |
+|---|--:|---|
+| `RawRows::take_lent_id` | +489 | a row found and taken in one body, the unlink written into it |
+| `RawRows::detach` | -512 | the same unlink, whose find went |
+| `RawRows::unhang` | +456 | the tree's half of the unlink, called from both, once written into one |
+| `RawRows::row_past` | +189 | the runs counted by the one loop a bind and a take are written with |
+
+The step of section 54 took `retain` and `detach` out of that image, 652 bytes, since a table given back was all that called
+them there. What took their place, `RawRows::clear`, is 739 bytes: the head was written back after each row, so that the count
+of the rows left was read from it, and emptied again before the next drop. The rows left are now counted beside the head, which
+names no row from the start to the end, so a drop that panics finds the table empty and leaks the rows after it, as before.
+
+The estimate is 150 to 350 bytes less in an image with a peer's tables; none of it is measured.
