@@ -2242,7 +2242,28 @@ first, 56 to 60 in the retraction. The step itself is not measured.
 
 ## 50. A token lends our own key space where it names it: DRX-57
 
-The other planes of a declaration ask whether the record names its key by an id of our space before they lend it
-(`LentDeclare::reads_own_space`). A token's reading lent it always. In the same measure the two bodies that lend it
-(`SlotMap::lend_ref` 26 and `SpanCols::place` 20, two calls each) ran in the token's two cases and in no other. The estimate is 46
-instructions and 2 to 3 lines for each; it is not measured.
+The other planes of a declaration ask whether the record names its key by an id of our space before they lend it. A token's
+reading lent it always. In the same measure the two bodies that lend it
+(`SlotMap::lend_ref` 26 and `SpanCols::place` 20, two calls each) ran in the token's two cases and in no other. A build that
+shares key ids was still lent the rows with the dictionary beside them, whatever the key named, so this step takes nothing away
+there: that is the next section's.
+
+## 51. A declaration reads only the spaces it names: DRX-58
+
+The two bodies of a token's and a key's declaration ran 1,476 bytes for the pair of them (fdf4ea7724de, one thread, one order of
+the sections). Read line by line, part of that is one answer asked again:
+
+| work | bytes that ran | instructions |
+|---|---:|---:|
+| our rows lent to the planes that read none, and to a token that names its peer's space | about 103 | 20, and 46 in the bodies called |
+| the pair of spaces made before a key declared whole is found to need none | 48 | 5 |
+| whether the key is under an id, asked by the host and by the resolver | 24 | 7 |
+| whether the record is a token, asked again by the entry its caller took it for | 13 to 25 | 4 to 6 |
+
+Our rows are lent now for a key named by an id of ours alone, and the dictionary of shared ids beside any key
+(`SubscriberPeer::mapping_spaces_of`). A key declared whole is bound off its wireexpr (`spelt_out`). A token its caller took goes
+to the other planes by an entry of its own (`dispatch_taken_token`), and a requester side that holds no pending get asks for no
+pair.
+
+The estimate is 36 to 38 instructions in the two bodies and the 46 of the bodies called; it is not measured. A retraction by id
+is asked nothing here and gains the lend alone.
