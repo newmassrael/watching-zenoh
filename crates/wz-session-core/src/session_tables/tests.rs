@@ -7174,40 +7174,39 @@ fn gets_of_both_kinds_share_one_bound() {
     }
 }
 
-/// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
-/// whatever queries lie around it, the latest first, whichever of them is retired. The CONTROL is the
-/// queries, which no Interest's id names. Turned red by a retired snapshot that takes those asked
-/// before it along, or that is found still.
+/// Each snapshot a table of many gets holds is found by its Interest's id whatever queries lie around
+/// it, whichever snapshot was named last and whichever of them is retired. The CONTROL is the
+/// queries, which no Interest's id names. Turned red by a lookup that reads the row named last
+/// alone, or that answers a retired snapshot's id.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn snapshots_are_found_by_themselves_whichever_is_retired() {
+fn snapshots_are_found_whichever_was_named_last_or_is_retired() {
     let mut tables = of_build::<Calls>();
     let mut held = Vec::new();
     for callback in 0..4 {
         begun_get(&mut tables, GetKind::Query, callback);
         held.push(begun_get(&mut tables, GetKind::Snapshot, callback).handle);
     }
-    let found = |tables: &Tables| tables.snapshots().map(|(get, _)| get).collect::<Vec<_>>();
     // One in the middle, the latest, the first, and the one left.
     for retired in [1, 2, 0, 0] {
-        assert_eq!(
-            found(&tables),
-            held.iter().rev().copied().collect::<Vec<_>>()
-        );
         for get in &held {
             let id = tables.snapshot_interest(*get).expect("a snapshot's id");
-            assert_eq!(tables.snapshot_get(id), Some(*get));
+            // Twice: named last, it is the row read first.
+            for _ in 0..2 {
+                assert_eq!(tables.snapshot_get(id), Some(*get));
+            }
         }
-        assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
+        let gone = held.remove(retired);
+        let id = tables.snapshot_interest(gone).expect("a snapshot's id");
+        assert!(tables.cancel_get(gone, |_| {}).is_some());
+        assert_eq!(tables.snapshot_get(id), None, "retired");
     }
-    assert_eq!(found(&tables), []);
+    assert_eq!(tables.snapshot_get(0), None, "a query is asked under none");
     assert_eq!(
         tables.pending_gets_table().map(|gets| gets.len()),
         Some(4),
         "CONTROL: the queries stand"
     );
-    let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
-    assert_eq!(found(&tables), [next]);
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine
