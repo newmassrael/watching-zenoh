@@ -10417,6 +10417,29 @@
       "carry_forward_bullets": [
         "Two adapters are in the library, the live one and the replay. A door for an adapter of a consumer's own does not exist yet."
       ]
+    },
+    "Round 8278": {
+      "decision_summary": "The push hook asked its gates one after another, and that was most of the seconds a landing spends in it: over the runs of the same gates in the submission's preflight the median of their sum was 76 s, no one gate more than 14. A push to main now starts the gates of seconds together once the public ones (0, 0b, 0b2, 0c) have passed, and each gate's section waits for its own. The sections keep the order, the words of a refusal, the settle points and the status; nothing is asked less and no processor second is saved. A command nobody started is run where it is judged, so a gate asked by itself, as the preflight does, is as it was. A hook that ends at a refusal ends what it started and what that started. The compile of what the landing changes stays last and is not started here: it is asked only where the others pass. At its end the hook says how long it took and each gate that took a second or more, so that what a landing spends there is read and not estimated. The gate over the hook refuses a command started that no gate after it judges. The second change is of the line that says why a lane is red: a test that panicked was told by its thread's name first, and a long name cut the line before the file, the line and the message, so that whoever took the red ran it again to read them. It now says the place and the message first and the test after them, and where both do not fit the front of the name is cut.",
+      "changes_bullets": [
+        ".githooks/pre-push: the gates 0m to 2 but 1 and 1c started together after the public gates; the hook says its seconds at its end.",
+        "scripts/lib/push-verdict.sh: _prepush_start, _prepush_end, _prepush_times; _prepush_judged waits for a run of the same words.",
+        "scripts/lib/push_verdict_gate.py: a command started that no later gate judges is a finding.",
+        "docs/design/land-submit-side.md: section 8 says how the gates run.",
+        "scripts/lib/leg_words.py: a panic is said by its place, its message and then the test, whose name is cut first.",
+        "scripts/lib/runci_plan.py: the cases of that reader."
+      ],
+      "verification_bullets": [
+        "push_verdict_gate.py --selftest and --check: exit 0. The selftest runs the hook whole over programs that say they ran: each gate's command runs once, a refusal of one leaves the others said, two commands started each wait for the other to begin, and a hook that ends early leaves no process and no file.",
+        "runci_plan.py --selftest: exit 0, 131 cases, with a name of 313 characters, a message of 400 and a thread with no name.",
+        "shellcheck of the hook and push-verdict.sh, the static gates a lane runs itself and land_preflight.py --tip: exit 0.",
+        "not run: the hook in the integrator's clone, whose seconds the first landing after this one says; the selftest of lane_verdicts, left to the lanes for its length."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
