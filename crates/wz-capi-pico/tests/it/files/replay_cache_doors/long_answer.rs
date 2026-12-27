@@ -15,7 +15,7 @@ use wz_capi_pico::{
     z_get_options_t, z_loaned_reply_t, z_owned_slice_t, z_query_consolidation_none, z_reply_is_ok,
     z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
     z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_OK,
+    Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
@@ -163,7 +163,11 @@ impl Pair {
         let other = streams.open_with(&world, &mut config(), &listens);
         let other = other.expect("the second asker opens");
         let answers = streams.next_session();
-        let dials = [Streams::LOCATOR, at.as_c_str()].map(|at| (Z_CONFIG_CONNECT_KEY, at));
+        let dials = [
+            (Z_CONFIG_MODE_KEY, c"peer"),
+            (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+            (Z_CONFIG_CONNECT_KEY, at.as_c_str()),
+        ];
         let dialler = streams.open_with(&world, &mut config(), &dials);
         let dialler = dialler.expect("the peer opens");
         world.until("both links to come up", || world.faces_up(&dialler) == 2);
