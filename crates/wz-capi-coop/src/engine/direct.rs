@@ -16231,46 +16231,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // every other walk.
         #[cfg(feature = "queryable")]
         let mut asked = unsafe { AskPlace::after_take(face.body.ask_room()) };
-        let mut stepped = read.walk_beside(
-            // The row's receive judges each unit by the gates of the row's peer.
-            // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
-            |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }),
-            |records| {
-                self.hand_of(
-                    #[cfg(any(
-                        feature = "queryable",
-                        feature = "interest-answer",
-                        wz_place_waits
-                    ))]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    pass.now_us,
-                    #[cfg(feature = "queryable")]
-                    Some(&mut asked),
-                    #[cfg(feature = "threads")]
-                    held,
-                )
-            },
-        );
-        // The program is called on this frame and none of the walk's: what a Query's callback
-        // answers inside it is the deepest a read goes.
-        let walked = loop {
-            let walked = Self::walk_read(
-                &mut stepped,
-                input,
-                now_ms,
-                #[cfg(feature = "router")]
-                face,
-                #[cfg(feature = "router")]
-                router,
+        // The walk goes with the block, and with it the session's lock its hand may hold.
+        let walked = {
+            let mut stepped = read.walk_beside(
+                // The row's receive judges each unit by the gates of the row's peer.
+                // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+                |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }),
+                |records| {
+                    self.hand_of(
+                        #[cfg(any(
+                            feature = "queryable",
+                            feature = "interest-answer",
+                            wz_place_waits
+                        ))]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        #[cfg(feature = "queryable")]
+                        Some(&mut asked),
+                        #[cfg(feature = "threads")]
+                        held,
+                    )
+                },
             );
-            if !stepped.leaves_record() {
-                break walked;
+            // The program is called on this frame and none of the walk's: what a Query's callback
+            // answers inside it is the deepest a read goes.
+            loop {
+                let walked = Self::walk_read(
+                    &mut stepped,
+                    input,
+                    now_ms,
+                    #[cfg(feature = "router")]
+                    face,
+                    #[cfg(feature = "router")]
+                    router,
+                );
+                if !stepped.leaves_record() {
+                    break walked;
+                }
+                stepped.hand_left();
             }
-            stepped.hand_left();
         };
-        drop(stepped);
         let Some(walked) = walked else {
             cold_path();
             return Self::look_unwaited(face);
