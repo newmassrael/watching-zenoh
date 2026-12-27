@@ -3024,6 +3024,17 @@ That is a defect of zenoh-pico's and no contract a program relies on: no build k
 a choice to carry.
 '''
 
+[[revision]]
+revision = 162
+major = 1
+records = ["closed-session-starts-no-task"]
+summary = '''
+zp_start_read_task and zp_start_lease_task answer _Z_ERR_SESSION_CLOSED (-73) on a closed session;
+they answered 0 and no task ran. zp_start_lease_task answers Z_ERR_NULL (-127) for a NULL and
+Z_EINVAL (-75) for a loan of no session, as zp_start_read_task does; it answered 0.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises 0 for a task that started, and a program that reads 0 waits for a session nothing reads.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

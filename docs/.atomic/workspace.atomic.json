@@ -10502,6 +10502,112 @@
       "carry_forward_bullets": [
         "The answer's chain, 3,752 bytes of both sessions in the one-thread default form at 6223d1bba190, is the measuring lane's to read at this tip: 3,096 to 3,196 is expected, where the reference is 2,984 in session 1 and 3,096 in session 2. The next step (S2K-14) takes the query's two frames under the callback into one. The declaration's chain is expected 272 to 288 less; the values of a refusal, 144 more of it, are the step after."
       ]
+    },
+    "Round 8282": {
+      "decision_summary": "An open whose links all ride the program's transport makes no TLS channel. Such an open made the secure channel of the host's links as any open does and let go of it unused. Now the parts of a session's links say whether the channels lie among them: they are made where a link may ride the host's sockets, or where the config states a certificate, a key or an endpoint with keys of its own, and nowhere else. Material a config states is judged as before and refused with the same code.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: HostChannels holds the TLS and DTLS channels of a session's links and says whether they were made; LinkSources::over_host and make_channels; two tests",
+        "crates/wz-platform/src/tls_material.rs: SessionTls::states_material, with its test",
+        "scripts/lib/nondefault_test_legs.toml: a leg for the two tests with both stacks compiled",
+        "deploy/size-steps, docs/size/steps/reloc-free.md: the step OD-25"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico host_channel_tests: 2 passed in the single-threaded profile's form, 2 with app-transport, link-settings and transport-link-tls",
+        "wz-platform any_certificate: 1 passed; wz-capi-pico tls: 22 passed",
+        "real opens over the host's sockets: TLS round trip 14 passed, DTLS round trip 4 passed",
+        "clippy with warnings denied: three forms of wz-capi-pico (both profiles, and link-dtls with app-transport and link-settings) and wz-platform, exit 0; the static gates and the land preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first-touch lines of the step are not measured: about 23 are estimated from a trace of an earlier tree; the image sizes are not measured",
+        "the rest of the first-touch lines of an open: empty values written over zeroed memory, the node clock made at the open"
+      ]
+    },
+    "Round 8283": {
+      "decision_summary": "Every function zenoh-pico lets a program bind is compared cell by cell, and a closed session no longer answers that a task of it started.",
+      "changes_bullets": [
+        "a closed session's zp_start_read_task and zp_start_lease_task answer the closed session's code; both answered success and no task ran. zp_start_lease_task refuses no session as the other start does",
+        "the internal clear that zenoh-pico's own headers call let go of a cancellation token by reading its handle as a place, and died; it lets go of the count it is handed",
+        "the queue and count doors zenoh-pico's headers call refuse a NULL as one, and a pull with no way to move an element leaves the element",
+        "249 cells of the last 48 functions have their rows: 139 compared, 45 stronger, 36 pico-defect, 29 exempt; the list of functions not compared is gone",
+        "a wait on a zeroed condition variable is asked with no thread that signals it: its deadline is past, so the two raced"
+      ],
+      "verification_bullets": [
+        "the threads', internals', named and admin cells against the real library; the coop engine, the port and the pico ABI by name, the last in two forms; clippy of 5 crates in their default form; forms not run: the others. The Windows arm of wz-zenoh's open was not compiled"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a push into a closed queue is taken by zenoh-pico and refused by wz, and no class of a parameter shows it"
+      ]
+    },
+    "Round 8284": {
+      "decision_summary": "A new test case of the conformance suite added about 430 lines, two thirds of them the text of its lower tester, and nearly half of those text that other components held already: the states that greet the upper tester, open the session and leave it. The records of the runs were not the cause: a case has two at most, each one line, and no two of the 289 are alike. The 23 states that eight or more components held alike are now written once, below conformance/suite/ats/states/, and each component includes them with the include SCE itself expands. The components went from 45,036 lines to 28,414, and the text a new component repeats is one line for a state. The runner reads an include as SCE does, and refuses one that names no document of the suite or holds anything but states. One test holds the include to the expansion of SCE and to each state being there once, and another refuses a state that more than seven components write out alike.",
+      "changes_bullets": [
+        "conformance/suite/ats/states/: 23 states, each written once and included by the components that hold it",
+        "the components of the suite include those states; a receive that reads nothing of its message names no template, and the template tmp_any is gone",
+        "crates/wz-conformance-run: the reader of a document takes the states its includes name, and refuses an include of anything else",
+        "crates/wz-conformance-suite: the documents below ats/states/ are carried and are part of the revision of the suite; two tests hold the includes"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 77 passed, which runs every case against the made implementation and its faults",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed, each record still replays to its verdict",
+        "cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage, purposes and revision: 58 passed",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean, before the last merges of main, which brought no change of ours"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the independent validator of the TTCN-3 export in SCE does not read a document that holds an include, while the export does: before the suite is held to that validator, it has to expand includes too",
+        "the imports and the variables that most components declare alike are still written in each: SCE includes the children of any element, so the same can be done for them when it pays"
+      ]
+    },
+    "Round 8285": {
+      "decision_summary": "The pico C library can be packaged by a compile record, and what makes each Linux record is declared in bx.toml: the package entry holds the record's key to the library it builds before it compiles, and carries that key so a package says what it was compiled by. No record exists yet and no release asks for one.",
+      "changes_bullets": [
+        "scripts/lib/wz_package.py: --profile-record RECORD, refused for a debug package, for an artifact that is not the pico C library, on a platform whose form compiles none and with --print-cargo-argv; the record's key travels as record/<name>.json, an entry of the manifest's inputs, and --verify refuses one that is no key, of another target, or beside no such library",
+        "bx.toml: library-profile-x86-64-unknown-linux-gnu-mt and -st, each the recorder of the commit asked for run on that commit's tree; the selftest of wz_package.py holds their words (crate, target, profile, form, scenes, product) to the library the entry packages",
+        "capi_library_build.py: --scenes LIST, for a record written apart from its list; library_profile.py: a refusal names the action that makes the record again",
+        "docs/design/release-profile.md: the record is of the workspace that builds the release, the recorder and the refusal are wz's; step 3 is in three parts. docs/target-build-contract.md: the new kind of input"
+      ],
+      "verification_bullets": [
+        "wz_package.py, capi_library_build.py (77 arms) and library_profile.py (20 arms) --selftest: exit 0",
+        "the static gates and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0 on 3890ebdec09 onto dc68e1c10b31"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Neither action has run: that the instrumented library builds and its scenes end in a fleet copy is not shown, and the first run is the one that shows it.",
+        "That bx reads the two declarations is not shown by this item; the gates of bx.toml read them.",
+        "The nightly lane that renews a record, the switch that refuses a release with none, and the reading over the cells follow the first record."
+      ]
+    },
+    "Round 8286": {
+      "decision_summary": "A key that comes and goes is walked for in no block\n\nThe key arena counts the texts its blocks keep in ten classes instead of marking them, so a class whose last key went is one no block is read for, and the walk that made every mark again is gone. A row of a tree is stood in for by a link and no item moves, a key's block at the bump area is made in one run of code, and the seldom arms of a record's walk lie apart.",
+      "changes_bullets": [
+        "RawRows::unhang links the last row under one that goes in its place; the row that goes is the one released, and a value keeps its place as others go",
+        "KeyStore::count_text counts a text's class as its block is made and as it goes, in the word the marks lay in; KeySpace::mark_again and its bound are gone",
+        "KeyStore::take_past_top holds the walk of the free blocks and the far blocks, out of the bump area's run",
+        "hand_records and ChainSlots::take lay their seldom arms apart"
+      ],
+      "verification_bullets": [
+        "On 57735633b2, the tip merged with main: cargo test -p wz-session-core --lib by network_message, driver_loop, row_pool, key_arena, id_map, alias_absorb, slot_observer, peer_row and session_tables, 701 passed with all features; 424 with tx-lend-only alone, a form that builds none of the tests of the first two names",
+        "On 57735633b2: cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread, 18 static gates and the landing preflight, exit 0",
+        "On 13f79710af: cargo clippy -p wz-session-core --all-targets in the default form and with all features, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and lines these steps save are estimated, not measured; four cells of lines are estimated 4 to 17 short of the target after them",
+        "DRX-60 to DRX-64 left 480, 260, 196 and 52 bytes in the four images, owed at the replacement's finish"
+      ]
     }
   },
   "inventory_entries": {
