@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every turn of the counted paced loop sleeps
+
+op_probe paces its operations by the clock and skipped the sleep of one that started late. A count of
+instructions then held as many sleeps as the machine was quiet, so two arms of one run differed by
+the load each met: the empty operation, which calls no library, read two instructions dearer. The
+loop now asks for its sleep in every turn, and a past instant's sleep returns at once.
+'''
+changes = '''
+- op_probe asks for the sleep of every paced operation, and of a window's first alone where the puts are batched
+- Whether an operation is late is told with no branch
+'''
+verification = '''
+- The probe's C reads with no error and no warning against a config header that turns every feature on but TLS
+- No count was made with it here: the next pair of counts runs it under both arms
+'''
+carry = '''
+- None.
+'''
