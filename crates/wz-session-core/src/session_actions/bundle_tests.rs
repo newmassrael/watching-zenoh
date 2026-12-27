@@ -8615,11 +8615,17 @@ mod staged_replies {
     use crate::policy::UnwritableReply;
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::query_sink::ReplyError;
-    use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+    #[cfg(feature = "query-reply-err")]
+    use crate::reply_stage::ErrParts;
+    #[cfg(any(feature = "pubsub-encoding", feature = "session-extshm"))]
+    use crate::reply_stage::PartsBody;
+    use crate::reply_stage::{AnswerParts, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::session_actions::SentReply;
+
+    const ANSWER: &AnswerParts<'static> = &AnswerParts::put(b"answer");
 
     pub(super) fn staged<'a>(
         keyexpr: &'a str,
@@ -8633,11 +8639,8 @@ mod staged_replies {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: ANSWER,
+                stamp: None,
             },
         }
     }
@@ -8713,19 +8716,28 @@ mod staged_replies {
     /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
     /// the codec refuses, after the writer of its parts took it.
     #[cfg(feature = "pubsub-encoding")]
-    fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
+    fn past_its_schema(schema: &[u8]) -> AnswerParts<'_> {
+        AnswerParts::stated(
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
+            Some(crate::reply_stage::ReplyEncoding::of(
+                crate::reply_stage::EncodingParts {
+                    packed_id: (5 << 1) | 1,
+                    schema: Some(schema),
+                },
+            )),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// The reply of `answer`, of [`staged`]'s envelope.
+    #[cfg(feature = "pubsub-encoding")]
+    fn reply_of<'a>(answer: &'a AnswerParts<'a>) -> ReplyParts<'a> {
         ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
-                encoding: Some(crate::reply_stage::ReplyEncoding::of(
-                    crate::reply_stage::EncodingParts {
-                        packed_id: (5 << 1) | 1,
-                        schema: Some(schema),
-                    },
-                )),
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer,
+                stamp: None,
             },
             ..staged("demo/asked", Some((&[1, 2, 3, 4], 5)))
         }
@@ -8736,8 +8748,12 @@ mod staged_replies {
     fn err_of(refused: ReplyParts<'_>) -> ReplyParts<'_> {
         ReplyParts {
             kind: PartsKind::Err {
-                encoding: None,
-                payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                error: const {
+                    &ErrParts {
+                        encoding: None,
+                        payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                    }
+                },
             },
             ..refused
         }
@@ -8754,7 +8770,8 @@ mod staged_replies {
     #[test]
     fn a_reply_the_codec_refuses_is_counted_and_answered_as_the_policy_says() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         let (control, control_link) = established_bundle();
         control.send_reply_parts(&err_of(refused));
         assert_eq!(
@@ -8796,7 +8813,8 @@ mod staged_replies {
     #[test]
     fn a_held_reply_the_codec_refuses_is_answered_as_the_policy_says() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         let (control, _control_link) = established_bundle();
         let mut control_out = [0u8; 512];
         let err = control
@@ -8844,7 +8862,8 @@ mod staged_replies {
     #[test]
     fn a_held_err_in_place_is_written_and_not_counted_again() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         for (unwritable, actions, _link) in under_each_value() {
             let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
             let written = actions.write_reply_parts(&refused, SentReply::ErrInPlace, &mut out);
@@ -8884,7 +8903,7 @@ mod staged_replies {
                 "a reply it writes goes as its own"
             );
             assert_eq!(
-                actions.send_reply_or_err(&past_its_schema(&schema)),
+                actions.send_reply_or_err(&reply_of(&past_its_schema(&schema))),
                 if unwritable == UnwritableReply::AnswerErr {
                     Ok(SentReply::ErrInPlace)
                 } else {
@@ -8919,13 +8938,11 @@ mod staged_replies {
         use crate::extshm::ShmSendHandle;
         let (buffer, reservations) = FakeSendBuffer::new(b"hello shm!!");
         let handle = ShmSendHandle::new(buffer);
+        let answer = AnswerParts::stated(PartsBody::Shared(&handle), None, None, None, None);
         let shared = |keyexpr| ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Shared(&handle),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
             ..staged(keyexpr, None)
         };
@@ -9002,14 +9019,12 @@ mod staged_replies {
 
         let (buffer, _reservations) = FakeSendBuffer::new(b"hello shm!!");
         let handle = ShmSendHandle::new(buffer);
+        let answer = AnswerParts::stated(PartsBody::Shared(&handle), None, None, None, None);
         let shared = |qos| ReplyParts {
             qos,
             kind: PartsKind::Reply {
-                body: PartsBody::Shared(&handle),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
             ..staged("demo/asked", None)
         };
@@ -9051,7 +9066,7 @@ mod staged_replies {
     fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
         let schema = [b's'; 300];
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(&past_its_schema(&schema));
+        actions.send_reply_parts(&reply_of(&past_its_schema(&schema)));
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -9090,8 +9105,10 @@ mod staged_replies {
             actions.enter_established();
             actions.send_reply_parts(&ReplyParts {
                 kind: PartsKind::Err {
-                    encoding: None,
-                    payload: b"refused",
+                    error: &ErrParts {
+                        encoding: None,
+                        payload: b"refused",
+                    },
                 },
                 ..staged(key, None)
             });
@@ -9125,8 +9142,10 @@ mod staged_replies {
         let err = ReplyParts {
             qos: asked,
             kind: PartsKind::Err {
-                encoding: None,
-                payload: b"refused",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"refused",
+                },
             },
             ..staged("demo/asked", None)
         };

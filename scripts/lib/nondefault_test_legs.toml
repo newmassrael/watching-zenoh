@@ -9870,6 +9870,7 @@
 # `shared-key-ids`; the filter is the module path.
 "wz-session-core:lent_response:::eba6f4e1" = "wz-session-core|hook|lent_response::|"
 "wz-session-core:lent_response:::eba6f4e1 codec-response" = ""
+"wz-session-core:lent_response:::eba6f4e1 query-reply-err" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
 
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,

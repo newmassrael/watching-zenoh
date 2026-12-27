@@ -4805,7 +4805,7 @@ mod tests {
             }
             for statement in statements {
                 let (policy, value) = (statement.policy.as_bytes(), statement.value.as_bytes());
-                assert!(placed.admit(policy, value), "{statement:?}");
+                assert!(placed.admit(&base, policy, value), "{statement:?}");
             }
             let placed = placed.over(&under).unwrap_or(under);
             assert_eq!(

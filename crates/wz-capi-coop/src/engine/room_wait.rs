@@ -880,7 +880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// One look of a send that waits for a slot on the face at place `at`, no link owing
     /// (`Self::look_for_room`).
-    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters, wz_held_waits))]
     pub(crate) fn looks_for_a_slot(&self, at: usize, left_us: u64) {
         let mut set = DroppedOn::none(0);
         set.insert(at);
