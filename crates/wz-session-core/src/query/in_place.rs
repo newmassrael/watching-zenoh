@@ -1026,7 +1026,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 17,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
@@ -1372,7 +1372,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 33,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
