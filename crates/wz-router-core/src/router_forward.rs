@@ -19907,17 +19907,24 @@ mod tests {
         let asked = interest_ids_sent(&sink_router);
         assert_eq!(asked.len(), 3, "the publisher and both subscribers ask");
         assert_ne!(asked[0], asked[1], "a token interest has an id of its own");
+        let modes = interest_modes_sent(&sink_router);
         assert_eq!(
-            interest_modes_sent(&sink_router)[1..],
+            modes[1..],
             [(false, true), (true, true)],
             "Future without history, CurrentFuture with it"
         );
 
         let (later, sink_later) = face(zid(0xBB), WIRE_ROUTER);
         fwd.register(FaceId(1), &later);
+        let later = interest_modes_sent(&sink_later);
         assert_eq!(
-            interest_ids_sent(&sink_later).len(),
-            3,
+            later[0],
+            (true, false),
+            "a second gateway is asked first whether it holds what the node declares"
+        );
+        assert_eq!(
+            later[1..],
+            modes,
             "a router that comes up later is asked as the first was"
         );
 
@@ -22434,7 +22441,10 @@ mod tests {
     // peer node is attached to whose remote end is a gateway to it.
 
     /// Decode the FIRST message of a recorded frame as an `InterestOwned`.
-    #[cfg(feature = "routing-interest-pending-gc")]
+    #[cfg(any(
+        feature = "routing-interest-pending-gc",
+        feature = "routing-token-tables"
+    ))]
     fn forwarded_interest(frame: &[u8]) -> InterestOwned {
         use wz_session_core::inbound::{parse_inbound, InboundFrame};
         use wz_session_core::network_message::parse_frame_payload;
