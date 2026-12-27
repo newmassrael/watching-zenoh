@@ -4,9 +4,9 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A datagram of the Join of the peer `zid`, with the resolutions byte `resolution` and the batch size
-  `batch_size`, a lease of 10 seconds, and `sn` for the next sequence number of both channels
-  (B-JOIN-1).
+  A datagram of the Join of the peer `zid`, of the protocol version `version`, with the resolutions
+  byte `resolution` and the batch size `batch_size`, a lease of 10 seconds, and `sn` for the next
+  sequence number of both channels (B-JOIN-1).
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -15,6 +15,7 @@
   <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
   <datamodel>
     <data id="zid" sce:type="bytes[16]" sce:direction="in"/>
+    <data id="version" sce:type="uint8" sce:direction="in"/>
     <data id="resolution" sce:type="uint8" sce:direction="in"/>
     <data id="batch_size" sce:type="uint16" sce:direction="in"/>
     <data id="sn" sce:type="uint64" sce:direction="in"/>
@@ -25,7 +26,7 @@
         <sce:union-match field="arm" variant="join">
           <sce:record-match>
             <sce:specific field="header_t" value="true"/>
-            <sce:specific field="version" value="9"/>
+            <sce:specific field="version" param="version"/>
             <sce:record-match field="identity">
               <sce:specific field="info_role" value="1"/>
               <sce:specific field="info_reserved" value="0"/>
