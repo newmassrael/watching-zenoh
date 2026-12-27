@@ -1920,8 +1920,6 @@ macro_rules! or_refuse {
 /// What the open reads of a config beside its endpoints, its zid and its limits: the answers of the
 /// questions [`read_asked`] asks.
 struct AskedAtOpen<'cfg> {
-    /// [`OpenReading::policy`].
-    policy: &'cfg SessionPolicy,
     /// [`OpenReading::scouts`].
     scouts: bool,
     /// [`OpenReading::group`].
@@ -1952,7 +1950,7 @@ impl<'cfg> AskedAtOpen<'cfg> {
     fn unasked(
         cfg: &'cfg ConfigState,
         open: &OpenConfig<'cfg>,
-        policy: &'cfg SessionPolicy,
+        policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Result<Self, OpenRefused> {
         // Read by the tables, which a build may not have.
@@ -1970,7 +1968,6 @@ impl<'cfg> AskedAtOpen<'cfg> {
             tls
         };
         Ok(Self {
-            policy,
             scouts: false,
             group: None,
             #[cfg(any(
@@ -2049,7 +2046,7 @@ fn read_asked<'cfg>(
     open: &OpenConfig<'cfg>,
     endpoints: &ReadEndpoints<'cfg>,
     states_zid: bool,
-    resolved: Result<&'cfg SessionPolicy, ZResult>,
+    resolved: Result<&SessionPolicy, ZResult>,
     limits: &SessionLimits,
 ) -> Result<AskedAtOpen<'cfg>, OpenRefused> {
     #[cfg(not(any(
@@ -2113,8 +2110,7 @@ fn read_asked<'cfg>(
         crate::tls_config::resolve_session_tls(cfg, open, endpoints),
         OpenRefused::TlsMaterial
     );
-    let resolved = or_refuse!(resolved, OpenRefused::Resolution);
-    let policy = resolved.get();
+    let policy = or_refuse!(resolved, OpenRefused::Resolution);
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
     // zenoh-pico's own reading.
     #[cfg(any(
@@ -2243,7 +2239,6 @@ fn read_asked<'cfg>(
         return Err(OpenRefused::LinkSets);
     }
     Ok(AskedAtOpen {
-        policy,
         scouts,
         group,
         #[cfg(any(
@@ -2291,21 +2286,21 @@ fn read_open_in<'r, 'cfg>(
     let open = lent;
     let zid = or_refuse!(session_zid(open), OpenRefused::Zid);
     let resolved = resolve_open(cfg, stated.again());
+    let policy = resolved.as_ref().map(OpenPolicy::get).map_err(|&code| code);
     // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
     // listener follow the listener the policy takes, and a material the reading refuses is
     // answered before a resolution the build refuses, either way.
-    endpoints.fill(open, resolved.is_ok_and(SessionPolicy::listen_port_zero));
+    endpoints.fill(open, policy.is_ok_and(SessionPolicy::listen_port_zero));
     // A config that states nothing the open would have to judge past its key ids has its other
     // answers in the build.
-    let asked = match resolved {
+    let asked = match policy {
         Ok(policy) if !asks_at_open(cfg, open, endpoints, policy) => {
             AskedAtOpen::unasked(cfg, open, policy, stated.limits)
         }
-        resolved => read_asked(cfg, open, endpoints, zid.is_some(), resolved, stated.limits),
+        policy => read_asked(cfg, open, endpoints, zid.is_some(), policy, stated.limits),
     };
     let asked = or_refuse!(asked, |refused| refused);
     let AskedAtOpen {
-        policy,
         scouts,
         group,
         #[cfg(any(
@@ -2323,12 +2318,13 @@ fn read_open_in<'r, 'cfg>(
         #[cfg(feature = "gossip")]
         gossip,
     } = asked;
+    let policy = or_refuse!(resolved, OpenRefused::Resolution);
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
     // of these keys.
     let persistence = or_refuse!(
-        open_persistence(cfg, open.dial_whatami, policy),
+        open_persistence(cfg, open.dial_whatami, policy.get()),
         OpenRefused::Persistence
     );
     let passed_over = or_refuse!(
@@ -2349,7 +2345,7 @@ fn read_open_in<'r, 'cfg>(
             feature = "transport-link-quic"
         ))]
         tls,
-        policy: resolved,
+        policy,
         #[cfg(any(
             feature = "key-wire-forms",
             feature = "link-settings",
@@ -4106,8 +4102,8 @@ mod read_open_tests {
     fn asked(cfg: &ConfigState) -> (bool, Result<(), OpenRefused>) {
         let mut stated = Stated::OPENING;
         let open = open_config(cfg).expect("a mode pico takes");
-        let resolved = super::resolve_open(cfg, stated.at());
-        let policy = resolved.expect("the build takes the config");
+        let resolved = super::resolve_open(cfg, stated.at()).expect("the build takes the config");
+        let policy = resolved.get();
         let mut endpoints = ReadEndpoints::unread();
         endpoints.fill(&open, policy.listen_port_zero());
         let asks = super::asks_at_open(cfg, &open, &endpoints, policy);
@@ -4117,7 +4113,7 @@ mod read_open_tests {
             &open,
             &endpoints,
             states_zid,
-            resolved,
+            Ok(policy),
             stated.at().limits,
         );
         if asks {
@@ -4127,7 +4123,6 @@ mod read_open_tests {
         assert_eq!(plain.as_ref().err(), answered.as_ref().err());
         let answered = answered.map(|answer| {
             let Ok(plain) = &plain else { return };
-            assert!(core::ptr::eq(answer.policy, plain.policy));
             assert_eq!(answer.scouts, plain.scouts);
             assert_eq!(answer.group, plain.group);
             #[cfg(any(

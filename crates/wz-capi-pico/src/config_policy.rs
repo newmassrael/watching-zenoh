@@ -523,12 +523,8 @@ impl PolicyStatements {
         {
             // Every row is named, so one added is judged here.
             let DocumentRows {
-                profile: _,
+                said,
                 limits: _,
-                transport,
-                owned_address: _,
-                #[cfg(feature = "gossip")]
-                    gossip: _,
                 #[cfg(any(
                     feature = "key-wire-forms",
                     feature = "entity-link-table",
@@ -537,6 +533,13 @@ impl PolicyStatements {
                 ))]
                 tables,
             } = &self.document;
+            let DocumentSaid {
+                profile: _,
+                transport,
+                owned_address: _,
+                #[cfg(feature = "gossip")]
+                    gossip: _,
+            } = said;
             let asks =
                 transport.is_some_and(|transport| transport.refusal(program_transport).is_some());
             #[cfg(any(
