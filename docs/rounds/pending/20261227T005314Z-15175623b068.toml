@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The comparison of wz's pico library against zenoh-pico ran past its bound of 180 s on a slower runner, and three of its cells had measured nothing. A cell that makes two values a peer hands it waited for a second one that never came: the scripted peer said one value only, would have numbered a second frame as the first, which both libraries drop, and could name only a request whose id is one byte, where wz writes the id of a row held again in more. Both arms were then stopped by the alarm of 10 s, and two equal stops were counted as equal answers. The peer now answers every asking, in frames of their own numbers, by the whole id the library gave its request; a value that never comes ends its cell as soon as its callback is dropped and is told by name; and a wz record that is the alarm, or a world one arm could not make, is not measured and red whatever the cell's row says. The rest of the time was zenoh-pico's own: its read task waits out the time-out of its socket, 100 ms, as each of some 850 sessions closes, one cell after another. Sixteen cells now run at once and their records are printed in the order of the table. No bound was raised.
+'''
+changes = '''
+- scripts/lib/capi_pico_differential.py: the peer's script, the driver of the cells, and the verdict of a cell that measured nothing, with their selftest cases
+- docs/capi-pico-differential.md 9.4: the runner as built
+- no row of the tables moved: the three cells hold the rows they had, now measured
+'''
+verification = '''
+- the comparison of the named functions against the real library: 1 passed, no cell unmeasured of 2078
+- the module's --selftest and --check exit 0
+- before the repair of the peer the new verdict was red on z_reply_err_clone, z_reply_err_take and z_reply_err_take_from_loaned, each of the class live
+- the static gates, the four gates of tools/wz-verify and land_preflight.py --tip exit 0
+- no crate changed, so no clippy form and no image was run
+'''
+carry = '''
+- None.
+'''
