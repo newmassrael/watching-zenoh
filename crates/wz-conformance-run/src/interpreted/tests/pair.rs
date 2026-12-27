@@ -31,6 +31,7 @@ impl Pair {
     pub(super) fn above(mut node: Implementation) -> Self {
         // The clients ask for the numbers of 32 bits.
         node.largest = (1 << 28) - 1;
+        node.links.clear();
         Pair {
             node,
             places: Default::default(),
@@ -46,10 +47,13 @@ impl Pair {
             _ => (0..LINKS.len()).find(free).expect("a place"),
         };
         self.held[from] = Some(place);
+        self.node.links.push(LINKS[from]);
         let channels = &mut self.places[place];
         // The number before the initial one, which is 1.
         channels.taken = Default::default();
-        channels.declared.clear();
+        if self.node.fault != Fault::RemembersPeer {
+            channels.declared.clear();
+        }
         if self.node.fault != Fault::KeepsFragments {
             channels.fragments = Default::default();
         }
@@ -58,6 +62,7 @@ impl Pair {
     /// Ends what it holds of the session on the link `from`.
     fn ends(&mut self, from: usize) {
         self.held[from] = None;
+        self.node.links.retain(|link| *link != LINKS[from]);
         match self.node.fault {
             Fault::EndsEverySession => {
                 self.node.queries.clear();
