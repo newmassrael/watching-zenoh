@@ -998,6 +998,24 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
     )
 }
 
+/// What a Request's query is read off (`DirectSink::request_in`).
+#[cfg(feature = "queryable")]
+enum AskedAt<'q> {
+    /// The record, where its frame lies, its key composed in the buffer where it has to be.
+    Lent(Option<&'q mut wz_session_core::wireexpr_resolve::KeyexprBuf>),
+    /// The record's owned projection, for one the lent form does not represent.
+    Projected(&'q mut Projection<'q>),
+}
+
+/// The owned projection of a Request and the room its query's parts lie in, in the frame that made
+/// it (`DirectSink::request_projected`).
+#[cfg(feature = "queryable")]
+struct Projection<'q> {
+    request: &'q wz_session_core::wire::RequestOwned,
+    room: &'q mut wz_session_core::query::pinned::QueryRoom,
+    asked: &'q mut Option<wz_session_core::query::pinned::AskedQuery<'q>>,
+}
+
 /// What a step of a face's read hands the face's records to, whatever the face's kind: each
 /// dispatched under the session's lock, which is let go of before the record is handed out, so its
 /// callback finds the session free and the next record is read after the callback returned. One
@@ -2486,10 +2504,40 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg_attr(wz_owes_answers, inline(never))]
     #[cfg_attr(not(wz_owes_answers), inline(always))]
     fn request(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
-        if record.asks_by_whole_key() {
-            self.request_in(held, record, None);
+        let owed = if record.asks_by_whole_key() {
+            self.request_in(held, record, AskedAt::Lent(None))
         } else {
-            self.request_composed(held, record);
+            self.request_composed(held, record)
+        };
+        if wz_session_core::driver_loop::OwedToProjection::BUILT && owed {
+            self.request_projected(record);
+        }
+    }
+
+    /// [`Self::request`] of one the lent form does not represent: its owned projection, made with
+    /// no lock held and handed under a hold of its own as a lent one is. A session closed meanwhile
+    /// hands it to none.
+    // Out of line: the projection and the room its query's parts lie in are in this frame, under
+    // the queryables of such a Request alone.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn request_projected(&mut self, record: &InPlaceRecord<'_, '_>) {
+        #[cfg(test)]
+        self.engine
+            .takes
+            .projected_queries
+            .fetch_add(1, Ordering::Relaxed);
+        let Some(request) = wz_session_core::query::pinned::project_request(record) else {
+            return;
+        };
+        let (mut room, mut asked) = (wz_session_core::query::pinned::QueryRoom::default(), None);
+        if let Some(held) = self.take_session() {
+            let mut projection = Projection {
+                request: &request,
+                room: &mut room,
+                asked: &mut asked,
+            };
+            self.request_in(held, record, AskedAt::Projected(&mut projection));
         }
     }
 
@@ -2498,43 +2546,52 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // such a Request alone.
     #[cfg(feature = "queryable")]
     #[inline(never)]
-    fn request_composed(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+    fn request_composed(
+        &mut self,
+        held: LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> bool {
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
-        self.request_in(held, record, Some(&mut room));
+        self.request_in(held, record, AskedAt::Lent(Some(&mut room)))
     }
 
-    /// The one body of [`Self::request`], its key composed in `room` where it has to be.
+    /// The one body of [`Self::request`]: the query of `record` read off `at` under `held`, then
+    /// handed to each queryable it reaches. Whether it is owed to its owned projection, nothing
+    /// having read it: the lent form does not represent it.
+    // The one frame under a queryable's callback: the query, the calls begun on its rows and what
+    // the callback is shown lie here, whichever form the query was read off.
     #[cfg(feature = "queryable")]
     #[inline(never)]
     fn request_in(
         &mut self,
         mut held: LiveCore<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
-        room: Option<&mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
-    ) {
+        at: AskedAt<'_>,
+    ) -> bool {
         let face = self.records.face;
         let mut hand = held.0.hand();
         let mut arriving = super::queries::Arriving::of(self.engine, &self.records);
         #[cfg(feature = "session-close-ingress")]
         hand.ask_as(face, self.records.answer.proven_peer());
-        let mut pinned = hand.pin_request(face, record, room, &mut arriving);
+        let mut pinned = match at {
+            AskedAt::Lent(room) => hand.pin_request(face, record, room, &mut arriving),
+            AskedAt::Projected(from) => {
+                Ok(hand.pin_owned_query(face, from.request, from.room, from.asked, &mut arriving))
+            }
+        };
         match &mut pinned {
             // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
             // call: the frame is lent by the pump the read holds through it, `pinned` stays in this
-            // frame and `room` in its caller's, untouched, and the face's peer and its buffer are neither
-            // written nor let go of while it runs (`queries`).
+            // frame and what `at` names in its caller's, untouched, and the face's peer and its buffer
+            // are neither written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
                 let query = unsafe { super::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, query);
+                false
             }
             // What it owes was told as it was read (`Arriving`).
-            Ok(None) => {}
-            Err(wz_session_core::driver_loop::OwedToProjection) => {
-                if wz_session_core::driver_loop::OwedToProjection::BUILT {
-                    self.engine
-                        .hand_projected_query(held, &self.records, record);
-                }
-            }
+            Ok(None) => false,
+            Err(wz_session_core::driver_loop::OwedToProjection) => true,
         }
     }
 
