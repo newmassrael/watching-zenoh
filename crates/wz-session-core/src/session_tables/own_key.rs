@@ -788,7 +788,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 });
         let own_told = own_row.and_then(|(own, _, told, _)| match told {
             true => made.then_some(own),
-            false if waits => Some(own),
+            false if waits => None,
             false => self.tell_keyexpr(own),
         });
         let own_stands = own_told.is_some() || own_row.is_some_and(|(_, _, told, _)| told);
@@ -798,15 +798,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(|_| taken.is_some())
             .filter(|_| own_told.is_none() && !waits && self.tells_again());
         let given_told = given
-            .filter(|&(given, told, _)| !told && Some(given) != own_row)
-            .and_then(|(given, ..)| match waits {
-                true => Some(given),
-                false => self.tell_keyexpr(given),
-            });
+            .filter(|&(given, told, _)| !told && !waits && Some(given) != own_row)
+            .and_then(|(given, ..)| self.tell_keyexpr(given));
         // What the telling says of the two rows, worked out of what the steps above found.
         let mut says = MadeSays::on(links);
         if let Some(own) = taken.as_ref().filter(|_| own_stands) {
             says.tells_key(own, cut.prefix.len());
+        }
+        let mut told = [own_told, given_told];
+        // Those that wait are named with none moved, and the entity's own is told, once it is, as
+        // it was found here.
+        if HOLDS_FOR_MATCH && waits {
+            told = [
+                own_told.or(own_row.filter(|_| !own_stands)),
+                given
+                    .filter(|&(given, told, _)| !told && Some(given) != own_row)
+                    .map(|(given, ..)| given),
+            ];
+            if let Some(own) = &taken {
+                says.tells_key(own, cut.prefix.len());
+            }
         }
         if let Some(facts) = told_with {
             // The declaration the entity is announced on, whether the peers hold it, the bytes of
@@ -839,7 +850,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             entity,
             made,
             again,
-            told: [own_told, given_told],
+            told,
             waits: OfMatch::new(waits),
             in_part: OfMatch::new(in_part),
             says,
