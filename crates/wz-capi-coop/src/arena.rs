@@ -7681,7 +7681,7 @@ mod tests {
         const ENGINE: usize = 6400;
         const END: usize = 1024;
         let policy = wz_session_core::policy::SessionPolicy::defaults();
-        for max_faces in [0, 3] {
+        for max_faces in [0, 1, 3] {
             let shape = PlanShape {
                 max_faces,
                 ..PlanShape::dial_only(1, 2048, &policy)
@@ -7713,10 +7713,15 @@ mod tests {
                             let into = (body_at + plan.transport.rx_at.offset()) % BLOCK_PAGE;
                             let (pools, slot) = plan.transport.meeting();
                             assert_eq!(into, pools);
-                            assert!(
-                                into + plan.transport.first_slot() + slot <= BLOCK_PAGE,
-                                "the first record a link sends ends on the page"
-                            );
+                            // More than two receive buffers lie side by side, the rings past them.
+                            if plan.transport.rx_buffers.get() <= 2 {
+                                assert!(
+                                    into + plan.transport.first_slot() + slot <= BLOCK_PAGE,
+                                    "the first record a link sends ends on the page"
+                                );
+                            } else {
+                                assert_eq!(pools, POOL_FRONT_LEAST);
+                            }
                         }
                         #[cfg(wz_face_spans)]
                         assert_eq!(
