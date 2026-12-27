@@ -17122,7 +17122,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let admission = Admission::<C>::over(&wire, policy.link_tie_order(), rows);
             #[cfg(feature = "link-takeover")]
             let admission = admission.taking_over(takeover_answer(policy));
-            admission.judging(policy.link_admission())
+            // The engine asks again for a link that waits (`Session::answer_links_that_wait`).
+            admission
+                .waiting_for_own_dials()
+                .judging(policy.link_admission())
         };
         // What the build makes of the session's image, written where the engine keeps it.
         // SAFETY: the claim is of the engine the prepare kept what it took in, by the plan of

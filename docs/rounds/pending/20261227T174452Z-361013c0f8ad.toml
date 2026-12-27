@@ -1,0 +1,25 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router"]
+decision = '''
+Two peers that learn of each other through a router dial each other at once, and a session keeps one link to a node. Where the rule of one link per node gives up the session's own dial, the peer's link was let in at once and the dial closed when its OpenAck came. A peer that asks no such rule, as upstream's, had both links up by then, and upstream ends the whole session with a link closed after its OpenAck: neither link was left, and the two reached each other through the router alone. The link that comes in now waits until the session's own dial has ended. A dial the peer took is kept, and the other link refused before its own OpenAck; a dial that ended any other way lets the waiting link in. Nothing new is timed: the dial has its open timeout and the waiting link the time of an accepted handshake.
+
+The scenario that shows it, two nodes and a router held to upstream's, also judged lines by the clock and by an order upstream does not keep. Its liveliness gets are asked until their final, once the token stands in the router. An upstream node that already knows a token answers its own get beside the router's answer, and the router's final may overtake the node's own reply, which is then told to the watcher: a run of three upstream nodes failed so, with no node of this library in it. That answer is read where upstream hands it, for upstream's nodes alone.
+'''
+changes = '''
+- wz-session-core: the book of links answers a link that must wait for this node's own dial as neither let in nor refused; a handshake that waits is asked again when told to, and is let in or refused then
+- wz-capi-coop: a session asks the waiting links again at the one place its own dial ends, however it ends
+- The help of the one-link-per-node policy says how a node of ours and a peer without the rule settle a crossing
+- The differential scenarios wait for each get's final and for the counts of a node; the verdict's first line names what differs; the constant of one second is gone
+- An upstream node's liveliness get is read past its final, at the watcher of the same node
+'''
+verification = '''
+- wz-session-core: 36 tests of the book of links with every feature, among them each order of the crossing's steps, against a peer with the rule and one without; clippy with every feature
+- wz-capi-coop in the simulated world: 11 tests by name; the crossing where the peer takes the dial under both ways to refuse, where the dial is closed or runs out of time, and where the waiting link ends first by the peer or by its own time; clippy
+- The routed scenario of clients and its two reading tests pass on the tip; that of peers and the liveliness test of a link pass on the commit before the last, which changes how an upstream get is read
+- Not run: the repeated loop of the crossing pair on the changed body, the engine tests on a body without the change, the images
+'''
+carry = '''
+- A waiting link is held to the time of an accepted handshake, one second unless stated, and its own dial to the open timeout, ten: where the dial stays silent longer than the first, the peer's link ends and the dial goes on alone
+- The older engine's shared book of links does not wait and keeps the defect until that engine goes
+- That the router's final overtakes an upstream node's own answer is read in its source and fits the failed run; it is not shown by a trace
+- A liveliness get between two linked upstream peers could meet the same order while their first declarations are unfinished; it was not seen
+'''
