@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The library's memory provider asks the engine's memory for a block whose rows may be committed later, and it asks so in every build. The engine gave that door only in a build that commits rows late, so the provider's crate no longer compiled in the builds that do not, and one test leg of the main branch was red. The door is now in every build: where no row is late the block is given whole and the answer says that nothing is left to commit. The caller does not change and no build states the condition a second time.
+'''
+changes = '''
+- The engine's memory value answers a request for a block with late rows in every build; a build without late rows gives the block whole and hands out no later door.
+- The test of the memory value asks for such a block in both forms and expects a later door only of a build with late rows.
+'''
+verification = '''
+- The red leg's own features, memory-provider and object-pool, were checked with cargo check of wz-capi-pico and its test memory_provider_doors: exit 0.
+- The eighteen static gates and the preflight of the tip exit 0.
+- Not run when this was written: the tests of the red leg themselves, the engine's named test in its two forms, and clippy of wz-capi-coop; the last two are queued.
+'''
+carry = '''
+- The door in a build without late rows is one more small body, and its bytes in the images were not measured.
+'''
