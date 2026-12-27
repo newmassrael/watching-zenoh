@@ -367,8 +367,7 @@ import formal_units  # noqa: E402
 import row_table  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
-from decl_toml import read_decl_toml  # noqa: E402
-from wz_config import bx_tools  # noqa: E402
+from decl_toml import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
                       scratch_objects)
@@ -6303,6 +6302,21 @@ def _lanes_own(ctx: Ctx, whole: Analysis) -> Callable[[str], bool]:
     return lambda path: path in run or (not local(path) and other(path))
 
 
+#: `_own_files` by the commit and the identity of the lane's analysis, which is held with it, so an
+#: identity is never another's. The parts of one lane are asked one after another, so the 8 MB read last serve them.
+_OWN_FILES = git_tree.Bounded(8 << 20, lambda _key, kept: git_tree.held_bytes(kept[0][1]))
+
+
+def _own_files(ctx: Ctx, whole: Analysis) -> frozenset[str]:
+    """The files of `whole` that are the lane's own (`_lanes_own`). Which they are is the same for every
+    part, and naming them reads every path of the tree: once for a lane, not for each of a thousand parts."""
+    def made() -> tuple[Analysis, frozenset[str]]:
+        own = _lanes_own(ctx, whole)
+        return whole, frozenset(p for p in whole.files if own(p))
+
+    return git_tree.kept(_OWN_FILES, (ctx.tree.commit, id(whole)), made)[1]
+
+
 def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
     `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
@@ -6321,7 +6335,6 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
 
     def made() -> _CrateReach:
         reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-        own = _lanes_own(ctx, whole)
         kept = whole.files & reach
         # What a dependency's test code names no build of the part's crate opens.
         dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, set(kept))
@@ -6330,8 +6343,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) 
         sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
         # A member's part keeps every source, so what each says is never asked.
         read = {} if by_member else doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
-        return _CrateReach(root, frozenset(p for p in whole.files
-                                           if p in kept or p in named or own(p)),
+        return _CrateReach(root, frozenset(kept | whole.files & named | _own_files(ctx, whole)),
                            {p: c for p, c in whole.links.items() if p in reach_links or p in named_links},
                            sorted({f"{root}: {e}" for e in reach_lock}), sources, read,
                            frozenset(p for p in kept | named if p.endswith((".rs", ".py"))),
@@ -6449,8 +6461,7 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
                           "which is no one member of crates/")
     reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
-    own = _lanes_own(ctx, whole)
-    files = {p for p in whole.files if (p in reach.files and p not in left_out) or own(p)}
+    files = (whole.files & reach.files) - left_out | _own_files(ctx, whole)
     scripts = dict(whole.scripts)
     rows = "\0".join(word for leg in legs[part] for word in (leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
@@ -6541,8 +6552,7 @@ def _verify_narrow(ctx: Ctx, lane: str, part: str,
             raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} reads the packages the lane's "
                               "entry declares, and it declares none")
     reaches = [_leg_reach(ctx, root, key, lane_graph.EVERY_FEATURE)[0] for root, key in found]
-    own = _lanes_own(ctx, whole)
-    files = {p for p in whole.files if lane_graph.graph_file(p) or own(p)}
+    files = {p for p in whole.files if lane_graph.graph_file(p)} | _own_files(ctx, whole)
     views = {p: v for p, v in whole.views.items() if p in files}
     links = dict(whole.links)
     commits = ctx.tree.gitlinks()
@@ -8555,7 +8565,7 @@ _TOOL_TABLES: dict[str, dict[str, ToolTable] | None] = {}
 
 
 def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
-    """Each tool table of the tree's bx.toml (`wz_config.bx_tools`), by name; None when bx.toml is a TOML the
+    """Each tool table of the tree's bx.toml (`decl_toml.bx_tools`), by name; None when bx.toml is a TOML the
     floor's reader refuses, and every lane is then keyed by every table's text (`_lane_tools`)."""
     if tree.commit not in _TOOL_TABLES:
         try:
@@ -12605,7 +12615,7 @@ def selftest() -> int:
                and carried6[(core_src, "app:*:2")] is not carried6[(gated, "app:*:2")])
         _NARROWED.clear()
         _NARROWED_AT.clear()
-        for cache in (_LEG_REACH, _GATED_OFF):
+        for cache in (_LEG_REACH, _GATED_OFF, _OWN_FILES):
             cache.clear()
         # Red if a part is carried to a tree where it is not the one made afresh: past a module
         # its form gates off, a file a test declares it reads, its leg's row.
@@ -12633,6 +12643,23 @@ def selftest() -> int:
             row_table.parse = parse_rows
         # Red if each leg's part reads the table again: 1600 legs of a table of 1600 rows.
         expect("a table of legs is read once for all its parts", parses == [1], parses)
+        namings, real_own = [0], _lanes_own
+
+        def counted_own(ctx: Ctx, whole: Analysis) -> Callable[[str], bool]:
+            namings[0] += 1
+            return real_own(ctx, whole)
+
+        try:
+            globals()["_lanes_own"] = counted_own
+            _OWN_FILES.clear()
+            for leg in one_leg:
+                _NARROWED.clear()
+                _NARROWED_AT.clear()
+                part_at(opened, leg)
+        finally:
+            globals()["_lanes_own"] = real_own
+        # Red if each leg's part names the lane's own files again: every path of the tree is read for each of a thousand.
+        expect("a lane's own files are named once for all its parts", namings == [1], namings)
         # Red if a part keeps its key when a leg that is not its first changes, or another part's moves with it.
         retold = fx6.commit({table_of: legs_table("-default,y,z", "o::")}, None)
         expect("a change of any leg of a build moves that build's part alone", moved(elsewhere, retold) == [None, "app:*:3"], moved(elsewhere, retold))
@@ -12643,9 +12670,25 @@ def selftest() -> int:
         expect("a leg reads what its build or the lane names outside the packages, and no other leg's",
                held6 == {"app": ["app:*:2", "app:*:3"], "core": legs6, "lane": legs6, "g": legs6, "h": [], "tool": legs6,
                          "other": ["app:*:2", "app:*:3"]}, held6)
-        was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
+        # Red if the files held are of another tree's analysis.
+        wrong6, some6 = [], False
+        for (commit, _), ((kept_of, named_own), _) in list(_OWN_FILES.items()):
+            own6 = _lanes_own(context(fx6.root, commit), kept_of)
+            wrong6 += [] if named_own == {p for p in kept_of.files if own6(p)} else [commit]
+            some6 |= bool(named_own)
+        expect("what is held of a lane is its files each part would be told are its own", (wrong6, some6) == ([], True), (wrong6, some6))
+        # Red if a part that takes them says less of what it asked of the tree's paths than the one that named them.
+        (commit, _), ((kept_of, _), _) = list(_OWN_FILES.items())[-1]
+        graphed = kept_of._replace(why={**kept_of.why, "graph": []})
+        asked6 = []
+        for _ in range(2):
+            with git_tree.recording() as again:
+                _own_files(context(fx6.root, commit), graphed)
+            asked6.append(set(again))
+        expect("and a part that takes them asks what naming them asked", asked6[0] == asked6[1] != set(), asked6)
+        was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most, _OWN_FILES.most)
         try:
-            for cache in (_LEG_REACH, _GATED_OFF):
+            for cache in (_LEG_REACH, _GATED_OFF, _OWN_FILES):
                 cache.clear()
                 cache.most = 1
             # (no digest, record or part made before is asked again)
@@ -12655,7 +12698,7 @@ def selftest() -> int:
             expect("a leg's digest is the same where no reading of another leg is held",
                    [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
         finally:
-            _LEG_REACH.most, _GATED_OFF.most = mosts
+            _LEG_REACH.most, _GATED_OFF.most, _OWN_FILES.most = mosts
         for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000", row_table.leg_part("app:n:::4")):
             try:
                 digest(fx6.root, start, f"C1bnl:{bad}", env_reader=reader)

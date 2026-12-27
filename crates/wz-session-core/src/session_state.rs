@@ -72,9 +72,6 @@ pub trait SessionParts {
     type Queryables;
     /// The plane the session's gets are handed their replies through.
     type Gets;
-    /// The key ids every node of the deployment shares, which the session was opened with
-    /// (`shared_key_ids`, an `Option` of them where the engine keeps them).
-    type KeyIds;
     /// The ids of the session's gets of its own queryables ([`LocalRequests`]).
     type LocalRequests;
     /// What the state keeps only to drop it after every other part: the memory the other parts lie
@@ -144,10 +141,6 @@ pub struct SessionState<P: SessionParts> {
     pub entities: P::Entities,
     /// The store the rows of those tables keep their keys in ([`SessionParts::Keys`]).
     pub keys: P::Keys,
-    /// The key ids every node of the deployment shares, which the session was opened with: each
-    /// link it opens is handed them, its key expressions are declared under ids past theirs, and a
-    /// key goes on the wire as the session's key-wire form says.
-    pub key_ids: P::KeyIds,
     /// The ids of the session's gets of its own queryables.
     pub local_requests: P::LocalRequests,
     /// Where the matching listeners were last read.
@@ -354,7 +347,6 @@ mod tests {
                 type Entities = ();
                 type Queryables = ();
                 type Gets = ();
-                type KeyIds = ();
                 type LocalRequests = LocalRequests;
                 type Holds = ();
 
@@ -460,7 +452,6 @@ mod tests {
             Entities = (),
             Queryables = (),
             Gets = (),
-            KeyIds = (),
             Keys = KeySpace,
             LocalRequests = LocalRequests,
             Holds = (),
@@ -478,7 +469,6 @@ mod tests {
             delivery: (),
             entities: (),
             keys: keys(64),
-            key_ids: (),
             local_requests: LocalRequests::default(),
             matching: MatchingRead::default(),
             replay_pacing: None,

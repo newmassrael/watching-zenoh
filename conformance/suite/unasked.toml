@@ -89,15 +89,6 @@ for it.
 '''
 
 [[unasked]]
-requirement = "B-EXT-3"
-text = "An extension is known ... the encoding together."
-because = "unwritten"
-why = '''
-The unknown extensions the cases send are of an id the base does not define: none has the id of
-one it does with another M bit or encoding.
-'''
-
-[[unasked]]
 requirement = "B-EXT-5"
 because = "unwritten"
 why = '''
@@ -137,7 +128,7 @@ text = '''
 A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
 '''
 because = "unwritten"
-why = "Every Init and Join the cases send states a batch size."
+why = "No case watches how much is sent to a peer that stated no batch size."
 
 [[unasked]]
 requirement = "B-INIT-1"
@@ -205,15 +196,6 @@ because = "unwritten"
 why = "No configuration has a session of two links."
 
 [[unasked]]
-requirement = "B-CLOSE-5"
-text = "A session whose last link has ended is closed."
-because = "unwritten"
-why = '''
-The case reads that the link ends: none asks what the implementation still does with the
-session.
-'''
-
-[[unasked]]
 requirement = "B-TOAM-1"
 because = "unwritten"
 why = "No case sends or reads a transport OAM."
@@ -223,12 +205,6 @@ requirement = "B-FRAME-1"
 text = "bit 6 reserved"
 because = "unwritten"
 why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
-
-[[unasked]]
-requirement = "B-FRAME-2"
-text = "(0 control to 7 background)"
-because = "unwritten"
-why = "The cases of priorities have Frames and Fragments of the priorities 2 and 5 alone."
 
 [[unasked]]
 requirement = "B-FRAME-2"
@@ -271,15 +247,6 @@ The case judges that each of the two fits the resolution, and not which is of wh
 '''
 
 [[unasked]]
-requirement = "B-JOIN-2"
-text = "A Join without S states the defaults"
-beside = ["TP-JOIN-1"]
-because = "unwritten"
-why = '''
-It is read in what the implementation sends: no case sends it a Join that leaves S clear.
-'''
-
-[[unasked]]
 requirement = "B-JOIN-3"
 text = "in order"
 because = "unwritten"
@@ -304,12 +271,6 @@ requirement = "B-NET-1"
 text = "OAM 0x1f"
 because = "unwritten"
 why = "No case sends or reads a network OAM."
-
-[[unasked]]
-requirement = "B-NET-2"
-text = "(UTF-8 text)"
-because = "unwritten"
-why = "No key expression of the cases has a character of more than one byte."
 
 [[unasked]]
 requirement = "B-NET-4"
@@ -429,37 +390,6 @@ why = "The lower tester of the cases is a client."
 requirement = "B-NOAM-1"
 because = "unwritten"
 why = "No case sends or reads a network OAM."
-
-[[unasked]]
-requirement = "B-KE-1"
-because = "unwritten"
-why = '''
-Every key expression of the cases is well formed: none asks what the implementation does with
-one that is not.
-'''
-
-[[unasked]]
-requirement = "B-KE-2"
-text = '''
-no two "$*" in a row, no two "**" chunks in a row, no chunk that is "$*" alone (it is written
-"*"), and no "**" chunk followed by a "*" chunk (written "*" then "**")
-'''
-because = "unwritten"
-why = '''
-The key expressions the cases have the implementation write are in canon form as they are given.
-'''
-
-[[unasked]]
-requirement = "B-ROUTE-3"
-text = ", queryables and tokens"
-because = "unwritten"
-why = "The Interest the case sends a router asks for subscribers."
-
-[[unasked]]
-requirement = "B-ROUTE-3"
-text = "and B-INT-3"
-because = "unwritten"
-why = "No case has a face declare something after another sent a router its Interest."
 
 [[unasked]]
 requirement = "B-BODY-1"

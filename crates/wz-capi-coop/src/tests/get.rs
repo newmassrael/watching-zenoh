@@ -864,6 +864,40 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
     });
 }
 
+/// The gets one row serves and three more: past the last its handle's 16-bit generation names.
+const PAST_A_ROWS_NAMES: usize = (u16::MAX as usize) + 4;
+
+/// Ask `PAST_A_ROWS_NAMES` gets one after another of a session of `config`, each answered once
+/// before the next is asked.
+fn each_get_is_answered_past_a_rows_names(sim: &Sim, config: crate::tests::Stated) {
+    let (router, engine) = opened(sim, config, Command::Answer("demo/g/**", b"r"));
+    for at in 0..PAST_A_ROWS_NAMES {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "get {at} is asked");
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(leg.lock().unwrap().replies.len(), 1, "get {at} is answered");
+    }
+    assert_eq!(router.seen(|s| s.queries), PAST_A_ROWS_NAMES);
+}
+
+/// A session asks as many gets as its program does, however many its rows have served: each is
+/// answered once, the last its row's handle names apart from its first and those after it as any
+/// other. Turned red by a get told ended by an id its row served before.
+#[test]
+fn a_get_is_answered_past_the_last_name_of_its_row() {
+    let sim = Sim::new(1);
+    each_get_is_answered_past_a_rows_names(&sim, sim.config());
+}
+
+/// The same in a session whose table of gets has one row. Turned red by a row that serves no more
+/// once its handle's names are spent.
+#[test]
+fn the_one_row_of_a_table_of_gets_is_answered_past_its_last_name() {
+    let sim = Sim::new(1);
+    let limits = super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+    each_get_is_answered_past_a_rows_names(&sim, sim.config().under(limits));
+}
+
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
 /// comes due, not one idle wait later. The clock moves 10 ms a step. The CONTROL is the leg
 /// halfway: it is still open.

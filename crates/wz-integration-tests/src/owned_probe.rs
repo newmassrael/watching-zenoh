@@ -69,6 +69,11 @@ fn tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
+/// The words that begin a parameter of a type C itself names; its other types end in `_t`.
+const C_TYPES: [&str; 10] = [
+    "void", "char", "_Bool", "bool", "short", "int", "long", "unsigned", "float", "double",
+];
+
 /// The parameters of each function the text declares, by name: the first parenthesised list after
 /// the name whose first parameter names a type (a call's first argument is an expression). Each
 /// parameter is its tokens.
@@ -104,7 +109,7 @@ pub fn declarations(text: &str) -> BTreeMap<String, Vec<Vec<String>>> {
         let names_a_type = first
             .iter()
             .find(|token| *token != "const" && *token != "struct")
-            .is_some_and(|token| token.ends_with("_t") || token == "void")
+            .is_some_and(|token| token.ends_with("_t") || C_TYPES.contains(&token.as_str()))
             && (first.len() >= 2 || first[..] == ["void"]);
         if names_a_type {
             declared.insert(name.to_owned(), params);
@@ -337,6 +342,19 @@ mod tests {
             .collect();
         assert_eq!(names, ["z_owned_a_t", "z_owned_b_t", "z_owned_closure_c_t"]);
         assert_eq!(declared["z_a_take"].len(), 2);
+    }
+
+    /// A function is declared by a first parameter of a type, C's own as any other, and named by no
+    /// call. Turned red by a reader that takes the types ending in `_t` alone (`C_TYPES`), or one
+    /// that takes every name before a list.
+    #[test]
+    fn a_function_is_declared_by_a_parameter_of_any_type_and_by_no_call() {
+        let declared = declarations(
+            "int z_a(const char *start, size_t len); void z_b(_Bool on); void z_c(void);\n\
+             static inline int z_d(size_t n) { return z_e(start, n) + z_f(1) + z_g(&n); }\n",
+        );
+        let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+        assert_eq!(names, ["z_a", "z_b", "z_c", "z_d"]);
     }
 
     /// A type with every door is walked whole, one the header declares no check of is named with

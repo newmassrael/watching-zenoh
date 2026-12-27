@@ -152,6 +152,35 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     });
 }
 
+/// A token taken while no liveliness subscriber stands is taken as no news and with no walk, and is
+/// in the answer of a snapshot asked after it all the same, beside one the session was never told
+/// of. The answer reaches the get while still none stands to hear a token: the tokens of an answer
+/// are the get's before it is asked whether any hears them. Turned red by an answering token let go
+/// of for want of a hearer (`DirectSink::declare_token`), or by news written with none to hear it.
+#[test]
+fn a_snapshot_lists_the_tokens_taken_while_none_heard_them() {
+    use wz_session_core::driver_loop::RecordKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let walks = || engine.takes.hand_outs.load(Ordering::SeqCst);
+        let taken =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let (walks_before, taken_before) = (walks(), taken());
+        router.send(Command::DeclareToken(10, "demo/snap/told"));
+        router.send(Command::HoldToken(11, "demo/snap/untold"));
+        sim.reads_until(&engine, "the token told to be taken", || {
+            taken() - taken_before == 1 && router.seen(|s| s.held == 1)
+        });
+        assert_eq!(walks(), walks_before, "none stands, and none is looked for");
+        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        assert_eq!(keys(&leg), ["demo/snap/told", "demo/snap/untold"]);
+    });
+}
+
 /// A token the router answers a snapshot with on a key outside the asked one is handed on by a
 /// session that reads reply keys as zenoh does, which hands each token on unjudged, and dropped by
 /// one that reads them as zenoh-pico does, which judges each against the asked key; the token on
@@ -676,6 +705,110 @@ fn a_snapshot_ends_with_its_link() {
             "the leg ended {took_us} us after the Close, not with the link"
         );
         assert!(leg.lock().unwrap().replies.is_empty());
+    });
+}
+
+/// Snapshots asked of a link beside a group stand through what the group's members say to one
+/// another: a member that asks the group for its tokens draws its Interest's id from a count of its
+/// own, which gives the ids the snapshots were drawn, and the member that answers names no more than
+/// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
+/// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
+/// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
+/// Interest was asked under. Turned red, in a build whose gets count their Finals (without
+/// `get-legs-by-face`), by a token or a DeclFinal of a group's member read by its id as it came
+/// (`registry::own_interest`).
+#[cfg(all(
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
+    use super::listen::host;
+    use super::sim::{SESSION_HOST, STAND_IN_AT};
+    use super::world_group::open_member;
+    use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    /// More ids than the member that asks spends before its Interest's.
+    const ASKED: usize = 4;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let asker = open_member(&sim, SESSION_HOST, 0xa1, |config| {
+            config.set_dial([format!("udp/{STAND_IN_AT}")]);
+        });
+        settle(&sim, &router, &asker, Command::MuteInterests);
+        let holder = open_member(&sim, host(3), 0xb2, |_| {});
+        let watcher = open_member(&sim, host(4), 0xd4, |_| {});
+        let _handed = [&asker, &holder, &watcher].map(|member| sim.beside(member));
+        sim.turns_with_time(10, "the members to list each other", || {
+            [&asker, &holder, &watcher]
+                .iter()
+                .all(|member| member.group_member_zids().len() == 2)
+        });
+        holder
+            .declare_entity_on_wire(
+                "demo/snap/held",
+                WireKey::literal(),
+                None,
+                ListenerAsk::token(()),
+            )
+            .expect("the engine has liveliness");
+        sim.turns_to_rest();
+        let before = router.seen(|s| s.interests);
+        let legs: Vec<_> = (0..ASKED)
+            .map(|_| {
+                let (issued, leg) = ask(&asker, "demo/snap/**", 0, None);
+                assert_eq!(issued, Ok(2), "two legs: the link's and the group's");
+                leg
+            })
+            .collect();
+        sim.turns_until("the Interests to reach the router", || {
+            router.seen(|s| s.interests) == before + ASKED
+        });
+
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&heard);
+        let watching = watcher
+            .declare_entity_on_wire(
+                "demo/snap/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(
+                    true,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness");
+        let theirs = watcher
+            .entity_id_of(watching.id)
+            .expect("a subscriber is asked under its entity's id");
+        assert!(
+            router.seen(|s| s.interest_ids[before..].contains(&u64::from(theirs))),
+            "CONTROL: the member's Interest carries the id of a snapshot"
+        );
+        sim.turns_until("CONTROL: the member that asked to hear the token", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|key| key == "demo/snap/held")
+        });
+        sim.turns_to_rest();
+        for leg in &legs {
+            let leg = leg.lock().unwrap();
+            assert!(!leg.ended, "the link's peer has yet to answer");
+            let heard: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
+            assert_eq!(heard, ["demo/snap/held"], "the member's answer to it alone");
+        }
     });
 }
 

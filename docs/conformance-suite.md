@@ -77,9 +77,12 @@ purpose quotes nor a row of that file has is refused.
    - `X-IUT-BATCH-UNICAST`, `X-IUT-LEASE` and `X-IUT-KA-PER-LEASE`: what the implementation is
      configured with, where its PICS says a value is read from its configuration;
    - `X-TIMER-TOLERANCE-MS`: how far, in milliseconds, an instant the lower tester sees may be off
-     the one it expects, for a case that judges when something comes (`TP-KA-1`, `TP-LEASE-1`). It
+     the one it expects, for a case that judges when something comes (`TP-KA-1` and `TP-LEASE-1`
+     to `TP-LEASE-6`). It
      holds the delays of the host the implementation runs on and of the test system's own, and is
-     1000 at most.
+     1000 at most. A host busier than that fails an implementation that did right. A test system
+     that starts the implementation as a program of a Linux host avoids it by running itself on a
+     clock of its own (`docs/deterministic-tests.md`, section 13), as this repository's tests do.
 4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
    that names the item that is missing, not valid or not selected.
 5. **The run.** `run(&prepared, over, clock, &mut log, &cancel)` holds the calling thread until the
@@ -126,7 +129,7 @@ line is the run's head, handed as the run begins:
 {"clock_at_us":"4116","schema":"sce-test-log.v1","suite":"zenoh_conformance","test_case":"tp_open_2","upper_tester":"127.0.0.1:44209"}
 ```
 
-The others are handed once the run has ended, in their order. `at` is in microseconds of the run, and
+The others are handed as the run writes them, in their order. `at` is in microseconds of the run, and
 every integer is written as text:
 
 ```text
@@ -140,14 +143,11 @@ of the link held the message, as the tap counts them. No line says that the impl
 link whose configuration has no adapter control port, nor how it did: the tap is told
 (`crates/wz-conformance-lt/src/tap.rs` @ `fn ended(`).
 
-The lines after the first wait for the end because the pinned runtime gives its records with the
-result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A
-runtime that hands each record as it is written is given our sink there, and `lines`
-(`crates/wz-conformance-run/src/log.rs` @ `pub(crate) fn lines(`) becomes what the sink calls for one
-record, its counts kept between calls. One thing it must hold to: the runtime writes a
-`message-sent` before it gives the message to the adapter
-(`vendor/sce/backends/rust/runtime/src/test/run.rs` @ `self.trace(TestLogEvent::MessageSent {`), so the
-line waits for the adapter's `send` to return, or it has no `octets`.
+The function is called on the thread that called `run`, which holds until the run has ended, and it
+may cancel the run. The line of a message the test case sends is handed once the send has returned,
+which is when its `octets` are known. The log of a run that is stopped, because it was cancelled or its test
+system failed, ends there. What failed may be known only once the test case has ended, as of a record
+that is not the run's, so a verdict in the log is the run's only where the outcome is `Judged`.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

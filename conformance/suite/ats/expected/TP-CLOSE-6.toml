@@ -1,0 +1,33 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "excluded"
+wz-pico = "excluded"
+zenoh = "pass"
+wz-zenoh = "fail"
+zenoh-c = "pass"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["wz-zenoh", "wz-zenoh-c"]
+text = '''
+wz's router ends the session, and takes the subscribers of its peer out of its tables, and tells
+the faces that asked for them of the tokens alone (`FaceRouter::deregister`): lt1 reads nothing of
+it. zenoh takes back from its other faces every subscriber the closed face alone had declared.
+'''
+sources = [
+    '`zenoh/src/net/routing/dispatcher/face.rs` @ `hat.unpropagate_subscriber(ctx.reborrow(), res.clone());`',
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `pub(crate) async fn del_link(&self, link: Link) -> ZResult<()> {`',
+]
+
+[faults]
+NamesWhole = "pass"
+KeepsSession = "fail"
+UndeclaresUnsaid = "fail"
+UndeclaresOther = "fail"
+TellsNothingLater = "inconc"
+SendsNothing = "inconc"
+AnswersNoInterest = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

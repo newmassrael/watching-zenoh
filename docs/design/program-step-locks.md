@@ -296,7 +296,8 @@ begun are one atomic word, raised by a word and by a wait's link in one modifica
 wait linked after a word began reads the time that word tells, and a word begun after a wait was
 linked counts it and takes the lock to wake it. A word on a time base with no wait linked, as the
 cooperative engine's is (its waits are watches), takes no lock. Deletes: `TimeBase::wake`'s hold
-where no wait is linked, `Sleepers::link_watch` under the lock and `WakeSection::pass`. Measured
+where no wait is linked, `Sleepers::link_watch` under the lock and `WakeSection::pass`. Such a word does not read the
+program's time either (`docs/size/steps/turn-work.md` 11). Measured
 (`lock_holds`, forms D, A and B): a put 12 to 11, a get 55 to 53 (52 in A). Cost: the time base
 moves its list of watches and its words out of the lock's value; no field is added.
 

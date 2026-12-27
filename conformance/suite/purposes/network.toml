@@ -80,6 +80,17 @@ when = "The UT puts on a/b to drop and not express, of the priority 5 and then o
 then = "The first Push the LT reads has no QoS extension and the second has one (id 0x1) of the value 0x02, and the UT indicates the first sample on fence as of the priority 3 and the second as of the priority 5."
 
 [[purpose]]
+id = "TP-PUSH-6"
+asks = [
+    { of = "B-NET-2", words = ["a key suffix as <u8;z16> (UTF-8 text)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on b/**, the LT one on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The LT sends a Push on a key of b whose last chunk is three characters, of two, three and four bytes of UTF-8, and the UT then puts on the key of a with that chunk, with congestion control block."
+then = "The UT indicates a sample on the key of the first, and the LT reads a Push whose wire expression stands for the key of the second, of the same bytes."
+
+[[purpose]]
 id = "TP-ZENC-1"
 asks = [
     { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
@@ -570,6 +581,39 @@ when = "The LT sends Pushes on a/bc/d, a/bxc/d, a/bcxc/d and a/b/c/d."
 then = "The UT indicates the samples on a/bc/d, a/bxc/d and a/bcxc/d, and none on a/b/c/d."
 
 [[purpose]]
+id = "TP-KE-3"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**."
+when = "The LT sends Pushes on a//b and a/b/, and then one on a/b."
+then = "The UT indicates no sample of the first two: the first it indicates is on a/b, or the implementation ends the link."
+
+[[purpose]]
+id = "TP-KE-4"
+asks = [
+    { of = "B-KE-2", words = ['A key expression on the wire ... then "**").'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a/**/*, b/**/**, e/$* and f/x$*$*, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the four as the UT gave it: the implementation writes the canon form, or refuses the UT and writes none."
+
+[[purpose]]
+id = "TP-KE-5"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".', "It holds none ... \"$*\"."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a//b, a/b/, /a/b, a#b, a/b?c and a$b, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the six."
+
+[[purpose]]
 id = "TP-ROUTE-1"
 asks = [
     { of = "B-ROUTE-1", words = ["A router ... it came from."] },
@@ -668,3 +712,27 @@ primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 and lt3 have each declared a queryable on q/*, complete, and a subscriber on b/*."
 when = "lt1 sends a Request on q/1 without the target extension, which the one of lt2 and lt3 that reads it answers with one Response and its ResponseFinal; once it has ended, lt1 sends a Push on b/x."
 then = "One of lt2 and lt3 reads the Request, once; lt1 reads the Response, then the ResponseFinal of its request id; and both read the Push on b/x, with no Request before it at the other."
+
+[[purpose]]
+id = "TP-ROUTE-9"
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the subscribers that match b/**, and read the final declaration that ends the answer."
+when = "lt2 declares a subscriber on b/* and, once lt1 has read the declaration of it, undeclares it."
+then = "lt1 reads a declaration of a subscriber on b/* and then the undeclaration of its id, each without an interest id."
+
+[[purpose]]
+id = "TP-ROUTE-10"
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... by B-INT-2"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables), bit 3 T (tokens)"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x."
+when = "lt1 sends an Interest of mode current and future for the queryables and the tokens that match b/**."
+then = "lt1 reads one declaration of a queryable and one of a token on b/x, each with the id of its Interest, before the final declaration of that id."

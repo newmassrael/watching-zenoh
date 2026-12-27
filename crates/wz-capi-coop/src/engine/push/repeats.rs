@@ -75,17 +75,17 @@ type Unread<'f> = (&'f [u8], UnitFrame<'f>);
 /// A call begun on a subscriber's row.
 type SubscriberCall<Abi> = RowCall<EntityLatched<Abi>>;
 
-/// The lists of key ids the session and every node hold, off the one it was handed at its open.
+/// The lists of key ids the session and every node hold, off the one the session's tables hold.
 #[cfg(all(wz_names_kept, not(wz_pushes_apart), feature = "shared-key-ids"))]
 #[inline(always)]
-fn key_lists(given: &Option<KeyIds>) -> KeyLists<'_> {
-    KeyLists::new(given.as_ref())
+fn key_lists<Abi: EngineCallbacks>(app: &App<Abi>) -> KeyLists<'_> {
+    KeyLists::new(tables(app).shared_key_ids())
 }
 
 /// The lists of key ids every node holds, in a build whose sessions are handed none.
 #[cfg(all(wz_names_kept, not(wz_pushes_apart), not(feature = "shared-key-ids")))]
 #[inline(always)]
-fn key_lists(_none: &()) -> KeyLists<'_> {
+fn key_lists<Abi: EngineCallbacks>(_: &App<Abi>) -> KeyLists<'_> {
     KeyLists::default()
 }
 
@@ -480,7 +480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let row = state.faces.set(face)?;
                 row.peer.subscribers().declared_key(parts)
             };
-            let lists = key_lists(&state.key_ids);
+            let lists = key_lists(&state.app);
             let (key, mut at) = repeats.names.of(lists, parts.id, declared)?;
             if !repeats.push.rename(key, front) {
                 return None;
@@ -533,7 +533,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *names_at = reached_at;
         }
         let id = (parts.id, parts.senders);
-        names.keep(key_lists(&live.0.key_ids), id, key, || {
+        names.keep(key_lists(&live.0.app), id, key, || {
             let mut next = 0;
             loop {
                 let (_, row) = tables(&live.0.app).next_entity(&mut next)?;
@@ -799,7 +799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left,
         };
         // A read a callback makes reads nothing, as in the hand-out of every other record.
-        self.deliveries.hand(|| {
+        self.deliveries.within(|| {
             #[cfg(test)]
             {
                 self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);

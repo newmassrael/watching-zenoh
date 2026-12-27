@@ -287,6 +287,8 @@ pub fn written_names(file: &AcFile) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use sce_build::ttcn3_export::names::RESERVED;
+
     use super::*;
 
     fn edited(from: &str, to: &str) -> AcFile {
@@ -448,11 +450,10 @@ mod tests {
 
     #[test]
     fn no_written_name_is_a_word_the_ttcn3_export_reserves() {
-        let reserved = crate::names::export_reserved_words();
         let reserved_written = |file: &AcFile| -> Vec<String> {
             written_names(file)
                 .into_iter()
-                .filter(|n| reserved.contains(n))
+                .filter(|n| RESERVED.contains(&n.as_str()))
                 .collect()
         };
         assert_eq!(

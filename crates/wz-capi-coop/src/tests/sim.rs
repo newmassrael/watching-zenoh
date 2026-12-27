@@ -2379,8 +2379,9 @@ impl SimWaits {
 
     /// A wait of a world whose waits block (`Sim::waits_block`): the world turned until one of
     /// `on` is ready, or until it rests, when the test's hook for a wait at rest runs and the wait
-    /// goes on to what it brought about, or with no hook spends its bound of the clock and finds
-    /// nothing, as a host's wait ends only at its input or its bound. How many it found ready.
+    /// goes on to what it brought about, or with no hook gives way to the other threads of a search
+    /// and, where none of them brought it input, spends its bound of the clock and finds nothing, as
+    /// a host's wait ends only at its input or its bound. How many it found ready.
     fn ready_when_blocked(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         // A wait bounded at nothing is a look: it finds what is there, as a host's poll of no
         // timeout does, and turns nothing.
@@ -2402,6 +2403,12 @@ impl SimWaits {
             if let Some(run) = idle_hook_due() {
                 run();
                 continue;
+            }
+            give_way_in_a_wait();
+            let ready = self.found_ready(on);
+            if ready > 0 {
+                WORLD.with(|world| world.waited(true));
+                return ready;
             }
             let spends = timeout_us != u64::MAX;
             if spends {
@@ -3966,6 +3973,15 @@ impl Sim {
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.open_begun_under(config, policy)
+    }
+
+    /// [`Self::open_begun`] under `policy`.
+    pub(super) fn open_begun_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
         self.begun_over(self.links(), config, policy)
     }
 
@@ -4734,9 +4750,8 @@ impl Sim {
         self.stand_in_of(at, stand_in_node(zid, whatami, catch_all))
     }
 
-    /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
-    /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
-    /// lease hears a silent router in time only from a router of a lease no longer than its own.
+    /// [`Self::stand_in`] whose session advertises `lease_ms`, which the session that dials it
+    /// holds it for.
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
         self.stand_in_of(
             STAND_IN_AT,
@@ -4974,7 +4989,11 @@ impl Sim {
 
     /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
     /// on, as a secure channel's is; a host none is stated for proves nobody.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "listen",
+        feature = "query"
+    ))]
     pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
         self.net.state().proven.insert(host, zid);
     }
@@ -6694,6 +6713,19 @@ impl TeamSession {
     ))]
     pub(super) fn give_owner_back(&self, owner: TurnedOwner) {
         self.owners.borrow_mut().push(owner);
+    }
+
+    /// End the driven read the team is armed in, as a driver its executor drops does: the world
+    /// turns the seat no more, and the owners hold their faces still.
+    #[cfg(all(
+        feature = "model",
+        feature = "push",
+        feature = "local-subscriber",
+        wz_face_places,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn end_driver(&self) {
+        self.engine.end_driven_reader(self.run);
     }
 
     /// How many owners its pool made.

@@ -128,7 +128,7 @@ fn the_first_bit_from_a_place_is_found_across_the_words() {
 /// The notes of an issue are folded into what the get owes once: of the planned legs, the row
 /// gives back each whose link did not take the request, whether passed over or refused, and each
 /// whose link's gate answered it at once; only a refused one is the get's refusal. Turned red by a
-/// fold that keeps a gate's answered leg owed (`LegNotes::given_back` reading `took` alone),
+/// fold that keeps a gate's answered leg owed (`LegNotes::given_back` reading `Lost` alone),
 /// which leaves the get waiting on a Final no peer sends, or that gives back a leg its link took.
 #[test]
 fn a_gets_notes_fold_once_into_what_it_owes() {
@@ -136,13 +136,28 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     for at in [1, 2, 3, 70] {
         let _ = planned.owe(at, LegOwes::Final);
     }
-    let mut notes = LegNotes::<2>::NONE;
-    // 1 took it; 2 took it and its gate answered; 3 ended under the send; 70 refused it.
-    notes.note(LegNote::Took, 1);
-    notes.note(LegNote::Took, 2);
+    let notes = LegNotes::<2>::NONE;
+    assert!(!notes.any() && notes.given_back(&planned) == OwedLegs::NONE);
+    assert_eq!(
+        notes.taken(&planned),
+        planned,
+        "CONTROL: an issue every link took gives no leg back"
+    );
+    // 1 had no room at first and then took it; 2 took it and its gate answered; 3 ended under the
+    // send; 70 refused it.
+    assert!(!LegNotes::<2>::lost(&[0]).any(), "no place named");
+    let mut notes = LegNotes::<2>::lost(&[1 << 1]);
+    assert!(notes.any());
+    assert!(notes.given_back(&planned).owes(1), "not taken so far");
+    notes.took(1);
     notes.note(LegNote::Gone, 2);
+    notes.note(LegNote::Lost, 3);
     notes.note(LegNote::Gone, 3);
-    notes.note(LegNote::Took, 200);
+    notes.note(LegNote::Lost, 70);
+    notes.note(LegNote::Lost, 200);
+    assert!(notes.any());
+    let taken = notes.taken(&planned);
+    assert!(taken.owes(1) && taken.owes(2) && taken.places_owing() == 2);
     let back = notes.given_back(&planned);
     assert!(!back.owes(1), "a leg its link took stays owed");
     assert!(
@@ -157,13 +172,8 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
         "a gate's answer is no end of the link"
     );
     assert!(
-        !notes.has(LegNote::Took, 200),
+        !notes.has(LegNote::Lost, 200),
         "a place past the table is noted nowhere"
-    );
-    assert_eq!(
-        LegNotes::<2>::NONE.given_back(&planned),
-        planned,
-        "CONTROL: an issue no link took gives every leg back"
     );
 }
 

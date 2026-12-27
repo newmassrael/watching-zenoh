@@ -610,6 +610,64 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
     );
 }
 
+/// A governed group is not asked for its members' tokens on a key the egress rules deny: the get
+/// issues no leg to it and is over before it returns, and the get on the open key after it is
+/// answered. The CONTROL is a group the session leaves ungoverned, asked on both. Turned red by an
+/// Interest not asked of the rules (`GroupFace::ask_tokens`), or by the unsent group's Finals left
+/// owed.
+#[cfg(all(feature = "access-acl-multicast", feature = "liveliness-get"))]
+#[test]
+fn a_governed_group_is_not_asked_for_tokens_on_a_denied_key() {
+    use super::snapshot::{ask, keys};
+
+    for (governs, secret_legs, secret_keys) in [
+        (Governs::Default, 1, &["lab/secret/a"][..]),
+        (Governs::On, 0, &[]),
+    ] {
+        let turns = Turns::new(SEED);
+        let network = Arc::new(Network::default());
+        let first = member(
+            &turns,
+            &network,
+            1,
+            Some(sending_no_secret(vec![AclMessage::LivelinessQuery])),
+            governs,
+        );
+        let second = member(&turns, &network, 2, None, Governs::Default);
+        let third = member(&turns, &network, 3, None, Governs::Default);
+        for key in ["lab/secret/a", "lab/open/a"] {
+            second
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+        }
+        until_all_know_each_other(&turns, &[(&first, 1), (&second, 2), (&third, 3)]);
+
+        let (issued, secret) = ask(&first, "lab/secret/a", 0, None);
+        assert_eq!(issued, Ok(secret_legs), "the legs on the denied key");
+        if secret_legs == 0 {
+            assert!(
+                secret.lock().unwrap().ended,
+                "owed no Final of either member, with no turn of theirs"
+            );
+        }
+        let (issued, open) = ask(&first, "lab/open/a", 0, None);
+        assert_eq!(issued, Ok(1), "one leg, the group's");
+        turns.until("both gets to end", || {
+            open.lock().unwrap().ended && secret.lock().unwrap().ended
+        });
+        assert_eq!(keys(&open), ["lab/open/a"]);
+        assert_eq!(keys(&secret), secret_keys);
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+}
+
 /// Queries and their replies over a governed group, the member asking the session stating the
 /// egress rules.
 #[cfg(all(

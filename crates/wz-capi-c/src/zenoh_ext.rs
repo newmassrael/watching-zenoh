@@ -1068,19 +1068,16 @@ pub unsafe extern "C" fn ze_declare_querying_subscriber(
     options: *mut ze_querying_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if querying_subscriber.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: the caller's contract.
-        unsafe { *querying_subscriber = ze_owned_querying_subscriber_t::null_value() };
-
         // Consume the moved closure FIRST, as every declare in this crate does:
         // from here the `CClosure` owns the C `drop(context)` responsibility, so
         // an early return still frees the caller's context.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let user = crate::sub::CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
+        let taken = unsafe { crate::sub::CClosure::take(callback) };
+        let (Some(user), false) = (taken, querying_subscriber.is_null()) else {
+            return Z_ENULL;
+        };
+        // SAFETY: the caller's contract.
+        unsafe { *querying_subscriber = ze_owned_querying_subscriber_t::null_value() };
         // The id live samples that carry no timestamp are stamped with.
         // SAFETY: the caller's contract.
         let zid = unsafe { crate::zid::z_info_zid(session) }.id;
@@ -1263,6 +1260,8 @@ pub unsafe extern "C" fn ze_querying_subscriber_get(
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
         let Some(state) = (unsafe { querying_sub_state(this_) }) else {
+            // SAFETY: the caller's contract.
+            unsafe { crate::get::let_go_of_options(options) };
             return Z_ENULL;
         };
         let target = if selector.is_null() {
@@ -1272,6 +1271,8 @@ pub unsafe extern "C" fn ze_querying_subscriber_get(
             selector
         };
         if target.is_null() {
+            // SAFETY: the caller's contract.
+            unsafe { crate::get::let_go_of_options(options) };
             return Z_ENULL;
         }
         // A NULL options is upstream's "defaults", and the borrowed struct must

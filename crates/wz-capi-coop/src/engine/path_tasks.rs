@@ -269,7 +269,33 @@ impl PathTasks {
     /// one block. A lane's area is as long as its path's statement names, which no build bounds:
     /// `None`, every task and lane made before it let go of, when the heap has no room for the
     /// block or for a lane.
+    // Inlined, the making apart: most opens state no path, and theirs is the empty value written
+    // in place.
+    #[inline(always)]
     pub(super) fn of(
+        statements: &LinkStatements,
+        #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
+    ) -> Option<Self> {
+        if asking(statements).next().is_none() {
+            return Some(Self {
+                tasks: Box::default(),
+                reads: 0,
+                #[cfg(feature = "link-dispatch")]
+                dispatches: 0,
+                members: Vec::new(),
+                of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
+            });
+        }
+        Self::made(
+            statements,
+            #[cfg(feature = "link-dispatch")]
+            limits,
+        )
+    }
+
+    /// [`Self::of`] of statements a path of which asks a task.
+    #[inline(never)]
+    fn made(
         statements: &LinkStatements,
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
@@ -301,13 +327,10 @@ impl PathTasks {
                 }
             }
         };
-        // An open whose paths ask no task, the most common one, walks its statements no more.
-        if count != 0 {
-            make(0, None);
-            make(1, Some(LEASE_TASK));
-            #[cfg(feature = "link-dispatch")]
-            make(2, Some(DISPATCH_TASK));
-        }
+        make(0, None);
+        make(1, Some(LEASE_TASK));
+        #[cfg(feature = "link-dispatch")]
+        make(2, Some(DISPATCH_TASK));
         // SAFETY: the loop made a task in every place: there are as many as the paths ask, which it
         // walked as the count did.
         let tasks = unsafe { tasks.assume_init() };
@@ -537,12 +560,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `None` (the close): the library's threads are joined, and a run of the program's is waited
     /// for until it returns or is withdrawn. The task whose turn the caller is in (a close from its
     /// callback) is waited for by none: its faces are let go of here, the turn that holds them
-    /// below on this stack, and the task ends as that turn returns to it. With `task-deadlines`
-    /// each wait is given up at `by`, a thread not joined kept for the next stop, and the answer
-    /// is whether every task waited for ended.
+    /// below on this stack, and the task ends as that turn returns to it. Where not `waits` (a
+    /// close from inside a call of the session's) no task is waited for: each ends as it reads the
+    /// session closed, and its thread is joined by the next stop or close that waits. With
+    /// `task-deadlines` each wait is given up at `by`, a thread not joined kept for the next stop,
+    /// and the answer is whether every task waited for ended.
     pub(super) fn stop_path_tasks(
         &self,
         stopped: Option<usize>,
+        waits: bool,
         #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
     ) -> StopEnded {
         #[cfg(feature = "task-deadlines")]
@@ -561,6 +587,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if index < self.paths.reads {
                     self.let_go_here(index, task);
                 }
+                continue;
+            }
+            if !waits {
                 continue;
             }
             let mut held = lock(&task.held);
@@ -792,9 +821,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let lease = OnLease::new();
         let tick_ms = self.planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
             let config = &core.engine.config;
-            let tick_ms = config
-                .keep_alive
-                .interval_ms(config.lease_ms, config.lease_ms);
+            let tick_ms = config.keep_alive.interval_ms(config.lease_ms);
             lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
             let mut entry = None;
             for (at, wire) in core.established_wires_at() {

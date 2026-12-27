@@ -1527,7 +1527,7 @@ impl Took {
 /// What a route's frames are to a group: none of a group's (a unicast session's, the default), a
 /// group's sent by its own drive ([`Self::GROUP`]), or a group's message dispatched under its own
 /// place alone, whose link waits for its room in place whatever the runtime's links do
-/// (`DispatchStage::OfGroup`, [`Self::of_message`]). A group's send place gives up a frame its
+/// (`DispatchStage::of_group`, [`Self::of_message`]). A group's send place gives up a frame its
 /// link let go for want of room, as one it found no room for (`send_place::PlaceOffer::NoRoom`),
 /// which the push that sent it answers congested and its sender counts, and the place charges each
 /// other message of it: a group's send never closes for room. A unicast session's frame is lost to
@@ -2696,7 +2696,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
-    /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
+    /// `DispatchStage::RESERVED`) asks nothing and is answered free: asking would count its own
     /// promise against the lane and find it full when it is exactly full enough. Asked only where
     /// no frame follows the answer: by a held send waiting for the conduit's lock, and by a
     /// blocking sender waiting with nothing held before its send
@@ -2967,7 +2967,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-            if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+            if held_drop.waits() {
                 let room =
                     self.room_within(class.reliability(), on.priority, false, deadline.made());
                 match room {
@@ -4565,7 +4565,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             kept: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
-            // (`DispatchStage::Probe`): what holds it is held across a wait for an event.
+            // (`DispatchStage::PROBE`): what holds it is held across a wait for an event.
             conduits: core::array::from_fn(|_| new_conduit::<R>(initial_sn)),
             #[cfg(wz_data_send)]
             sending: core::array::from_fn(|_| {

@@ -21,7 +21,7 @@ use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 use wz_session_core::WhatAmI;
 
-use super::listen::{world_client, world_listening};
+use super::listen::{world_client, world_listening, world_listening_on};
 use super::sim::{each_seed, HandedSession, Sim};
 use crate::lifecycle::{SessionLifecycle, COMPLETE};
 use crate::tests::Stated;
@@ -43,10 +43,10 @@ fn padded(byte: u8) -> [u8; 16] {
 }
 
 /// The session's lifecycle queries hosted by `session`, a node of role `whatami` that grants the
-/// commander every verb it serves: what each query was answered with, in the order they came.
+/// commander every verb: what each query was answered with, in the order they came.
 fn hosting(session: &HandedSession, whatami: WhatAmI) -> Arc<Mutex<Vec<Answered>>> {
     let grant = format!(
-        "{}=close,reset,status",
+        "{}=close,open,reset,status",
         zid_to_zenoh_hex(&padded(COMMANDER.1))
     );
     let grants =
@@ -265,4 +265,302 @@ fn a_peer_that_only_claims_the_commanders_zid_is_refused() {
         );
         assert_eq!(answered[2], Answered::Verbs);
     });
+}
+
+/// What the world's clock is moved on by at a time, and how long a test that waits for a dial that
+/// is not to come waits for it: past the longest wait before the next.
+const STEP_MS: u64 = 100;
+const LONG_MS: u64 = 10_000;
+
+/// Move the world on by [`LONG_MS`], everything due on the way done.
+fn a_long_while(sim: &Sim) {
+    for _ in 0..LONG_MS / STEP_MS {
+        sim.advance_ms(STEP_MS);
+        sim.turns_to_rest();
+    }
+}
+
+/// The endpoint a node on the host `10.0.0.{last}` listens on.
+fn port_of(last: u8) -> String {
+    format!("tcp/{}:7447", host(last))
+}
+
+/// The status of a peer the node has `open` links with and holds by the one machine `machine`.
+fn held_by(open: usize, intent: bool, machine: &str) -> String {
+    format!(
+        r#"{{"verdict":"status","links":{{"open":{open},"closing":0}},"intent":{intent},"machines":[{{{machine}}}]}}"#
+    )
+}
+
+/// An endpoint the session dials is a machine of the peer it reached. A reset ends the link and the
+/// endpoint is dialled again; a close takes the peer out of what the node holds, so it is dialled no
+/// more, whatever time passes, and the node goes on. Turned red by an endpoint not named by the
+/// node it reached (`UnicastLink::reached_node`), by a close that leaves the endpoint dialled
+/// (`Session::withdraw_node`), or by a node that ends with it.
+#[test]
+fn a_close_takes_the_endpoint_that_reached_the_peer_out_of_what_the_node_holds() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.prove(host(COMMANDER.0), padded(COMMANDER.1));
+        let (_target, _) = world_listening_on(&sim, host(TARGET.0), |config| {
+            config.zid = crate::tests::config_zid(TARGET.1);
+            config.set_listen([port_of(TARGET.0)]);
+        });
+        let (node, at) = world_listening(&sim, |config| {
+            config.redial_ms = core::num::NonZeroU64::new(1_000);
+            config.set_dial([port_of(TARGET.0)]);
+        });
+        let _answered = hosting(&node, WhatAmI::Peer);
+        let commander = world_client(&sim, &at, COMMANDER.0, COMMANDER.1);
+        sim.turns_until("the node to hold both", || node.faces_up() == 2);
+        sim.turns_to_rest();
+        let ask = |verb: &str| ask(&sim, &commander, WhatAmI::Peer, &about_target(verb));
+        let endpoint = port_of(TARGET.0);
+        let machine = |state: &str| format!(r#""state":"{state}","endpoint":"{endpoint}""#);
+        assert_eq!(ask("status"), held_by(1, true, &machine("established")));
+
+        assert_eq!(ask("reset/1"), r#"{"verdict":"resetting","links":1}"#);
+        sim.turns_until("the link to end", || node.faces_up() == 1);
+        sim.turns_with_time(STEP_MS, "CONTROL: a reset peer is dialled again", || {
+            node.faces_up() == 2
+        });
+        sim.turns_to_rest();
+
+        assert_eq!(ask("close"), r#"{"verdict":"closing","links":1}"#);
+        sim.turns_until("the link to end", || node.faces_up() == 1);
+        a_long_while(&sim);
+        assert_eq!(node.faces_up(), 1, "a closed peer is dialled no more");
+        assert_eq!(ask("status"), held_by(0, false, &machine("idle")));
+    });
+}
+
+/// The same peers held by a zid, by the node that routes.
+#[cfg(feature = "router")]
+mod by_zid {
+    use super::*;
+    use crate::tests::router_role::node_ask;
+
+    /// The hub two nodes meet at, by its host and zid byte.
+    const HUB: (u8, u8) = (5, 0xb1);
+
+    /// A router of the world, the node `id` on the host `10.0.0.{last}`, that listens where
+    /// `listens` and dials `hubs`.
+    fn router(sim: &Sim, (last, id): (u8, u8), listens: bool, hubs: &[(u8, u8)]) -> HandedSession {
+        let mut config = crate::tests::client_config()
+            .with(|config| crate::CoopConfig {
+                whatami: WhatAmI::Router,
+                node: Some(node_ask()),
+                zid: crate::tests::config_zid(id),
+                ..config
+            })
+            .dial(hubs.iter().map(|(hub, _)| port_of(*hub)));
+        if listens {
+            config.set_listen([port_of(last)]);
+        }
+        sim.open_handed(host(last), config)
+    }
+
+    /// The node that hosts its lifecycle queries, a router the hub is dialled by, and the
+    /// commander's session on it. The node's host is the world's own of a listener.
+    fn hosted(sim: &Sim) -> (HandedSession, HandedSession, HandedSession) {
+        sim.prove(host(COMMANDER.0), padded(COMMANDER.1));
+        let hub = router(sim, HUB, true, &[]);
+        let node = router(sim, (2, 0xa1), true, &[HUB]);
+        let _answered = hosting(&node, WhatAmI::Router);
+        let commander = world_client(sim, &port_of(2), COMMANDER.0, COMMANDER.1);
+        sim.turns_until("the node to hold both", || node.faces_up() == 2);
+        sim.turns_to_rest();
+        (hub, node, commander)
+    }
+
+    /// `verb` about the peer whose zid byte is `id`, asked of the node by `commander`.
+    fn asked(sim: &Sim, commander: &HandedSession, verb: &str, id: u8) -> String {
+        let tail = format!("{verb}/{}", zid_to_zenoh_hex(&padded(id)));
+        ask(sim, commander, WhatAmI::Router, &tail)
+    }
+
+    const OPENING: &str = r#"{"verdict":"opening"}"#;
+
+    /// An open names a peer the node reaches through another alone: it is dialled where the graph
+    /// says it listens, and held by its zid. A reset ends its link and it is dialled again after the
+    /// session's wait; a close ends its link and it is dialled no more, until it is opened again.
+    /// Each query reads what stands now. Turned red by an open that dials nothing
+    /// (`Session::locators_of`), a machine told of no loss (`Peers::settle`), or a close that
+    /// leaves the peer held (`Peers::withdraw`).
+    #[test]
+    fn an_open_dials_a_peer_a_graph_names_and_dials_it_again_until_a_close() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_hub, node, commander) = hosted(&sim);
+            let _target = router(&sim, TARGET, true, &[HUB]);
+            sim.turns_to_rest();
+            assert_eq!(
+                ask(&sim, &commander, WhatAmI::Router, "verbs"),
+                r#"{"verbs":["close","reset","status","open"]}"#
+            );
+            let asked = |verb: &str| asked(&sim, &commander, verb, TARGET.1);
+            assert_eq!(
+                asked("status"),
+                r#"{"verdict":"status","links":{"open":0,"closing":0},"intent":false,"machines":[]}"#,
+                "CONTROL: the node dials no router its graph names of itself"
+            );
+            let established = held_by(1, true, r#""state":"established""#);
+
+            assert_eq!(asked("open"), OPENING);
+            sim.turns_until("the peer to be held", || node.faces_up() == 3);
+            sim.turns_to_rest();
+            assert_eq!(asked("status"), established);
+
+            assert_eq!(asked("reset/1"), r#"{"verdict":"resetting","links":1}"#);
+            sim.turns_until("the link to end", || node.faces_up() == 2);
+            sim.turns_to_rest();
+            assert_eq!(asked("status"), held_by(0, true, r#""state":"backoff""#));
+            sim.turns_with_time(STEP_MS, "the peer to be dialled again", || {
+                node.faces_up() == 3
+            });
+            sim.turns_to_rest();
+            assert_eq!(asked("status"), established);
+
+            assert_eq!(asked("close"), r#"{"verdict":"closing","links":1}"#);
+            sim.turns_until("the link to end", || node.faces_up() == 2);
+            a_long_while(&sim);
+            assert_eq!(node.faces_up(), 2, "a closed peer is dialled no more");
+            assert_eq!(asked("status"), held_by(0, false, r#""state":"idle""#));
+
+            assert_eq!(asked("open"), OPENING);
+            sim.turns_until("the peer to be held again", || node.faces_up() == 3);
+        });
+    }
+
+    /// A peer no graph names, and one a graph names that listens nowhere, are taken and wait for a
+    /// locator; the first is dialled once one is learned, with no second open. Turned red by an open
+    /// refused for want of a locator, or a machine left where it was as the graph learned one
+    /// (`Peers::settle`).
+    #[test]
+    fn a_peer_opened_before_it_can_be_reached_is_dialled_once_a_locator_is_learned() {
+        const SILENT: (u8, u8) = (6, 0xc5);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_hub, node, commander) = hosted(&sim);
+            let _silent = router(&sim, SILENT, false, &[HUB]);
+            sim.turns_to_rest();
+            let waiting = held_by(0, true, r#""state":"refused","cause":"no_locator""#);
+            for id in [TARGET.1, SILENT.1] {
+                assert_eq!(asked(&sim, &commander, "open", id), OPENING);
+                assert_eq!(asked(&sim, &commander, "status", id), waiting, "{id:#x}");
+            }
+            let _target = router(&sim, TARGET, true, &[HUB]);
+            sim.turns_with_time(STEP_MS, "the peer to be dialled", || node.faces_up() == 3);
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &commander, "status", TARGET.1),
+                held_by(1, true, r#""state":"established""#)
+            );
+            assert_eq!(asked(&sim, &commander, "status", SILENT.1), waiting);
+        });
+    }
+
+    /// A passive open dials nothing and holds the session the peer opens, where the key of its link
+    /// proved its zid: lost, it is waited for again. A peer that only states the zid is not the one
+    /// waited for. Turned red by a passive open that dials, or by a session claimed by the zid its
+    /// peer states (`Session::face_with`).
+    #[test]
+    fn a_passive_open_holds_the_session_a_proved_peer_opens() {
+        for proved in [true, false] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_hub, node, commander) = hosted(&sim);
+                let asked = |verb: &str| asked(&sim, &commander, verb, TARGET.1);
+                assert_eq!(asked("open/passive"), OPENING);
+                let waiting = |links| held_by(links, true, r#""state":"passive""#);
+                assert_eq!(asked("status"), waiting(0));
+                if proved {
+                    sim.prove(host(TARGET.0), padded(TARGET.1));
+                }
+                let target = world_client(&sim, &port_of(2), TARGET.0, TARGET.1);
+                sim.turns_until("the peer to come", || node.faces_up() == 3);
+                sim.turns_to_rest();
+                let held = held_by(1, true, r#""state":"established","cause":"passive""#);
+                assert_eq!(
+                    asked("status"),
+                    if proved { held } else { waiting(1) },
+                    "{proved}"
+                );
+                drop(target);
+                sim.turns_until("the peer to go", || node.faces_up() == 2);
+                sim.turns_to_rest();
+                assert_eq!(asked("status"), waiting(0));
+            });
+        }
+    }
+
+    /// A peer that goes from where it listened is dialled there again, and another node that answers
+    /// is none of it: its session is not made, and the machine says so. The peer had left the graph
+    /// with its links by then. Turned red by a dial made for no node, by a locator let go of with the
+    /// graph's (`Peers::learn`), or by the mismatch read as a dial nobody answered
+    /// (`OtherNodes`).
+    #[test]
+    fn a_peer_another_node_answers_for_is_refused_by_its_zid() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_hub, node, commander) = hosted(&sim);
+            let target = router(&sim, TARGET, true, &[HUB]);
+            sim.turns_to_rest();
+            let asked = |verb: &str| asked(&sim, &commander, verb, TARGET.1);
+            assert_eq!(asked("open"), OPENING);
+            sim.turns_until("the peer to be held", || node.faces_up() == 3);
+            sim.turns_to_rest();
+            drop(target);
+            sim.turns_until("the peer to go", || node.faces_up() == 2);
+            let _other = router(&sim, (TARGET.0, 0xc4), true, &[]);
+            a_long_while(&sim);
+            assert_eq!(node.faces_up(), 2, "no session to the other node");
+            assert_eq!(
+                asked("status"),
+                held_by(0, true, r#""state":"refused","cause":"identity_mismatch""#)
+            );
+        });
+    }
+
+    /// Each end an open can come to is its own: a target that is no zid, a node with no row left
+    /// for the job that looks at its peers, a session that is closed, and an open taken. Turned red
+    /// by one told as another.
+    #[test]
+    fn an_open_that_is_not_taken_says_why() {
+        use crate::lifecycle::peers::{Opener, Peers};
+        use wz_capi_port::Tick;
+        use wz_session_core::lifecycle_query::{OpenMode, OpenOutcome, PeerOpener};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let node = router(&sim, (2, 0xa1), true, &[]);
+            let opener = |node: &HandedSession| {
+                Opener(Arc::new(Peers::new(
+                    crate::EngineHold::downgrade(node.holder()),
+                    &padded(0xa1),
+                )))
+            };
+            let peers = opener(&node);
+            for mode in [OpenMode::Dial, OpenMode::Passive] {
+                assert_eq!(peers.open(&[1; 17], mode), OpenOutcome::NotAZid);
+                assert_eq!(peers.open(&padded(TARGET.1), mode), OpenOutcome::Accepted);
+            }
+            while node.start_ticker(LONG_MS, Tick::shared(|| true)).is_ok() {}
+            let late = opener(&node);
+            assert_eq!(
+                late.open(&padded(TARGET.1), OpenMode::Dial),
+                OpenOutcome::NoRoom
+            );
+            assert_eq!(
+                peers.open(&padded(COMMANDER.1), OpenMode::Dial),
+                OpenOutcome::Accepted,
+                "CONTROL: the job that runs looks at one more"
+            );
+            drop(node);
+            assert_eq!(
+                peers.open(&padded(TARGET.1), OpenMode::Dial),
+                OpenOutcome::OpenerGone
+            );
+        });
+    }
 }

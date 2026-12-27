@@ -1061,25 +1061,34 @@ Step `ALLOC-start-builds`, of the cell `open-close`, step 2 of the three.
 - **`Prepared`** is stated on before its tables are made: that the program drives the session, that its
   links wait for the start or for the first step, its closed set of keys. The build writes each with
   the tables. The node's clock and the closed key set are written where the engine keeps them, once.
-- **`Prepared::park`** leaves what `prepare_over` took where the session's runtime will lie, in the
-  session's own memory, and hands out the holder the session will have. Until the tables are made the
-  session counts no holder, so a weak holder of it finds nothing. **`Session::build_parked`** runs
-  `build_over` over what was parked. It refuses nothing and takes no memory, as 6.14 holds it to.
 - **The open makes the tables, a prepared session's too, and no door asks whether they are made.** In
   the step's first form the first door that came to a prepared session made them. An open measured
   that way declares before its start, so nothing moved to the start, while each door of each session
   carried the question, a program's step among them, on every turn. The question is gone from all of
-  them.
+  them, and the rule it leaves: **no door a running session answers by asks about the state of its
+  open.**
+- **What an open is handed to declare goes in before the engine is made.** `prepare_over` binds the
+  application's tables, the first the session has. `Prepared::first_holder` hands out the holder the
+  session will have, so its handle can be written; until the engine is made the session counts no
+  holder, and a weak holder of it finds nothing. `Session::declare_prepared` then puts each element's
+  row in those tables: no lock, no link, group or router told, as there is none, and the engine is
+  made over the tables as they stand (`Prepared::build_held`). Each hears of the row where it hears of
+  every other that stands as it comes up: a face at its replay, the router as it is made. An element
+  refused ends the open after the engine is made, so what was declared before it is undone by the
+  doors that undo any entity, and no second body lets a row go.
+- **The declarations stand on the open's first step alone.** `assemble_stated` leaves the session's
+  `Prepared` in the open's room and returns, and `place_in` after it; the array is declared, and the
+  engine made, on the frame of `place_session`. Run under the assembly, which held 1,072 B (M) at
+  c25880f5e96, the array was the deepest an open that declares went.
+- **One declaration body.** A prepared session hands `SessionTables::declare` the types an open one
+  does (`TakeSide` of no faces, `row_maker`). Handed closures of its own it was made twice, and the
+  bodies under it were called from two places and laid in neither, which cost each declaration of a
+  running session 47 instructions (M, d9, a queryable of the default form).
 
 **What it deletes.** The doors that stated those on a session made: `Session::hold_key_set` and the
 drive's `hold_links_to_first_step`, `hold_links_to_start` and `driven_by_program`. The second holder
 of the engine a pico session kept for its connectivity listeners, and the drop that let them go: the
 release of the session and its close do.
-
-**What stays until step `B2` of the declarations.** The declarations an open is handed as an array go
-through the ordinary doors of a session whose tables are made. That step has them judged and written
-into the parked session, and the build tell them; it is the one user of `park` and `build_parked`, which
-go if it does not come.
 
 **Sizes and instructions** are filed in its row as they are read.
 
@@ -1098,7 +1107,7 @@ go if it does not come.
 6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
    step 4 into its one rule.
 7. **ALLOC-two-steps** (6.14): the open's two halves, the first of three steps. **ALLOC-start-builds**
-   (6.15): what is stated on a prepared session, and its second half apart from it.
+   (6.15): what is stated on a prepared session and declared into it before its engine is made.
 8. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how

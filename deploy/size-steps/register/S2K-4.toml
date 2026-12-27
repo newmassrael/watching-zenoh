@@ -1,0 +1,19 @@
+title = "a change is sent over the parts of its own kind alone"
+design = "docs/size/steps/session2-stack.md"
+section = "9.29"
+status = "branch"
+branch = "s2k4-1227"
+change = "I2bc27941ee35c276510aab4ce3f95ff9e1d02d77"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the one-thread profile's session 1, the reference 2,840: a declaration 3,368 bytes at
+# 67b87cca43bb, the open of a watch 3,288 and session 2's open 3,464 at 29735ed4ed5.
+deletes = [
+    "Session::tell_group laid out in a link's look",
+    "the second message a pair of a key and its entity was sent as",
+    "the key's declaration held in the frame of the send that writes it",
+    "the declarations' parts in the frame an interest is sent under",
+]
+adds = ["write_declaration"]
+after = ["S2K-3"]

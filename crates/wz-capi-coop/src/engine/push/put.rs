@@ -1530,8 +1530,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the session taken, as the session's last hold published it (`Declarations::publish_verdicts`),
     /// as zenoh-pico's put reads its filter before it tries its transmit lock
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). `None` for
-    /// a put no filter names, a filter with no word, and a closed session, whose put a take
-    /// answers.
+    /// a put no filter names, a filter with no word, whose first put has it judged
+    /// ([`Self::way_judged_first`]), and a closed session, whose put a take answers.
     pub(in crate::engine) fn way_of(&self, put: &PutOn<'_>) -> Option<PutWay> {
         #[cfg(test)]
         self.takes.ways.fetch_add(1, Ordering::Relaxed);
@@ -1544,6 +1544,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(..) => PutBrings::Nothing,
         };
         self.verdicts.way(row_of(put.filter()?)?, brings)
+    }
+
+    /// [`Self::way_of`] of `put`, whose filter has no word, once the filter was judged
+    /// ([`Self::judged_first`]). A session no link of which came up yet still writes no word, so
+    /// its puts go on to the take that refuses them. A put that may be dropped (`droppable`) and
+    /// finds the session held is judged by none: what it brings of its own then goes the general
+    /// way, which hands it to the session's own subscribers whatever its filter would say.
+    // Out of line: a filter's first put alone comes here.
+    #[cold]
+    #[inline(never)]
+    fn way_judged_first(&self, put: &PutOn<'_>, droppable: bool) -> Option<PutWay> {
+        if self.judged_first(row_of(put.filter()?)?, !droppable) {
+            return self.way_of(put);
+        }
+        match put.by {
+            PutBy::Options(_) => None,
+            PutBy::Plain(_) | PutBy::Bare(..) => Some(PutWay::NotPlain),
+        }
+    }
+
+    /// Have the write filter `filter`, which has no word, judged, as its declaration left to the
+    /// first that asks (`Declarations::judge_first`): `false` where another holds the session and
+    /// the caller does not wait for it (`waits`). A closed session judges none and is answered
+    /// `true`, as what is asked of it next says so.
+    #[cold]
+    #[inline(never)]
+    fn judged_first(&self, filter: WriteFilterHandle, waits: bool) -> bool {
+        let core = if waits {
+            self.live().map(LiveCore::into_guard)
+        } else {
+            match self.try_lock() {
+                Some(core) => Some(core),
+                None => return false,
+            }
+        };
+        // A close that took the session first is seen under it, as `Self::live` sees it.
+        if let Some(core) = core.filter(|_| !self.closed.load(Ordering::Acquire)) {
+            core.0.judge_first(self.published(), filter);
+        }
+        true
     }
 
     /// The plain way a dropped plain put is handed to the next holder by (`Self::hand_off`): the
@@ -1660,8 +1700,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a holder of the session.
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
-        // again. A row the word names no more is left to the take, which finds it gone.
-        match self.way_of(put) {
+        // again. A filter nothing asked for its verdict yet is judged for its first put. A row the
+        // word names no more is left to the take, which finds it gone.
+        let way = match self.way_of(put) {
+            None if put.filter().is_some() => self.way_judged_first(put, droppable),
+            way => way,
+        };
+        match way {
             Some(PutWay::HeldBack) => return self.count_held_back(put.filter()),
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
@@ -1965,7 +2010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.closed_answer(put);
         };
         // Held until the answer is returned, as the take it was decided under.
-        let (_core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(feature = "router")]
             if to_links && self.router().is_some() {
                 return PutGoes::Unsent(Answer::Again);
@@ -2126,7 +2171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
-            let (core, goes) = fresh.decide(|state| {
+            let goes = fresh.decide(|state| {
                 Self::decide_put(
                     state,
                     put,
@@ -2135,6 +2180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.own_node(),
                 )
             });
+            let core = fresh.taken();
             let decided = match &goes {
                 PutGoes::Unsent(answer) => return (*answer, Ok(0)),
                 PutGoes::Sent(decided) => decided,
@@ -2223,7 +2269,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             self.count_unsent_drop();
             if droppable {
-                Ok(0)
+                self.dropped_for_room()
             } else {
                 Err(FanoutError::NoRoom)
             }
@@ -2393,7 +2439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2407,6 +2453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 // The one leg of the dial role's one face is decided anew on each pass, and one whose
@@ -3085,7 +3132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3106,6 +3153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3378,7 +3426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, Ok(0));
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3391,6 +3439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3767,9 +3816,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
                 kept
             }),
-            |_| {
+            |_, why| {
                 self.count_unsent_drop();
-                Some(FanoutError::NoRoom)
+                Some(why)
             },
         )
     }
@@ -4308,7 +4357,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 outcome
             }),
-            |out| out,
+            |_, why| {
+                self.count_unsent_drop();
+                Err(why)
+            },
         )
     }
 
@@ -4412,9 +4464,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |pass, why| {
                 self.count_unsent_drop();
-                NodesPass::Ended(Err(FanoutError::NoRoom))
+                pass.refused(why)
             },
         )
     }
@@ -4437,7 +4489,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What a put addressed to a set of nodes answers and came to, by what its passes came to
     /// (`Self::nodes_on_faces`, `Self::nodes_on_links`): the key it went on once every face of
     /// the set was sent it. One sent to none for want of room is answered dropped, handed to none
-    /// of the session's own subscribers: a droppable put as a drop, a blocking one as an expiry
+    /// of the session's own subscribers: a droppable put as a drop, its caller told where the queue
+    /// profile tells one, a blocking one as an expiry
     /// its caller is told of whatever the session's expiry policy, since no face was sent any of
     /// it; one dropped behind another sender's hold of a face's place as that drop; and one a face
     /// of the set was lost for as unreached.
@@ -4458,7 +4511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.count_unsent_drop();
                 }
                 let sent = if droppable {
-                    Ok(0)
+                    self.dropped_for_room()
                 } else {
                     Err(FanoutError::Expired)
                 };
@@ -4773,7 +4826,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 drop(publishing);
                 outcome
             }),
-            |out| out,
+            |_, why| {
+                self.count_unsent_drop();
+                Err(why)
+            },
         )
     }
 
@@ -4805,6 +4861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.nodes_dropped_whole(droppable) {
             return NodesPass::Held(true);
         }
+        #[cfg(not(wz_drops_whole))]
+        let _ = droppable;
         let mut held = Some(core);
         // How many faces the first pass found, under the take that judged the set.
         let mut found = None;
@@ -4907,9 +4965,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |pass, why| {
                 self.count_unsent_drop();
-                NodesPass::Ended(Err(FanoutError::NoRoom))
+                pass.refused(why)
             },
         )
     }
@@ -5340,9 +5398,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |_, why| {
                 self.count_unsent_drop();
-                Err(FanoutError::NoRoom)
+                Err(why)
             },
         )
     }
@@ -5768,7 +5826,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             #[cfg(wz_one_lock)]
-            if behind.drops(&self.rooms, self.held_drop, at) {
+            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
+                self.at_most_stated(Some(at), left_us)
+            }) {
                 continue;
             }
             // A pass of a put that may not be dropped stands back from a face another's wait for
@@ -6204,11 +6264,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
-    /// made yet. A closed session holds none back: its write is refused by the take.
+    /// made yet. A filter with no word is judged first ([`Self::judged_first`]), where nobody else
+    /// holds the session; where one does it is said to hold none back, and the write made of it
+    /// has it judged. A closed session holds none back: its write is refused by the take.
     pub fn holds_back(&self, filter: FilterId) -> bool {
+        let way = |row| self.verdicts.way(row, PutBrings::Nothing);
         let held = !self.closed.load(Ordering::Acquire)
-            && row_of(filter).and_then(|row| self.verdicts.way(row, PutBrings::Nothing))
-                == Some(PutWay::HeldBack);
+            && row_of(filter).and_then(|row| {
+                way(row).or_else(|| self.judged_first(row, false).then(|| way(row)).flatten())
+            }) == Some(PutWay::HeldBack);
         if held {
             self.count_held_back(Some(filter));
         }
@@ -6409,10 +6473,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .live_to_send()
                     .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
             }
-            let room =
-                self.rooms
-                    .for_held(self.held_drop, self.holder(), self.wait_before_drop_us, leg);
-            let dropped = match room.behind() {
+            let wait_us = self.at_most_stated(leg, self.wait_before_drop_us);
+            let room = self
+                .rooms
+                .for_held(self.held_drop, self.holder(), wait_us, leg);
+            let dropped = match room.behind(self.held_drop.tells()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
@@ -6470,10 +6535,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let room = self.rooms.for_held(
                 self.held_drop,
                 self.holder(),
-                self.wait_before_drop_us,
+                self.at_most_stated(None, self.wait_before_drop_us),
                 None,
             );
-            match room.behind() {
+            match room.behind(self.held_drop.tells()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
