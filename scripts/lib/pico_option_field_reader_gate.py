@@ -180,6 +180,7 @@ fixtures, each axis on its own.
      default door writes by hand, or the crate has not exactly one writer
   2  the source could not be read, or the population is below its floor
 """
+import functools
 import os
 import pathlib
 import re
@@ -245,71 +246,54 @@ UNREAD_WITH_REASON = {
 }
 
 
+#: Where a source stops being code: a line comment, whole; the opening of a block comment or of a raw
+#: string, whose end is looked up; a string, whole; a char literal, whole.
+NOT_CODE_RE = re.compile(
+    r"""//[^\n]*|/\*|(?<!\w)r(?P<hashes>#*)"|"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?\Z)|'(?:\\.[^']*|[^'\\])'"""
+)
+COMMENT_EDGE_RE = re.compile(r"/\*|\*/")
+
+
 def strip_code(text):
     """`text` with comments removed and string and char literals blanked, so a
     field name in a comment or a message is not read as code."""
     out = []
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        two = text[i:i + 2]
-        if two == "//":
-            while i < n and text[i] != "\n":
-                i += 1
-        elif two == "/*":
+    at = 0
+    while m := NOT_CODE_RE.search(text, at):
+        out.append(text[at:m.start()])
+        at = m.end()
+        if m[0] == "/*":
             depth = 1
-            i += 2
-            while i < n and depth:
-                if text[i:i + 2] == "/*":
-                    depth += 1
-                    i += 2
-                elif text[i:i + 2] == "*/":
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-        elif (
-            c == "r"
-            and re.match(r'r#*"', text[i:i + 8])
-            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
-        ):
-            m = re.match(r'r(#*)"', text[i:])
-            closer = '"' + m.group(1)
-            j = text.find(closer, i + len(m.group(0)))
-            i = n if j < 0 else j + len(closer)
+            while depth and (edge := COMMENT_EDGE_RE.search(text, at)):
+                depth += 1 if edge[0] == "/*" else -1
+                at = edge.end()
+            if depth:
+                at = len(text)
+        elif m["hashes"] is not None:
+            closer = '"' + m["hashes"]
+            end = text.find(closer, at)
+            at = len(text) if end < 0 else end + len(closer)
             out.append('""')
-        elif c == '"':
-            i += 1
-            while i < n and text[i] != '"':
-                i += 2 if text[i] == "\\" else 1
-            i += 1
-            out.append('""')
-        elif c == "'":
-            m = re.match(r"'(?:\\.[^']*|[^'\\])'", text[i:])
-            if m:
-                out.append("' '")
-                i += len(m.group(0))
-            else:
-                out.append(c)
-                i += 1
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
+        elif m[0][0] in "\"'":
+            out.append('""' if m[0][0] == '"' else "' '")
+    return "".join(out) + text[at:]
+
+
+@functools.cache
+def edges_of(brackets):
+    return re.compile(f"[{re.escape(brackets)}]")
 
 
 def balanced(text, start, open_ch, close_ch):
     """Index just past the `close_ch` matching the `open_ch` at `start`."""
     depth = 0
-    i = start
-    while i < len(text):
-        if text[i] == open_ch:
+    for edge in edges_of(open_ch + close_ch).finditer(text, start):
+        if edge[0] == open_ch:
             depth += 1
-        elif text[i] == close_ch:
+        else:
             depth -= 1
             if depth == 0:
-                return i + 1
-        i += 1
+                return edge.end()
     return len(text)
 
 

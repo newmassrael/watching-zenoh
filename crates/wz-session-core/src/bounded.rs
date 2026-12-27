@@ -464,6 +464,9 @@ unsafe impl<T: ?Sized> ZeroEmpty for PhantomData<T> {}
 // SAFETY: an `AtomicBool` has the layout of a `bool`, whose zero byte is `false`.
 #[cfg(target_has_atomic = "8")]
 unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
+// SAFETY: the core's word, or a `u64` in a cell, each in a wrapper of its layout, whose zero is
+// valid and holds nothing to give back.
+unsafe impl ZeroEmpty for crate::atomic64::AtomicU64 {}
 // SAFETY: the core's flag in a wrapper of its layout, whose zero byte is false, free; its drop
 // tells the model's run alone.
 #[cfg(all(feature = "model", any(unix, windows)))]
@@ -483,7 +486,15 @@ macro_rules! zero_empty_atomics {
     };
 }
 
-zero_empty_atomics!("32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+zero_empty_atomics!("8" AtomicU8, "32" AtomicU32, "64" AtomicU64, "ptr" AtomicUsize);
+
+// SAFETY: a word of portable-atomic has the size and the bytes of its integer, whose zero is valid
+// and holds nothing to give back.
+#[cfg(feature = "no_std")]
+unsafe impl ZeroEmpty for portable_atomic::AtomicU8 {}
+// SAFETY: as the byte's.
+#[cfg(feature = "no_std")]
+unsafe impl ZeroEmpty for portable_atomic::AtomicU32 {}
 
 // SAFETY: an `UnsafeCell` has its value's layout, which zero bytes make its zero value.
 unsafe impl<T: ZeroEmpty> ZeroEmpty for core::cell::UnsafeCell<T> {}
@@ -994,6 +1005,10 @@ impl<K: KeyBacking> KeyFound<K> for &str {
 
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
 pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
+    /// Whether a table may hold a row lent through this handle: `false` for one that names no
+    /// space, whose tables have nothing to give back through it.
+    fn lends_rows(&self) -> bool;
+
     /// `bytes` no one reads as text (a schema) as a row keeps them, or why they are not kept:
     /// nothing is ever cut short. Never a key: a key is made by [`Self::key`] alone, under the
     /// same bounds.
@@ -1009,14 +1024,7 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
-    #[inline]
-    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
-        self.key_beside(text, None)
-    }
-
-    /// [`Self::key`] for a caller that holds `beside`, a key of these the text may be: where the
-    /// policy's keys are shared ones and it is, the key is that one, with no search of them.
-    fn key_beside(&self, text: &str, beside: Option<&K>) -> Result<K, KeyUnkept>;
+    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
@@ -1083,6 +1091,10 @@ impl<const N: usize> KeyBacking for heapless::String<N> {
 
 #[cfg(feature = "alloc")]
 impl KeyMaker<String> for InlineKeys {
+    fn lends_rows(&self) -> bool {
+        false
+    }
+
     fn bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, KeyUnkept> {
         Ok(bytes.to_vec())
     }
@@ -1095,7 +1107,7 @@ impl KeyMaker<String> for InlineKeys {
         Ok(held)
     }
 
-    fn key_beside(&self, text: &str, _: Option<&String>) -> Result<String, KeyUnkept> {
+    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
         Ok(String::from(text))
     }
 
@@ -1111,6 +1123,10 @@ impl KeyMaker<String> for InlineKeys {
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
+    fn lends_rows(&self) -> bool {
+        false
+    }
+
     fn bytes(&self, bytes: &[u8]) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
         let mut held = heapless::Vec::new();
         push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
@@ -1124,13 +1140,9 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         Ok(held)
     }
 
-    fn key_beside(
-        &self,
-        text: &str,
-        _: Option<&heapless::String<N>>,
-    ) -> Result<heapless::String<N>, KeyUnkept> {
+    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
         let mut held = heapless::String::new();
-        held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
+        push_text(&mut held, text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
     }
 
@@ -1401,12 +1413,6 @@ impl Storage for Region {
 pub struct SetHandle(Option<NonNull<u8>>);
 
 impl SetHandle {
-    /// The handle to the memory that starts at `base`, for columns laid from it apart from any
-    /// set's description.
-    pub(crate) const fn over(base: NonNull<u8>) -> Self {
-        Self(Some(base))
-    }
-
     /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
     pub fn get(self) -> Option<NonNull<u8>> {
         self.0
@@ -3687,15 +3693,14 @@ pub enum RowCount {
     EntityRows,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,
-    /// The pending gets' one table: `MAX_PENDING_QUERIES` and, with `liveliness-get`,
-    /// `MAX_PENDING_LIVELINESS_GETS`, every get of either kind a row of it.
+    /// `MAX_PENDING_QUERIES`: the pending gets' one table, a query or a liveliness snapshot a row of
+    /// it.
     PendingGets,
     /// `MAX_PENDING_REPLIES`: the replies the consolidating gets hold back.
     HeldReplies,
-    /// `MAX_PENDING_QUERIES` of one face's requesters: the gets pending on it.
+    /// `MAX_PENDING_QUERIES` of each of one face's requesters: the queries pending on it and, with
+    /// `liveliness-get`, the liveliness snapshots.
     Queries,
-    /// `MAX_PENDING_LIVELINESS_GETS` of one face's requesters.
-    LivelinessGets,
     /// `MAX_DECL_OBSERVERS` of each of the application's lists of declaration watchers.
     DeclWatchers,
     /// `MAX_PENDING_FINALS` owed to one face's peer's queries.

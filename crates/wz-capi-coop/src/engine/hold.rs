@@ -32,6 +32,16 @@ impl<E> EngineHold<E> {
         Self(shared)
     }
 
+    /// Count the holder promised of the engine `this` holds in place of this one
+    /// ([`Shared::keep_promise`]).
+    ///
+    /// # Safety
+    /// As [`Shared::keep_promise`]'s.
+    pub(super) unsafe fn keep_promise(this: Self) {
+        // SAFETY: the caller's.
+        unsafe { Shared::keep_promise(this.0) }
+    }
+
     /// Where the engine lies.
     pub fn as_ptr(this: &Self) -> *const E {
         Shared::as_ptr(&this.0).as_ptr().cast_const()
@@ -177,7 +187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// A reach of the engine that keeps nothing of it standing.
     pub fn downgrade(this: &Self) -> EngineHandle<Session<L, C, Abi>> {
-        EngineHandle::reaching(this.reach)
+        // SAFETY: the prepare wrote the field (`Session::prepare_over`), which stands while the
+        // engine is held. Read by itself, as the engine of a parked session is not written whole.
+        EngineHandle::reaching(unsafe { (*Self::as_ptr(this)).reach })
     }
 }
 

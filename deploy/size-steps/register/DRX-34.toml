@@ -1,0 +1,13 @@
+title = "the key a declaration keeps taken with no call"
+design = "docs/size/steps/decl-receive.md"
+section = "31"
+status = "branch"
+branch = "drx-34k-1226"
+change = "Iab3079fa9defdc8cd4f9d63f2a637ab897fb5d67"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-33"]
+# A step for instructions and lines.
+estimate = [-64, 128]
+deletes = ["key_beside, the call between a row and the key its declaration keeps"]

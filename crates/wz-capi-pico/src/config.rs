@@ -146,8 +146,12 @@ mod entries {
     use core::ffi::c_char;
     use core::mem::MaybeUninit;
     use core::ptr::addr_of_mut;
+    #[cfg(feature = "config-document")]
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
     use wz_session_core::caps;
+    #[cfg(feature = "config-document")]
+    use wz_session_core::kept_text;
 
     use crate::result::{ZResult, Z_ERR_CONFIG_FAILED_INSERT, Z_OK};
 
@@ -260,6 +264,83 @@ mod entries {
         }
     }
 
+    /// The most bytes of a table's text that keep the document its config was handed last
+    /// ([`ConfigEntries::keep_document`]).
+    #[cfg(feature = "config-document")]
+    const KEPT_BYTES: usize = 1024;
+
+    /// The fewest bytes a host's page has: a wider one holds each such run of them whole.
+    #[cfg(feature = "config-document")]
+    const PAGE: usize = 4096;
+
+    /// Where in a text that lies at the address `text`, and whose values end at `end`, `need` bytes
+    /// of a document are kept: last in the page the next value would be written in, or in the page
+    /// after it where that one is short for them, and never past the text. So a document a config's
+    /// values leave room for beside them takes no page of its own, and the values still to come
+    /// find the most room there is before they reach it. `None` for a text short for them.
+    #[cfg(feature = "config-document")]
+    const fn kept_at(text: usize, end: usize, need: usize) -> Option<usize> {
+        let Some(room) = caps::CONFIG_TEXT_BYTES.checked_sub(end) else {
+            return None;
+        };
+        let left = PAGE.saturating_sub(text.wrapping_add(end) % PAGE);
+        let span = if need <= left {
+            left
+        } else {
+            left.saturating_add(PAGE)
+        };
+        let span = if span < room { span } else { room };
+        match span.checked_sub(need) {
+            Some(past) => end.checked_add(past),
+            None => None,
+        }
+    }
+
+    // Wherever a text lies in its page and its values end, what is kept lies past them, within the
+    // text and in one page, which is that of the next value where that page has the room.
+    #[cfg(feature = "config-document")]
+    const _: () = {
+        assert!(KEPT_BYTES <= PAGE);
+        let mut text = PAGE;
+        while text < 2 * PAGE {
+            let mut end = 0;
+            while end < 2 * PAGE {
+                let mut need = 1;
+                while need <= KEPT_BYTES {
+                    if let Some(at) = kept_at(text, end, need) {
+                        assert!(at >= end && at + need <= caps::CONFIG_TEXT_BYTES);
+                        let (next, first) = ((text + end) / PAGE, (text + at) / PAGE);
+                        let fits = PAGE - (text + end) % PAGE >= need;
+                        let whole = end + 2 * PAGE <= caps::CONFIG_TEXT_BYTES;
+                        assert!(!fits || first == next);
+                        assert!(!whole || first == (text + at + need - 1) / PAGE);
+                    } else {
+                        assert!(end + need > caps::CONFIG_TEXT_BYTES);
+                    }
+                    need += 341;
+                }
+                end += 409;
+            }
+            text += 136;
+        }
+    };
+
+    /// The address in a table's text that a document is kept at, 0 for none: the table is a slot of
+    /// the pool of configs, which stays as its config left it until the next one takes it.
+    ///
+    /// Only the config in a slot reads this for that slot, writes a place in it here and takes it
+    /// out before it writes over what is kept. A slot passes from one config to the next through
+    /// the pools' lock, so a config that finds a place of its own here finds what the last of them
+    /// to write it kept, and no order of its own is needed.
+    #[cfg(feature = "config-document")]
+    static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+    /// No table keeps a document any longer: what the pools' owner says before their memory goes.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn forget_kept_document() {
+        KEPT.store(0, Ordering::Relaxed);
+    }
+
     /// The numbered keys of a config and their values, each value NUL-terminated in one text.
     ///
     /// The terminator is stored rather than appended per read because [`super::zp_config_get`]
@@ -365,6 +446,9 @@ mod entries {
         /// # Safety
         /// As [`Self::write_empty`].
         pub(super) unsafe fn write_copy(&self, at: *mut Self) {
+            // No copy reaches further than its source.
+            #[cfg(feature = "config-document")]
+            Self::text_reaches(at, self.end());
             let rows = self.held_rows();
             let rows_at = addr_of_mut!((*at).rows).cast::<Row>();
             let text_at = addr_of_mut!((*at).text).cast::<u8>();
@@ -418,6 +502,84 @@ mod entries {
             {
                 wz_platform::secret_bytes::wipe_room(room);
             }
+        }
+
+        /// The values of the table at `at` are to be written up to `end`, over a document kept
+        /// there where they reach it.
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        fn text_reaches(at: *const Self, end: usize) {
+            if Self::kept_from(at).is_some_and(|from| from < end) {
+                // Another table named between the two is one the process then reads again.
+                forget_kept_document();
+            }
+        }
+
+        /// Where the text of the table at `at` lies.
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        fn text_at(at: *const Self) -> usize {
+            at.addr().wrapping_add(core::mem::offset_of!(Self, text))
+        }
+
+        /// Where in the text of the table at `at` the process keeps a document: `None` where it
+        /// keeps none there.
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        fn kept_from(at: *const Self) -> Option<usize> {
+            let from = KEPT.load(Ordering::Relaxed).wrapping_sub(Self::text_at(at));
+            (from < caps::CONFIG_TEXT_BYTES).then_some(from)
+        }
+
+        /// Keep `document` with `value` and `numbers`, what its reader has to know of it, for the
+        /// next config of this one's place ([`Self::kept_document`]), in place of the one the
+        /// process kept, where [`kept_at`] says. Nothing is kept by a table in no slot of the pools,
+        /// whose place no next config takes, or of a document that finds no room.
+        #[cfg(feature = "config-document")]
+        pub(crate) fn keep_document<T: Copy + Send + Sync + 'static>(
+            &mut self,
+            document: &[u8],
+            value: &T,
+            numbers: impl Iterator<Item = usize> + Clone,
+        ) {
+            let place = core::ptr::NonNull::from(&*self).cast();
+            let text = Self::text_at(self);
+            let need = kept_text::text_bytes::<T>(document.len(), numbers.clone().count());
+            let need = need.filter(|need| *need <= KEPT_BYTES);
+            let Some(from) = need.and_then(|need| kept_at(text, self.end(), need)) else {
+                return;
+            };
+            if !crate::process_pool::lies_in_pools(place) {
+                return;
+            }
+            // What is written lies past the values, so all of the text is let go of.
+            Self::text_reaches(self, caps::CONFIG_TEXT_BYTES);
+            let room = self.text.get_mut().get_mut(from..).unwrap_or_default();
+            if kept_text::keep_text(room, document, value, numbers).is_some() {
+                KEPT.store(text.wrapping_add(from), Ordering::Relaxed);
+            }
+        }
+
+        /// Whether the process keeps a document with this table's place ([`Self::keep_document`]).
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        pub(crate) fn keeps_a_document(&self) -> bool {
+            Self::kept_from(self).is_some()
+        }
+
+        /// What was kept of `document` with this table's place ([`Self::keep_document`]), by this
+        /// config or one before it: `None` where the process keeps no document there, or another.
+        #[cfg(feature = "config-document")]
+        pub(crate) fn kept_document<T: Copy + Send + Sync + 'static>(
+            &self,
+            document: &[u8],
+        ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
+            let room = self.text_read().get(Self::kept_from(self)?..)?;
+            // SAFETY: `KEPT` names this place, so the last `keep_text` of these bytes answered
+            // `Some`, and no value was written over them since ([`Self::text_reaches`]) nor were
+            // the pools given up, whose slots nothing but a config of theirs writes past the links
+            // of a free one.
+            unsafe { kept_text::text_kept(room, document) }
         }
 
         /// How many rows are held.
@@ -600,6 +762,8 @@ mod entries {
             // The value goes past every value held: the place is none when the text after the last
             // value is short for it, and the insert is refused.
             let start = self.end();
+            #[cfg(feature = "config-document")]
+            Self::text_reaches(self, start.saturating_add(need));
             let Some(place) = self
                 .text
                 .get_mut()
@@ -724,6 +888,7 @@ mod entries {
             }
             // The text, past every value held, each value and its terminator in the order named.
             let mut cursor = self.end();
+            Self::text_reaches(self, cursor.saturating_add(need));
             for (key, value) in values.clone() {
                 if !writes.has(key) {
                     continue;
@@ -1262,6 +1427,8 @@ mod entries {
     }
 }
 
+#[cfg(feature = "config-document")]
+pub(crate) use entries::forget_kept_document;
 pub(crate) use entries::ConfigEntries;
 #[cfg(feature = "config-document")]
 pub(crate) use entries::ValueText;
@@ -1289,16 +1456,15 @@ impl<'a> KeyValues<'a> {
         self.entries.get(self.key)
     }
 
-    /// How many values [`Self::iter`] walks: read of the listen key only where no list of its own
-    /// is, and of the connect key only where the open's kind is told ahead of it.
+    /// How many values [`Self::iter`] walks.
     // Out of line: the open counts the locators of two keys.
-    #[cfg(any(not(feature = "listen-set"), wz_open_ahead))]
     #[inline(never)]
     pub(crate) fn count(self) -> usize {
         self.iter().count()
     }
 
-    /// Whether the key holds no value.
+    /// Whether the key holds no value: what a client build asks of its dials.
+    #[cfg(any(test, not(feature = "peer")))]
     pub(crate) fn is_empty(self) -> bool {
         self.first().is_none()
     }

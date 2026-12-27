@@ -240,6 +240,23 @@ pub struct Reconnect {
     pub attempt_timeout: crate::limits::ReconnectAttemptTimeoutMsHeld,
 }
 
+#[cfg(feature = "session-close-ingress")]
+impl LinkTimes {
+    /// How long a node the session holds by its zid (`docs/session-lifecycle-intent.md`, D5) waits
+    /// to be dialled again once `rounds` dials since it was last up ended before this one, in
+    /// milliseconds: the wait the session dials its own endpoints again at, each next one grown by
+    /// its pace, and that pace's first where the session dials none again. Never zero.
+    pub fn held_node_wait_ms(&self, rounds: u32) -> u64 {
+        let (first_ms, after) = self.pace.waits_ms();
+        let mut wait_ms = self.redial_ms.map_or(first_ms, NonZeroU64::get);
+        // Past 64 none of a factor above one still grows (`PaceRule::wait_after`).
+        for _ in 0..rounds.min(64) {
+            wait_ms = wait_ms.max(after(wait_ms));
+        }
+        wait_ms.max(1)
+    }
+}
+
 /// Whether a peer's Close may end the dials of its endpoint in this build: `peer-close-is-final`
 /// holds `on` in its domain. Where it does not, an owner tells a life no peer's Close
 /// ([`UnicastLink::closed_by_peer`]) and reads none off its links.
@@ -361,6 +378,9 @@ pub struct PaceRule {
     most_ms: u64,
     /// The bits of the `f64` each next wait is the last one multiplied by.
     factor_bits: u64,
+    /// Whether the end of the time the tries have ends them, with no try made there
+    /// ([`RetryPace::tries_at`]).
+    ends_at_bound: bool,
 }
 
 /// How the waits between the tries of a retry grow: zenoh-pico's shape, each next twice the last,
@@ -420,6 +440,7 @@ impl PaceRule {
         first_ms: RetryPace::FIRST_MS as u64,
         most_ms: RetryPace::MOST_MS as u64,
         factor_bits: 2.0f64.to_bits(),
+        ends_at_bound: false,
     };
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`].
@@ -455,6 +476,8 @@ impl PaceRule {
             most_ms: most_ms.max(first_ms),
             #[cfg(feature = "retry-schedule")]
             factor_bits: stated.factor_bits.unwrap_or(self.factor_bits),
+            #[cfg(feature = "retry-schedule")]
+            ends_at_bound: self.ends_at_bound,
         }
     }
 
@@ -482,14 +505,29 @@ impl PaceRule {
         wait_us_of(self.wait_after(rounds)).max(LEAST_WAIT_US)
     }
 
-    /// The rule of the schedule `policy` states.
+    /// The rule of the schedule `policy` states, whose tries the end of their time ends, as zenoh
+    /// bounds the whole of a retry, its waits with it
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `let res = tokio::time::timeout(timeout, async {`).
     #[cfg(feature = "retry-schedule")]
     pub fn of(policy: crate::retry_period::RetryPolicy) -> Self {
         Self {
             first_ms: policy.period_init_ms,
             most_ms: policy.period_max_ms,
             factor_bits: policy.period_increase_factor.to_bits(),
+            ends_at_bound: true,
         }
+    }
+
+    /// Whether the end of the time the tries have ends them: never of zenoh-pico's rule, whose
+    /// last wait is cut to that end and followed by one more try.
+    #[cfg(feature = "retry-schedule")]
+    const fn ends_at_bound(self) -> bool {
+        self.ends_at_bound
+    }
+    #[cfg(not(feature = "retry-schedule"))]
+    const fn ends_at_bound(self) -> bool {
+        false
     }
 
     /// Whether an endpoint this rule paces is tried once while its link was never up: a first
@@ -509,6 +547,25 @@ impl PaceRule {
     #[cfg(not(any(feature = "retry-schedule", feature = "link-times")))]
     const fn first_ms(self) -> WaitMs {
         RetryPace::FIRST_MS
+    }
+
+    /// The first wait and the wait after `wait_ms`, each in milliseconds of the clock's width.
+    #[cfg(all(
+        feature = "session-close-ingress",
+        any(feature = "retry-schedule", feature = "link-times")
+    ))]
+    fn waits_ms(self) -> (u64, impl Fn(u64) -> u64) {
+        (self.first_ms, move |wait_ms| self.after(wait_ms))
+    }
+    #[cfg(all(
+        feature = "session-close-ingress",
+        not(any(feature = "retry-schedule", feature = "link-times"))
+    ))]
+    fn waits_ms(self) -> (u64, impl Fn(u64) -> u64) {
+        let most_ms = u64::from(RetryPace::MOST_MS);
+        (u64::from(RetryPace::FIRST_MS), move |wait_ms: u64| {
+            wait_ms.saturating_mul(2).min(most_ms)
+        })
     }
 
     /// The wait after `wait_ms`.
@@ -687,6 +744,13 @@ impl RetryPace {
     /// is as it was.
     pub fn end(&mut self) {
         self.over = true;
+    }
+
+    /// Whether the wait that is over at `now_us` is followed by a try: not where the time the tries
+    /// have ended with it and the rule makes none at its end. The wait before was cut to that end
+    /// ([`Self::next_wait_us`]), so a retry without another try still lasts the whole of its time.
+    pub const fn tries_at(&self, now_us: u64) -> bool {
+        !(self.rule.ends_at_bound() && self.is_past(now_us))
     }
 
     /// Whether the time the tries have is over at `now_us`.
@@ -1104,6 +1168,12 @@ struct LinkData {
     /// rather than the first (`UnicastLink::hold`).
     #[cfg(feature = "carries-connect-holds-endpoint")]
     held: bool,
+    /// The node the link last reached ([`UnicastLink::reached_node`]), kept after the link is lost.
+    #[cfg(feature = "session-close-ingress")]
+    reached: Option<crate::locator_directory::DirectoryZid>,
+    /// Whether the session was told to hold the link no more ([`UnicastLink::withdraw`]).
+    #[cfg(feature = "session-close-ingress")]
+    withdrawn: bool,
 }
 
 /// What the endpoints dialled in a round state of the wait before the next
@@ -1162,6 +1232,19 @@ impl RoundWait {
 }
 
 impl LinkData {
+    /// Whether the session was told to hold the link no more ([`UnicastLink::withdraw`]).
+    #[cfg(feature = "session-close-ingress")]
+    fn is_withdrawn(&self) -> bool {
+        self.withdrawn
+    }
+
+    /// A build without the lifecycle verbs is never told so.
+    #[cfg(not(feature = "session-close-ingress"))]
+    #[inline(always)]
+    fn is_withdrawn(&self) -> bool {
+        false
+    }
+
     /// The endpoint dialled is left for the next: what it states of the round's wait is taken.
     #[cfg(feature = "link-times")]
     fn leave_row(&mut self) {
@@ -1394,6 +1477,10 @@ impl UnicastLink {
                 peer_closed: false,
                 #[cfg(feature = "carries-connect-holds-endpoint")]
                 held: false,
+                #[cfg(feature = "session-close-ingress")]
+                reached: None,
+                #[cfg(feature = "session-close-ingress")]
+                withdrawn: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -1487,6 +1574,88 @@ impl UnicastLink {
         #[cfg(feature = "carries-peer-close-final")]
         {
             self.data.peer_closed = true;
+        }
+    }
+
+    /// The link came up to the node `node`, which a lifecycle verb names it by from then on, after
+    /// the link is lost too ([`Self::withdraw`]).
+    #[cfg(feature = "session-close-ingress")]
+    pub fn reached_node(&mut self, node: crate::locator_directory::DirectoryZid) {
+        self.data.reached = Some(node);
+    }
+
+    /// The node the link reaches, or last reached; `None` for one that was never up.
+    #[cfg(feature = "session-close-ingress")]
+    pub fn last_node(&self) -> Option<&crate::locator_directory::DirectoryZid> {
+        self.data.reached.as_ref()
+    }
+
+    /// Hold the link no more, as a lifecycle `close` takes its node out of what the session holds
+    /// (`docs/session-lifecycle-intent.md`, D6): its endpoints are dialled no further, and a dial,
+    /// a handshake or a wait under way is let go of at the next look. A link that is up stands until
+    /// it is ended, and is dialled no more after. The session goes on without it, whatever it would
+    /// have come to unasked: the life of a face that stays rests ([`Effects::rests`]), and any other
+    /// face goes.
+    #[cfg(feature = "session-close-ingress")]
+    pub fn withdraw(&mut self) {
+        self.data.withdrawn = true;
+    }
+
+    /// Where the link stands, as the state a reader is shown of the machine that works to hold a
+    /// peer: `Idle` for one the session holds no more.
+    #[cfg(feature = "session-close-ingress")]
+    pub fn connection_state(&self) -> crate::peer_connection::PeerConnectionState {
+        use crate::peer_connection::PeerConnectionState as State;
+        if self.data.withdrawn {
+            return State::Idle;
+        }
+        match self.phase() {
+            LinkPhase::Idle | LinkPhase::Closed => State::Idle,
+            LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. } => State::Connecting,
+            // A link that stands by does so for another face's session with its node.
+            LinkPhase::Up | LinkPhase::Held => State::Established,
+            LinkPhase::Backoff { .. } => State::Backoff,
+            #[cfg(feature = "face-departures")]
+            LinkPhase::Departing => State::Backoff,
+        }
+    }
+
+    /// The event a link the session holds no more ([`Self::withdraw`]) comes to at a look, by where
+    /// it stands: what is under way let go of. `None` for one still held, for one that is up, whose
+    /// end `Self::lost` judges, and for a dial whose report the owner makes now, whose walk ends
+    /// there (`Self::walk`). `gave_up` as for `Self::dialing`.
+    #[cfg(feature = "session-close-ingress")]
+    fn let_go_withdrawn(
+        &mut self,
+        input: LinkInput,
+        gave_up: &mut bool,
+    ) -> Option<UnicastLinkEvent> {
+        if !self.data.withdrawn {
+            return None;
+        }
+        // The machine leaves a wait, and a departure, by a dial alone: that dial is not made, and
+        // the walk ends where one refused does.
+        let past_dial = |link: &mut Self, event| {
+            link.engine.process_event(event);
+            let _ = link.engine.policy().actions().duties.take();
+            Some(FROM_DIALING.gone)
+        };
+        match self.engine.get_current_state() {
+            UnicastLinkState::Dialing
+                if self.data.stage == DialStage::Pending
+                    && !matches!(input, LinkInput::DialMade | LinkInput::DialRefused) =>
+            {
+                *gave_up = true;
+                Some(FROM_DIALING.gone)
+            }
+            UnicastLinkState::Handshaking => Some(FROM_HANDSHAKING.gone),
+            UnicastLinkState::Held => Some(FROM_HELD.gone),
+            UnicastLinkState::Backoff => past_dial(self, UnicastLinkEvent::BackoffOver),
+            #[cfg(feature = "face-departures")]
+            UnicastLinkState::Departing if matches!(input, LinkInput::DepartureTold) => {
+                past_dial(self, UnicastLinkEvent::DepartureTold)
+            }
+            _ => None,
         }
     }
 
@@ -1728,6 +1897,18 @@ impl UnicastLink {
     /// which only an input moves on.
     pub fn wake_at(&self, now_us: u64) -> Option<u64> {
         let data = &self.data;
+        #[cfg(feature = "session-close-ingress")]
+        if data.withdrawn
+            && matches!(
+                self.engine.get_current_state(),
+                UnicastLinkState::Dialing
+                    | UnicastLinkState::Handshaking
+                    | UnicastLinkState::Backoff
+                    | UnicastLinkState::Held
+            )
+        {
+            return Some(now_us);
+        }
         match self.engine.get_current_state() {
             UnicastLinkState::Dialing => match data.stage {
                 DialStage::Owed | DialStage::Made => Some(now_us),
@@ -1811,8 +1992,17 @@ impl UnicastLink {
         let mut gave_up_dial = false;
         // A close is raised as every other input is, so the machine's event is pushed and its turn
         // run from the one call below.
+        #[cfg(feature = "session-close-ingress")]
+        let withdrawn = match input {
+            LinkInput::Close => None,
+            _ => self.let_go_withdrawn(input, &mut gave_up_dial),
+        };
+        #[cfg(not(feature = "session-close-ingress"))]
+        let withdrawn = None;
         let event = if matches!(input, LinkInput::Close) {
             Some(UnicastLinkEvent::LinkClose)
+        } else if withdrawn.is_some() {
+            withdrawn
         } else {
             match self.engine.get_current_state() {
                 UnicastLinkState::Idle => match input {
@@ -1882,6 +2072,17 @@ impl UnicastLink {
                     #[cfg(not(feature = "carries-connect-holds-endpoint"))]
                     let row = self.data.role.first_row();
                     self.dial_row(row);
+                    #[cfg(feature = "retry-schedule")]
+                    if !self.data.has_been_up && !self.data.pace.tries_at(now_us) {
+                        // The machine leaves a wait by a dial alone: that dial is not made, and
+                        // the walk ends where one refused past the retry's time does.
+                        self.engine.process_event(UnicastLinkEvent::BackoffOver);
+                        let _ = self.engine.policy().actions().duties.take();
+                        Some(self.walk(usize::MAX, now_us, &FROM_DIALING))
+                    } else {
+                        Some(UnicastLinkEvent::BackoffOver)
+                    }
+                    #[cfg(not(feature = "retry-schedule"))]
                     Some(UnicastLinkEvent::BackoffOver)
                 }
                 UnicastLinkState::Held => match input {
@@ -1995,7 +2196,7 @@ impl UnicastLink {
     #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         let role = self.data.role;
-        if matches!(role, LinkRole::Taken | LinkRole::Attached) {
+        if self.data.is_withdrawn() || matches!(role, LinkRole::Taken | LinkRole::Attached) {
             return from.gone;
         }
         // The walk on past the endpoint dialled, not a walk sent past the last: alone held, and
@@ -2107,7 +2308,7 @@ impl UnicastLink {
         #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))]
         now_us: u64,
     ) -> UnicastLinkEvent {
-        if self.data.role.goes_with_link() {
+        if self.data.is_withdrawn() || self.data.role.goes_with_link() {
             return UnicastLinkEvent::LinkGone;
         }
         #[cfg(feature = "link-times")]
@@ -2160,7 +2361,11 @@ impl UnicastLink {
         #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))]
         now_us: u64,
     ) -> UnicastLinkEvent {
-        if self.data.role == LinkRole::Dial && self.data.redials() && self.data.endpoints > 0 {
+        if self.data.role == LinkRole::Dial
+            && !self.data.is_withdrawn()
+            && self.data.redials()
+            && self.data.endpoints > 0
+        {
             #[cfg(feature = "link-times")]
             self.data.restart_rounds();
             #[cfg(feature = "face-departures")]
@@ -2335,6 +2540,18 @@ impl FaceLife {
     /// [`UnicastLink::closed_by_peer`].
     pub fn closed_by_peer(&mut self) {
         self.0.closed_by_peer();
+    }
+
+    /// [`UnicastLink::reached_node`].
+    #[cfg(feature = "session-close-ingress")]
+    pub fn reached_node(&mut self, node: crate::locator_directory::DirectoryZid) {
+        self.0.reached_node(node);
+    }
+
+    /// [`UnicastLink::withdraw`].
+    #[cfg(feature = "session-close-ingress")]
+    pub fn withdraw(&mut self) {
+        self.0.withdraw();
     }
 
     /// [`UnicastLink::walk_over`].
@@ -2721,7 +2938,6 @@ mod state_look_tests {
         type Entities = ();
         type Queryables = ();
         type Gets = ();
-        type KeyIds = ();
         type LocalRequests = LocalRequests;
         type Holds = ();
 
@@ -2768,7 +2984,6 @@ mod state_look_tests {
             delivery: (),
             entities: (),
             keys: (),
-            key_ids: (),
             local_requests: LocalRequests::default(),
             matching: MatchingRead::default(),
             replay_pacing: None,
@@ -4297,6 +4512,103 @@ mod tests {
         );
     }
 
+    /// The end of the time a stated schedule's retry has ends its tries: a wait it cuts, and one
+    /// over at that very instant, is followed by no dial, and the life ends as one whose last dial
+    /// was refused does, the session ending with it, resting where it goes on without the link, or
+    /// the face added going. A dial before the end is made, and its link may come up. The CONTROL
+    /// is zenoh-pico's rule, whose cut wait is followed by one more dial. Turned red by a wait that
+    /// always dials (`RetryPace::tries_at`), or by a life that ends before its time is over.
+    #[cfg(feature = "retry-schedule")]
+    #[test]
+    fn a_stated_schedules_retry_dials_nothing_at_the_end_of_its_time() {
+        let every = |period_init_ms| {
+            PaceRule::of(crate::retry_period::RetryPolicy {
+                period_init_ms,
+                period_max_ms: 0,
+                period_increase_factor: 1.0,
+            })
+        };
+        let bounded = |pace| LinkTimes {
+            open_retry: OpenRetry::For { ms: 250 },
+            pace,
+            ..TIMES
+        };
+        // The instants, in milliseconds, of the dials after the first, and the one past which
+        // nothing is waited for.
+        let dialled = |link: &mut UnicastLink| {
+            link.input(LinkInput::Open, 0);
+            let mut again = Vec::new();
+            let mut off = link.input(LinkInput::DialRefused, 0);
+            let mut now = 0;
+            while off.backs_off() {
+                let LinkPhase::Backoff { until_us } = link.phase() else {
+                    panic!("backed off, and not waiting: {:?}", link.phase());
+                };
+                assert!(link.input(LinkInput::Tick, until_us - 1).is_empty());
+                now = until_us;
+                off = link.input(LinkInput::Tick, now);
+                if off.dial().is_some() {
+                    again.push(now / MS);
+                    off = link.input(LinkInput::DialRefused, now);
+                }
+            }
+            (again, now / MS, off)
+        };
+        for (pace, dials) in [
+            (every(100), &[100, 200][..]),
+            (every(125), &[125]),
+            (every(250), &[]),
+            (every(86_400_000), &[]),
+            (PaceRule::PICO, &[100, 250]),
+        ] {
+            let mut slot = MaybeUninit::uninit();
+            let (again, over_ms, end) = dialled(made(&mut slot, bounded(pace), 1));
+            assert_eq!(again, dials, "{pace:?}");
+            assert_eq!(over_ms, 250, "{pace:?}: its whole time is waited out");
+            assert!(end.ends_session() && end.dial().is_none(), "{pace:?}");
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let resting = made(&mut slot, bounded(every(250)), 1);
+        resting.rest_when_unreached();
+        let (_, over_ms, end) = dialled(resting);
+        assert!(end.rests() && !end.ends_session());
+        assert_eq!(over_ms, 250);
+
+        let mut slot = MaybeUninit::uninit();
+        let added = UnicastLink::init_in(
+            &mut slot,
+            bounded(every(250)),
+            LinkRole::Added { row: 0 },
+            1,
+        );
+        let (_, over_ms, end) = dialled(added);
+        assert!(end.removes() && !end.ends_session());
+        assert_eq!(over_ms, 250);
+
+        #[cfg(feature = "carries-connect-holds-endpoint")]
+        {
+            let mut slot = MaybeUninit::uninit();
+            let times = LinkTimes {
+                holds_retried_endpoint: true,
+                ..bounded(every(200))
+            };
+            let (again, over_ms, end) = dialled(made(&mut slot, times, 2));
+            assert_eq!(again, [200], "an endpoint held");
+            assert_eq!(over_ms, 250);
+            assert!(end.ends_session());
+        }
+
+        let mut slot = MaybeUninit::uninit();
+        let answered = made(&mut slot, bounded(every(249)), 1);
+        answered.input(LinkInput::Open, 0);
+        answered.input(LinkInput::DialRefused, 0);
+        assert_eq!(answered.input(LinkInput::Tick, 249 * MS).dial(), Some(0));
+        answered.input(LinkInput::DialMade, 249 * MS);
+        answered.input(LinkInput::HandshakeBegun, 249 * MS);
+        assert!(answered.input(LinkInput::Established, 249 * MS).bring_up());
+    }
+
     /// With a stated schedule a session that dials again waits `redial_ms` after the first
     /// round that fails, each next round the last wait grown by the rule up to its longest, and
     /// `redial_ms` again once a link was up, as zenoh's re-dial of a lost peer builds its period
@@ -5219,6 +5531,108 @@ mod tests {
         assert!(held.input(LinkInput::HeldElsewhere, 1).removes());
     }
 
+    /// A link withdrawn while it is up stands until it is ended and is dialled no more after: its
+    /// face rests, the session going on, where the same link not withdrawn dials again. Turned red
+    /// by a loss that dials a withdrawn link again, or that ends the session.
+    #[cfg(feature = "session-close-ingress")]
+    #[test]
+    fn a_withdrawn_link_stands_until_it_ends_and_is_dialled_no_more() {
+        use crate::peer_connection::PeerConnectionState as State;
+        for withdrawn in [true, false] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, TIMES, 1);
+            bring_up(link, 0);
+            link.reached_node([7; 16]);
+            assert_eq!(link.connection_state(), State::Established);
+            if withdrawn {
+                link.withdraw();
+                assert!(link.input(LinkInput::Tick, 1).is_empty(), "it stands");
+                assert_eq!(link.phase(), LinkPhase::Up);
+                assert_eq!(link.connection_state(), State::Idle);
+            }
+            let end = link.input(LinkInput::Ended, 2);
+            assert!(end.lose());
+            assert_eq!(end.rests(), withdrawn);
+            assert!(!end.ends_session());
+            assert_eq!(link.phase() == LinkPhase::Closed, withdrawn);
+            assert_eq!(link.last_node(), Some(&[7; 16]), "named after its loss");
+        }
+    }
+
+    /// A link withdrawn while it waits to dial again, while a dial of it is unanswered or while
+    /// its handshake runs is let go of at the next look, which is due at once: no endpoint is
+    /// dialled again and the session goes on. A face beside the dial role's goes instead. Turned
+    /// red by a wait left to run (`UnicastLink::wake_at`), or a dial made past it.
+    #[cfg(feature = "session-close-ingress")]
+    #[test]
+    fn a_withdrawn_link_lets_go_of_what_is_under_way() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum At {
+            Wait,
+            Dial,
+            Handshake,
+        }
+        for role in [LinkRole::Dial, LinkRole::Attached] {
+            for at in [At::Wait, At::Dial, At::Handshake] {
+                if at == At::Wait && role == LinkRole::Attached {
+                    continue;
+                }
+                let times = LinkTimes {
+                    open_retry: OpenRetry::Endless,
+                    ..TIMES
+                };
+                let mut slot = MaybeUninit::uninit();
+                let link = UnicastLink::init_in(&mut slot, times, role, 2);
+                link.input(LinkInput::Open, 0);
+                match at {
+                    At::Wait => {
+                        link.input(LinkInput::DialRefused, 0);
+                        assert!(link.input(LinkInput::DialRefused, 0).backs_off());
+                    }
+                    At::Dial => {
+                        link.input(LinkInput::DialPending, 0);
+                    }
+                    At::Handshake => {
+                        link.input(LinkInput::DialMade, 0);
+                        link.input(LinkInput::HandshakeBegun, 0);
+                    }
+                }
+                link.withdraw();
+                assert_eq!(link.wake_at(1), Some(1), "{role:?} {at:?}");
+                let end = link.input(LinkInput::Tick, 1);
+                assert_eq!(end.dial(), None, "{role:?} {at:?}");
+                assert!(!end.ends_session());
+                assert_eq!(end.rests(), role == LinkRole::Dial);
+                assert_eq!(end.removes(), role == LinkRole::Attached);
+                assert_eq!(end.gives_up_dial().is_some(), at == At::Dial);
+                assert_eq!(end.end_handshake().is_some(), at == At::Handshake);
+                assert_eq!(link.phase(), LinkPhase::Closed);
+                assert_eq!(link.wake_at(2), None);
+            }
+        }
+    }
+
+    /// A node held by its zid waits the session's own wait before its next dial, each wait after it
+    /// no shorter, and never none. Turned red by a wait that shrinks or a first wait of none.
+    #[cfg(feature = "session-close-ingress")]
+    #[test]
+    fn a_held_node_waits_the_sessions_wait_and_no_less_after() {
+        let first = TIMES.redial_ms.expect("the times dial again").get();
+        assert_eq!(TIMES.held_node_wait_ms(0), first);
+        let once = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        for times in [TIMES, once] {
+            let mut last = 1;
+            for rounds in 0..70 {
+                let wait = times.held_node_wait_ms(rounds);
+                assert!(wait >= last, "{rounds}: {wait} after {last}");
+                last = wait;
+            }
+        }
+    }
+
     /// The dial role's handshake that reached a node another face holds ends and stands by; the
     /// time moves nothing then, and the first endpoint is dialled once the node is free. A taken
     /// face in the same place goes instead.
@@ -5687,7 +6101,7 @@ mod tests {
                     pace: PaceRule {
                         first_ms,
                         most_ms: 4000,
-                        factor_bits: 2.0f64.to_bits(),
+                        ..PaceRule::PICO
                     },
                     reconnect: Reconnect {
                         grows: true,

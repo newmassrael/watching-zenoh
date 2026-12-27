@@ -509,7 +509,7 @@ reading on main's explain at its SHA is a lookup.
   three `walk_lent` bodies (session-core's sink walk, which U1 S1's `walk<H: RecordHand>`
   replaces), `dispatch_record_but_samples`, `RecordsLent::dispatch` and `owe_final`. Tests:
   `tests/direct_receive.rs` @ `a_reply_its_final_and_a_declaration_each_take_the_session_once`
-  and `an_interest_a_link_drops_is_handed_with_the_session_not_taken`, over the engine's
+  and `an_interest_a_link_answers_none_of_is_handed_to_nobody`, over the engine's
   `Takes::record_hands` and `record_holds`.
 - **H2 (the Response).** Removed: the Response's chain walks in `reply/in_place.rs` (the own
   chain's `last_of_each_in` over `walked`, and `lent_chain_fields`, `lent_attachment`,

@@ -73,22 +73,23 @@ use crate::write_filter::{filtered_at, FilterHandle, WriteFilter};
 use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
-/// a publication its queue profile dropped behind a held conduit is pico's failed send
-/// (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put answers when its held transmit lock dropped the
-/// message), a statement the engine does not carry out (a set of links) wz's
-/// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
-/// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and a publication to an engine built without the Push. A blocking
-/// publication its link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
-/// pico's failed send too, the code pico's stream write answers when the stream did not take the
-/// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
-/// so is one a callback made that its link had no room for, which the reader may not wait for.
-/// A publication that stated a retry, whose passes ended with no link having taken it, is
-/// `ZEXT_ERR_BUSY`; one that any link took is `Z_OK`, as is a congestion drop of a publication
-/// that stated none.
-/// A publication whose link was lost (`FanoutError::LinkLost`), a group's or a client's one link
-/// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
-/// where its link failed the send of its batch
+/// a publication dropped for congestion, behind another sender or for want of room, where its queue
+/// profile tells of a drop is pico's failed send (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put
+/// answers when its held transmit lock dropped the message), a statement the engine does not carry
+/// out (a set of links) wz's `ZEXT_ERR_UNSUPPORTED`, as every door answers it
+/// (`refusal::refusal_code`), and so is a retry the engine cannot carry out for this publication on
+/// a link (a chain of fragments longer than the link's queue), and a publication to an engine built
+/// without the Push. A blocking publication its link took nothing of within the deadline, the
+/// session kept by `tx-expiry-keeps-session`, is pico's failed send too, the code pico's stream
+/// write answers when the stream did not take the whole frame
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and so is one a
+/// callback made that its link had no room for, which the reader may not wait for. A publication
+/// that stated a retry, whose passes ended with no link having taken it, is `ZEXT_ERR_BUSY`; one
+/// that any link took is `Z_OK`, as is a congestion drop under a queue profile that tells of none
+/// (zenoh's). A publication whose link was
+/// lost (`FanoutError::LinkLost`), a group's or a client's one link that was gone or failed the
+/// write, is pico's failed send as well, the code pico's put answers where its link failed the send
+/// of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
 /// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
 /// tells any failure of its send, its encoding's too, so
@@ -132,7 +133,7 @@ fn refused_code(refused: FanoutError) -> ZResult {
         #[cfg(feature = "publication-targets")]
         FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
-        // it, which the program may act on where pico's congestion drop tells it nothing.
+        // it, which the program may act on apart from a drop with no retry stated.
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
@@ -770,7 +771,7 @@ impl SampleParts {
     /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
     /// another: its key, its payload, its attachment, its encoding's schema, its timestamp's id and
-    /// its source. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// its source's. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
@@ -795,7 +796,9 @@ impl SampleParts {
         let shared = sample
             .payload_cell
             .filter(|_| !sample.payload.is_empty())
-            .and_then(|cell| Block::share_of_cell(cell, sample.payload.as_ptr()));
+            // SAFETY: the engine names a sample's cell from a table a link reads into, whose counts
+            // are atomic, and holds the buffer while the callback reads the sample.
+            .and_then(|cell| unsafe { Block::share_of_cell(cell, sample.payload.as_ptr()) });
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
         let [key, attachment, schema, zid, source] = [
@@ -806,7 +809,7 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::bytes),
+            source_info.map_or(&[][..], wz_session_core::sample::SourceRef::zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
         let lent = [
@@ -818,7 +821,7 @@ impl SampleParts {
             &source,
         ];
         let mut starts = [core::ptr::null::<u8>(); 6];
-        let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
+        let block = crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at, source_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
@@ -846,9 +849,9 @@ impl SampleParts {
                     (packed_id, held.map(|_| at(schema_at, schema.len())))
                 }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
-                source_info: source_info.map(|source| {
-                    // Its bytes, as `laid` copied them.
-                    wz_session_core::sample::SourceRef::kept(at(source_at, source.bytes().len()))
+                source_info: source_info.map(|info| {
+                    let zid = at(source_at, source.len());
+                    wz_session_core::sample::SourceRef::of_parts(zid, info.eid(), info.sn())
                 }),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
@@ -940,7 +943,7 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayI
             lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
         }
-        Err(no_room) => no_room.code(),
+        Err(no_room) => crate::bytes::no_room_code(no_room),
     }
 }
 
@@ -1236,10 +1239,10 @@ pub(crate) unsafe fn marshal_sample(
 }
 
 /// [`marshal_sample`] of a stretch of samples of one key (`SampleCallback::hand_each`): one marshal
-/// over `sample`, a cell of its own lent for each sample `next` writes over it, and the thread
-/// marked inside a callback once for the stretch. A view an accessor wrote of one sample is
-/// forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is written of the
-/// sample it is asked of.
+/// over `sample`, whose key alone is read of it, a cell of its own lent for each sample `next` writes
+/// over it, and the thread marked inside a callback once for the stretch. A view an accessor wrote of
+/// one sample is forgotten before the next is lent ([`SampleMarshal::forget_views`]), so each is
+/// written of the sample it is asked of.
 ///
 /// # Safety
 /// [`marshal_sample`]'s, for every sample of the stretch.
@@ -1255,18 +1258,17 @@ pub(crate) unsafe fn marshal_samples<'s>(
     let at: *mut SampleRef<'s> = sample;
     // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
     let marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
-    crate::ffi::InCallback::run(|| loop {
-        // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
-        // cell of the one before.
-        let mut cell = marshal.cell();
-        // SAFETY: the caller's; the marshal outlives the call.
-        unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
-        // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
-        // through the marshal returned.
-        if !next.next(unsafe { &mut *at }) {
-            break;
+    // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
+    // through the marshal returned.
+    crate::ffi::InCallback::run(|| {
+        while next.next(unsafe { &mut *at }) {
+            // Each sample's own cell, of the payload the sample holds now, whatever a take did to the
+            // cell of the one before.
+            let mut cell = marshal.cell();
+            // SAFETY: the caller's; the marshal outlives the call.
+            unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
+            marshal.forget_views();
         }
-        marshal.forget_views();
     });
 }
 
@@ -2679,7 +2681,7 @@ impl WriteFilter {
         }
         let bytes = match payload.joined(0, payload.len()) {
             Ok(bytes) => bytes,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         if let Some((facts, own)) = own {
             match engine.publish_filtered(self.id(), &bytes, FilteredWrite::Bare(facts, own)) {
@@ -5679,12 +5681,12 @@ pub(crate) unsafe fn write_family(
             Ok(None)
         };
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         // A put of no payload is one of no bytes, as zenoh-pico's is.
         let buf = match taken {
             Ok(buf) => buf,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the
@@ -5775,7 +5777,7 @@ pub(crate) unsafe fn publisher_write(
         let is_put = write.kind == SampleKind::Put && !payload.is_null();
         let _spent = is_put.then(|| Spent(payload));
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
         let held = match write.kind {
@@ -5844,7 +5846,7 @@ pub(crate) unsafe fn publisher_write(
             if let Some(judge) = handle.engine.sample_judge() {
                 let bytes = match payload.joined(0, payload.len()) {
                     Ok(bytes) => bytes,
-                    Err(no_room) => return no_room.code(),
+                    Err(no_room) => return crate::bytes::no_room_code(no_room),
                 };
                 let key = handle.publisher.keyexpr();
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {
@@ -6285,6 +6287,8 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
+// Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
+#[inline(never)]
 pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
@@ -6332,7 +6336,7 @@ fn publisher_ask<'k>(
     )
 }
 
-/// Declare a publisher on `keyexpr` of `session` by its door's body ([`crate::door::declare_read`]),
+/// Declare a publisher on `keyexpr` of `session` as its door does ([`crate::door::declare_part`]),
 /// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
 /// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
 /// composite took for its own key. Its owner retracts it on the session's engine.
@@ -6351,27 +6355,17 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let mut block = core::mem::MaybeUninit::<crate::write_filter::FilterHandle>::uninit();
-    // SAFETY: the caller's, for a publisher's options; a declaration that answers `Z_OK` wrote the
-    // block whole.
-    unsafe {
-        crate::door::declare_read(
-            &PUBLISHER_FACTS,
-            PUBLISHER_MOVES,
-            session.handle,
-            keyexpr,
-            None,
-            (links, None),
-            core::ptr::null_mut(),
+    // SAFETY: the caller's, for a publisher's options.
+    let ask = unsafe {
+        publisher_asks(
             options.cast(),
             encoding.map(OwnedEncoding::view),
-            block.as_mut_ptr().cast(),
-            false,
-            #[cfg(feature = "publisher-metadata")]
-            crate::door::Stated::NONE,
-        )?;
-        Ok(block.assume_init().into_entity())
-    }
+            session.handle,
+            None,
+        )
+    }?;
+    crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
+        .map(WriteFilter::declared)
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
@@ -6703,15 +6697,14 @@ pub(crate) unsafe fn source_info_at(
     at: *mut z_source_info_t,
     info: wz_session_core::sample::SourceRef<'_>,
 ) {
-    let (eid, sn) = info.eid_and_sn();
     // SAFETY: the caller's.
     unsafe {
         at.write(z_source_info_t {
             _source_id: crate::entity::z_entity_global_id_t {
                 zid: crate::zid::z_id_t::from_wire(info.zid()),
-                eid,
+                eid: info.eid(),
             },
-            _source_sn: sn,
+            _source_sn: info.sn(),
         });
     }
 }
@@ -7229,7 +7222,7 @@ mod tests {
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
     /// callback through one marshal, its payload read anew for each, the thread marked inside a
-    /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
+    /// callback once for the stretch; a stretch whose step writes no sample hands none.
     /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
     /// whose payload view is not written again.
     #[test]
@@ -7241,11 +7234,11 @@ mod tests {
         let payloads: [&[u8]; 3] = [b"one", b"two-two", b"3"];
         let mut sample = SampleRef::new(
             "demo/run",
-            payloads[0],
+            b"unsaid",
             SampleKind::Put,
             Reliability::Reliable,
         );
-        let mut at = 1;
+        let mut at = 0;
         let marks = crate::ffi::InCallback::marks();
         let rest = By::step(|sample| {
             let Some(payload) = payloads.get(at) else {
@@ -7270,11 +7263,8 @@ mod tests {
         // SAFETY: the vector the sink's context points at, emptied through that pointer: a borrow
         // of it by name would end the pointer the sink calls with.
         unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
-        let mut alone =
-            SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
-        sink.hand_each(&mut alone, true, By::step(|_| false));
-        assert_eq!(read.len(), 1, "the first sample is handed alone");
-        assert_eq!(read[0].0, b"alone");
+        sink.hand_each(&mut sample, true, By::step(|_| false));
+        assert!(read.is_empty(), "none is written");
         drop(sink);
     }
 
@@ -7315,8 +7305,7 @@ mod tests {
         let context = core::ptr::from_mut(&mut read).cast::<c_void>();
         let sink = subscriber_sink(CClosure::uncounted(context, Some(read_each), None), None);
         let mut sample = SampleRef::new("demo/run", b"v", SampleKind::Put, Reliability::Reliable);
-        (sample.timestamp, sample.encoding, sample.attachment) = each[0];
-        let mut at = 1;
+        let mut at = 0;
         let rest = By::step(|sample| {
             let Some(parts) = each.get(at) else {
                 return false;

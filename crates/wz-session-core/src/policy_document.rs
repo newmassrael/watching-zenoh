@@ -67,6 +67,7 @@
 //! policy takes, and it states no policy.
 
 use core::fmt;
+use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 
 use crate::id_order::IdOrder;
@@ -479,16 +480,53 @@ impl Iterator for SetStatements {
 /// resolution where they lie ([`StatedLimits::Set`]). A limit of a runtime and a capacity alone
 /// are not limits of a session, and a holder whose layer states one refuses it as it reads it.
 ///
-/// Each fact is kept in a word or a bit, so a set that states nothing is all zeros, and asking
-/// whether it states anything reads a few words, not a value for each limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Each fact is kept in a word or a bit, so asking whether a set states anything reads a few words,
+/// not a value for each limit, and a set that states nothing writes those words alone.
+#[derive(Clone, Copy)]
 pub struct LimitSet {
+    marks: LimitMarks,
+    /// The whole number stated for each limit: written for one whose bit is set in `stated` and not
+    /// in `unbounded`, and read for no other.
+    integers: [MaybeUninit<usize>; SESSION_LIMIT_COUNT],
+}
+
+/// Which limits a [`LimitSet`] states, and which of them as `unbounded`: what it states but for the
+/// numbers ([`LimitSet::numbers`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LimitMarks {
     /// A bit for each limit of [`SESSION_LIMITS`], in its order: set where the set states it.
     stated: [usize; LIMIT_SET_WORDS],
     /// A bit for each limit: set where the value it states is `unbounded`.
     unbounded: [usize; LIMIT_SET_WORDS],
-    /// The whole number stated for each limit, where it states one; `0` elsewhere.
-    integers: [usize; SESSION_LIMIT_COUNT],
+}
+
+impl LimitMarks {
+    /// The limits stated by a number, by their places.
+    fn numbered(&self) -> impl Iterator<Item = usize> + Clone {
+        let mut numbered = self.stated;
+        for (bits, unbounded) in numbered.iter_mut().zip(self.unbounded) {
+            *bits &= !unbounded;
+        }
+        limit_places(numbered)
+    }
+}
+
+/// The places `bits` names, a bit for each limit of [`SESSION_LIMITS`], in the order of that table:
+/// the bits set are walked, not the table.
+fn limit_places(mut bits: [usize; LIMIT_SET_WORDS]) -> impl Iterator<Item = usize> + Clone {
+    let mut word = 0usize;
+    core::iter::from_fn(move || {
+        // The next word that holds a bit: the last, once each of its bits was read, ends the walk.
+        let left = loop {
+            match bits.get_mut(word)? {
+                0 => word = word.saturating_add(1),
+                left => break left,
+            }
+        };
+        let lowest = left.trailing_zeros() as usize;
+        *left &= left.saturating_sub(1);
+        word.checked_mul(usize::BITS as usize)?.checked_add(lowest)
+    })
 }
 
 /// Policies and the places of their rows in the order of their ids: what a statement's policy is
@@ -541,9 +579,11 @@ impl LimitSet {
     /// A set that states nothing.
     pub const fn new() -> Self {
         Self {
-            stated: [0; LIMIT_SET_WORDS],
-            unbounded: [0; LIMIT_SET_WORDS],
-            integers: [0; SESSION_LIMIT_COUNT],
+            marks: LimitMarks {
+                stated: [0; LIMIT_SET_WORDS],
+                unbounded: [0; LIMIT_SET_WORDS],
+            },
+            integers: [MaybeUninit::uninit(); SESSION_LIMIT_COUNT],
         }
     }
 
@@ -558,38 +598,25 @@ impl LimitSet {
     /// The value the set states for the limit at `index` of [`SESSION_LIMITS`], or `None`.
     fn held(&self, index: usize) -> Option<LimitValue> {
         let (word, bit) = Self::bit(index)?;
-        if self.stated.get(word).copied().unwrap_or(0) & bit == 0 {
+        if self.marks.stated.get(word).copied().unwrap_or(0) & bit == 0 {
             return None;
         }
-        if self.unbounded.get(word).copied().unwrap_or(0) & bit != 0 {
+        if self.marks.unbounded.get(word).copied().unwrap_or(0) & bit != 0 {
             return Some(LimitValue::Unbounded);
         }
-        self.integers.get(index).copied().map(LimitValue::Integer)
+        let integer = self.integers.get(index)?;
+        // SAFETY: the limit is stated and not unbounded, and `hold`, which alone sets the bit that
+        // says it is stated, wrote its number then.
+        Some(LimitValue::Integer(unsafe { integer.assume_init() }))
     }
 
     /// Each limit the set states, by its place in [`SESSION_LIMITS`] and with its entry and its
-    /// value, in the order of that table: the bits of what is stated are walked, not the table.
+    /// value, in the order of that table.
     fn stated(
         &self,
     ) -> impl Iterator<Item = (usize, &'static LimitEntry<SessionLimits>, LimitValue)> + '_ {
-        let mut left = self.stated;
-        let mut word = 0usize;
-        core::iter::from_fn(move || {
-            // The next word that holds a bit: the last, once each of its bits was read, ends the
-            // walk.
-            let bits = loop {
-                match left.get_mut(word)? {
-                    0 => word = word.saturating_add(1),
-                    bits => break bits,
-                }
-            };
-            let lowest = bits.trailing_zeros() as usize;
-            *bits &= bits.saturating_sub(1);
-            let index = word
-                .checked_mul(usize::BITS as usize)?
-                .checked_add(lowest)?;
-            Some((index, SESSION_LIMITS.get(index)?, self.held(index)?))
-        })
+        limit_places(self.marks.stated)
+            .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
     }
 
     /// `value` held for the limit at `index` of [`SESSION_LIMITS`]; `false`, the set left as it was,
@@ -599,15 +626,18 @@ impl LimitSet {
         else {
             return false;
         };
-        let (Some(stated), Some(unbounded)) =
-            (self.stated.get_mut(word), self.unbounded.get_mut(word))
-        else {
+        let (Some(stated), Some(unbounded)) = (
+            self.marks.stated.get_mut(word),
+            self.marks.unbounded.get_mut(word),
+        ) else {
             return false;
         };
         *stated |= bit;
         match value {
             LimitValue::Unbounded => *unbounded |= bit,
-            LimitValue::Integer(value) => *integer = value,
+            LimitValue::Integer(value) => {
+                integer.write(value);
+            }
         }
         true
     }
@@ -630,6 +660,40 @@ impl LimitSet {
         } else {
             Err(LimitNotAdmitted::Refused)
         }
+    }
+
+    /// Which limits the set states.
+    pub fn marks(&self) -> LimitMarks {
+        self.marks
+    }
+
+    /// The number of each limit the set states by one, in the order of the build's table: with
+    /// [`Self::marks`], what [`Self::state_again`] states of another set.
+    pub fn numbers(&self) -> impl Iterator<Item = usize> + Clone + '_ {
+        self.marks.numbered().filter_map(|index| {
+            let number = self.integers.get(index)?;
+            // SAFETY: the limit is stated and not unbounded, and `hold` and `state_again`, which
+            // alone set the bit that says it is stated, wrote its number before.
+            Some(unsafe { number.assume_init() })
+        })
+    }
+
+    /// The limits `marks` marks stated of a set that states none, each number `next`'s, as another
+    /// set of the build that judged them held them ([`Self::admit`]): `None`, the set left as it was,
+    /// for one that states a limit and where `next` has too few numbers.
+    pub fn state_again(
+        &mut self,
+        marks: LimitMarks,
+        mut next: impl FnMut() -> Option<usize>,
+    ) -> Option<()> {
+        if !self.is_empty() {
+            return None;
+        }
+        for index in marks.numbered() {
+            self.integers.get_mut(index)?.write(next()?);
+        }
+        self.marks = marks;
+        Some(())
     }
 
     /// Each limit the set states in `limits`, the value it states in place of the one there. Each
@@ -682,7 +746,27 @@ impl LimitSet {
 
     /// Whether the set states nothing.
     pub fn is_empty(&self) -> bool {
-        self.stated.iter().all(|word| *word == 0)
+        self.marks.stated.iter().all(|word| *word == 0)
+    }
+}
+
+/// Two sets are one where they state the same limits at the same values.
+impl PartialEq for LimitSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.marks == other.marks
+            && self
+                .stated()
+                .all(|(index, _, value)| other.held(index) == Some(value))
+    }
+}
+
+impl Eq for LimitSet {}
+
+impl fmt::Debug for LimitSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.stated().map(|(_, entry, value)| (entry.id(), value)))
+            .finish()
     }
 }
 
@@ -1365,6 +1449,13 @@ pub enum KeyIdsReason<'a> {
         /// The entry's place in the dictionary.
         at: usize,
     },
+    /// A dictionary entry names a key longer than a message can state: `u16::MAX` bytes.
+    KeyTooLong {
+        /// The entry's place in the dictionary.
+        at: usize,
+        /// How many bytes the key is.
+        bytes: usize,
+    },
     /// Two dictionary entries name the same id.
     DuplicateId {
         /// The id.
@@ -1384,6 +1475,8 @@ pub enum KeyIdsReason<'a> {
         /// Where and why the text stops being one.
         refusal: KeyexprRefusal,
     },
+    /// No memory was given for the dictionary.
+    NoRoom,
     /// The dictionary has more entries than the `MAX_SHARED_KEY_IDS` the document resolves to:
     /// the one it states, or the build's.
     TooMany {
@@ -1472,6 +1565,12 @@ impl fmt::Display for KeyIdsReason<'_> {
                 f,
                 "states id 0 in entry {at} of `{DICTIONARY}`, and no key may have it"
             ),
+            Self::KeyTooLong { at, bytes } => write!(
+                f,
+                "states a key of {bytes} bytes in entry {at} of `{DICTIONARY}`, more than the {} a \
+                 message can state",
+                u16::MAX
+            ),
             Self::DuplicateId { id } => {
                 write!(f, "states the id {id} more than once in `{DICTIONARY}`")
             }
@@ -1484,6 +1583,7 @@ impl fmt::Display for KeyIdsReason<'_> {
                  expression ({:?} at byte {})",
                 refusal.fault, refusal.offset
             ),
+            Self::NoRoom => write!(f, "was given no memory for `{DICTIONARY}`"),
             Self::TooMany { stated, limit } => write!(
                 f,
                 "states {stated} entries in `{DICTIONARY}`, and the session's limit admits \
@@ -2959,7 +3059,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
-        const NAMES: &'static str = "test-pinned\0off\0on";
+        const NAMES: &'static str = "test-pinned\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -2998,7 +3098,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
-        const NAMES: &'static str = "test-build-only\0off\0on";
+        const NAMES: &'static str = "test-build-only\x03off\x02on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -3429,6 +3529,68 @@ mod tests {
         assert_ne!(set, LimitSet::new());
     }
 
+    /// A set stated again of its marks and its numbers is the set, one that states a limit is stated
+    /// no other over it, and too few numbers state nothing. Turned red by a number asked of a limit
+    /// without a bound, or by marks set before the numbers are there.
+    #[test]
+    fn a_limit_set_is_stated_again_of_its_marks_and_numbers() {
+        let mut set = LimitSet::new();
+        for (limit, value) in [
+            ("MAX_SUBSCRIPTIONS", LimitValue::Integer(3)),
+            ("MAX_QUERYABLES", LimitValue::Unbounded),
+            ("MAX_PUBLISHERS", LimitValue::Integer(5)),
+        ] {
+            set.state(LimitStatement::new(limit, value))
+                .expect("a limit of a session");
+        }
+        let numbers: Vec<usize> = set.numbers().collect();
+        assert_eq!(numbers.len(), 2, "one is without a bound");
+        let mut again = LimitSet::new();
+        let mut few = numbers.iter().copied().take(1);
+        assert_eq!(again.state_again(set.marks(), || few.next()), None);
+        assert_eq!(again, LimitSet::new());
+        let mut all = numbers.iter().copied();
+        assert_eq!(again.state_again(set.marks(), || all.next()), Some(()));
+        assert_eq!(again, set);
+        assert_eq!(again.state_again(set.marks(), || Some(1)), None, "stated");
+        assert_eq!(again, set);
+    }
+
+    /// Two sets are one where each limit either states has one value in both, in whatever order
+    /// they were stated, and a set shows the limits it states and no other. Turned red by a
+    /// comparison that passes over the values, or one that reads the number of a limit not stated.
+    #[test]
+    fn limit_sets_are_one_where_they_state_the_same_values() {
+        let of = |stated: &[(&'static str, LimitValue)]| {
+            let mut set = LimitSet::new();
+            for &(limit, value) in stated {
+                set.state(LimitStatement::new(limit, value))
+                    .expect("a limit of a session");
+            }
+            set
+        };
+        let subscriptions = "MAX_SUBSCRIPTIONS";
+        let queryables = "MAX_QUERYABLES";
+        let (three, four) = (LimitValue::Integer(3), LimitValue::Integer(4));
+        assert_eq!(LimitSet::new(), LimitSet::new());
+        assert_eq!(
+            of(&[(subscriptions, three), (queryables, LimitValue::Unbounded)]),
+            of(&[(queryables, LimitValue::Unbounded), (subscriptions, three)])
+        );
+        for other in [
+            of(&[(subscriptions, four)]),
+            of(&[(subscriptions, LimitValue::Unbounded)]),
+            of(&[(queryables, three)]),
+            of(&[(subscriptions, three), (queryables, three)]),
+        ] {
+            assert_ne!(of(&[(subscriptions, three)]), other);
+            assert_ne!(other, of(&[(subscriptions, three)]));
+        }
+        assert_eq!(alloc::format!("{:?}", LimitSet::new()), "{}");
+        let shown = alloc::format!("{:?}", of(&[(subscriptions, three)]));
+        assert!(shown.contains(subscriptions) && !shown.contains(queryables));
+    }
+
     /// The one refusal of `refusals`.
     fn only<'a>(refusals: &Refusals<'a>) -> Refusal<'a> {
         assert_eq!(refusals.found(), 1, "{refusals}");
@@ -3854,7 +4016,7 @@ mod tests {
 
         impl PolicyValue for Nothing {
             const POLICY: &'static str = "test-nothing";
-            const NAMES: &'static str = "test-nothing\0off\0on";
+            const NAMES: &'static str = "test-nothing\x03off\x02on";
             const ALL: &'static [Self] = &[Self::Off, Self::On];
             const IDS: &'static [&'static str] = &["off", "on"];
             const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, false]);

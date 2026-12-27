@@ -1383,9 +1383,7 @@ fn the_plan_hands_the_documents_key_ids_to_the_session() {
     assert_eq!(
         plan.session.key_ids,
         KeyIdsAtOpen {
-            ids: Some(std::sync::Arc::new(
-                KeyIds::new([(40, "lab/rig")]).expect("valid")
-            )),
+            ids: Some(KeyIds::new([(40, "lab/rig")]).expect("valid")),
             links: vec![("tcp/127.0.0.1:1".to_owned(), KeyWireForm::Literal)],
         }
     );

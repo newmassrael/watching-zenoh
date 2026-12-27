@@ -327,35 +327,31 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
-/// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
-/// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
-/// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
-/// numbering whatever its policy states (the form `issue_order` in `engine.rs` writes in).
+/// A get's consolidation goes out as the protocol numbers it, 1 to 3, whichever original's defaults
+/// the session runs. Turned red by an engine that writes the number of zenoh-pico's API enum, one
+/// lower.
 #[test]
-fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
-    use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
+fn a_gets_consolidation_goes_out_as_the_protocol_numbers_it() {
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::query_mode::ConsolidationMode;
     each_seed(|seed| {
-        for (numbering, byte) in [
-            (ConsolidationNumbering::AutoAtZero, 3),
-            (ConsolidationNumbering::NoneAtZero, 2),
+        for (mode, byte) in [
+            (ConsolidationMode::None, 1),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ] {
             let sim = Sim::new(seed);
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(numbering)
-                .expect("a test build carries the zenoh-session-rules policies");
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_under(sim.config(), policy);
+            let engine = sim.open_under(sim.config(), SessionPolicy::defaults());
             settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
-            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let opts = remote_get().with_consolidation(mode);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
                 router.seen(|s| s.consolidations.clone()),
                 vec![Some(byte)],
-                "{numbering:?}"
+                "{mode:?}"
             );
         }
     });
@@ -866,6 +862,40 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
         }
         assert_eq!(router.seen(|s| s.queries), 3);
     });
+}
+
+/// The gets one row serves and three more: past the last its handle's 16-bit generation names.
+const PAST_A_ROWS_NAMES: usize = (u16::MAX as usize) + 4;
+
+/// Ask `PAST_A_ROWS_NAMES` gets one after another of a session of `config`, each answered once
+/// before the next is asked.
+fn each_get_is_answered_past_a_rows_names(sim: &Sim, config: crate::tests::Stated) {
+    let (router, engine) = opened(sim, config, Command::Answer("demo/g/**", b"r"));
+    for at in 0..PAST_A_ROWS_NAMES {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "get {at} is asked");
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(leg.lock().unwrap().replies.len(), 1, "get {at} is answered");
+    }
+    assert_eq!(router.seen(|s| s.queries), PAST_A_ROWS_NAMES);
+}
+
+/// A session asks as many gets as its program does, however many its rows have served: each is
+/// answered once, the last its row's handle names apart from its first and those after it as any
+/// other. Turned red by a get told ended by an id its row served before.
+#[test]
+fn a_get_is_answered_past_the_last_name_of_its_row() {
+    let sim = Sim::new(1);
+    each_get_is_answered_past_a_rows_names(&sim, sim.config());
+}
+
+/// The same in a session whose table of gets has one row. Turned red by a row that serves no more
+/// once its handle's names are spent.
+#[test]
+fn the_one_row_of_a_table_of_gets_is_answered_past_its_last_name() {
+    let sim = Sim::new(1);
+    let limits = super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+    each_get_is_answered_past_a_rows_names(&sim, sim.config().under(limits));
 }
 
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that

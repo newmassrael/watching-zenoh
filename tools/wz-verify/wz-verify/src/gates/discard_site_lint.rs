@@ -536,7 +536,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/segment_chain.rs",
         "let _ = self.closed.remove(&key);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "The segment chain lets go of what a query's final closed, kept for the rows a ceiling has taken from the front of its list (round 4485), on the reason of the `judged` entry below: the row is no longer held, so no later document can read it again, and the transfers it ended were written as `ended_transfers` when the row was written.",
     ),
     (
@@ -566,7 +566,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/segment_chain.rs",
         "let _ = self.judged.remove(&key);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "The segment chain lets go of the verdict it kept for each piece of a row a ceiling has taken from the front of its list: the row is no longer held, so no later document can write it again, and the pieces themselves were judged and reported when the row was written. Nothing a call can still ask for is lost.",
     ),
     (
@@ -574,12 +574,6 @@ pub const ALLOWED: &[Allowed] = &[
         "copy.held.retain(|h| {",
         at("wz-capture/field_values.rs", "render(&reading,"),
         "The values door gives up, in its fold and in each copy kept below it, the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
-    ),
-    (
-        "wz-session-core/passive_messages.rs",
-        "let _ = self.entries.pop_front();",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "Open-debt item 924, step 4b — the STORAGE under the door: the oldest row's index entry leaves with the row, which `Index::pop_front` read again (or took whole) and hands to `discard_oldest`'s receipt",
     ),
     (
         "wz-capture/plaintext.rs",
@@ -590,13 +584,13 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/e2e_plane.rs",
         "let _ = self.ending.remove(&(at, last, number));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "Open-debt item 924, D9 — a transfer the ledger let go of, named in `ending` by the row of its last kept judgement, leaves when a front trim takes that row (`E2eJudgements::forget_before`): the rows are gone and counted where they went, and the transfer's start is read only for its kept judgements, none of which is left",
     ),
     (
         "wz-capture/e2e_plane.rs",
         "self.begun.remove(&number);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "Where the transfer of the entry above began, let go with it: the ledger no longer keeps the transfer, its rows were taken by the trim and counted where they went, and no kept judgement reads it",
     ),
     (
@@ -607,38 +601,26 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-session-core/passive_messages.rs",
-        "let _ = self.log.pop_front();",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "Open-debt item 924, D9 — the chain fact of the row the door is taking (`ChainRows::release_through`): the row itself leaves in the `#[must_use] Discarded` receipt, and the fact is what the fold decided for that row and is read for no other. The same line is the ended-chain list's (`EndedChains::release_through`): an ended chain is kept until the last of its rows leaves by that door, and is read for those rows only",
-    ),
-    (
-        "wz-session-core/passive_messages.rs",
-        "let _ = self.suffixes.remove(&number);",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "the key expression suffix an ended chain carried, let go with the chain (`EndedChains::release_through`, the entry above): it is read for that chain's rows only, and they have left by the door",
-    ),
-    (
-        "wz-session-core/passive_messages.rs",
         "self.wire_ends.remove(&row.end_key());",
-        at("wz-session-core/passive_messages.rs", "self.held.insert(key, frame)"),
-        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt with the end in its frame) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
+        at("wz-session-core/passive_messages.rs", "self.hold(key, frame)"),
+        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (which a bound counts through the `#[must_use] Discarded` receipt, and a release of containers by the number `release_while` returns) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.spans.remove(&row.end_key());",
         at("wz-session-core/passive_messages.rs", "self.kept.insert("),
-        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt after the unit was read once more for it) or when the list takes a copy of the unit's bytes (read from them before this line); no row still held reads them",
+        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (counted as the entry above says) or when the list takes a copy of the unit's bytes (read from them before this line); no row still held reads them",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.sparse.remove(&key);",
-        at("wz-session-core/passive_messages.rs", "self.held.insert(key, frame)"),
+        at("wz-session-core/passive_messages.rs", "self.hold(key, frame)"),
         "Open-debt item 924, step 4b — a row turned from an entry into a frame kept whole: its facts are in the frame now, read from it, and the row itself stays in the list",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.fates.remove(&key);",
-        at("wz-session-core/passive_messages.rs", "self.held.insert(key, frame)"),
+        at("wz-session-core/passive_messages.rs", "self.hold(key, frame)"),
         "Open-debt item 924, step 5 — the fragment fate of a row turned from an entry into a frame kept whole, which is the line above for the fate: the frame carries what the fate said, and the row itself stays in the list",
     ),
     (
@@ -686,8 +668,8 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-session-core/column_log.rs",
         "self.chunks.pop_front();",
-        within("wz-session-core/column_log.rs", "ColumnLog::pop_front", "Some(row)"),
-        "Open-debt item 924, D10 — drops an EMPTY chunk: the branch is taken only when the row returned above was the last the first chunk held, so no row goes with it",
+        at("wz-session-core/column_log.rs", "self.released = self.released.saturating_add(rows as u64)"),
+        "Open-debt item 924, D10 — drops a chunk none of whose rows is held: the line above counted every one of them as released, for a caller that says what became of them",
     ),
     (
         "wz-capture/tcp.rs",
@@ -710,7 +692,7 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/fields_json.rs",
         "memory.digests.retain(|seq| seq_in_ranges(&ranges, seq));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the digests of rows the handle no longer HOLDS, given up so the memory follows the handle's size. A digest is a change detector for a row a consumer holds, and a row a ceiling took was counted as lost by the handle when it was taken; no capture evidence is in the map",
     ),
     (
@@ -722,31 +704,31 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/exchange.rs",
         "self.table.row_verdicts.retain(keep);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the exchange plane's verdict of each row no list holds any more (`forget_rows`); the row was counted as lost when the ceiling took it, and an exchange still open stays whatever row its request was in",
     ),
     (
         "wz-capture/exchange.rs",
         "self.table.closings.retain(|(row, _)| keep(row));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the close each row no list holds any more said (`forget_rows`, the entry above); the row was counted as lost when the ceiling took it",
     ),
     (
         "wz-capture/exchange.rs",
         "self.table.answers.retain(|(row, _)| keep(row));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the answer each row no list holds any more carried (`forget_rows`, the entries above); the row was counted as lost when the ceiling took it",
     ),
     (
         "wz-capture/exchange.rs",
         "self.open.retain(|_, exchange| keep(&exchange.row));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "an exchange still open whose request's row no list holds any more (`forget_open`); the row was counted as lost when the ceiling took it, and a final that closes the exchange later names no request, as it would to a walk that began at the oldest row held",
     ),
     (
         "wz-capture/agg.rs",
         "table.retain(|_, history| {",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "a key id that names nothing now and named nothing for any row still held (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
     ),
     (
@@ -764,43 +746,43 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-capture/row_plane.rs",
         "self.rows.retain(keep);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the row plane's verdicts of the rows no list holds any more (`forget_rows`); the row was counted as lost when the ceiling took it",
     ),
     (
         "wz-capture/selection_json.rs",
         ".retain(|seq| crate::fields_json::seq_in_ranges(&ranges, seq));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the word the selection door said of each row the handle no longer HOLDS, given up so the memory follows the handle's size, as the digests are (`fields_json.rs`'s entry). The row was counted as lost when the ceiling took it",
     ),
     (
         "wz-capture/overlay_map.rs",
         "Arc::make_mut(&mut self.base).retain(|k, _| keep(k));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the map's own `retain`, a primitive: its callers' `keep` is what decides, and they are the `forget_rows` sites registered above with their reasons",
     ),
     (
         "wz-capture/overlay_map.rs",
         "self.delta.retain(|k, _| keep(k));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the map's own `retain`, a primitive (the entry above), for its second layer",
     ),
     (
         "wz-capture/overlay_map.rs",
         "let _ = Arc::make_mut(&mut self.base).remove(key);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the map's own `remove`, a primitive: its one caller is the `begun` site of `e2e_plane.rs` registered above with its reason",
     ),
     (
         "wz-capture/overlay_map.rs",
         "let _ = self.delta.remove(key);",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the map's own `remove`, a primitive (the entry above), for its second layer",
     ),
     (
         "wz-capture/verdict_column.rs",
         "self.delta.retain(|key, _| keep(key));",
-        within("wz-capture/lib.rs", "Dissection::enforce_total_frames", "self.drops.frames += 1"),
+        within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
         "the column's own `retain`, a primitive: its callers' `keep` is what decides, and they are the `forget_rows` sites registered above",
     ),
     (
@@ -1330,7 +1312,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 56);
+        assert_eq!(ALLOWED.len(), 53);
         assert!(ALLOWED.iter().all(|(f, l, c, r)| {
             !f.is_empty()
                 && !l.is_empty()

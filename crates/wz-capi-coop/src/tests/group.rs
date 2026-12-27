@@ -2564,6 +2564,54 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
     SessionDrive::close(&*member);
 }
 
+/// A group's beacon states the terms its config's profile states, the lease, the width of its
+/// sequence numbers, that of its request ids and its batch, and one leaves each interval the
+/// profile states: a member that compares them with its own admits the session by what it was
+/// told. Each term differs from the one the tests' profile states. Turned red by a term of the
+/// JOIN read from anywhere but the group's profile (`GroupProfile::params`, `group_params`), or by
+/// a beacon that keeps another interval.
+#[test]
+fn a_groups_beacon_states_the_terms_of_its_profile_and_keeps_its_interval() {
+    use wz_session_core::join_decode::decode_join;
+    use wz_session_core::policy::SnResolution;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    // A build that holds one width alone states that one.
+    let width = SnResolution::WIDTHS
+        .into_iter()
+        .find(|width| {
+            *width != profile().seq_num_res
+                && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+        })
+        .unwrap_or(profile().seq_num_res);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let stated = &mut config.groups[0].profile;
+        stated.lease_ms = 7_500;
+        stated.join_interval_ms = 500;
+        stated.seq_num_res = width;
+        stated.req_id_res = 0x01;
+        stated.batch_size = 1_024;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.for_ms(450);
+        assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's beacon alone");
+        turns.for_ms(100);
+        assert_eq!(network.beacons_of(1), 2, "one more past the interval");
+        for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+            let Some(join) = decode_join(datagram) else {
+                continue;
+            };
+            assert_eq!(
+                (join.lease, join.s.map(|s| (s.sn_res, s.batch_size))),
+                (7_500, Some((width.wire_code() | 0x01 << 2, 1_024)))
+            );
+        }
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A group joined at the open is the row of the face table at the place after the dial role's,
 /// whose kind is a group's, holding no face record, its row of the table of groups found from that
 /// place, its join up once the open's turn joined it, and a put on the group moves no row: the
@@ -2604,8 +2652,10 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 }
 
 /// A declaration's row is read for the words of a group alone: a session that joined none reads it
-/// not, and one that joined a group reads it once, which it tells the group. Turned red by
-/// `Replays::tell_groups_declared` reading the row before it asks whether a group is joined.
+/// not, and nor does one that joined a group where the declaration answered what its rows are told
+/// as (`own_key::Made::says`), which it tells the group. CONTROL: a write filter's row, which its
+/// declaration says nothing of, is read once. Turned red by `Replays::tell_groups_declared` reading
+/// the row before it asks whether a group is joined, or before what its declaration answered.
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
@@ -2633,10 +2683,25 @@ fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
     let _heard = subscribe(&member, "demo/group/one");
     assert_eq!(
         rows_read_for_groups(),
-        before + 1,
-        "CONTROL: a member reads the declaration's row once"
+        before,
+        "a member reads no row its declaration speaks for"
     );
     assert!(member.groups_told() > told, "and tells its group of it");
+    member
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            "demo/group/one",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares");
+    assert_eq!(
+        rows_read_for_groups(),
+        before + 1,
+        "CONTROL: a write filter's row is read once"
+    );
     SessionDrive::close(&*member);
 }
 
@@ -3096,6 +3161,9 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
+#[cfg(feature = "routing-namespace")]
+mod namespace;
+
 /// The asking and the answering end over the group: a get asked of the group is answered by a
 /// member's queryable, its reply and its Final going back on the group, and a get asked while the
 /// group holds no member reaches nobody.
@@ -3121,14 +3189,17 @@ mod asked {
     /// What the legs of a get saw: each reply as its kind, key and payload, and whether every
     /// leg's callback is gone, which is when the get is over.
     #[derive(Default)]
-    struct Seen {
-        replies: Vec<(ReplyKind, String, Vec<u8>)>,
+    pub(super) struct Seen {
+        pub(super) replies: Vec<(ReplyKind, String, Vec<u8>)>,
         open: usize,
-        ended: bool,
+        pub(super) ended: bool,
     }
 
+    /// What the legs of a get saw, held by the test and by each leg's callback.
+    type SeenByLegs = Arc<Mutex<Seen>>;
+
     /// Owned by a leg's callback: the get is over when the last one is dropped.
-    struct Ends(Arc<Mutex<Seen>>);
+    struct Ends(SeenByLegs);
 
     impl Drop for Ends {
         fn drop(&mut self) {
@@ -3139,13 +3210,13 @@ mod asked {
     }
 
     /// Ask the peers of `engine` on `keyexpr`, with a deadline long past the test's waits.
-    fn ask<
+    pub(super) fn ask<
         E: wz_session_core::entropy::EntropyHolding + Send + 'static,
         C: ClockSource + Clone + 'static,
     >(
         engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         ask_under(engine, keyexpr, Locality::Remote, None)
     }
 
@@ -3158,7 +3229,7 @@ mod asked {
         keyexpr: &str,
         destination: Locality,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = destination;
         opts.timeout_ms = 3_000;
@@ -3174,7 +3245,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let issued = ask_into(engine, keyexpr, opts, token, &seen);
         (issued, seen)
@@ -3190,7 +3261,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-        seen: &Arc<Mutex<Seen>>,
+        seen: &SeenByLegs,
     ) -> Result<usize, Refusal> {
         let into = Arc::clone(seen);
         into.lock().unwrap().open += 1;
@@ -3214,7 +3285,7 @@ mod asked {
     }
 
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
-    fn serve(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
+    pub(super) fn serve(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -3805,7 +3876,7 @@ mod asked {
                 opts.timeout_ms = 3_000;
                 opts
             };
-            let keys = |seen: &Arc<Mutex<Seen>>| {
+            let keys = |seen: &SeenByLegs| {
                 let mut keys: Vec<_> = seen
                     .lock()
                     .unwrap()
@@ -4254,6 +4325,178 @@ mod asked {
         SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
+    }
+
+    /// The members of a group whose gets lie each in the same row of its own session, every one of
+    /// them asking before any was answered, are each answered by every other member once, whichever
+    /// order they are stepped in: a member hears the answers to the others' gets as it hears its
+    /// own, and takes none of them for its own. Turned red by a group's Requests carrying the ids
+    /// a link's do (`wz_session_core::wire_id::RequestNames`), which every session draws alike: the
+    /// answers to another's get then reach the first one that asked and spend the Finals it is owed.
+    #[test]
+    fn the_gets_members_of_a_group_ask_at_once_are_each_answered_their_own_answers() {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let sim = Sim::new(7);
+            let (clock, network) = (sim.clock(), Arc::new(Network::default()));
+            let members = three_answering_members(&sim, &network, order);
+            let asked = members
+                .each_ref()
+                .map(|member| ask_every_answer(member, "demo/group/*"));
+            for (issued, _) in &asked {
+                assert_eq!(*issued, Ok(1), "one leg: the group");
+            }
+            step_until("every get's end", members.each_ref(), order, &clock, || {
+                asked.iter().all(|(_, seen)| seen.lock().unwrap().ended)
+            });
+            for (at, (_, seen)) in asked.iter().enumerate() {
+                assert_eq!(
+                    answers_of(seen),
+                    (0..3).filter(|other| *other != at).collect::<Vec<_>>(),
+                    "the answers to member {at}'s get in the order {order:?}"
+                );
+            }
+            for member in members.iter().rev() {
+                SessionDrive::close(&**member);
+            }
+        }
+    }
+
+    /// A get of the group is asked of it though another member's get, in the same row of its own
+    /// session, is answered between the issue's first hold and the group's write: the member that
+    /// asks hears those answers while its get owes the issue's own leg alone. The CONTROL is the
+    /// other member's get, which ended inside the issue. Turned red by a Final of another member's
+    /// get taken for the issue's leg in a build that counts a get's Finals
+    /// (`wz_session_core::get_legs::FinalCount`): the get is over before the group is asked, its
+    /// caller told of no refusal and no member asked.
+    #[test]
+    fn a_get_of_the_group_is_asked_though_another_members_ends_before_its_write() {
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let sim = Sim::new(7);
+            let (clock, network) = (sim.clock(), Arc::new(Network::default()));
+            let members = three_answering_members(&sim, &network, order);
+            let (others, theirs) = ask_every_answer(&members[2], "demo/group/*");
+            assert_eq!(others, Ok(1), "one leg: the group");
+            let (stepped, ended, hook_clock) = (members.clone(), Arc::clone(&theirs), sim.clock());
+            members[0].takes.mid_issue.set(Box::new(move || {
+                step_until(
+                    "the other member's get to end",
+                    stepped.each_ref(),
+                    order,
+                    &hook_clock,
+                    || ended.lock().unwrap().ended,
+                );
+                for member in &stepped {
+                    SessionDrive::step_once(&**member, 0).expect("no read task steps a member");
+                }
+            }));
+            let (issued, seen) = ask_every_answer(&members[0], "demo/group/*");
+            assert_eq!(
+                answers_of(&theirs),
+                [0, 1],
+                "CONTROL: the other member's get ended inside the issue"
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            step_until("the get's end", members.each_ref(), order, &clock, || {
+                seen.lock().unwrap().ended
+            });
+            assert_eq!(
+                answers_of(&seen),
+                [1, 2],
+                "every other member was asked, in the order {order:?}"
+            );
+            for member in members.iter().rev() {
+                SessionDrive::close(&**member);
+            }
+        }
+    }
+
+    /// Three members of a group of `sim`'s world, each with a queryable of `demo/group/**` that
+    /// answers on `demo/group/<its place here>`, once each lists the two others.
+    fn three_answering_members(
+        sim: &Sim,
+        network: &Arc<Network>,
+        order: [usize; 3],
+    ) -> [EngineHold<WorldMember>; 3] {
+        use wz_capi_port::PeerLists;
+
+        let members = [1, 2, 3].map(|member| {
+            open_in_world(network, member, sim.clock(), sim.entropy()).expect("a member joins")
+        });
+        for (member, keyexpr) in
+            members
+                .iter()
+                .zip(["demo/group/0", "demo/group/1", "demo/group/2"])
+        {
+            member
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(member, move |_, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                keyexpr, b"answer",
+                            ))
+                            .expect("a reply on a key of the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        }
+        step_until(
+            "every member to list the others",
+            members.each_ref(),
+            order,
+            &sim.clock(),
+            || {
+                members
+                    .iter()
+                    .all(|member| member.group_member_zids().len() == 2)
+            },
+        );
+        members
+    }
+
+    /// Ask the peers of `member` on `keyexpr`, every answer handed as it comes, with a deadline no
+    /// test reaches.
+    fn ask_every_answer(
+        member: &EngineHold<WorldMember>,
+        keyexpr: &str,
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
+        let mut opts = QueryOptions::get()
+            .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        ask_with(member, keyexpr, &opts, None)
+    }
+
+    /// The members whose answers `seen` holds, by their places of [`three_answering_members`], in
+    /// their order, one that answered twice twice.
+    fn answers_of(seen: &SeenByLegs) -> Vec<usize> {
+        let mut from: Vec<usize> = seen
+            .lock()
+            .unwrap()
+            .replies
+            .iter()
+            .map(|(_, keyexpr, _)| {
+                keyexpr
+                    .strip_prefix("demo/group/")
+                    .and_then(|place| place.parse().ok())
+                    .expect("a member's own key")
+            })
+            .collect();
+        from.sort_unstable();
+        from
     }
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
@@ -4860,10 +5103,10 @@ mod alive {
     use crate::tests::group_said::{beacon, hand_in};
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
-    type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+    pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
-    fn subscribe<
+    pub(super) fn subscribe<
         E: wz_session_core::entropy::EntropyHolding + Send + 'static,
         C: wz_runtime_coop::ClockSource + Clone + 'static,
     >(
@@ -6475,7 +6718,9 @@ mod cut {
     /// datagrams again, the held fragment and the marker leave and the second member drops the
     /// chain: it hears the put that follows and never the large one. A link of one batch
     /// ([`MARKS_THE_CUT`]) may have no room beside the held fragment, so its chain ends there with
-    /// no marker, and the next frame takes the number the marker would have had. Every JOIN the
+    /// no marker. The marker leaves out the number of the fragment that did not leave, since a member
+    /// may read no marker and finds the cut by it; with no marker the next frame carries it. Every
+    /// JOIN the
     /// first sent advertises the sequence number of the next reliable datagram its socket took,
     /// the one asked for while the socket was full among them.
     #[test]
@@ -6499,7 +6744,11 @@ mod cut {
                 .with_locality(Locality::Remote)
                 .with_congestion_control(CongestionControl::Drop),
         );
-        assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
+        assert_eq!(
+            sent,
+            Err(FanoutError::HeldConduit),
+            "pico's queue tells of a drop"
+        );
         assert_eq!(
             first.engine.group_congestion_drops(),
             crate::tests::group_congested::counted(1),
@@ -6553,6 +6802,11 @@ mod cut {
                 marker.2 && marker.1,
                 "the chain ends with the drop marker: {fragments:?}"
             );
+            assert_eq!(
+                Some(marker.0),
+                run.last().map(|last| last.0 + 2),
+                "the marker leaves the fragment that did not its number: {fragments:?}"
+            );
             run
         } else {
             let mut numbers = wire.iter().filter_map(|sent| reliable_sn(sent));
@@ -6560,7 +6814,8 @@ mod cut {
             assert_eq!(
                 numbers.next(),
                 of_chain.map(|last| last + 1),
-                "the frame after the cut chain follows its last fragment: {fragments:?}"
+                "the frame after the cut chain carries the number of the fragment that did not \
+                 leave: {fragments:?}"
             );
             &fragments[..]
         };
@@ -6573,8 +6828,8 @@ mod cut {
             "the chain was cut, not sent whole: {fragments:?}"
         );
         assert!(
-            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
-            "one sequence number after another, the marker's too: {fragments:?}"
+            run.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+            "one sequence number after another: {fragments:?}"
         );
 
         let mut joins = 0;
@@ -8611,6 +8866,7 @@ mod link_slots {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -8625,7 +8881,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, GROUP};
+    use super::{member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -8731,7 +8987,7 @@ mod link_slots {
                 )
                 .expect("a session whose policy admits a set publishes on it");
         }
-        eventually(
+        until(
             "the publish on every link to be sent on both groups",
             || sent.on(GROUP, b"every-link") && sent.on(SECOND, b"every-link"),
         );
@@ -8832,7 +9088,7 @@ mod link_slots {
         };
         subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
-        eventually(
+        until(
             "the subscriber on every link to be announced on both groups",
             || sent.on(GROUP, b"demo/slots/every") && sent.on(SECOND, b"demo/slots/every"),
         );
@@ -8844,6 +9100,74 @@ mod link_slots {
             !sent.on(SECOND, b"demo/slots/limited"),
             "the second group is the next slot"
         );
+        SessionDrive::close(&*engine);
+    }
+
+    /// Each other kind the session announces on a group goes by its set as a subscriber does: a
+    /// token and a queryable limited to the first group slot are announced on the first group
+    /// alone. The CONTROL is the one of each kind on every link, declared after it, announced on
+    /// both groups. Turned red by a kind told to every group whatever its set
+    /// (`Replays::announce`), or to none of them.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_token_and_a_queryable_on_the_first_group_slot_are_announced_on_that_group_alone() {
+        use wz_capi_port::{ListenerAsk, QueryableSink};
+
+        let (engine, sent) = open_on_two_groups();
+        let token_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the session declares the token on its set");
+        };
+        let queryable_on = |key: &str, links: LinkRestriction| {
+            engine
+                .declare_entity_on_link_set(
+                    key,
+                    WireKey::literal(),
+                    links,
+                    None,
+                    ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(|_, _, _| {}),
+                    ),
+                )
+                .expect("the session declares the queryable on its set");
+        };
+        token_on("demo/slots/token/limited", slots([FIRST]));
+        token_on("demo/slots/token/every", LinkRestriction::Any);
+        queryable_on("demo/slots/queryable/limited", slots([FIRST]));
+        queryable_on("demo/slots/queryable/every", LinkRestriction::Any);
+        for (limited, every) in [
+            (
+                &b"demo/slots/token/limited"[..],
+                &b"demo/slots/token/every"[..],
+            ),
+            (
+                &b"demo/slots/queryable/limited"[..],
+                &b"demo/slots/queryable/every"[..],
+            ),
+        ] {
+            until(
+                "the one on every link to be announced on both groups",
+                || sent.on(GROUP, every) && sent.on(SECOND, every),
+            );
+            assert!(
+                sent.on(GROUP, limited),
+                "the first group slot is the first group"
+            );
+            assert!(
+                !sent.on(SECOND, limited),
+                "the second group is the next slot"
+            );
+        }
         SessionDrive::close(&*engine);
     }
 }
@@ -9386,19 +9710,33 @@ mod member_interest {
 
     /// A member that asks for keyexprs is answered with the session's held keys only where the
     /// group is told them (`GroupDeclarations::Mapped`), ahead of the entities; with `Entities`
-    /// the keys are not answered and the entities are. Turned red by keys answered in a dialect
-    /// that tells the group none (`GroupDeclarations::declares_keyexprs` not read), or after
-    /// the entities.
+    /// the keys are not answered and the entities are, and one that asks for either alone is
+    /// answered with those alone. Turned red by keys answered in a dialect that tells the group
+    /// none (`GroupDeclarations::declares_keyexprs` not read), or after the entities, or by a kind
+    /// the answer's walk reads though it was not asked for (`replay::answer_member`).
     #[test]
     fn keys_are_answered_ahead_of_the_entities_only_where_the_group_is_told_them() {
         const INTEREST: u64 = 8;
-        for (told, answered) in [
+        let both = InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS;
+        for (told, kinds, answered) in [
             (
                 GroupDeclarations::Mapped,
+                both,
                 &[Said::Keyexpr, Said::Subscriber, Said::Final][..],
             ),
             (
+                GroupDeclarations::Mapped,
+                InterestKinds::KEYEXPRS,
+                &[Said::Keyexpr, Said::Final][..],
+            ),
+            (
+                GroupDeclarations::Mapped,
+                InterestKinds::SUBSCRIBERS,
+                &[Said::Subscriber, Said::Final][..],
+            ),
+            (
                 GroupDeclarations::Entities,
+                both,
                 &[Said::Subscriber, Said::Final][..],
             ),
         ] {
@@ -9411,7 +9749,7 @@ mod member_interest {
             let since = network.datagrams.lock().unwrap().len();
             let interest = build_interest_exact(
                 INTEREST,
-                InterestKinds::KEYEXPRS | InterestKinds::SUBSCRIBERS,
+                kinds,
                 true,
                 false,
                 Some((0, Some("demo/keys/**"))),
@@ -9424,7 +9762,7 @@ mod member_interest {
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
                 answered,
-                "{told:?}"
+                "{told:?} asked {kinds:?}"
             );
             held.release(&*session);
             SessionDrive::close(&*session);
@@ -9641,7 +9979,7 @@ mod shared_memory {
     use crate::{CoopConfig, EngineHold, SessionShm};
 
     /// The bytes the first member writes into the buffer it sends.
-    const IN_BUFFER: &[u8] = b"over the group in shared memory";
+    pub(super) const IN_BUFFER: &[u8] = b"over the group in shared memory";
 
     /// What a member keeps of each payload or value it is handed: its bytes and a share of the
     /// storage they lie in.
@@ -9649,7 +9987,7 @@ mod shared_memory {
 
     /// `member`'s config, holding the process's shared memory, its group one of shared memory
     /// where `is_shm`.
-    fn shm_member(member: u8, is_shm: bool) -> crate::tests::Stated {
+    pub(super) fn shm_member(member: u8, is_shm: bool) -> crate::tests::Stated {
         let mut config = member_config(member, GROUP);
         config.groups[0].is_shm = is_shm;
         config.with(|config| CoopConfig {
@@ -9661,9 +9999,17 @@ mod shared_memory {
     /// Two members of a group that is one of shared memory where `is_shm`, each stepped by its
     /// read task, which know each other.
     fn members(is_shm: bool) -> [EngineHold<Engine>; 2] {
+        members_of(|member| shm_member(member, is_shm))
+    }
+
+    /// Two members of a group, each of `config` of its number, stepped by its read task, which
+    /// know each other.
+    pub(super) fn members_of(
+        config: impl Fn(u8) -> crate::tests::Stated,
+    ) -> [EngineHold<Engine>; 2] {
         let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, shm_member(1, is_shm)).expect("the first joins");
-        let second = open_member(&network, 2, shm_member(2, is_shm)).expect("the second joins");
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
@@ -9698,7 +10044,13 @@ mod shared_memory {
     /// second's subscriber keeps a share of: what it was handed, and whether the owner held the
     /// buffer alone meanwhile.
     fn put_buffer(is_shm: bool) -> (Vec<Vec<u8>>, bool) {
-        let [first, second] = members(is_shm);
+        put_buffer_among(members(is_shm))
+    }
+
+    /// [`put_buffer`] among the members `first` and `second` of one group.
+    pub(super) fn put_buffer_among(
+        [first, second]: [EngineHold<Engine>; 2],
+    ) -> (Vec<Vec<u8>>, bool) {
         let kept: Kept = Arc::default();
         let into = kept.clone();
         second

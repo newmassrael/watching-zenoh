@@ -781,9 +781,11 @@ def core_name_findings(data: bytes, what: str, own: Iterable[str] = (), *, conte
     out = [f"{what}: {CORE_NAME_KIND} in the file's name: {name!r}" for name in core_names(what, own)]
     if not content:
         return out
-    units = (data.decode("utf-8").splitlines() if is_text(data)
-             else token_runs(outside_aes_tables(outside_code(data))))
-    found = [(name, unit) for unit in units for name in core_names(unit, own)]
+    if is_text(data):
+        found = _core_names_of_text(data, own)
+    else:
+        found = tuple((name, unit) for unit in token_runs(outside_aes_tables(outside_code(data)))
+                      for name in core_names(unit, own))
     out += [f"{what}: {CORE_NAME_KIND}: {name!r} in {unit.strip()[:120]!r}" for name, unit in found[:SHOWN]]
     if len(found) > SHOWN:
         out.append(f"{what}: {CORE_NAME_KIND}: {len(found) - SHOWN} more")
@@ -843,6 +845,13 @@ WORD_READINGS_KEPT = 512
 def _words_of(words: Callable[[str], list[tuple[int, str, str]]], text: str) -> tuple[tuple[int, str, str], ...]:
     """`words` of `text`, read once for every stage that holds the text."""
     return tuple(words(text))
+
+
+@functools.lru_cache(maxsize=WORD_READINGS_KEPT)
+def _core_names_of_text(data: bytes, own: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """Each name of the core a line of the text `data` holds (`core_names`), with the line, read once for every
+    stage that holds the text."""
+    return tuple((name, line) for line in data.decode("utf-8").splitlines() for name in core_names(line, own))
 
 
 def _spaced_word_path_findings(path: pathlib.Path, root: pathlib.Path | None, upstream: tuple[str, ...],
@@ -1448,6 +1457,12 @@ def selftest() -> int:
     found = core_name_findings(b"/* fine */\r\n/* what wz adds */\n", "include/a.h")
     expect("a text's line holding the core's name is a finding that quotes it",
            found == [f"include/a.h: {CORE_NAME_KIND}: 'wz' in '/* what wz adds */'"])
+    line = b"the wz_capi_pico library of wz\n"
+    # Red when a text read once is taken at that reading for a package of other words, or under its first name.
+    expect("a text read again is judged by the words and the name it is read with",
+           [core_name_findings(line, name, own) for name, own in (("a", ()), ("a", ("wz_capi_pico",)), ("b", ()))]
+           == [[f"{at}: {CORE_NAME_KIND}: 'wz' in 'the wz_capi_pico library of wz'"] * times
+               for at, times in (("a", 2), ("a", 1), ("b", 2))])
     expect("a file's name holding the core's name is a finding, and its content is read too",
            core_name_findings(b"x\n", "include/wz_ext.h")
            == [f"include/wz_ext.h: {CORE_NAME_KIND} in the file's name: 'wz'"]

@@ -336,6 +336,17 @@ pub mod ext {
         };
     }
 
+    /// The lifecycle queries of a session's node, through the Rust API
+    /// (`Session::host_session_lifecycle`): a commander the node's policy grants closes or resets
+    /// the sessions the node has with a peer, and reads what it holds with one.
+    #[cfg(all(
+        feature = "zenoh-session-lifecycle",
+        any(feature = "api-compat-rust", feature = "zenoh-engine-coop")
+    ))]
+    pub mod session_lifecycle {
+        pub use crate::zenoh_family::zenoh::session_lifecycle::{HostedLifecycle, LifecyclePolicy};
+    }
+
     /// Tell the peer of `session` everything the session holds again: its subscriptions,
     /// queryables, tokens and interests, as the session tells a peer whose link has just come up.
     /// Nothing the session holds changes; each entity keeps its id and its route. For a program

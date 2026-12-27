@@ -79,6 +79,7 @@ from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+# lane-digest: builds in . -- its probe is a package it writes over one of crates/
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The directory of the workspace's packages; the workspace's manifest and lock are the root's.
@@ -363,10 +364,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # private items, match arms and struct fields. The public surface it touches is
             # `InPlaceRecord::push`, which exists in every build (its gate is the codec's) and
             # answers `None` without it.
-            # `rx-response` and `rx-control` LEFT this list for `DEFERRED`, by the R2386 route:
-            # `InPlaceRecord::kind`, the record's kind a sink switches on, is a `pub` method
-            # behind an `any(..)` that names both.
+            # `rx-response` and `rx-control` select the same of a reply and of a control record:
+            # `InPlaceRecord::kind`, the record's kind a sink switches on, exists in every build.
+            "rx-control",
             "rx-push",
+            "rx-response",
             # `rx-lent-only` LEFT `DEFERRED` for this list once a frame's outcome held no owned
             # record in any build: it is a selector a final build names, which takes the owned
             # projection of a lent record out of the in-place receives (`reply/in_place.rs`,
@@ -722,6 +724,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `storage-backend-filesystem` is a forward: the filesystem volume is
             # `wz-storage-filesystem`'s, and this package gates only its tests on it.
             "storage-backend-filesystem",
+            # `storage-aligner` and `storage-replication` are forwards to `wz-storage`'s features
+            # of the names; the exchange on a session is `wz-storage-host`'s.
+            "storage-aligner",
+            "storage-replication",
             "storage-history",
             "storage-mgr-complete-flag",
             # `storage-mgr-dynamic-volume-loading` is a forward: the loaded volume is
@@ -1133,19 +1139,14 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "query-consolidation",
                 "query-queryable",
                 "query-timeout",
-                # `liveliness-subscriber`, `rx-control` and `rx-response` MOVED HERE from
-                # `NO_PUBLIC_PATH` (see the notes there). The one public site of the first is
-                # `slot_observer::TokenPresence`, behind `all(shared-application-half,
-                # liveliness-subscriber)`; the one public site of the two selectors is
-                # `driver_loop::InPlaceRecord::kind`, behind an `any(..)` of three codecs and
-                # `all(codec-frame, any(rx-control, all(codec-response-final, rx-response)))`.
+                # `liveliness-subscriber` MOVED HERE from `NO_PUBLIC_PATH` (see the note
+                # there): its one public site is `slot_observer::TokenPresence`, behind
+                # `all(shared-application-half, liveliness-subscriber)`.
                 "liveliness-subscriber",
-                "rx-control",
                 # `rx-path-counts` gates the receive's count of the paths its units took
                 # (`unicast_rx::RxPathCounts` and its accessor), which only a receive in place
                 # has: each site is behind `all(rx-in-place, rx-path-counts)`.
                 "rx-path-counts",
-                "rx-response",
                 # `reply-egress-gate` compiles in the egress admission of the replies a session
                 # sends. Both of its public items, the gate's type `ReplyEgressGate` and
                 # `SessionLinkActions::set_egress_reply_gate` that installs one, are behind
@@ -1154,7 +1155,9 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # reply passes through (`reply_egress_verdict`) exists in every build with the
                 # codec and admits every reply without it.
                 "reply-egress-gate",
-                "session-matching",
+                # `session-matching` LEFT this list: the form a matching Interest is asked in
+                # (`declare_form::InterestForm`, `InterestAsk`) is under the bare feature, a simple
+                # site the submodule probe reads, so the feature is probed there.
                 # `session-unicast-accept` is in the methods list below. `session-unicast-open`
                 # left this list for `NO_PUBLIC_PATH` (see the note there) once the held answer's
                 # reader `SessionLinkActions::held_answer_len` moved behind the build cfg

@@ -2820,7 +2820,7 @@ fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_n
             policy,
             crate::OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -5553,8 +5553,9 @@ fn watched_filter(sim: &Sim, listener: &IpEngine) -> Arc<wz_host_sync::Mutex<Vec
 /// waited and its wait came back at the declaration. Turned red by a write of
 /// the faces' tables that owes the bookkeeping (`Timing::quiet_due_us`), by a verdict judged with
 /// no listener's status read beside it (`Declarations::write_verdicts_at`), or by a step that lets
-/// go of the declaration's hold without telling (`DirectSink::let_go`), whose listener the
-/// session's entry tells. Run under each seed of `SEEDS`.
+/// go of the declaration's hold without telling (`DirectSink::let_go`, and in a build that steps a
+/// link under the session's lock `DirectSink::tell_moved`), whose listener the session's entry
+/// tells. Run under each seed of `SEEDS`.
 #[test]
 fn a_declaration_a_step_reads_tells_its_listener_and_owes_the_sessions_entry_nothing() {
     each_seed(|seed| {
@@ -6762,8 +6763,12 @@ mod searches {
     /// The bound of the listener's waits and its lease, past everything a search does.
     const WAIT_MS: u32 = 10_000;
 
-    /// A listener whose read gives its faces to a team's owners, and where it is reached.
-    fn teamed(sim: &Sim) -> (EngineHold<IpEngine>, String) {
+    /// A listener whose read gives its faces to a team's owners, under the policies `resolve` makes
+    /// of its config, and where it is reached.
+    fn teamed(
+        sim: &Sim,
+        resolve: fn(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
+    ) -> (EngineHold<IpEngine>, String) {
         world_listener_under(
             sim,
             SESSION_HOST,
@@ -6772,7 +6777,7 @@ mod searches {
                 config.lease_ms = WAIT_MS.into();
             },
             |config| {
-                let mut policy = crate::engine::resolve_policy(config);
+                let mut policy = resolve(config);
                 policy
                     .select_concurrent_reads(ConcurrentReads::On)
                     .expect("a build carrying concurrent-reads admits it on");
@@ -6838,7 +6843,7 @@ mod searches {
         let (held, free) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (seen_held, seen_free) = (held.clone(), free.clone());
         every_schedule(move |sim| {
-            let (engine, endpoint) = teamed(sim);
+            let (engine, endpoint) = teamed(sim, crate::engine::resolve_policy);
             let listener = sim.hand_team(engine, 1);
             let (sending, stepping) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let heard = hearing(&listener, &stepping);
@@ -6909,5 +6914,136 @@ mod searches {
             free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the send ended before the step looked at the link"
         );
+    }
+
+    /// Subscribe `call` to `key` of `session`: to what its peers put too (`Locality::Any`), or to
+    /// its own puts alone.
+    #[cfg(feature = "local-subscriber")]
+    fn calling(
+        session: &IpEngine,
+        key: &str,
+        locality: Locality,
+        call: impl Fn() + Send + Sync + 'static,
+    ) {
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    locality,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| call()),
+                ),
+            )
+            .expect("the session declares the subscriber");
+    }
+
+    /// `session` puts on `demo/close`, to its own subscribers alone.
+    #[cfg(feature = "local-subscriber")]
+    fn put_to_itself(session: &IpEngine) {
+        session
+            .publish_on_wire_all(
+                "demo/close",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put().with_locality(Locality::SessionLocal),
+            )
+            .expect("the publish is accepted");
+    }
+
+    /// A listener of one team's owner, which holds the face of the client that dialled it, and that
+    /// client. The listener's own put on `demo/close` reaches a callback of its own, which runs
+    /// `before` and closes it.
+    #[cfg(feature = "local-subscriber")]
+    fn closed_by_its_own_put(
+        sim: &Sim,
+        before: impl Fn() + Send + Sync + 'static,
+    ) -> (super::super::sim::TeamSession, HandedSession) {
+        let (engine, endpoint) = teamed(sim, super::super::delivering_locally);
+        let session = EngineHold::downgrade(&engine);
+        let listener = sim.hand_team(engine, 1);
+        calling(&listener, "demo/close", Locality::SessionLocal, move || {
+            before();
+            let engine = session.upgrade().expect("the test holds the session");
+            SessionDrive::close(&*engine);
+        });
+        let client = sim.open_handed(host(3), client_of(&endpoint));
+        sim.turns_until("the client's face, owned", || {
+            listener.faces_up() == 1 && client.faces_up() == 1 && owned(&listener) == 1
+        });
+        sim.turns_to_rest();
+        (listener, client)
+    }
+
+    /// A close made in one callback returns while the callback an owner of the session's faces runs
+    /// waits for it: the owner is not waited for, and lets the link of its face go once its callback
+    /// returned, with no read of the session after it. CONTROL: the owner's callback ran still, and
+    /// the link was held, as the close returned. Turned red, as a deadlock of the two, by a close
+    /// that waits for the owners there (`waits` in `OwnerPool::reclaim`), and by an owner that gives
+    /// a closed session's row back and leaves it (`Session::let_go_after_the_close`).
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn a_close_inside_a_callback_waits_for_no_callback_of_an_owner() {
+        every_schedule(|sim| {
+            let (begun, closed) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let runs = begun.clone();
+            let (listener, client) = closed_by_its_own_put(sim, move || runs.park());
+            let returned = Arc::new(AtomicUsize::new(0));
+            let (waits, back) = (closed.clone(), returned.clone());
+            calling(&listener, "demo/up/**", Locality::Any, move || {
+                begun.unpark();
+                waits.park();
+                back.fetch_add(1, Ordering::SeqCst);
+            });
+            sim.turns_to_rest();
+            put(&client, "demo/up/x", b"1");
+            listener.end_driver();
+            let now_us = sim.clock().now_us();
+            let mut owner = listener.take_owner();
+            scope(|threads| {
+                let turned = threads.spawn(move || {
+                    owner.turn(now_us, &mut Vec::new());
+                    owner
+                });
+                put_to_itself(&listener);
+                assert_eq!(returned.load(Ordering::SeqCst), 0, "CONTROL: it runs");
+                assert_eq!(listener.links_held(), 1, "CONTROL: its face's link");
+                closed.unpark();
+                listener.give_owner_back(turned.join());
+            });
+            assert_eq!(returned.load(Ordering::SeqCst), 1, "CONTROL: it returned");
+            assert_eq!(listener.links_held(), 0, "the owner let the link go");
+        });
+    }
+
+    /// The link of a face its owner's set waits on stands past a close made in a callback, which
+    /// waits for no owner, until the owner's next turn gives the face back: let go of before, its
+    /// descriptor would be another socket's to take while that set still holds it. It goes at that
+    /// turn where no read serves the session, and otherwise with a turn of its driver after it.
+    /// Turned red by a close, or by a driver's turn, that closes a row its owner holds
+    /// (`Session::owned_past_the_close`).
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn a_close_inside_a_callback_leaves_an_owned_faces_link_until_its_owner_turns() {
+        for driven in [false, true] {
+            every_schedule(move |sim| {
+                let (listener, _client) = closed_by_its_own_put(sim, || {});
+                if !driven {
+                    listener.end_driver();
+                }
+                let now_us = sim.clock().now_us();
+                let mut owner = listener.take_owner();
+                put_to_itself(&listener);
+                assert!(SessionDrive::is_closed(&*listener), "CONTROL: closed");
+                sim.turn();
+                assert_eq!(listener.links_held(), 1, "its owner's set waits on it");
+                owner.turn(now_us, &mut Vec::new());
+                listener.give_owner_back(owner);
+                if driven {
+                    sim.turns_until("the driver's turn", || listener.links_held() == 0);
+                }
+                assert_eq!(listener.links_held(), 0, "gone once given back");
+            });
+        }
     }
 }

@@ -797,17 +797,36 @@ kind = "dynamic"
 aspect = "procedure"
 binds = "receiver"
 text = '''
-A receiver discards a Frame whose sequence number does not come after the last one it accepted
-on the same channel, where b comes after a when (b - a) is not zero and is less than half of how
-many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
+A receiver discards a Frame or a Fragment whose sequence number does not come after the last one
+it accepted on the same channel, where b comes after a when (b - a) is not zero and is less than
+half of how many sequence numbers the agreed resolution has (B-SN-1), modulo that many.
 '''
 sources = [
     '`io/zenoh-transport/src/common/seq_num.rs` @ `let gap = value.wrapping_sub(self.value) & self.mask;`',
     '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `let precedes = guard.sn.roll(sn)?;`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`',
 ]
 issue = '''
 The definition states no receiver rule for sequence numbers; the half-window rule is the pinned
 implementation's.
+'''
+
+[[requirement]]
+id = "B-SN-3"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+Each session has channels of its own: no sequence number and no Fragment of one session counts in
+another, whether the two stand at once or one after the other.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `priority_rx.push(TransportPriorityRx::make(`',
+]
+issue = '''
+The definition gives a session its channels and does not say that no two share them; the pinned
+implementation makes the channels with the session.
 '''
 
 [[requirement]]
@@ -897,6 +916,34 @@ sources = [
 ]
 issue = '''
 The definition says nothing of a missing Fragment; the rule here is the pinned implementation's.
+'''
+
+[[requirement]]
+id = "B-FRAG-6"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "sender"
+text = '''
+On a session whose receiver takes no account of the markers (B-FRAG-3), a sender that gives a message
+up between two of its Fragments leaves nothing of it to be read as the beginning of a later one: a
+sequence number is missing before the next Fragment of the channel, a Fragment whose M is clear
+comes first, or the link carries no more.
+'''
+sources = [
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`',
+    '`io/zenoh-transport/src/common/pipeline.rs` @ `fragment.sn = tch.sn.get();`',
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `2) at any time to arbitrarily close the transport with the corresponding zenoh node.`',
+    '`io/zenoh-transport/src/unicast/universal/link.rs` @ `.spawn(async move { transport.del_link(tx.inner.link()).await });`',
+]
+issue = '''
+The definition says nothing of a message given up. The rule is what B-FRAG-4 asks of a sender: a
+receiver reads consecutive Fragments up to one whose M is clear as one message, so those of two
+messages must not be that. The pinned implementation has taken the number of the Fragment that did not
+leave, so a number is missing. The last Fragment of no bytes it means to send with the drop marker is
+written as a batch of no octets, since its writer refuses a Fragment of none.
+A node may end a link at any time. The pinned implementation ends one a batch did not leave on whole,
+with no Close, since what followed the part that left would be read as the rest of that batch.
 '''
 
 # ---------------------------------------------------------------------------------------------

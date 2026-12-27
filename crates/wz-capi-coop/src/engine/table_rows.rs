@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The rows of the engine's own tables that no open writes: the answers owed, the periodic jobs, the
-//! queries waited for, the lists published, the operations' plans and the marks of the faces'
-//! owners. Each table's head lies in the engine, among the fields every open writes; its rows are
-//! written as they are first used.
+//! queries waited for, the lists published, the operations' plans, the marks of the faces' owners
+//! and the slots of the prepared puts. Each table's head lies in the engine, among the fields every
+//! open writes; its rows are written as they are first used.
 //!
 //! Where the session's block is the system's pages (`wz_rows_apart`) the rows are one row of the
 //! session's arena (`ArenaPlan::lay_engine_rows`), in the part the open leaves as it was taken, so
@@ -12,25 +12,30 @@
 //! else a table holds its rows itself: an image with no pages saves nothing by a row apart, and
 //! would keep a pointer for each table.
 
-#[cfg(not(wz_rows_apart))]
+#[cfg(all(wz_row_tables, not(wz_rows_apart)))]
 use core::marker::PhantomData;
 
+#[cfg(wz_row_tables)]
 use wz_session_core::bounded::BoundedVec;
+#[cfg(all(wz_row_tables, wz_rows_apart))]
+use wz_session_core::bounded::{Arena, UnmadeTable};
 #[cfg(wz_rows_apart)]
-use wz_session_core::bounded::{Arena, At, Laid, UnmadeTable};
+use wz_session_core::bounded::{At, Laid};
 
 /// How the engine's own tables hold their rows: lent.
-#[cfg(wz_rows_apart)]
+#[cfg(all(wz_row_tables, wz_rows_apart))]
 pub(super) type RowsHeld = wz_session_core::bounded::Lent;
 /// How the engine's own tables hold their rows: in the table.
-#[cfg(not(wz_rows_apart))]
+#[cfg(all(wz_row_tables, not(wz_rows_apart)))]
 pub(super) type RowsHeld = wz_session_core::bounded::Static;
 
 /// A table of the engine's own of at most `N` rows of `T`.
+#[cfg(wz_row_tables)]
 pub(super) type EngineTable<T, const N: usize> = BoundedVec<T, N, RowsHeld>;
 
 /// The rows of one table, with no table made over them yet: the maker of the table's head takes
 /// them and writes none.
+#[cfg(wz_row_tables)]
 pub(super) struct UnmadeRows<T, const N: usize> {
     #[cfg(wz_rows_apart)]
     rows: UnmadeTable<T, N>,
@@ -39,6 +44,7 @@ pub(super) struct UnmadeRows<T, const N: usize> {
     inline: PhantomData<fn() -> T>,
 }
 
+#[cfg(wz_row_tables)]
 impl<T, const N: usize> UnmadeRows<T, N> {
     /// The bytes the rows take in the arena, a constant of the build.
     #[cfg(wz_rows_apart)]
@@ -128,6 +134,9 @@ pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
     /// The marks of the owners of the faces past the first.
     #[cfg(wz_owners)]
     pub(super) marks: super::owners::MarkRows,
+    /// The write filters' prepared puts, which a build whose rows are its tables' holds in the puts.
+    #[cfg(all(wz_prepared_puts, wz_rows_apart))]
+    pub(super) prepared: super::PreparedSlots,
     /// The ABI whose subscribers the lists name, which a build that publishes none names nowhere.
     #[cfg(not(wz_pushes_apart))]
     pub(super) of: core::marker::PhantomData<fn() -> Abi>,
@@ -135,13 +144,25 @@ pub(super) struct EngineTableRows<Abi: super::EngineCallbacks> {
 
 /// The rows of the next table of a row of the arena laid out for several, where `next` says, which
 /// is moved past them.
-#[cfg(wz_rows_apart)]
+#[cfg(all(wz_row_tables, wz_rows_apart))]
 fn next_rows<T, const N: usize>(laid: &Laid, next: &mut At) -> UnmadeRows<T, N> {
     let at = *next;
     *next = at.past(UnmadeRows::<T, N>::SPAN);
     UnmadeRows {
         rows: laid.unmade(at, N),
     }
+}
+
+/// The slots of the prepared puts of the same row, where `next` says, which is moved past them.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
+    let at = *next;
+    *next = at.past(super::PREPARED_SPAN);
+    let slots = laid.zeroed_span(at, super::PREPARED_SPAN).cast();
+    // SAFETY: the span was laid out for the slots alone, on an arena's alignment and zero, a value
+    // of theirs (`ZeroEmpty`); its memory is the session's block, which outlives the engine, the
+    // one holder of the handle.
+    unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
 }
 
 impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
@@ -160,6 +181,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
+            #[cfg(wz_prepared_puts)]
+            super::PREPARED_SPAN,
             #[cfg(wz_owners)]
             super::owners::LaterMarks::SPAN,
         ];
@@ -193,6 +216,8 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             published: [next_rows(laid, &mut next), next_rows(laid, &mut next)],
             #[cfg(wz_plans)]
             plans: next_rows(laid, &mut next),
+            #[cfg(wz_prepared_puts)]
+            prepared: next_slots(laid, &mut next),
             #[cfg(wz_owners)]
             marks: super::owners::LaterMarks::laid(laid, &mut next),
             #[cfg(not(wz_pushes_apart))]
@@ -227,12 +252,15 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
 
 #[cfg(all(test, feature = "std", wz_rows_apart))]
 mod tests {
+    use wz_session_core::bounded::Arena;
+
     use super::*;
 
     /// Every row a table of the engine's own is made over is left as it was, and a value put in the
     /// table is written in the first of them alone: over rows of other bytes the table reads as
     /// empty. Turned red by a making that writes a row, by a table that counts one it was not
     /// given, or by a push that writes past its row.
+    #[cfg(wz_row_tables)]
     #[test]
     fn a_table_made_over_other_bytes_is_empty_and_writes_one_row_a_value() {
         const OTHER: u8 = 0xa5;
@@ -280,6 +308,11 @@ mod tests {
             span(second),
             #[cfg(wz_plans)]
             span(rows.plans),
+            #[cfg(wz_prepared_puts)]
+            (
+                core::ptr::from_ref(&*rows.prepared) as usize,
+                core::mem::size_of_val(&*rows.prepared),
+            ),
             #[cfg(all(wz_owners, wz_rows_apart))]
             {
                 let marks = rows.marks.rows();
@@ -295,6 +328,7 @@ mod tests {
     }
 
     /// Where the rows of a table start, and their bytes.
+    #[cfg(wz_row_tables)]
     fn span<T, const N: usize>(rows: UnmadeRows<T, N>) -> (usize, usize) {
         let table = rows.table();
         let bytes = table.capacity() * core::mem::size_of::<T>();

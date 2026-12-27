@@ -802,7 +802,7 @@ otherwise it calls the same function as before. Nothing keeps the answer of the 
 | the links' buffers and the batch they hold | `PICO_UNICAST_BATCH_BYTES`, `RX_POOL_BUFFERS`, `APP_LINK_QUEUE_BYTES`, `UDP_PORT_SLOTS` |
 | the messages rejoined, the publishes kept | `PICO_FRAG_MAX_BYTES`, `REASSEMBLY_CHAINS`, `HANDED_LEG_BYTES` |
 | the faces and the links in their handshake | `MAX_FACES`, `MAX_ACCEPT_PENDING` |
-| the session's own rows | `MAX_SUBSCRIPTIONS`, `MAX_QUERYABLES`, `MAX_HISTORY_QUERYABLES`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, `MAX_DECLARED_KEYEXPRS`, `MAX_PUBLISHERS`, `MAX_QUERIERS`, `MAX_MATCHING_LISTENERS`, `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`, `MAX_PENDING_REPLIES`, `MAX_PENDING_FINALS`, `MAX_DECL_WATCHES`, `MAX_TRANSPORT_EVENTS_LISTENERS`, `MAX_LINK_EVENTS_LISTENERS`, `MAX_ADVANCED_PUBLISHERS`, `MAX_ADVANCED_SUBSCRIBERS` |
+| the session's own rows | `MAX_SUBSCRIPTIONS`, `MAX_QUERYABLES`, `MAX_HISTORY_QUERYABLES`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, `MAX_DECLARED_KEYEXPRS`, `MAX_PUBLISHERS`, `MAX_QUERIERS`, `MAX_MATCHING_LISTENERS`, `MAX_PENDING_QUERIES`, `MAX_PENDING_REPLIES`, `MAX_PENDING_FINALS`, `MAX_DECL_WATCHES`, `MAX_TRANSPORT_EVENTS_LISTENERS`, `MAX_LINK_EVENTS_LISTENERS`, `MAX_ADVANCED_PUBLISHERS`, `MAX_ADVANCED_SUBSCRIBERS` |
 | what the peers write | `MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`, and the session's bound of each, `SESSION_MAX_` before the name |
 | the keys' blocks, past the arena | `KEY_ARENA_BYTES` |
 | no row, held to the build's value | `MAX_DECL_OBSERVERS`, `MAX_REPLY_PAYLOAD_BYTES` |
@@ -1048,11 +1048,41 @@ lets it go (`Prepared`'s drop), and no second one for a session half made.
 pico session's `place_in` past its first half.
 
 **What it does not do yet.** Both halves run inside the call that opens, one after the other, so the
-two hand over what one frame held: a cost of this step alone. The steps after it make the dial role's
-face where the links open, and then run the whole second half at the start. The three are judged
-together: the sum of the prepare and the start does not grow over the tree before this step.
+two hand over what one frame held: a cost of this step alone. The steps after it state on a prepared
+session what its tables are made with (6.15), and then make the dial role's face where the links open. The three are
+judged together: the sum of the prepare and the start does not grow over the tree before this step.
 
 **Sizes and instructions: not measured at the step's tip.** They are filed in its row when read.
+
+### 6.15 The second half apart from what may refuse
+
+Step `ALLOC-start-builds`, of the cell `open-close`, step 2 of the three.
+
+- **`Prepared`** is stated on before its tables are made: that the program drives the session, that its
+  links wait for the start or for the first step, its closed set of keys. The build writes each with
+  the tables. The node's clock and the closed key set are written where the engine keeps them, once.
+- **The open makes the tables, a prepared session's too, and no door asks whether they are made.** In
+  the step's first form the first door that came to a prepared session made them. An open measured
+  that way declares before its start, so nothing moved to the start, while each door of each session
+  carried the question, a program's step among them, on every turn. The question is gone from all of
+  them, and the rule it leaves: **no door a running session answers by asks about the state of its
+  open.**
+- **What an open is handed to declare goes in before the engine is made.** `prepare_over` binds the
+  application's tables, the first the session has. `Prepared::first_holder` hands out the holder the
+  session will have, so its handle can be written; until the engine is made the session counts no
+  holder, and a weak holder of it finds nothing. `Session::declare_prepared` then puts each element's
+  row in those tables: no lock, no link, group or router told, as there is none, and the engine is
+  made over the tables as they stand (`Prepared::build_held`). Each hears of the row where it hears of
+  every other that stands as it comes up: a face at its replay, the router as it is made. An element
+  refused ends the open after the engine is made, so what was declared before it is undone by the
+  doors that undo any entity, and no second body lets a row go.
+
+**What it deletes.** The doors that stated those on a session made: `Session::hold_key_set` and the
+drive's `hold_links_to_first_step`, `hold_links_to_start` and `driven_by_program`. The second holder
+of the engine a pico session kept for its connectivity listeners, and the drop that let them go: the
+release of the session and its close do.
+
+**Sizes and instructions** are filed in its row as they are read.
 
 ## 7. The steps
 
@@ -1068,8 +1098,8 @@ together: the sum of the prepare and the start does not grow over the tree befor
 5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
 6. **ALLOC-link-rows** (6.11), and then **ALLOC-heads-first** (6.12), which takes what is left of
    step 4 into its one rule.
-7. **ALLOC-two-steps** (6.14): the open's two halves, the first of three steps that move the second to
-   the start.
+7. **ALLOC-two-steps** (6.14): the open's two halves, the first of three steps. **ALLOC-start-builds**
+   (6.15): what is stated on a prepared session and declared into it before its engine is made.
 8. **ALLOC-2**: section 4. Done.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how

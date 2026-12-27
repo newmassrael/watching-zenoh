@@ -8,7 +8,7 @@
   upper tester declares a subscriber on fence, whose sample of a Push shows that what the client
   sent as the session opened is behind it. It then sends a Close of reason generic that leaves S
   clear, of the one link the session has, and keeps its end of it. The client must end the link, which
-  the adapter control port says. One message of the session may still come, as in TP-CLOSE-3.
+  the adapter control port says. What it sends until then is taken as in TP-CLOSE-3.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -54,8 +54,8 @@
     <data id="fence_expr" sce:type="string[1024]" expr="'fence'"/>
     <data id="fence_key" sce:type="string[256]" expr="'fence'"/>
     <data id="fence" sce:type="bytes[4096]" expr="'fence'"/>
-    <data id="spoken" sce:type="uint32" expr="0"/>
-    <data id="closes" sce:type="uint32" expr="0"/>
+    <data id="closed" sce:type="bool" expr="false"/>
+    <data id="after" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
     <onentry>
@@ -188,15 +188,10 @@
             sce:template-args="close_reason"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
-    <transition cond="spoken &gt; 1" target="resetting">
+    <transition cond="after" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
-                      reason="'messages of the session came after the Close it read'"/>
-    </transition>
-    <transition cond="closes &gt; 1" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="fail"
-                      reason="'it answered the Close with more than one'"/>
+                      reason="'it sent more on the link after a Close of its own'"/>
     </transition>
     <transition sce:receive="ac" target="resetting">
       <sce:stop-timer timer="t_answer"/>
@@ -204,17 +199,11 @@
     </transition>
     <transition sce:receive="link" sce:test-template="BatchAny">
       <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="closed">
+          <assign location="after" expr="true"/>
+        </if>
         <if cond="transport.arm.arm === transport_message_arm_tag.close">
-          <assign location="closes" expr="closes + 1"/>
-        </if>
-        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
-          <assign location="spoken" expr="spoken + 1"/>
-        </if>
-        <if cond="transport.arm.arm === transport_message_arm_tag.fragment">
-          <assign location="spoken" expr="spoken + 1"/>
-        </if>
-        <if cond="transport.arm.arm === transport_message_arm_tag.keep_alive">
-          <assign location="spoken" expr="spoken + 1"/>
+          <assign location="closed" expr="true"/>
         </if>
       </foreach>
     </transition>

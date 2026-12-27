@@ -280,9 +280,9 @@ pub fn is_unit_name(name: &str) -> bool {
 pub static CRATE_PARTED: LazyLock<Vec<&str>> =
     LazyLock::new(|| parted_by(|reads| reads == "crate"));
 
-/// `LEG_TABLE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is one leg of the table of legs
-/// they run ([`crate::row_table::leg_part`]): its key reads the leg's package closure and the
-/// leg's rows alone, so a change runs the legs whose inputs it moved.
+/// `LEG_TABLE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is the legs of one build of the
+/// table of legs they run ([`crate::row_table::legs_by_part`]): its key reads their package's
+/// closure and their rows alone, so a change runs the legs whose inputs it moved.
 pub static LEG_TABLE_PARTED: LazyLock<Vec<&str>> =
     LazyLock::new(|| parted_by(|reads| reads == "table-leg"));
 
@@ -511,7 +511,7 @@ fn armings(text: &str) -> std::collections::BTreeSet<String> {
     static RE: OnceLock<Re> = OnceLock::new();
     RE.get_or_init(|| {
         Re::new(
-            r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b",
+            r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1(?:\s|\\\n)+cargo\b",
             pyre::NONE,
         )
     })
@@ -1267,6 +1267,21 @@ print(json.dumps(said))
             asks["G"].needs,
             vec!["WZ_GONE_PROBE_REQUIRE (armed, and no row of armed_oracle_census.py names its oracles)".to_string()]
         );
+    }
+
+    /// Red if an arming whose `cargo` is on the next line asks a machine for nothing.
+    #[test]
+    fn runci_plan_an_arming_continued_on_the_next_line_asks_for_its_oracles() {
+        let asked = |join: &str| {
+            let text = format!(
+                "layer_g() {{\n    env WZ_PROTOC_REQUIRE=1{join}cargo test -p x\n}}\nrun_layer G layer_g || overall=1\n"
+            );
+            let asks = lane_asks(&text, &LaneTables::default(), &[]).expect("the asks");
+            (asks["G"].needs.clone(), asks["G"].packages.clone())
+        };
+        let on_one_line = asked(" ");
+        assert_eq!(on_one_line.0, vec!["protoc".to_string()]);
+        assert_eq!(asked(" \\\n        "), on_one_line);
     }
 
     /// Red if a unit loses the resources its lane declares, writes them under other names than

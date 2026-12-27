@@ -1,11 +1,16 @@
-title = "one linear matcher without a chunk bound in place of the walk and the programme"
+title = "one walk without a chunk bound in place of the walk and the programme"
 design = "docs/size/steps/keyexpr-one-pass.md"
 section = "4.6"
-status = "not-started"
+status = "branch"
+branch = "st-rx3-16k-1226"
+change = "Ide8bf5881817caaae1521f6cab725d3c004b97c2"
 families = ["keyexpr"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-# A step of ONE-decl (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
-owner = "one-owner-1218"
+# A step of ONE-decl (docs/size/steps/one-owner.md 6.1), whose lane stopped; taken by the lane of
+# the receive of one thread. A key first seen beside a wildcard is asked against the pattern of each
+# subscription, and that question is what the step is to halve.
+owner = "st-rx"
+estimate = [-1200, -900]
+measured = ["nostd=-624", "pdef=-624", "api=-624"]
 after = ["kx-M1"]
-deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
+deletes = ["keyexpr_relation_dp", "keyexpr_shape"]

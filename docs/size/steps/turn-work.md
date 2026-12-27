@@ -50,7 +50,7 @@ rxs-U took part of it, so the sums are counted anew on the sha the code is writt
 
 Rows 1 to 5 share one word already and one load. Every other row is a word of its own or a walk to one.
 
-### 1.2 The step's door (`stands_quiet`, asked by both steps of a message)
+### 1.2 The step's door (`Session::door` since one-read-5f, asked by both steps of a message)
 
 | # | asked of each row | instr a message | set by | cleared by |
 |---|---|---:|---|---|
@@ -212,7 +212,7 @@ Against the distances of section 0 (24 with threads, 12 in one) it is not shown 
 
 - That the 62 cells are won by it. The record's reading and the hand-out hold more lines than the turn does.
 - Any count on the sha the code will be written on: rxs-O and rxs-U moved some of these lines.
-- That `stirred` can go. The dues of the life and the pump are still written beside the row's words.
+- That `stirred` can go. It went with one-read-5f: the look's own word says it.
 
 ## 8. Completion proof: what the receive's steps owe
 
@@ -768,7 +768,7 @@ each other take a place each by their low bits. Past either the key is told unde
   put out the shorter names their texts are written over, which are told again once;
 - a longer key is never kept, and its messages are read whole, as before.
 
-### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b)
+### 9.9 One thread: a changed key asked once, and a listed id kept by its place (ST-RX3-17a, 17b, made)
 
 The two forms of one thread lose for two reasons, and neither is answered by a name kept for every id:
 
@@ -794,7 +794,7 @@ cell to read it by is a gathered turn of one key whose puts and deletions take t
 
 17b. For the ids of a list every node holds, the one a session is handed at its open and the build's own (`static-key-ids`), a link of
 one thread keeps no text and no id: the list's entry holds both and keeps its place for as long as the list is held. Sixteen places of an
-entry and of a row, 3 B each, name the key and its row in one look and one compare (`ListedNames`). A name is learned in the hold
+entry and of a row, 3 B each, name the key and its row in one look and one compare (`PlacedNames`). A name is learned in the hold
 that found its row, where a key told by the id reached one row alone, and stands on what the names of 9.8 stand on. A declared id has
 its plan in the peer's alias's row, so none is kept of it, and a build of neither list keeps none.
 
@@ -817,5 +817,82 @@ from the next on.
 
 RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
 kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
-less a session (**E**, another step's): 32 less in all with one link, 8 more with two, and 40 more with each link after. The count of the
-rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+less a list (**E**, another step's), and sessions opened with one list share it: it repays the first link alone, and nothing where the
+list lies in an arena of the build's own size. The query plane's address is to go from each link's records, 8 B. So 32 a link are owed
+that no step repays yet. The count of the rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+
+### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
+
+A declared id's plan names its row, but reading it is the whole of `name_repeat`: the parts resolved, the peer's class and link read, the
+plan judged against the rows' count, the row asked whether it hears. 259 instructions a message **M** (section 9.8), of which a name that
+stands leaves the hold, one look for the text and the row by its place.
+
+So the place of a name says one more thing, in the high bit of its row's byte: that it is the declared id itself and not a place of a
+list. The text is still not kept: it is read off the peer's row of the id in the hold that begins the call (`declared_key`). A name is
+learned where the plan named one row and its call began, and stands on what the others stand on: a declaration, an undeclaration, any
+record that is no Push and any move of the rows forget it. The row's byte tells 127 places in place of 256; a row past them has
+no name kept and is read by its plan, as before. RAM: none.
+
+| the default's cells, one thread, a gathered turn of sixteen | at 17b **M** | here **E** | target **M** |
+|---|---:|---:|---:|
+| instructions | 18,488 | 16,500 | 19,040 to 19,808 |
+| L1 misses | 220 to 230 | 210 to 220 | 179 to 197 |
+
+It does not win the lines alone. The rest is of the bodies every received message passes, named in the register's row of the step.
+Read at `bf85ecadf2c`, one link order **M**: 16,005 instructions and 192.0 lines missed against 19,040 and 179.0 with two keys.
+
+### 9.11 One thread: one body reads a stretch, and one call hands it (ST-RX3-17d)
+
+A turn of sixteen steps on 272 lines and misses 70 of a hundred of them **M**, so a line less in what runs is most of a miss less. Two
+bodies of the hand-out were laid twice or apart for no reason of what they do.
+
+- A stretch's first Push was read by `RepeatedPush::first` and each behind it by `FrameRepeat::next`, each with the whole read of what a
+  repeat says of its own. Now the stretch writes its first sample too: `SampleCallback::hand_each` is given a sample that says the key,
+  and asks `next` before each call. What is written from the first record is its header and its encoding alone
+  (`RepeatedPush::reads`). A stretch cut before its first hands nothing, and the read of the whole Push goes on from there.
+- `OneThreadDeliveries::within` called what it runs from two places, inside a delivery and outside one, so the hand-out stood as a body of
+  its own. It has one call, told which of the two it is.
+
+A let-go owed as a stretch begins still has one Push to a delivery: such a stretch is handed by a cold body, with a side
+subscription's and a shared machine's, and cut after its first. RAM: none.
+
+| a gathered turn of sixteen, one thread | here **E** |
+|---|---:|
+| L1 misses, the read | -2 |
+| L1 misses, the hand-out | -2 |
+| instructions | 0 to +16: the count is asked of the first too |
+
+## 10. A token received that none can hear (TK-1)
+
+A peer's token was taken by one way whoever stood: its news was written, a text of its key among it, a second hold of the
+session was taken for the hand-out, and the rows were walked for the liveliness subscribers it reaches. In a session that
+keeps no liveliness subscriber all three were for nobody. The token itself has to be kept all the same: a subscriber with
+history is handed the tokens alive as it declares, and one without hears each of them go.
+
+The tables count their liveliness subscribers as they count their tokens, where a row is kept and where it goes
+(`count_kind`), and say whether one stands (`SessionTables::hears_tokens`). The question is asked once, under the hold the
+token is bound in. With none, the bind is all that is done: no news is written, the token lends nothing, and its record
+ends in the hold it was taken in, as every other declaration's does. A subscriber that declares between two tokens takes
+the same hold, so it finds a token bound or hears it, and never neither.
+
+A token that answers a pending liveliness get is read before the question and is the get's, whoever hears.
+
+| case | with a liveliness subscriber | with none |
+|---|---|---|
+| a new token | bound, news, one walk | bound |
+| a held token's repeat | nothing | nothing |
+| a retraction | unbound, news, one walk | unbound |
+| a token refused for want of room | refused, and told as missed where the build tells it | the same |
+| a token that answers a get | the get's | the get's |
+
+The count would have grown the tables by 8 bytes. The bounds beside it are of rows, which are no more than a table's most,
+and are kept in sixteen bits: the tables of the default form with zenoh-pico's calls are 216 bytes on 64 bits, 280 before,
+read by the compiler at 31adb8c0c63.
+
+Estimated from the measuring lane's tables of da8726c649a for a token declared to two sessions that keep no liveliness
+subscriber: 41 L1 lines and 540 instructions less in the build of one thread, 47 lines and 640 instructions less with
+threads. It wins none of the cells alone. The cells of a session with a liveliness subscriber keep the way they had.
+
+No body is deleted. What is left out is the news, the second hold and the walk, where none can hear.
+
+The step itself is not measured.

@@ -30,7 +30,6 @@ use alloc::vec::Vec;
 #[cfg(feature = "named-link-sets")]
 use wz_session_core::link_restriction::LinkName;
 
-#[cfg(feature = "key-set-closed")]
 use wz_session_core::key_catalogue::{EntityId, KeyCatalogue};
 use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::LinkRestriction;
@@ -188,7 +187,6 @@ impl LinkSets {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EntitySets {
     sets: LinkSets,
-    #[cfg(feature = "key-set-closed")]
     entities: Option<KeyCatalogue<'static>>,
 }
 
@@ -205,7 +203,6 @@ impl EntitySets {
                 #[cfg(feature = "named-link-sets")]
                 listened,
             ),
-            #[cfg(feature = "key-set-closed")]
             entities: cfg.key_set,
         }
     }
@@ -231,23 +228,14 @@ impl EntitySets {
 
     /// The number of the set the key set's entity of `kind` on exactly `key` names: its row,
     /// found as the key set's gate finds the entity a declaration is of.
-    #[cfg(feature = "key-set-closed")]
     fn number_of(&self, kind: EntityKind, key: &str) -> Option<u8> {
         let entities = self.entities?;
         let id = entities.find_entity(kind, entities.find_exact(key)?)?;
         entities.entity(id).map(|row| row.link_set)
     }
-
-    /// No entity names a set in a build without a closed key set.
-    #[cfg(not(feature = "key-set-closed"))]
-    fn number_of(&self, kind: EntityKind, key: &str) -> Option<u8> {
-        let _ = (kind, key);
-        None
-    }
 }
 
 /// The highest set number an entity of `cfg`'s closed key set names, 0 for none.
-#[cfg(feature = "key-set-closed")]
 fn highest_named(cfg: &ConfigState) -> u8 {
     cfg.key_set.map_or(0, |entities| {
         (0..entities.entity_count())
@@ -265,18 +253,9 @@ fn highest_named(cfg: &ConfigState) -> u8 {
 /// config that states no closed key set, whose entities could name none of its sets.
 pub(crate) fn refused_at_open(cfg: &ConfigState, restricts: bool) -> bool {
     let count = LinkSets::count_stated_by(cfg);
-    #[cfg(feature = "key-set-closed")]
-    {
-        let named = usize::from(highest_named(cfg));
-        let states = count > 0 || named > 0;
-        (states && !restricts) || named > count || (count > 0 && cfg.key_set.is_none())
-    }
-    // No entity names a set without a key set, so any table is one no entity could name.
-    #[cfg(not(feature = "key-set-closed"))]
-    {
-        let _ = restricts;
-        count > 0
-    }
+    let named = usize::from(highest_named(cfg));
+    let states = count > 0 || named > 0;
+    (states && !restricts) || named > count || (count > 0 && cfg.key_set.is_none())
 }
 
 /// Whether a set of `cfg`'s document names a group row a session opened from `cfg`, whose
@@ -463,7 +442,6 @@ pub(crate) mod tests {
     /// `demo/k/x` the pattern includes on no set, and a subscriber on `demo/k/x` on set 2. The
     /// keys sorted by their bytes, and each key's selection of each kind the rows whose key
     /// intersects it.
-    #[cfg(feature = "key-set-closed")]
     fn overlapping_entities() -> KeyCatalogue<'static> {
         use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyId};
         static ENTITIES: [EntityRow; 3] = [
@@ -496,7 +474,6 @@ pub(crate) mod tests {
     /// hold keep what the door stated, and no table leaves every entity as stated. Turned red by a
     /// set chosen by key (any row whose key includes the entity's), by a number read off another
     /// entity's row, or by an `entity_set` that reads the table over a stated set.
-    #[cfg(feature = "key-set-closed")]
     #[test]
     fn each_entity_takes_the_set_its_own_row_names() {
         use wz_session_core::key_gate::EntityKind as Kind;
@@ -543,7 +520,6 @@ pub(crate) mod tests {
     /// config that states neither; it refuses a table or a named set under the policy off, a
     /// number past the table, and a table with no key set. Turned red by an open that judges no
     /// number (`highest_named`), reads no table's count, or takes a table no entity can name.
-    #[cfg(feature = "key-set-closed")]
     #[test]
     fn the_open_refuses_a_set_it_could_not_give() {
         let lent = [slots(1 << 1), slots(0b101)];
@@ -564,21 +540,6 @@ pub(crate) mod tests {
         assert!(refused_at_open(&state, false), "the policy off");
         state.key_set = None;
         assert!(refused_at_open(&state, true), "a table and no key set");
-    }
-
-    /// A build without a closed key set has no entity to name a set, so the open refuses any
-    /// table it is handed and takes a config with none.
-    #[cfg(not(feature = "key-set-closed"))]
-    #[test]
-    fn a_build_without_a_key_set_refuses_a_table_at_the_open() {
-        let lent = [slots(1)];
-        let mut state = ConfigState::default();
-        assert!(!refused_at_open(&state, true), "CONTROL: no table");
-        state.link_sets = LinkSets::Lent {
-            sets: lent.as_ptr(),
-            count: 1,
-        };
-        assert!(refused_at_open(&state, true));
     }
 
     /// The group the documents of the named sets' tests listen on: the session's first group.
@@ -723,7 +684,7 @@ pub(crate) mod tests {
     /// the sets' refusal once it has composed the rows; the CONTROL is the same config whose set
     /// names the row it has, which the open reads on. Turned red by an open that reads an unknown
     /// id as no group (`names_a_row_not_joined`), or reads the sets before the rows are composed.
-    #[cfg(all(feature = "named-link-sets", feature = "key-set-closed"))]
+    #[cfg(feature = "named-link-sets")]
     #[test]
     fn the_open_refuses_a_named_set_whose_row_the_session_has_not() {
         use crate::session::OpenRefused;
@@ -783,7 +744,6 @@ pub(crate) mod tests {
     /// Sessions of the cooperative engine opened from a config that holds a closed key set whose
     /// entities name sets of a table, read back by the doors of `link-set-reads`.
     #[cfg(all(
-        feature = "key-set-closed",
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits",

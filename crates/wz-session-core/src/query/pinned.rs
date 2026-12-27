@@ -391,7 +391,7 @@ impl QueryAsk<'_> {
                     }
                 }),
                 attachment: carried.attachment,
-                source_info: carried.source_info,
+                source_info: carried.source_info.map(crate::sample::SourceInfo::view),
                 plain_value: carried
                     .value
                     .map(|(encoding, payload)| crate::encoding::ValueParts {
@@ -529,7 +529,7 @@ mod tests {
     /// told before its row was written: the one id a call hands the program, as upstream's
     /// dispatch hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
     /// The queryable reached is the second declared, so an id counted from zero or from the first
-    /// is not it. Turned red by a row written with no word to its callback (`write_listener` in
+    /// is not it. Turned red by a row written with no word to its callback (`write_row` in
     /// `session_tables`).
     #[test]
     fn a_pinned_queryables_callback_holds_the_id_its_declaration_returned() {

@@ -10,6 +10,7 @@
 //! makes another. An open that finds a value takes its count in the same step: either it holds the
 //! value and the last session's drop is no longer the last, or it finds none.
 
+use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
@@ -18,7 +19,7 @@ use wz_platform::secret_bytes::SecretBytes;
 
 /// A value the library made of a secret, beside what it was made of, which an open is compared
 /// with to share it.
-pub(crate) struct Made<T> {
+pub struct Made<T> {
     value: T,
     /// What names the value and is no secret: a certificate chain, a pre-shared key's identity.
     public: Vec<u8>,
@@ -37,12 +38,15 @@ impl<T> AsRef<T> for Made<T> {
     }
 }
 
-/// The values the open sessions hold, by what each was made of.
-pub(crate) struct OpenMaterial<T>(Mutex<Vec<Weak<Made<T>>>>);
+/// The values the open sessions hold, by what each was made of; none until the first is asked for,
+/// so a static of it is zero, and a library's file holds none of its bytes.
+pub(crate) struct OpenMaterial<T>(Mutex<Option<OpenValues<T>>>);
+
+type OpenValues<T> = Box<Vec<Weak<Made<T>>>>;
 
 impl<T> OpenMaterial<T> {
     pub(crate) const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
+        Self(Mutex::new(None))
     }
 
     /// The value of `public` and `secret` that a session holds, or else the one `make` makes now;
@@ -54,6 +58,7 @@ impl<T> OpenMaterial<T> {
         make: impl FnOnce() -> Result<T, E>,
     ) -> Result<Arc<Made<T>>, E> {
         let mut held = self.0.lock();
+        let held = held.get_or_insert_default();
         held.retain(|made| made.strong_count() > 0);
         let found = held
             .iter()
@@ -136,7 +141,7 @@ mod tests {
             shared.of(b"chain", &key, || Err("refused")).err(),
             Some("refused")
         );
-        assert!(shared.0.lock().is_empty());
+        assert!(shared.0.lock().as_ref().is_none_or(|held| held.is_empty()));
         let made = shared.of(b"chain", &key, || Ok::<_, Infallible>(7));
         assert!(made.is_ok_and(|made| *(*made).as_ref() == 7));
     }
@@ -214,7 +219,9 @@ mod searches {
             opener.join();
             let held = table.0.lock();
             assert!(
-                held.iter().all(|made| made.strong_count() == 0),
+                held.iter()
+                    .flat_map(|held| held.iter())
+                    .all(|made| made.strong_count() == 0),
                 "a value outlived its last session"
             );
         });
@@ -245,7 +252,9 @@ mod searches {
             drop(again);
             let held = table.0.lock();
             assert!(
-                held.iter().all(|made| made.strong_count() == 0),
+                held.iter()
+                    .flat_map(|held| held.iter())
+                    .all(|made| made.strong_count() == 0),
                 "a value outlived its last session"
             );
         });

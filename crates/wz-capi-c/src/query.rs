@@ -354,11 +354,7 @@ fn flush_one(
                         .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
             #[cfg(all(
@@ -392,11 +388,7 @@ fn flush_one(
                     &keyexpr,
                     ReplyMeta::new()
                         .with_timestamp(timestamp.as_ref())
-                        .with_source_info(
-                            source_info
-                                .as_ref()
-                                .map(wz_session_core::sample::SourceInfo::view),
-                        )
+                        .with_source_info(source_info.as_ref())
                         .with_attachment(attachment.as_deref())
                         .with_qos(express_over(express)),
                 )
@@ -1005,18 +997,15 @@ pub(crate) unsafe fn declare_queryable_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     guarded(|| {
-        if queryable.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        // The gravestone contract, written before any fallible work.
-        unsafe { *queryable = z_owned_queryable_t::null_value() };
-
         // Consume the moved closure FIRST, so every early return below frees the
         // caller's context exactly as upstream does.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CQueryClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_query_t::null_value();
+        let taken = unsafe { CQueryClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, queryable.is_null()) else {
+            return Z_ENULL;
+        };
+        // The gravestone contract, written before any fallible work.
+        unsafe { *queryable = z_owned_queryable_t::null_value() };
         // A refusal returns with the closure adopted above, which is dropped with the frame.
         let links = match links {
             Ok(links) => links,

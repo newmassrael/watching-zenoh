@@ -480,9 +480,12 @@ struct PeerNaming<P: Storage = Profile> {
     >,
     /// The key ids every node of the deployment shares, when the session holds them
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
-    /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
+    /// own space is, by a host whose session owns this side, and in no byte of a face of one
+    /// session's tables, which is lent that session's own with its space at each read.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: <P::OwnHandle as crate::session_tables::Presence>::Table<
+        crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
+    >,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -796,13 +799,13 @@ pub use kept_names::KeptNames;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-mod listed_names;
+mod placed_names;
 #[cfg(all(
     any(feature = "shared-key-ids", feature = "static-key-ids"),
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use listed_names::{KeyLists, ListedNames};
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -3397,7 +3400,7 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 #[cfg(feature = "alloc")]
                 own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
-                shared_key_ids: crate::bounded::ZeroOption::NONE,
+                shared_key_ids: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "static-key-ids")]
                 key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
@@ -3426,6 +3429,15 @@ impl<P: Storage> Default for SubscriberPeer<P> {
 const _: () = assert!(!core::mem::needs_drop::<
     <<crate::bounded::Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<
         SharedOwnMappingSpace,
+    >,
+>());
+
+// Nor a hold of the key ids every node shares: a face is given back with no drop, so a hold it kept
+// would never be let go of.
+#[cfg(all(feature = "shared-key-ids", feature = "storage-profile", not(test)))]
+const _: () = assert!(!core::mem::needs_drop::<
+    <<crate::bounded::Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<
+        crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     >,
 >());
 
@@ -3952,18 +3964,16 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
     /// the peer's space nor ours holds is read in the dictionary, on every plane that resolves
-    /// through `mapping_spaces`. Installed by the engine that opened the session, before
-    /// its link carries anything; a second install replaces the first.
+    /// through `mapping_spaces`. Installed by a host whose session owns its peer's tables, before
+    /// its link carries anything; a second install replaces the first. A face of one session's
+    /// tables is lent the ones that session holds instead
+    /// ([`LocalSubscribers::own_space`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.parts().0.set_shared_key_ids(ids)
-    }
-
-    /// Release the installed dictionary: an id neither declared space holds resolves to
-    /// nothing again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.parts().0.clear_shared_key_ids()
     }
 
     /// [`SubscriberPeer::follow_link`] for this registry's peer.
@@ -4280,18 +4290,16 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
     /// the peer's space nor ours holds is read in the dictionary, on every plane that resolves
-    /// through `mapping_spaces`. Installed by the engine that opened the session, before
-    /// its link carries anything; a second install replaces the first.
+    /// through `mapping_spaces`. Installed by a host whose session owns its peer's tables, before
+    /// its link carries anything; a second install replaces the first. A face of one session's
+    /// tables is lent the ones that session holds instead
+    /// ([`LocalSubscribers::own_space`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.naming.shared_key_ids.set(Some(ids));
-    }
-
-    /// Release the installed dictionary: an id neither declared space holds resolves to
-    /// nothing again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.naming.shared_key_ids.set(None);
     }
 
     /// Read an id neither declared space holds in the build's key table as `event` tells, where
@@ -4703,11 +4711,18 @@ impl<P: Storage> PeerNaming<P> {
         // tables where it is handed them, and refuses it as the relay face does where it is not.
         #[cfg(not(feature = "alloc"))]
         let own = tables;
+        #[cfg(feature = "shared-key-ids")]
+        let shared = <P::OwnHandle as crate::session_tables::Presence>::get(&self.shared_key_ids)
+            .and_then(|ids| ids.as_ref())
+            .or_else(|| {
+                own.as_ref()
+                    .and_then(crate::wireexpr_resolve::OwnSpace::shared)
+            });
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
         #[cfg(feature = "static-key-ids")]
         let spaces = spaces.reading_key_table(self.key_table);
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.shared_key_ids.as_ref() {
+        if let Some(ids) = shared {
             return spaces.with_shared(ids);
         }
         spaces
@@ -6152,14 +6167,11 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.peer.set_shared_key_ids(ids);
-    }
-
-    /// [`SubscriberPeer::clear_shared_key_ids`] for this registry's peer.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.peer.clear_shared_key_ids();
     }
 
     /// [`SubscriberPeer::follow_link`] for this registry's peer.

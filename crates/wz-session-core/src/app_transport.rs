@@ -1382,7 +1382,7 @@ mod tests {
         );
         let left = transport.with(|table| {
             let _ = table.hold_stream(other, None);
-            table.let_go_stream(other, 32)
+            table.let_go_stream(other, 32).0
         });
         assert!(
             !left.is_empty(),

@@ -248,6 +248,18 @@ impl<T> Shared<T> {
         unsafe { claim.written() }
     }
 
+    /// Count the holder promised of this value ([`SharedClaim::promise`]) from here on, in place of
+    /// this one, which goes: the value is written.
+    ///
+    /// # Safety
+    /// `this` is what [`SharedClaim::written`] answered of the claim the promise was made of, and is
+    /// handed here once, with no other holder taken of it.
+    pub unsafe fn keep_promise(this: Self) {
+        let value = this.0.into_raw();
+        // SAFETY: the caller's: the count was held back by the promise and begins once, here.
+        unsafe { HeldAt::<T>::count(value).as_ref().begin() };
+    }
+
     /// The count this value is held by: what a holder that keeps only a pointer to it takes a
     /// count of ([`KeptHold::another_of`]) and gives one back by ([`KeptHold::of`]).
     pub fn kept(this: &Self) -> NonNull<Kept> {
@@ -493,6 +505,26 @@ impl<T> SharedClaim<T> {
         core::mem::forget(self);
         // SAFETY: the head's count of one holder, written with the claim, is handed over once; the
         // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
+        Shared(unsafe { Owed::from_raw(value) })
+    }
+
+    /// The first holder of the value this claim is of, handed out before the value is written: for
+    /// an owner whose own place is written with the claim's and whose value is made later. The value
+    /// has no holder until [`Shared::keep_promise`], so a holder taken while one is left
+    /// ([`Shared::retain_live`], [`SharedWeak::upgrade`]) is refused until then.
+    ///
+    /// # Safety
+    /// Called once, of a claim of a place in counted memory, whose weak holders hold that memory and
+    /// may be taken of the holder at once. The holder is not cloned, dropped or read through until
+    /// the holder [`Self::written`] answers of this claim is handed to [`Shared::keep_promise`];
+    /// only the address it names ([`Shared::as_ptr`]) is read.
+    pub unsafe fn promise(&self) -> Shared<T> {
+        let value = self.value();
+        // SAFETY: the claim's head is written and its count is as it was made, of the holder made
+        // here, which the caller keeps from any use until the count begins.
+        unsafe { HeldAt::<T>::count(value).as_ref().hold_back() };
+        // SAFETY: the one count the head is of is this holder's; `Self::written`'s holder is taken
+        // back by `Shared::keep_promise` and gives none back.
         Shared(unsafe { Owed::from_raw(value) })
     }
 }
@@ -941,6 +973,39 @@ mod tests {
         assert_eq!(drops.get(), 0, "a holder is left");
         drop(held);
         assert_eq!(drops.get(), 1, "dropped once, by the last");
+    }
+
+    /// A holder promised before its value is made is the value's one holder once it is: no holder is
+    /// taken of the value before, by its place or by a weak holder, and the promised one drops it.
+    /// Turned red by a promise that leaves the claim's count standing (`SharedClaim::promise`), or a
+    /// kept promise that counts both holders (the value is never dropped).
+    #[test]
+    fn a_promised_holder_is_the_one_holder_of_its_value_once_it_is_made() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let (memory, hold) = memory_of(given_back_unseen);
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let claim =
+            unsafe { SharedClaim::<Counted<'_>>::placed(NonNull::from(&mut room).cast(), &hold) };
+        // SAFETY: promised once, and the holder is used below only once the promise is kept.
+        let promised = unsafe { claim.promise() };
+        let weak = Shared::downgrade(&promised);
+        assert!(weak.upgrade().is_none(), "nothing to hold yet");
+        // SAFETY: the room stands for the whole test, and the value's head lies in it.
+        assert!(unsafe { Shared::retain_live(Shared::as_ptr(&promised)) }.is_none());
+        // SAFETY: the claim's place, written whole once.
+        unsafe { claim.value().as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above, and the promise made of the claim is kept once.
+        unsafe { Shared::keep_promise(claim.written()) };
+        assert_eq!(Shared::holders(&promised), 1, "the promised one alone");
+        drop(weak.upgrade().expect("CONTROL: a holder is left"));
+        assert_eq!(drops.get(), 0);
+        drop(promised);
+        assert_eq!(drops.get(), 1, "dropped once, by the promised holder");
+        assert!(weak.upgrade().is_none());
+        drop((weak, hold));
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
     }
 
     /// Counted in `NOTED_DROPS` when dropped, whatever bytes it lies in: it has none.

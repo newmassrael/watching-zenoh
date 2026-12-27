@@ -82,7 +82,7 @@ use crate::abi::{
     z_closure_drop_callback_t, z_loaned_session_t, z_moved_string_t, z_owned_string_array_t,
     z_owned_string_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, CClosure};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{watch_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
@@ -496,7 +496,7 @@ macro_rules! define_event_closure {
             pub(crate) _this: $Owned,
         }
 
-        $crate::abi::owned_type!(closure $Owned, $Moved);
+        $crate::abi::owned_type!(closure $Owned, $Moved, $Callback);
 
         impl $Owned {
             /// The gravestone: no context, no callbacks.
@@ -506,24 +506,6 @@ macro_rules! define_event_closure {
                     context: std::ptr::null_mut(),
                     call: None,
                     drop: None,
-                }
-            }
-
-            /// Take this closure's parts, leaving a gravestone behind — the
-            /// move semantics every `z_moved_*` argument has.
-            #[inline]
-            fn take(&mut self) -> Self {
-                std::mem::replace(self, Self::null_value())
-            }
-
-            /// Run this closure's C `drop(context)`, once.
-            #[inline]
-            fn run_drop(&mut self) {
-                let taken = self.take();
-                if let Some(drop) = taken.drop {
-                    // SAFETY: the C side installed both; running `drop` with the
-                    // context it was installed with is the contract.
-                    unsafe { drop(taken.context) };
                 }
             }
         }
@@ -569,14 +551,16 @@ define_event_closure!(
 /// They run only where the engine tells its faces, and each call goes through
 /// the closure's own lock, so there is no concurrent invocation for the C side
 /// to have to synchronise, whichever thread the engine tells them from.
-struct EventClosure<T> {
-    closure: wz_host_sync::Mutex<T>,
+///
+/// It owns what the closure's C `drop(context)` lets go of, which runs once no watch can call it.
+struct EventClosure<C> {
+    closure: wz_host_sync::Mutex<CClosure<C>>,
     held: HeldTransitions,
 }
 
-impl<T> EventClosure<T> {
+impl<C> EventClosure<C> {
     /// `closure`, holding what its watch is told until [`Self::finish_history`] when `history`.
-    fn new(closure: T, history: bool) -> Self {
+    fn new(closure: CClosure<C>, history: bool) -> Self {
         Self {
             closure: wz_host_sync::Mutex::new(closure),
             held: HeldTransitions::new(history),
@@ -610,7 +594,7 @@ impl<T> EventClosure<T> {
 ///
 /// Not generic over the closure, so the hold is compiled once for every listener kind rather
 /// than once per closure type. Measured on one machine, capic-client: the hold written inside
-/// `EventClosure<T>` cost 4,608 bytes of text, and 3,320 once moved here.
+/// `EventClosure` cost 4,608 bytes of text, and 3,320 once moved here.
 struct HeldTransitions(
     wz_host_sync::Mutex<Option<std::collections::VecDeque<(FaceEventKind, FaceSnapshot)>>>,
 );
@@ -648,9 +632,9 @@ impl HeldTransitions {
 }
 
 // SAFETY: as stated on `EventClosure` — a single invoking role.
-unsafe impl<T> Send for EventClosure<T> {}
+unsafe impl<C> Send for EventClosure<C> {}
 // SAFETY: as above.
-unsafe impl<T> Sync for EventClosure<T> {}
+unsafe impl<C> Sync for EventClosure<C> {}
 
 // ---------------------------------------------------------------------------
 // Listener state
@@ -714,14 +698,10 @@ type TransportFilter = Option<([u8; 16], bool)>;
 /// `moved` must be null or a valid moved transport.
 #[inline]
 unsafe fn take_transport_filter(moved: *mut z_moved_transport_t) -> TransportFilter {
-    if moved.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract. The transport is a VALUE, so "taking
-    // ownership" is reading it and gravestoning the source — there is nothing to
-    // free, which is exactly why `z_transport_drop` is also a no-op.
-    let taken =
-        unsafe { std::mem::replace(&mut (*moved)._this, z_owned_transport_t::null_value()) };
+    // The transport is a VALUE, so "taking ownership" is reading it and gravestoning the source:
+    // there is nothing to free, which is exactly why `z_transport_drop` is also a no-op.
+    // SAFETY: the caller's contract.
+    let taken = unsafe { crate::abi::take(moved) }?;
     taken
         .is_live()
         .then_some((taken.zid, taken.is_multicast != 0))
@@ -1975,7 +1955,7 @@ pub unsafe extern "C" fn z_closure_transport_event_call(
 /// calls `z_link_clone` or `z_link_event_take_from_loaned`, and one that does
 /// not costs nothing.
 fn deliver_link_event(
-    closure: &EventClosure<z_owned_closure_link_event_t>,
+    closure: &EventClosure<z_closure_link_event_callback_t>,
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
@@ -1987,7 +1967,7 @@ fn deliver_link_event(
         return;
     }
     let held = closure.closure.lock();
-    let Some(call) = held.call else {
+    let Some(call) = held.callback() else {
         return;
     };
     for link in &snapshot.links {
@@ -2003,7 +1983,7 @@ fn deliver_link_event(
         unsafe {
             call(
                 (&mut event as *mut z_owned_link_event_t).cast(),
-                held.context,
+                held.context(),
             )
         };
         let mut moved = z_moved_link_event_t { _this: event };
@@ -2014,12 +1994,12 @@ fn deliver_link_event(
 
 /// Build the loaned transport event a C callback is handed, run it, and free it.
 fn deliver_transport_event(
-    closure: &EventClosure<z_owned_closure_transport_event_t>,
+    closure: &EventClosure<z_closure_transport_event_callback_t>,
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
     let held = closure.closure.lock();
-    let Some(call) = held.call else {
+    let Some(call) = held.callback() else {
         return;
     };
     let mut event = z_owned_transport_event_t {
@@ -2032,7 +2012,7 @@ fn deliver_transport_event(
     unsafe {
         call(
             (&mut event as *mut z_owned_transport_event_t).cast(),
-            held.context,
+            held.context(),
         )
     };
 }
@@ -2099,40 +2079,58 @@ pub unsafe extern "C" fn z_info_links_options_default(this_: *mut z_info_links_o
 /// The defaults [`z_info_links_options_default`] writes: any transport.
 const INFO_LINKS_DEFAULTS: Defaults = defaults!(z_info_links_options_t);
 
+/// What a link-events listener is declared with, taken from the caller before the door reads
+/// anything it may refuse: the closure, the transport the options restrict it to, and whether
+/// they ask for the history.
+struct LinkListenerAsk {
+    closure: Option<CClosure<z_closure_link_event_callback_t>>,
+    filter: TransportFilter,
+    history: bool,
+}
+
+impl LinkListenerAsk {
+    /// # Safety
+    /// As [`z_declare_link_events_listener`]'s `callback` and `options`.
+    unsafe fn take(
+        callback: *mut z_moved_closure_link_event_t,
+        options: *mut z_link_events_listener_options_t,
+    ) -> Self {
+        // SAFETY: the caller's contract.
+        let closure = unsafe { CClosure::take(callback) };
+        // SAFETY: the caller's contract.
+        let (history, filter) = match unsafe { options.as_ref() } {
+            None => (false, None),
+            // SAFETY: the caller's contract.
+            Some(opts) => (opts.history, unsafe {
+                take_transport_filter(opts.transport)
+            }),
+        };
+        Self {
+            closure,
+            filter,
+            history,
+        }
+    }
+}
+
 /// Install a link-events listener, shared by the owned and background forms.
 ///
 /// # Safety
-/// As the two public wrappers.
+/// `session` as for the two public wrappers.
 unsafe fn declare_link_listener(
     session: *const z_loaned_session_t,
-    callback: *mut z_moved_closure_link_event_t,
-    options: *mut z_link_events_listener_options_t,
+    ask: LinkListenerAsk,
 ) -> Result<Handle, ZResult> {
-    if callback.is_null() {
-        return Err(Z_ENULL);
-    }
-    // The callback is TAKEN whatever happens next: upstream's `z_moved_*`
-    // contract is that the callee owns it, and a failure path that left it
-    // behind would leak the C context on every rejected declare.
+    let LinkListenerAsk {
+        closure,
+        filter,
+        history,
+    } = ask;
     // SAFETY: the caller's contract.
-    let taken = unsafe { (*callback)._this.take() };
-    let Some(held) = (unsafe { session_handle(session) }) else {
-        let mut held = taken;
-        held.run_drop();
+    let (Some(closure), Some(held)) = (closure, unsafe { session_handle(session) }) else {
         return Err(Z_ENULL);
     };
-    let (history, filter) = if options.is_null() {
-        (false, None)
-    } else {
-        // SAFETY: the caller's contract.
-        let opts = unsafe { &mut *options };
-        // Taking the filter gravestones it, honouring the "ownership is taken"
-        // upstream documents on the field.
-        (opts.history, unsafe {
-            take_transport_filter(opts.transport)
-        })
-    };
-    let closure = Arc::new(EventClosure::new(taken, history));
+    let closure = Arc::new(EventClosure::new(closure, history));
     let engine = held.engine();
     let sink = closure.clone();
     // A group member's arrival and departure are TRANSPORT events alone: zenoh's multicast
@@ -2181,13 +2179,15 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
     options: *mut z_link_events_listener_options_t,
 ) -> ZResult {
     guarded(|| {
+        // SAFETY: the caller's contract.
+        let ask = unsafe { LinkListenerAsk::take(callback, options) };
         if listener.is_null() {
             return Z_ENULL;
         }
         // SAFETY: the caller's contract.
         unsafe { *listener = z_owned_link_events_listener_t::null_value() };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_link_listener(session, callback, options) } {
+        match unsafe { declare_link_listener(session, ask) } {
             Ok(handle) => {
                 // SAFETY: the caller's contract.
                 unsafe { *listener = z_owned_link_events_listener_t::from_handle(handle) };
@@ -2215,7 +2215,9 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_link_listener(session, callback, options) } {
+        let ask = unsafe { LinkListenerAsk::take(callback, options) };
+        // SAFETY: the caller's contract, delegated.
+        match unsafe { declare_link_listener(session, ask) } {
             Ok(handle) => {
                 // The `Box<ListenerState>` behind it stays leaked, which is what
                 // "background" means: `ListenerState::drop` is the only thing
@@ -2229,28 +2231,22 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 }
 
 /// Install a transport-events listener, shared by the owned and background
-/// forms.
+/// forms, over the closure each has taken.
 ///
 /// # Safety
-/// As the two public wrappers.
+/// `session` and `options` as for the two public wrappers.
 unsafe fn declare_transport_listener(
     session: *const z_loaned_session_t,
-    callback: *mut z_moved_closure_transport_event_t,
+    closure: Option<CClosure<z_closure_transport_event_callback_t>>,
     options: *const z_transport_events_listener_options_t,
 ) -> Result<Handle, ZResult> {
-    if callback.is_null() {
-        return Err(Z_ENULL);
-    }
-    // SAFETY: the caller's contract — taken unconditionally, as above.
-    let taken = unsafe { (*callback)._this.take() };
-    let Some(held) = (unsafe { session_handle(session) }) else {
-        let mut held = taken;
-        held.run_drop();
+    // SAFETY: the caller's contract.
+    let (Some(closure), Some(held)) = (closure, unsafe { session_handle(session) }) else {
         return Err(Z_ENULL);
     };
     // SAFETY: the caller's contract.
     let history = !options.is_null() && unsafe { (*options).history };
-    let closure = Arc::new(EventClosure::new(taken, history));
+    let closure = Arc::new(EventClosure::new(closure, history));
     let engine = held.engine();
     let sink = closure.clone();
     // Installed BEFORE the transports are read, as upstream installs a listener and then reports
@@ -2314,13 +2310,15 @@ pub unsafe extern "C" fn z_declare_transport_events_listener(
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
     guarded(|| {
+        // SAFETY: the caller's contract.
+        let closure = unsafe { CClosure::take(callback) };
         if listener.is_null() {
             return Z_ENULL;
         }
         // SAFETY: the caller's contract.
         unsafe { *listener = z_owned_transport_events_listener_t::null_value() };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_transport_listener(session, callback, options) } {
+        match unsafe { declare_transport_listener(session, closure, options) } {
             Ok(handle) => {
                 // SAFETY: the caller's contract.
                 unsafe { *listener = z_owned_transport_events_listener_t::from_handle(handle) };
@@ -2343,8 +2341,10 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
     options: *const z_transport_events_listener_options_t,
 ) -> ZResult {
     guarded(|| {
+        // SAFETY: the caller's contract.
+        let closure = unsafe { CClosure::take(callback) };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_transport_listener(session, callback, options) } {
+        match unsafe { declare_transport_listener(session, closure, options) } {
             Ok(handle) => {
                 // The `Box<ListenerState>` behind it stays leaked, which is what
                 // "background" means: `ListenerState::drop` is the only thing
@@ -2443,15 +2443,9 @@ pub unsafe extern "C" fn z_undeclare_link_events_listener(
     this_: *mut z_moved_link_events_listener_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                z_owned_link_events_listener_t::null_value(),
-            )
+        let Some(taken) = (unsafe { crate::abi::take(this_) }) else {
+            return Z_ENULL;
         };
         if taken.handle.is_null() {
             // An already-undeclared listener is not a live one, and saying so is
@@ -2474,15 +2468,9 @@ pub unsafe extern "C" fn z_undeclare_transport_events_listener(
     this_: *mut z_moved_transport_events_listener_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract.
-        let taken = unsafe {
-            std::mem::replace(
-                &mut (*this_)._this,
-                z_owned_transport_events_listener_t::null_value(),
-            )
+        let Some(taken) = (unsafe { crate::abi::take(this_) }) else {
+            return Z_ENULL;
         };
         if taken.handle.is_null() {
             return Z_EINVAL;
@@ -2577,42 +2565,41 @@ pub unsafe extern "C" fn z_info_links(
     options: *mut z_info_links_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
+        // Dropped with the frame, whichever way it returns.
         // SAFETY: the caller's contract.
-        let mut held = unsafe { (*callback)._this.take() };
+        let closure = unsafe { CClosure::take(callback) };
         let filter = if options.is_null() {
             None
         } else {
             // SAFETY: the caller's contract.
             unsafe { take_transport_filter((*options).transport) }
         };
-        let rc = match unsafe { session_handle(session) } {
-            Some(handle) => {
-                if let Some(call) = held.call {
-                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
-                        if !passes(filter, &snapshot) {
-                            continue;
-                        }
-                        for link in &snapshot.links {
-                            let mut owned = owned_link(LinkState::from_snapshot(link, &snapshot));
-                            // SAFETY: a live owned link this frame built.
-                            unsafe {
-                                call((&mut owned as *mut z_owned_link_t).cast(), held.context)
-                            };
-                            let mut moved = z_moved_link_t { _this: owned };
-                            // SAFETY: dropped exactly once.
-                            unsafe { z_link_drop(&mut moved) };
-                        }
-                    }
-                }
-                Z_OK
-            }
-            None => Z_ENULL,
+        // SAFETY: the caller's contract.
+        let (Some(closure), Some(handle)) = (closure, unsafe { session_handle(session) }) else {
+            return Z_ENULL;
         };
-        held.run_drop();
-        rc
+        let Some(call) = closure.callback() else {
+            return Z_OK;
+        };
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
+            if !passes(filter, &snapshot) {
+                continue;
+            }
+            for link in &snapshot.links {
+                let mut owned = owned_link(LinkState::from_snapshot(link, &snapshot));
+                // SAFETY: a live owned link this frame built.
+                unsafe {
+                    call(
+                        (&mut owned as *mut z_owned_link_t).cast(),
+                        closure.context(),
+                    )
+                };
+                let mut moved = z_moved_link_t { _this: owned };
+                // SAFETY: dropped exactly once.
+                unsafe { z_link_drop(&mut moved) };
+            }
+        }
+        Z_OK
     })
 }
 
@@ -2626,31 +2613,27 @@ pub unsafe extern "C" fn z_info_transports(
     callback: *mut z_moved_closure_transport_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
+        // Dropped with the frame, whichever way it returns.
         // SAFETY: the caller's contract.
-        let mut held = unsafe { (*callback)._this.take() };
-        let rc = match unsafe { session_handle(session) } {
-            Some(handle) => {
-                if let Some(call) = held.call {
-                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
-                        let mut owned = z_owned_transport_t::from_snapshot(&snapshot);
-                        // SAFETY: a live owned transport this frame built.
-                        unsafe {
-                            call(
-                                (&mut owned as *mut z_owned_transport_t).cast(),
-                                held.context,
-                            )
-                        };
-                    }
-                }
-                Z_OK
-            }
-            None => Z_ENULL,
+        let closure = unsafe { CClosure::take(callback) };
+        // SAFETY: the caller's contract.
+        let (Some(closure), Some(handle)) = (closure, unsafe { session_handle(session) }) else {
+            return Z_ENULL;
         };
-        held.run_drop();
-        rc
+        let Some(call) = closure.callback() else {
+            return Z_OK;
+        };
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
+            let mut owned = z_owned_transport_t::from_snapshot(&snapshot);
+            // SAFETY: a live owned transport this frame built.
+            unsafe {
+                call(
+                    (&mut owned as *mut z_owned_transport_t).cast(),
+                    closure.context(),
+                )
+            };
+        }
+        Z_OK
     })
 }
 
@@ -3309,12 +3292,8 @@ mod tests {
                 closed_whole: false,
             }
         }
-        fn closure() -> z_owned_closure_transport_event_t {
-            z_owned_closure_transport_event_t {
-                context: std::ptr::null_mut(),
-                call: Some(record),
-                drop: None,
-            }
+        fn closure() -> CClosure<z_closure_transport_event_callback_t> {
+            CClosure::new(std::ptr::null_mut(), Some(record), None)
         }
         let up = kind_of(FaceEventKind::Up) as u8;
         let down = kind_of(FaceEventKind::Down) as u8;
@@ -3373,14 +3352,8 @@ mod tests {
             links: wz_session_core::face::FaceLinks::one(link),
             closed_whole: false,
         };
-        let listener = EventClosure::new(
-            z_owned_closure_link_event_t {
-                context: std::ptr::null_mut(),
-                call: Some(record),
-                drop: None,
-            },
-            false,
-        );
+        let call: z_closure_link_event_callback_t = Some(record);
+        let listener = EventClosure::new(CClosure::new(std::ptr::null_mut(), call, None), false);
         deliver_link_event(&listener, FaceEventKind::Down, &face);
         assert_eq!(TOLD.load(Ordering::SeqCst), 1, "a lost link is told");
         face.closed_whole = true;

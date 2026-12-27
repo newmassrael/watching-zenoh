@@ -102,7 +102,7 @@ fn open_on_sets(sim: &Sim) -> crate::EngineHold<IpEngine> {
 /// so is it in the replay the face is told when its link comes up again; its retraction is told
 /// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
 /// and retracted on the face. Turned red by a declaration, a replay or a retraction that the one
-/// writer of what a face is owed tells a face its set does not admit (`write_owed`'s link).
+/// writer of what a face is owed tells a face its set does not admit (`OwedWalk`'s face).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {
@@ -2224,7 +2224,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
 /// face is up, and none of a token the set keeps off every face. A session that tells itself its own
 /// tokens tells its subscriber each, whatever its set. The CONTROL is the token on every link, told,
 /// replayed and retracted on the face. Turned red by a declaration, a replay or a retraction told to
-/// a face its set does not admit (`write_owed`'s link), or a state that reads the face past the set
+/// a face its set does not admit (`OwedWalk`'s face), or a state that reads the face past the set
 /// (`Session::token_state_in`).
 #[cfg(all(feature = "link-sets", feature = "liveliness"))]
 #[test]
@@ -2240,7 +2240,7 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
                 redial_ms: core::num::NonZeroU64::new(50),
                 open_timeout_ms: 300,
                 #[cfg(feature = "liveliness-to-self")]
-                liveliness_to_self: Some(crate::LivelinessToSelf),
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
                 ..config
             }),
             sets_policy(),
@@ -2355,7 +2355,7 @@ fn a_token_on_a_set_is_told_replayed_and_retracted_on_the_faces_of_its_set() {
 /// A liveliness subscriber on a set asks the dial role's face for its tokens only when the set names
 /// slot 0, and so does its replay to the face that comes up again. The CONTROL is the subscriber on
 /// every link, which asks after the others and is asked for again. Turned red by an Interest told to
-/// a face its set does not admit (`write_owed`'s link), whose Interest the router is sent first.
+/// a face its set does not admit (`OwedWalk`'s face), whose Interest the router is sent first.
 #[cfg(all(feature = "link-sets", feature = "liveliness"))]
 #[test]
 fn a_liveliness_subscriber_on_a_set_asks_the_faces_of_its_set_alone() {

@@ -25,19 +25,20 @@ use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::arena::ArenaMemory;
+use crate::arena::AnyMemory;
 use core::alloc::Layout;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
-use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy, Shared};
+use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
-use super::shared::OpenMaterial;
+use super::shared::{Made, OpenMaterial};
 use super::{HostChannel, HostTlsError};
 
 /// The bytes the library's allocations come from on a host. The memory is zeroed and so reserved
@@ -91,7 +92,7 @@ pub enum ArenaSource {
         len: NonZeroUsize,
     },
     /// A memory asked for [`HOST_ARENA`] bytes at the start.
-    Asked(&'static dyn ArenaMemory),
+    Asked(AnyMemory),
 }
 
 // SAFETY: a region is the program's to hand over (`place_arena`'s contract) and is reached only
@@ -123,7 +124,9 @@ enum AtStart {
     Left,
 }
 
-/// Where the library starts, and whether it has.
+/// Where the library starts, and whether it has. Its tag is a byte of its own, zero for nothing
+/// placed, so the process's one is zero before it starts, and a library's file holds none of it.
+#[repr(u8)]
 enum ArenaState {
     /// Nothing placed: the first start takes [`HOST_ARENA`] bytes of the heap.
     Heap,
@@ -316,6 +319,18 @@ fn unix_now() -> Option<i64> {
     i64::try_from(secs).ok()
 }
 
+/// A session's values kept beside what each was made of ([`Made`]), which an open is compared with
+/// to share them.
+pub enum OfMaterial {}
+
+impl Keeps for OfMaterial {
+    type In<T: Keepable> = Made<T>;
+
+    fn value<T: Keepable>(kept: &Made<T>) -> &T {
+        kept.as_ref()
+    }
+}
+
 /// The channel of Mbed TLS: its library started on its arena, its identities and roots made once
 /// for each distinct PEM, and the time of each dial and accept stated to the roots.
 pub struct MbedTls;
@@ -323,9 +338,9 @@ pub struct MbedTls;
 impl HostChannel for MbedTls {
     type Error = TlsError;
     type Material = Infallible;
-    type Identity = Shared<Identity>;
+    type Identity = Arc<Made<Identity>>;
     type Roots = Trust;
-    type Policy = MbedPolicy;
+    type Policy = MbedPolicy<OfMaterial>;
 
     fn start() -> Result<(), TlsError> {
         ARENA.started(channel::start)
@@ -334,7 +349,7 @@ impl HostChannel for MbedTls {
     fn identity(
         chain: &[u8],
         key: &SecretBytes,
-    ) -> Result<Shared<Identity>, HostTlsError<TlsError>> {
+    ) -> Result<Arc<Made<Identity>>, HostTlsError<TlsError>> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
         let made = OPEN.of(chain, key, || identity_of(chain, key))?;
         Ok(made)
@@ -343,8 +358,14 @@ impl HostChannel for MbedTls {
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
     fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
         type Entry = (Vec<u8>, &'static Kept<Trust>);
-        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        // None until the first, so the library's file holds none of its bytes.
+        #[allow(
+            clippy::box_collection,
+            reason = "an absent box is zero, and an empty or absent vector is not"
+        )]
+        static MADE: Mutex<Option<Box<Vec<Entry>>>> = Mutex::new(None);
         let mut made = MADE.lock();
+        let made = made.get_or_insert_default();
         if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
             return Ok(&kept.0);
         }
@@ -360,11 +381,11 @@ impl HostChannel for MbedTls {
     }
 
     fn chain(
-        identity: Option<Shared<Identity>>,
+        identity: Option<Arc<Made<Identity>>>,
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
         Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
@@ -375,7 +396,10 @@ impl HostChannel for MbedTls {
 
     /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+    fn psk(
+        key: &SecretBytes,
+        identity: &[u8],
+    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
         let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
         Ok(MbedPolicy::psk_counted(made))
@@ -405,6 +429,7 @@ impl HostChannel for MbedTls {
 
 #[cfg(test)]
 mod tests {
+    use crate::arena::ArenaMemory;
     use core::cell::Cell;
 
     use super::*;
@@ -419,6 +444,16 @@ mod tests {
 
         assert_eq!(TlsPsk::KEY_MAX, channel::PSK_KEY_MAX);
         assert_eq!(TlsPsk::IDENTITY_MAX, channel::PSK_IDENTITY_MAX);
+    }
+
+    /// The state the process's arena starts in has a tag of zero, so the arena takes no bytes of a
+    /// library's file. Turned red by a state declared before it, or by a tag the compiler chooses.
+    #[test]
+    fn the_arena_starts_with_a_tag_of_zero() {
+        let state = ArenaState::Heap;
+        // SAFETY: the state is `repr(u8)`, so its first byte is its tag, which is always written.
+        let tag = unsafe { NonNull::from(&state).cast::<u8>().read() };
+        assert_eq!(tag, 0);
     }
 
     /// Memory a test places, leaked so that a start on it may keep it.
@@ -477,7 +512,10 @@ mod tests {
         use core::sync::atomic::Ordering;
         let arena = Arena::new();
         let memory = asked(true);
-        assert_eq!(arena.provide(Some(ArenaSource::Asked(memory))), Ok(()));
+        assert_eq!(
+            arena.provide(Some(ArenaSource::Asked(AnyMemory::of(memory)))),
+            Ok(())
+        );
         let seen = Cell::new(None);
         assert_eq!(
             arena.started(recording(&seen, Ok(()))),
@@ -492,7 +530,10 @@ mod tests {
 
         let left = Arena::new();
         let memory = asked(false);
-        assert_eq!(left.provide(Some(ArenaSource::Asked(memory))), Ok(()));
+        assert_eq!(
+            left.provide(Some(ArenaSource::Asked(AnyMemory::of(memory)))),
+            Ok(())
+        );
         let own = left.started(recording(&Cell::new(None), Err(TlsError::State)));
         assert_eq!(
             own,

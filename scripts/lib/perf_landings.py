@@ -129,6 +129,7 @@ register cannot be used; 3 a board's newest landing, or a cell of the counts, co
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import contextlib
 import fcntl
@@ -178,7 +179,7 @@ OPEN_DEBT_SOURCE = "open-debt register"
 #: The tables of held rows a board's own gate judges, each row `{"held": ..., "debt": ...}` (perf_matrix.py,
 #: mcu_speed.py, ap_matrix.py), the engine swaps' table, and the debt a row names before it is filed.
 HELD_TABLES = ("wz-pico-perf-ceiling/2", "wz-pico-perf-ceiling-mcu/1", "wz-ap-superiority/1")
-SWAP_TABLE = "wz-engine-swap-perf/2"
+SWAP_TABLE = "wz-engine-swap-perf/3"
 UNFILED_DEBT = "debt-TBD"
 SCHEMA = "wz-perf-landings/1"
 RECEIPT_SCHEMA = "wz-perf-landing-reading/1"
@@ -213,7 +214,7 @@ RISEN = "target/pico-compare/{}.tsv"
 #: The most characters of a unit's last line, which bx keeps with a verdict and the queue's table shows.
 SAID_MOST = turns.gate_turn.SAID_CHARS
 #: The most functions that sentence names of a cell, and what of a function's path is not its own name.
-MOST_SAID = 4
+MOST_SAID = 8
 _GENERICS = re.compile(r"<[^<>]*>")
 _OWN_NAME = re.compile(r"(?!h[0-9a-f]{16}$)[A-Za-z_]\w*")
 #: How many functions of a cell that rose a unit names.
@@ -583,28 +584,6 @@ def read_ap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
     return digest({"schema": doc["schema"]}), ratio_rows(ap_matrix.readings(doc["cells"]))
 
 
-def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
-    """An engine swap's cells as its run printed them (`engine_swap_perf_gate.py --cells-of-run`, or the router's
-    engine_swap.json): each `<swap>/<cell>` the cost of the cooperative engine over the tokio engine, a figure better
-    higher read as tokio over coop, so below 1 is the cooperative engine ahead. A cell the run could not read has its
-    reason."""
-    doc = json_in_log(log, lambda d: isinstance(d.get("swaps"), dict) and "run" in d)
-    rows: dict[str, Row] = {}
-    for swap, cells in doc["swaps"].items():
-        for cell, got in cells.items():
-            interval = got.get("interval")
-            if got.get("ratio") is None or not interval:
-                rows[f"{swap}/{cell}"] = Row("too-few", why="the run read no interval")
-                continue
-            lo, hi, point = float(interval[0]), float(interval[1]), float(got["ratio"])
-            if got.get("better") == "higher":
-                lo, hi, point = 1 / hi, 1 / lo, 1 / point
-            rows[f"{swap}/{cell}"] = Row(RATIO, point, lo, hi)
-    for cell, why in (doc.get("not_measured") or {}).items():
-        rows.setdefault(f"not-measured/{cell}", Row("too-few", why=str(why)))
-    return digest({"kind": "engine-swap"}), rows
-
-
 #: Where a parity run of the zenoh-c family leaves its files (pico-compare.sh parity, `bench_keep_last`).
 PARITY_C_LAST = "target/pico-compare/last/parity-c"
 #: The cells of a parity run that are one figure of a build and not of its boots: sizes, which the size gate
@@ -672,8 +651,9 @@ WINDOWS_BUILT_FROM = ("scripts/lib/pico_windows_package.py",)
 #: The command that makes the plans the two packages of such a run are laid out by, on a Linux machine.
 WINDOWS_PLANS = "pico-windows-plans"
 
-#: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
-ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
+#: The tables of held rows no board reads whose short rows name owners all the same: the engine swaps', whose
+#: gate (scripts/lib/engine_swap_perf_gate.py) judges what is left of them.
+OWNED_TABLES = ("deploy/engine_swap_perf.json",)
 BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("pico-ir", COUNT, COUNTS_SET, None, opcount_ratchet.FILES, sampled=False, judged_after=True),
     Board("pico-linux", RATIO, "perf-pair", None, PERF_MATRIX_INSTRUMENT, sampled=True, timeout="8h",
@@ -695,9 +675,6 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("c", RATIO, "pico-parity-c", read_parity,
           ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/host-bench/rtt_clock.c",
            "scripts/lib/kit_compare.py"), sampled=True, timeout="12h", artifacts=(PARITY_C_LAST,)),
-    Board("rust-engines", RATIO, "fanin-engines", read_swap,
-          ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
-           "scripts/lib/kit_compare.py"), sampled=True, artifacts=(FANIN_LAST,), goals=ENGINE_SWAP_GOALS),
     Board("rust-stock", RATIO, "fanin-stock", read_fanin_stock,
           ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/kit_compare.py",
            "scripts/lib/upstream_feature_census.py"), sampled=True, artifacts=(FANIN_LAST,)),
@@ -1521,20 +1498,52 @@ def by_function(key: str, moves: dict[str, tuple[float, float]]) -> list[str]:
     return out + ([f"{key} {rest:+10.1f}  in the {len(order) - FUNCTIONS_NAMED} others"] if len(order) > FUNCTIONS_NAMED else [])
 
 
+def own_path(name: str) -> tuple[str, ...]:
+    """The path of a demangled function with no type argument in it: `a::B::f` of `<a::B<c::D<e::F>> as g::H>::f`. What is
+    made of one function by its type arguments has one path, however deep they go."""
+    # The arrow of a function's type closes no argument list.
+    bare = name.replace("->", "")
+    # The front of a method's name says the type it is of, which is a part of the path and no argument.
+    if bare.startswith("<"):
+        depth = itertools.accumulate({"<": 1, ">": -1}.get(char, 0) for char in bare)
+        end = next((at for at, open_lists in enumerate(depth) if open_lists == 0), None)
+        if end is not None:
+            bare = f"{own_type(bare[1:end])}{bare[end + 1:]}"
+    parts = tuple(part for part in without_arguments(bare).split("::") if _OWN_NAME.fullmatch(part))
+    return parts or (name,)
+
+
+def without_arguments(name: str) -> str:
+    """`name` with its argument lists gone, from the innermost out."""
+    while (less := _GENERICS.sub("", name)) != name:
+        name = less
+    return name
+
+
+def own_type(said: str) -> str:
+    """The type of `<said>::method`, without the trait it is seen as."""
+    return without_arguments(said).partition(" as ")[0]
+
+
 def moved_most(moves: dict[str, tuple[float, float]], most: int = MOST_SAID) -> str:
-    """The `most` functions a cell moved most by, for its one sentence: each by its own name, and the others' sum. A cell's rise is no
-    landing's where the functions that wait are all that rose, and the queue keeps of a red unit its last line alone."""
-    sums: dict[str, float] = {}
+    """The `most` functions a cell moved most by, for its one sentence: each by its own name, with as much of its path before
+    it as tells it from another of that name, and the others' sum. A cell's rise is no landing's where the functions that
+    wait are all that rose, and the queue keeps of a red unit its last line alone."""
+    sums: dict[tuple[str, ...], float] = {}
     for name, (was, now) in moves.items():
-        parts = [part for part in _GENERICS.sub("", name).split("::") if _OWN_NAME.fullmatch(part)]
-        own = parts[-1] if parts else name
-        sums[own] = sums.get(own, 0.0) + now - was
-    order = sorted((own for own, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda own: (-abs(sums[own]), own))
+        path = own_path(name)
+        sums[path] = sums.get(path, 0.0) + now - was
+    order = sorted((path for path, by in sums.items() if abs(by) >= opcount_waits.LEAST_OWN), key=lambda path: (-abs(sums[path]), path[::-1]))
     if not order:
         return " (no count by function)"
-    named = [f"{own} {sums[own]:+.1f}" for own in order[:most]]
+    shared = collections.Counter(path[at:] for path in order for at in range(len(path)))
+
+    def told(path: tuple[str, ...]) -> str:
+        return "::".join(next((path[at:] for at in range(len(path) - 1, -1, -1) if shared[path[at:]] == 1), path))
+
+    named = [f"{told(path)} {sums[path]:+.1f}" for path in order[:most]]
     rest = order[most:]
-    return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[own] for own in rest):+.1f}'] if rest else []))})"
+    return f" ({', '.join(named + ([f'{len(rest)} others {sum(sums[path] for path in rest):+.1f}'] if rest else []))})"
 
 
 def landing_said(root: Path, landing: str, paths: tuple[str, ...]) -> str:
@@ -1918,8 +1927,8 @@ def check(root: Path) -> list[str]:
     """The committed register reads, every board's command is declared in bx.toml unless the board names its
     gap (a paired board's check set, with the units `--pair-units` prints), each board reads one commit's run or
     a pair's, every instrument file of a board is in the tree, every board's goals are, the goals file reads
-    (`parse_goals`), and every row of a board's own table that falls short of a WIN names an owner of
-    `owners_of` (`owner_findings`)."""
+    (`parse_goals`), and every row of a board's own table, or of OWNED_TABLES, that falls short of a WIN names
+    an owner of `owners_of` (`owner_findings`)."""
     _, found = parse_register((root / REGISTER).read_text(encoding="utf-8"))
     text = (root / "bx.toml").read_text(encoding="utf-8")
     declared, sets = bx_commands(text), bx_checks(text)
@@ -1929,7 +1938,7 @@ def check(root: Path) -> list[str]:
         return [*found, f"the owners cannot be read ({SIZE_REGISTER}, {STORE}): {why}"]
     _, said = parse_goals((root / GOALS).read_text(encoding="utf-8"), owners)
     found += [f"{GOALS}: {line}" for line in said]
-    for name in sorted({board.goals for board in BOARDS.values()} - {GOALS}):
+    for name in sorted({*OWNED_TABLES, *(board.goals for board in BOARDS.values())} - {GOALS}):
         if (root / name).is_file():
             found += owner_findings(name, (root / name).read_text(encoding="utf-8"), owners)
     try:
@@ -2122,11 +2131,25 @@ def counts_selftest(expect: Callable[..., None]) -> None:
                and said[-1].startswith(f"{COUNT_UNITS[0]} since {first[:12]}: 1 cell(s) worse") and len(said[-1]) <= SAID_MOST
                and said[-1].endswith(f"; all in {RISEN.format(COUNT_UNITS[0])}")
                and f"{COUNT_UNITS[0]}: code lines 6 -> 6, generated 1 -> 1" in said and said[-2].endswith("  send"), said)
-        # Red if a cell's sentence names a function by its path, gives two of one name two places, or says nothing of the rest.
+        # Red if a cell's sentence names a function by its whole path, gives what is made of one function two places, or says
+        # nothing of the rest.
+        few = {"a::seat_wait": (1.0, 9.0), "<a::B<c::D> as e::F>::pump::h0123456789abcdef": (2.0, 7.0),
+               "<a::B<c::G<c::D>> as e::F>::pump::{closure#0}": (0.0, 1.0), "x": (9.0, 5.0), "y": (0.0, 3.0), "z": (0.0, 2.0),
+               "w": (3.0, 1.0), "still": (4.0, 4.0)}
         expect("a cell's sentence names the functions that moved most, by their own names",
-               moved_most({"a::seat_wait": (1.0, 9.0), "<a::B<c::D> as e::F>::pump::h0123456789abcdef": (2.0, 7.0), "g::pump::{closure#0}": (0.0, 1.0),
-                           "x": (9.0, 5.0), "y": (0.0, 3.0), "z": (0.0, 2.0), "w": (3.0, 1.0), "still": (4.0, 4.0)})
-               == " (seat_wait +8.0, pump +6.0, x -4.0, y +3.0, 2 others +0.0)" and moved_most({}) == " (no count by function)")
+               (moved_most(few, 4), moved_most({}))
+               == (" (seat_wait +8.0, pump +6.0, x -4.0, y +3.0, 2 others +0.0)", " (no count by function)"), moved_most(few, 4))
+        # Red if a type argument's path is read as the function's: that name is one module for every function given the type.
+        given = "p::Parts<q::Links<r::Socket>, q::Clock, s::callbacks::Told>"
+        expect("a function is named by its own path, however deep its type arguments go",
+               [own_path(name) for name in (f"a::engine::seat_wait::<{given}>", f"<a::Face<{given}> as b::Reads<{given}>>::pump",
+                                            f"core::drop_glue::<dyn Fn(&u8) -> v::Vec<{given}>>", "<&str as t::Said>::said", "memcpy", "[u8]")]
+               == [("a", "engine", "seat_wait"), ("a", "Face", "pump"), ("core", "drop_glue"), ("said",), ("memcpy",), ("[u8]",)])
+        # Red if two functions of one name are one sum, or a name no other shares has its path before it.
+        expect("two functions of one name are told apart by the least of their paths",
+               moved_most({f"a::link::receive::<{given}>": (9.0, 1.0), "b::group::receive": (0.0, 7.0), "b::one::group::turn": (0.0, 6.0),
+                           "b::two::group::turn": (0.0, 5.0), "read": (0.0, 4.0), "b::read": (0.0, 3.0), "b::wait": (0.0, 2.0)})
+               == " (link::receive -8.0, group::receive +7.0, one::group::turn +6.0, two::group::turn +5.0, read +4.0, b::read +3.0, wait +2.0)")
         many = by_function("put/op", {**{f"f{n:02}": (0.0, float(n)) for n in range(1, 24)}, "gone": (99.0, 0.0), "near": (1.0, 1.01)})
         expect("the largest moves are first, up or down, and what is past them is one line's sum",
                (many[0].endswith("of 24:"), many[1].split()[1:3], many[2].split()[-1], len(many), many[-1])
@@ -2321,18 +2344,8 @@ def selftest() -> int:
                 return True
             return False
 
-        # A reading a run printed whole into its log.
-        printed = 'noise {"x": 1}\n{\n "run": "r",\n "swaps": {"s": {"thr": {"ratio": 1.25, "interval": [1.1, 1.4], ' \
-                  '"better": "higher"}, "lat": {"ratio": 0.8, "interval": [0.7, 0.9], "better": "lower"}, ' \
-                  '"gone": {"ratio": null, "interval": null, "better": "lower"}}},\n "not_measured": {"n": "few"}\n}\nend\n'
-        _, swapped = read_swap(printed, files, "a" * 40)
-        expect("an engine swap's cells are read as the cooperative engine's cost, a rate turned over",
-               swapped["s/lat"] == Row(RATIO, 0.8, 0.7, 0.9)
-               and abs(swapped["s/thr"].point - 0.8) < 1e-9 and abs(swapped["s/thr"].lo - 1 / 1.4) < 1e-9
-               and abs(swapped["s/thr"].hi - 1 / 1.1) < 1e-9
-               and swapped["s/gone"].state == "too-few" and swapped["not-measured/n"].state == "too-few", swapped)
         expect("a log with no reading of the board is unread",
-               unread(lambda: read_swap('{"run": "r"}\n', files, "a" * 40)))
+               unread(lambda: read_ap('{"run": "r"}\n', files, "a" * 40)))
         expect("the last reading a log printed is the one read",
                json_in_log('{"k": 1}\n{"k": 2}\n', lambda d: "k" in d) == {"k": 2})
         mcu_runs = files / "target/mcu-speed"
@@ -2423,9 +2436,9 @@ def selftest() -> int:
         shutil.rmtree(par)
 
         # The goals: a baseline, a target, and the owner of a gap.
-        gboards = {"r": Board("r", RATIO, "c", read_swap, (), sampled=True),
-                   "n": Board("n", COUNT, "c", read_swap, (), sampled=False),
-                   "t": Board("t", RATIO, "c", read_swap, (), sampled=True, goals="deploy/table.json")}
+        gboards = {"r": Board("r", RATIO, "c", read_ap, (), sampled=True),
+                   "n": Board("n", COUNT, "c", read_ap, (), sampled=False),
+                   "t": Board("t", RATIO, "c", read_ap, (), sampled=True, goals="deploy/table.json")}
         short = {"board": "r", "row": "lat", "unit": "us", "owner": "debt-gap",
                  "baseline": {"wz": 200, "reference": 100, "host": "h", "date": "2026-12-11"},
                  "target": {"at_most": 1.0}}

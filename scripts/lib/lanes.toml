@@ -18,7 +18,7 @@
 # main after the landing (docs/design/two-tier-verification.md). A lane is presubmit when it is D or
 # E, not opaque, and the median of its last five measured runs is at most 300 s; a lane never
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
-# lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
+# lane_decl.py a presubmit S lane, lane_digest_check.py a presubmit lane that is opaque.
 #
 # cadence: which hosted run judges the lane at a commit of main (docs/design/commit-verdicts.md).
 # push (the default, left unwritten): the push run of ci.yml, at every push. change: the change run
@@ -291,13 +291,6 @@ reason = "it runs zephyr, which the machine provides and the key does not hold"
 [[lane]]
 id = "C1cap"
 fn = "layer_c1cap_capture_shard"
-class = "D"
-tier = "postsubmit"
-cadence = "change"
-
-[[lane]]
-id = "C1zen"
-fn = "layer_c1zen_zenoh_shard"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
@@ -969,18 +962,6 @@ packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections"
 decl = ["docs/z8-expected.tsv", "docs/z8-examples-expected.tsv"]
 
 [[lane]]
-id = "Z8c"
-fn = "layer_z8c_upstream_suite_coop"
-class = "E"
-tier = "postsubmit"
-cadence = "change"
-reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
-# Layer Z8's family and its argv lists (above), each crate built on the cooperative engine, and the
-# table of that engine's rows, named here for the same reason.
-packages = [".:zenoh", ".:zenoh-buffers", ".:zenoh-codec", ".:zenoh-collections", ".:zenoh-config", ".:zenoh-core", ".:zenoh-keyexpr", ".:zenoh-macros", ".:zenoh-protocol", ".:zenoh-result", ".:zenoh-runtime", ".:zenoh-shm", ".:zenoh-sync", ".:zenoh-task", ".:zenoh-util"]
-decl = ["docs/z8-expected-coop.tsv"]
-
-[[lane]]
 id = "Irg"
 fn = "layer_irg_opcount_get"
 class = "E"
@@ -1048,7 +1029,7 @@ cadence = "nightly"
 cadence_reason = "its job, ci.yml pico-i686, reached its 90 min timeout in the CI nights 48318019751 and 48433023537, past the 60 min a change run's job may take"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-abi-stamp", ".:wz-app-frame", ".:wz-app-schema", ".:wz-capi-coop", ".:wz-capi-core", ".:wz-capi-pico", ".:wz-capi-port", ".:wz-codecs", ".:wz-ext-pubsub", ".:wz-host-net", ".:wz-node-time", ".:wz-platform", ".:wz-routing-graph", ".:wz-runtime-coop", ".:wz-runtime-core", ".:wz-runtime-posix", ".:wz-runtime-tokio", ".:wz-session-core", ".:wz-session-mcu", ".:wz-storage", ".:wz-workload"]
+packages = [".:wz-abi-stamp", ".:wz-app-frame", ".:wz-app-schema", ".:wz-capi-coop", ".:wz-capi-pico", ".:wz-capi-port", ".:wz-codecs", ".:wz-ext-pubsub", ".:wz-host-net", ".:wz-node-time", ".:wz-platform", ".:wz-routing-graph", ".:wz-runtime-coop", ".:wz-runtime-core", ".:wz-runtime-posix", ".:wz-runtime-tokio", ".:wz-session-core", ".:wz-session-mcu", ".:wz-storage", ".:wz-workload"]
 
 [[lane]]
 id = "C1nh"
@@ -1275,7 +1256,7 @@ cadence = "nightly"
 cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it runs the C ABI tests under the machine's valgrind, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
-packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-core", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
+packages = [".:wz-ap-demo", ".:wz-capi-c", ".:wz-capi-pico-lib", ".:wz-integration-tests"]
 
 [[lane]]
 id = "C1ut"

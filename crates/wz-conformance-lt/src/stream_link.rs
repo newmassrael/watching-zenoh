@@ -10,6 +10,8 @@
 //! asked for. A thread reads the link, so a message or the link's end is seen at the instant it
 //! arrives and not when the run next asks. Every link of an adapter hands what it reads to one
 //! channel, each arrival tagged with the link's key, so the adapter waits on all of them at once.
+//! A link can be held ([`StreamLink::hold`]): its reader takes nothing more off the socket, so what
+//! the implementation writes fills the line, until the hold ends.
 //! A link given a tap ([`crate::tap`]) tells it of every read and write as it is made. A link's
 //! run can be cancelled ([`crate::cancel`]): the cancel shuts its socket down, which ends a read or
 //! a write that waits on the other end.
@@ -19,8 +21,9 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -207,7 +210,15 @@ impl Tapping {
     }
 
     pub(crate) fn hand(&self, direction: Direction, at: Duration, octets: &[u8]) {
-        if let Err(error) = self.tap.octets(&self.link, direction, at, octets) {
+        self.kept(self.tap.octets(&self.link, direction, at, octets));
+    }
+
+    fn ended(&self, at: Duration, how: Closed) {
+        self.kept(self.tap.ended(&self.link, at, how));
+    }
+
+    fn kept(&self, by_tap: io::Result<()>) {
+        if let Err(error) = by_tap {
             let _ = self
                 .events
                 .send(Heard::Untapped(self.key, HostError::from(error)));
@@ -242,6 +253,36 @@ impl Read for Reading {
     }
 }
 
+/// Whether a link's reader is held, which it asks before each message.
+#[derive(Default)]
+struct Hold {
+    held: Mutex<bool>,
+    ended: Condvar,
+    /// The lower tester ends the link itself, so an end the reader finds from then on is no word of
+    /// the implementation's.
+    ours: AtomicBool,
+}
+
+impl Hold {
+    fn set(&self, held: bool) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = held;
+        self.ended.notify_all();
+    }
+
+    /// The lower tester ends the link `stream` of the reader, held or not.
+    fn end(&self, stream: &TcpStream) {
+        self.ours.store(true, Ordering::SeqCst);
+        let _ = stream.shutdown(Shutdown::Both);
+        self.set(false);
+    }
+
+    /// Wait until the reader is not held.
+    fn pass(&self) {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.ended.wait_while(held, |held| *held));
+    }
+}
+
 /// The lower tester's end of one stream link.
 pub struct StreamLink {
     stream: Arc<TcpStream>,
@@ -253,6 +294,7 @@ pub struct StreamLink {
     cancel: Cancel,
     /// Ends a reader that has not begun.
     begin: Sender<bool>,
+    hold: Arc<Hold>,
     reader: Option<JoinHandle<()>>,
     _shut_by_cancel: Wake,
 }
@@ -315,14 +357,16 @@ impl StreamLink {
             last_read: Duration::ZERO,
             pieces: 0,
         };
-        let shut = Arc::clone(&stream);
+        let hold = Arc::new(Hold::default());
+        let shut = (Arc::clone(&stream), Arc::clone(&hold));
         let shut_by_cancel = cancel.on_cancel(move || {
-            let _ = shut.shutdown(Shutdown::Both);
+            shut.1.end(&shut.0);
         });
         let (begin, begun) = mpsc::channel();
+        let holding = Arc::clone(&hold);
         let reader = thread::spawn(move || {
             if begun.recv() == Ok(true) {
-                read_messages(reading, framing, key, &events);
+                read_messages(reading, framing, key, &events, &holding);
             }
         });
         let unbegun = Unbegun(begin.clone());
@@ -334,10 +378,17 @@ impl StreamLink {
             written: 0,
             cancel: cancel.clone(),
             begin,
+            hold,
             reader: Some(reader),
             _shut_by_cancel: shut_by_cancel,
         };
         Ok((link, unbegun))
+    }
+
+    /// Hold the link's reading, or end the hold. A held link reads at most the message its reader
+    /// waits for already; the rest, and the link's end, are heard once the hold ends.
+    pub fn hold(&self, held: bool) {
+        self.hold.set(held);
     }
 
     /// Write `message` as one write, or as the two writes of `split`: the counts of the writes it
@@ -411,9 +462,9 @@ impl StreamLink {
 
 impl Drop for StreamLink {
     fn drop(&mut self) {
-        // The reader is blocked in a read of the same socket, which shutting it down ends, or waits
-        // to begin, which it then never does.
-        let _ = self.stream.shutdown(Shutdown::Both);
+        // The reader is blocked in a read of the same socket, which shutting it down ends, is held,
+        // or waits to begin, which it then never does.
+        self.hold.end(&self.stream);
         let _ = self.begin.send(false);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -441,9 +492,17 @@ enum Framed {
     Overlong(u32),
 }
 
-/// Read messages from `reading` into `events` until the link ends, then report how.
-fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Sender<Heard>) {
+/// Read messages from `reading` into `events` until the link ends, then report how. None is read
+/// while `hold` holds.
+fn read_messages(
+    mut reading: Reading,
+    framing: Framing,
+    key: usize,
+    events: &Sender<Heard>,
+    hold: &Hold,
+) {
     let last = loop {
+        hold.pass();
         let first = reading.pieces;
         match read_message(&mut reading, framing) {
             Ok(Framed::Message(octets)) => {
@@ -460,9 +519,12 @@ fn read_messages(mut reading: Reading, framing: Framing, key: usize, events: &Se
             }
             Ok(Framed::Overlong(length)) => break LinkEvent::Overlong { length },
             Err(error) => {
-                break LinkEvent::Closed {
-                    how: closed_by(&error),
+                let how = closed_by(&error);
+                if let (Some(tapping), false) = (&reading.tapping, hold.ours.load(Ordering::SeqCst))
+                {
+                    tapping.ended(reading.last_read, how);
                 }
+                break LinkEvent::Closed { how };
             }
         }
     };

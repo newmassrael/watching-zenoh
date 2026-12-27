@@ -255,7 +255,8 @@ none of it:
 
 1. A Rust panic unwinding: the library is built `panic = "abort"` and its panic handler aborts
    (`src/os/no_std_host.rs`), so no unwind starts. `rust_eh_personality` is defined there only
-   because the prebuilt tables name it; it stays defined and exported (the pinned 445 exports).
+   because the prebuilt tables name it; it stays defined and is hidden, so no table of the
+   library's exports holds it.
 2. A foreign exception crossing the library, such as a C++ exception thrown from a callback the
    program registered: the frames between the callback and the program's own are the library's,
    built without tables since `capi-nostd.toml`, so the unwinder already finds no frame
@@ -302,7 +303,7 @@ cargo +nightly-<date> build -p wz-capi-pico-lib --no-default-features --features
 -Cpanic=immediate-abort`; the spelling is the chosen nightly's to check). Beyond T7's 32.8K it
 would take the panic machinery out (`core::panicking`, the message formatting the read no_std
 form reaches, about 10.6K, and the 24-byte panic locations of T5 with their relocations), and the
-`rust_eh_personality` stub with it (444 exports). The cost: a second toolchain, pinned beside
+`rust_eh_personality` stub with it. The cost: a second toolchain, pinned beside
 `rust-toolchain.toml` for this one form, with the `rust-src` component, on every CI image and
 build host that builds it; `core` and `alloc` compiled in every build of the form (tens of
 seconds, then fat LTO over them); and `-Z` flags that change between nightlies, as this one did.

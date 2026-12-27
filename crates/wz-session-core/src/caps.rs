@@ -256,6 +256,11 @@ pub const QUERY_ATTACHMENT_MAX_BYTES: usize = generated::QUERY_ATTACHMENT_MAX_BY
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_PENDING_QUERIES: usize = generated::MAX_PENDING_QUERIES;
 
+/// The pending queries a session opens with room for where nothing states a number: the build's
+/// [`MAX_PENDING_QUERIES`] but in a zenoh preset's build, which lets a session state more than it
+/// opens with.
+pub const MAX_PENDING_QUERIES_UNRAISED: usize = generated::MAX_PENDING_QUERIES_UNRAISED;
+
 /// How many queries a peer sent over one link the link remembers the key form of at once
 /// (`crate::shared_key_ids::LinkKeys`), so that a reply names its key as the query did. The
 /// queries are the peer's, not this node's, so the count is not [`MAX_PENDING_QUERIES`]: a query
@@ -451,17 +456,6 @@ const _: () = assert!(
     "a config holds at least one key, at most one row for each key but one, and some text"
 );
 
-/// Maximum number of concurrently-outstanding pending liveliness GET
-/// (snapshot) queries in a
-/// `crate::declare::liveliness_get::LivelinessGetRegistry`. Bounds the
-/// registry's pending table on the no-alloc backing; a `register` past
-/// this is rejected (`RegisterError::TableFull`) rather than growing the
-/// table; the table of finalized gets beside it shares the same rows. A liveliness
-/// snapshot get is short-lived (one CURRENT Interest, drained on the
-/// terminating `Declare(DeclFinal)`), so few are outstanding at once;
-/// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
-pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
-
 /// Maximum number of inbound SUBSCRIBER `Interest`s one
 /// [`crate::pubsub::SubscriberRegistry`] remembers — zenoh's per-face
 /// `remote-interests` table, session-local half.
@@ -502,8 +496,9 @@ pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
-/// given, before any session holds it. The dictionary lives on the heap and is shared by every
-/// link of the session, so this bounds what an open may be handed rather than sizing a table.
+/// given, before any session holds it. The dictionary is one block every link of the session
+/// shares, so this bounds what an open may be handed; it sizes the place a program that lays its
+/// places out ahead keeps for one (`shared_key_ids::PLACE_BYTES`).
 pub const MAX_SHARED_KEY_IDS: usize = generated::MAX_SHARED_KEY_IDS;
 
 /// The per-key payload series ONE `stats/filters` key of a session holds in each direction

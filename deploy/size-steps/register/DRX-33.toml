@@ -1,0 +1,13 @@
+title = "no filter judged where none stands"
+design = "docs/size/steps/decl-receive.md"
+section = "30"
+status = "branch"
+branch = "drx-33c-1226"
+change = "I8a2f13fd4b20e8a8fee0ce6ce590fe807c9e8f92"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-32"]
+# A step for instructions and lines.
+estimate = [-64, 128]
+deletes = ["the second question whether a declaration's kind is counted, and the call that tells no listener", "the forgetting of prepared puts and plans, and the clearing of words, where no filter stands and no word is written"]

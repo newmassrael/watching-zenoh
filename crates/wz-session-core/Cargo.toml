@@ -695,7 +695,7 @@ declaration-sync-lose-link = ["alloc"]
 # keys on each link as `key-wire-forms` does, which it turns on. The dictionary is held on the
 # heap and shared between a session's links. Without it an open is given no dictionary, so
 # `shared` is refused, and a document's `zext/key-ids/dictionary` is refused by name.
-shared-key-ids = ["key-wire-forms"]
+shared-key-ids = ["key-wire-forms", "dep:wz-own"]
 
 # `static-key-ids` compiles in the key ids the build is made with (`static_key_ids`): a table of
 # read-only data, placed at build time by `scripts/lib/wz_config.py --static-key-ids` from the list
@@ -1387,9 +1387,9 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
 app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 
-# app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
-# link is two places instead of a queue: one is lent to the program's stack to receive into while
-# the session parses the other where it lies. The stack's thread that gives a place back wakes the
+# app-link-lend (a stream's bytes received where the session reads them) — the free run behind what
+# a stream link's queue holds is lent to the program's stack to receive into while the session
+# parses what is held where it lies. The stack's thread that gives a place back wakes the
 # session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
 app-link-lend = ["app-link", "wz-own/threads-let-go"]
 

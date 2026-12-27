@@ -67,6 +67,15 @@ pub enum Walked {
 /// with no wait.
 const RUN_UNITS: usize = 32;
 
+/// The most walks it takes to read all a stream's link has in its buffer: the longest batch and the
+/// length in front of it, were they all units of one byte, each behind a length of its own,
+/// [`RUN_UNITS`] a walk. What bounds a reader that is to read what the link held as it began, and no
+/// more of a peer that keeps sending.
+pub const WALKS_OF_A_BUFFER: usize = {
+    let front = crate::link::STREAM_BATCH_LENGTH_BYTES;
+    ((u16::MAX as usize + front) / (front + 1)).div_ceil(RUN_UNITS)
+};
+
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
@@ -102,9 +111,12 @@ pub trait FaceRx {
     /// The session's bookkeeping at `now_ms`, with no input taken: whether the session ended.
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
-    /// Whether the link holds input the next take reads with no wait: what it already took from
-    /// its stack, or the rest of a unit its stack holds behind a read that filled its buffer. Asked
-    /// once after each take, and the walk's end tells the last answer ([`Walked`]), so what a wait is told of the link is no second ask.
+    /// Whether the link held input as the last take ended, which the next one reads with no wait: what
+    /// it already took from its stack, or the rest of a unit its stack holds behind a read that filled
+    /// its buffer. Asked once after each take, and by a walk that serves its face's time and takes
+    /// nothing, whose answer is the link's as it stands; the walk's end tells the last answer
+    /// ([`Walked`]), so what a wait is told of the link is no second ask. Input that came in behind
+    /// the take is the next walk's, which the link's own word of it makes due.
     fn holds_input(&self) -> bool;
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
@@ -149,10 +161,14 @@ pub trait HandedRx: FaceRx {
 /// row holds it, what the hand each walk hands records to is made of (`B`), owned beside the
 /// receive, and the takes of the link's input its walks made, counted modulo `usize` so the
 /// difference of two readings is the takes made between them.
+///
+/// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): the count beside what lies ahead of the
+/// read in its row, and the receive, whose end each step reads, beside the start of the records.
+#[repr(C)]
 pub struct FaceRead<R, B = ()> {
+    taken: usize,
     rx: R,
     beside: B,
-    taken: usize,
 }
 
 impl<R> FaceRead<R> {
@@ -381,6 +397,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 
     fn takes_another(&mut self) -> bool {
         self.0.takes_another()
+    }
+
+    fn passes_interests(&self) -> bool {
+        self.0.passes_interests()
     }
 
     fn leaves_request(&mut self) -> bool {

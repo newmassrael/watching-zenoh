@@ -24,7 +24,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_tables::own_key::RowAsk;
 use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
-use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
+use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
@@ -39,11 +39,9 @@ use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
 /// The dictionary both ends hold: a key, a key below it, and a prefix a get names a key under.
-fn dictionary() -> SharedKeyIds {
-    Arc::new(
-        KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha"), (43, "lab/q")])
-            .expect("a valid dictionary"),
-    )
+fn dictionary() -> KeyIds {
+    KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha"), (43, "lab/q")])
+        .expect("a valid dictionary")
 }
 
 /// The defaults, with `form` as the key-wire form.
@@ -59,7 +57,7 @@ fn policy_of(form: KeyWireForm) -> SessionPolicy {
 fn open_keyed(
     sim: &Sim,
     config: crate::tests::Stated,
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     policy: SessionPolicy,
 ) -> Result<EngineHold<IpEngine>, OpenError> {
     sim.open_ip_keyed(
@@ -78,7 +76,7 @@ fn listen_at() -> String {
 
 /// A peer listening on [`listen_at`], holding `ids`, handed to the world, with the endpoint it
 /// is bound to.
-fn listener(sim: &Sim, ids: Option<SharedKeyIds>, form: KeyWireForm) -> (HandedSession, String) {
+fn listener(sim: &Sim, ids: Option<KeyIds>, form: KeyWireForm) -> (HandedSession, String) {
     listener_with(
         sim,
         ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
@@ -288,7 +286,7 @@ fn a_session_without_the_dictionary_drops_a_put_by_a_shared_id() {
 /// arrived.
 fn filters_a_subscriber_declared_by_id_opens(
     sim: &Sim,
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     form: KeyWireForm,
 ) -> (bool, bool) {
     let (listener, endpoint) = listener(sim, ids, form);
@@ -446,7 +444,7 @@ mod shared_get_allocations {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             assert_eq!(
-                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
+                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", 0, false),
                 KeyWire::Shared {
                     id: 43,
                     suffix: Some("/x")
@@ -840,7 +838,7 @@ fn reply_key_under(
             ),
         )
         .expect("the engine has queryables in this build");
-    router.send(Command::QueryById(9, 43, "/x"));
+    router.send(Command::QueryById(9, 43, Some("/x")));
     sim.reads_until(&engine, "the peer to hear the reply", || {
         router.seen(|seen| seen.reply_keys.len()) == 1
     });
@@ -902,11 +900,65 @@ fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
     );
 }
 
+/// The bytes of the heap a world of `seed` keeps past its end, whose one session was opened with
+/// the ids `ids` makes and held one link: the one it dialled (`dials`) or the one its port took.
+/// The world leaves some of its own work out of the count, so it is read against another's.
+#[cfg(feature = "push")]
+fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyIds>) -> i64 {
+    super::redial_heap::held_after(|| {
+        let sim = Sim::new(seed);
+        let router = dials.then(|| {
+            sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None)
+        });
+        let config = match dials {
+            true => sim.config(),
+            false => client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![listen_at()]),
+        };
+        let engine = open_keyed(&sim, config, ids(), policy_of(KeyWireForm::Declared))
+            .expect("the session opens");
+        let peer = (!dials).then(|| {
+            let at = crate::tests::listened(&engine).pop().expect("a port");
+            let at = at.trim_start_matches("tcp/").parse().expect("an address");
+            sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client)
+        });
+        sim.reads_until(&engine, "CONTROL: the session's face", || {
+            sim.turn();
+            engine.faces_up() == 1
+        });
+        drop((engine, router, peer));
+    })
+}
+
+/// A session opened with the key ids every node shares gives back every byte of the heap it took
+/// as it goes, the dictionary's among them, whichever end its link came from, and so does the
+/// next. The CONTROL is the session that holds none, past whose end the world keeps what it keeps
+/// past the others'. Turned red by a face that keeps a hold of the dictionary its going does not
+/// give back.
+#[test]
+#[cfg(feature = "push")]
+fn a_session_gives_the_dictionary_back_as_it_goes() {
+    each_seed(|seed| {
+        let kept = [false, true].map(|dials| {
+            // What the process and the thread keep from their first session on is no session's.
+            let _ = kept_past_a_session(seed, dials, || Some(dictionary()));
+            let control = kept_past_a_session(seed, dials, || None);
+            [(); 2].map(|()| kept_past_a_session(seed, dials, || Some(dictionary())) - control)
+        });
+        assert_eq!(kept, [[0; 2]; 2], "seed {seed:#x}");
+    });
+}
+
 #[test]
 fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let held = Arc::new(KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid"));
+        let held = KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid");
         let (with, _) = listener(&sim, Some(held), KeyWireForm::Shared);
         let id = |hold: wz_capi_port::KeyHold| crate::tests::held_mapping(&hold);
         assert_eq!(with.acquire_keyexpr("lab/x").map(id), Ok(3));
@@ -921,6 +973,66 @@ fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() 
             without.acquire_keyexpr("lab/x").map(id),
             Ok(1),
             "CONTROL: without a dictionary the first id is 1"
+        );
+    });
+}
+
+/// What an open declares into its session before the engine is made is declared by the dictionary
+/// the session is opened with: a key of it under its id, and any other under none of its ids. The
+/// CONTROL is the same session with no dictionary. Turned red by tables handed the dictionary once
+/// the engine is made, which number the first keys as if there were none.
+#[test]
+fn a_key_declared_into_a_prepared_session_is_numbered_by_the_dictionary() {
+    use super::own_key;
+    use super::region::prepared_under;
+    use crate::arena::{AllocatorMemory, AnyMemory};
+    use wz_capi_port::OwnPrefix;
+    use wz_session_core::link_restriction::EntityLinks;
+
+    each_seed(|seed| {
+        let ids_with = |ids: Option<KeyIds>| {
+            let sim = Sim::new(seed);
+            let prepared = prepared_under(
+                &sim,
+                AnyMemory::of(&AllocatorMemory),
+                false,
+                &SessionPolicy::defaults(),
+                ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
+            );
+            // SAFETY: the holder is read through only once the engine is made.
+            let engine = unsafe { prepared.first_holder() };
+            for key in ["lab/x", "lab/two"] {
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+                // SAFETY: the engine is made below.
+                let declared = unsafe {
+                    IpEngine::declare_prepared(
+                        &engine,
+                        key,
+                        own_key(OwnPrefix::Whole, None),
+                        EntityLinks::ANY,
+                        RowAsk::Listener(&mut order),
+                    )
+                };
+                assert!(declared.is_ok(), "{key}");
+            }
+            // SAFETY: what this session answered, handed once.
+            unsafe { prepared.build_held(&engine) };
+            let mut declared = engine.keyexpr_declarations();
+            declared.sort_unstable();
+            declared
+        };
+        let held = KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid");
+        let of = |rows: [(ExprId, &str); 2]| rows.map(|(id, key)| (id, key.to_owned()));
+        assert_eq!(
+            ids_with(Some(held)),
+            of([(2, "lab/two"), (3, "lab/x")]),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            ids_with(None),
+            of([(1, "lab/x"), (2, "lab/two")]),
+            "seed {seed:#x}: CONTROL"
         );
     });
 }
@@ -1024,9 +1136,9 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec
 
 /// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
 /// declaration and retraction are not sent; a key outside it is declared and retracted as
-/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a link
-/// that declares or retracts a key of the dictionary to a peer that holds it
-/// (`SessionLinkActions::send_declare_keyexpr`, `send_undeclare_kexpr`).
+/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a session
+/// that tells a peer that holds the dictionary a key of it, or that it went
+/// (`ToldFace::hears`).
 #[test]
 fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
     each_seed(|seed| {
@@ -1063,7 +1175,7 @@ type InterestKey = (ExprId, Option<String>);
 /// and what the stand-in recorded.
 fn interest_keys_under(
     sim: &Sim,
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     form: KeyWireForm,
     ask: impl FnOnce(&IpEngine, ExprId),
 ) -> (ExprId, Vec<InterestKey>) {
@@ -1128,11 +1240,7 @@ type SubscriberWire = (ExprId, Vec<(bool, ExprId, Option<String>)>);
 /// to a stand-in that announces itself a peer. Answers that declaration's id and what the stand-in
 /// recorded. [`subscriber_named_by`] with the session's retractions naming what they are handed,
 /// where the build keeps that value ([`names_what_it_is_handed`]), and no key where it does not.
-fn subscriber_named_under(
-    sim: &Sim,
-    ids: Option<SharedKeyIds>,
-    form: KeyWireForm,
-) -> SubscriberWire {
+fn subscriber_named_under(sim: &Sim, ids: Option<KeyIds>, form: KeyWireForm) -> SubscriberWire {
     let naming = if names_what_it_is_handed() {
         RetractionNaming::Declared
     } else {
@@ -1172,7 +1280,7 @@ fn told_and_retracted(id: ExprId, suffix: Option<String>) -> Vec<(bool, ExprId, 
 /// no name in the record, though the stand-in was told it, which this waits for.
 fn subscriber_named_by(
     sim: &Sim,
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     form: KeyWireForm,
     naming: RetractionNaming,
 ) -> SubscriberWire {
@@ -1218,7 +1326,7 @@ fn subscriber_named_by(
 /// A link of the literal form names a subscriber's retraction whole, as it named its declaration:
 /// the id of the session's declaration it was made by names nothing the peer reads as that key.
 /// Turned red by a retraction that names the key as the session does whatever the link's form
-/// (`ControlMsg::send_to`, `SessionLinkActions::retraction_on_link`).
+/// (`replay::send_change`, `SessionLinkActions::retraction_on_link`).
 #[test]
 fn a_subscribers_retraction_on_a_literal_link_names_its_key_whole() {
     each_seed(|seed| {
@@ -1676,7 +1784,7 @@ const DIALLER_ADDRESS: [u8; 4] = [10, 0, 0, 3];
 
 /// A peer under `policy` listening on [`listen_at`] with no zid of its own, holding `ids`,
 /// handed to the world, with the endpoint it is bound to.
-fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: SharedKeyIds) -> (HandedSession, String) {
+fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: KeyIds) -> (HandedSession, String) {
     let engine = sim
         .open_ip_keyed(
             SESSION_HOST,
@@ -1704,7 +1812,7 @@ fn fixed_dialler(
     listener: &HandedSession,
     endpoint: &str,
     policy: SessionPolicy,
-    ids: SharedKeyIds,
+    ids: KeyIds,
 ) -> HandedSession {
     let client = sim.hand(
         sim.open_ip_keyed(
@@ -1772,15 +1880,13 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
     let client_policy = shared_dictionary_policy();
     let (listener, endpoint) = fixed_listener(sim, listener_policy, dictionary());
     let marks = hear(&listener, "lab/mark", WireKey::literal());
-    let wider = Arc::new(
-        KeyIds::new([
-            (40, "lab/rig"),
-            (41, "lab/rig/alpha"),
-            (43, "lab/q"),
-            (44, "lab/z"),
-        ])
-        .expect("a valid dictionary"),
-    );
+    let wider = KeyIds::new([
+        (40, "lab/rig"),
+        (41, "lab/rig/alpha"),
+        (43, "lab/q"),
+        (44, "lab/z"),
+    ])
+    .expect("a valid dictionary");
     let client = fixed_dialler(sim, &listener, &endpoint, client_policy, wider);
     let back = hear(&client, "lab/back", WireKey::literal());
     let ended = Arc::new(Mutex::new(0usize));

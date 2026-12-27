@@ -204,9 +204,9 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
-    /// it, and no node its gossip named is still to be reached: of a peer, where the open waits for
-    /// its `declares`, the end of its initial declarations, and of any other node the list its
-    /// gossip sends, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
+    /// it, and no node its gossip named is still to be reached: of a peer the end of its initial
+    /// declarations, and of any node, but a peer whose `declares` the open waits for, the list its
+    /// gossip sends too, whichever comes, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
     /// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {` and
     /// `zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
@@ -443,14 +443,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         self.connectors_up().all(|(at, id, ends)| {
-            if declares && ends {
-                return self.faces.face(at).is_some_and(|place| {
+            let ended = ends
+                && self.faces.face(at).is_some_and(|place| {
                     place
                         .row
                         .peer
                         .remote_subscribers()
                         .initial_declarations_final()
                 });
+            if ended || (declares && ends) {
+                return ended;
             }
             #[cfg(feature = "gossip")]
             {
@@ -565,6 +567,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    // Out of line: the life of the face is made in this frame, not in the walk of the ports, which
+    // listens on them again and refuses them by calls deeper than this one.
+    #[inline(never)]
     fn take_face(&mut self, held: HeldFace, port: usize) -> Result<usize, Untaken> {
         // A port whose entry has no room left is held apart, or under `accept-pending-close` has
         // its link taken and closed unread here, as the session's one budget closes it.

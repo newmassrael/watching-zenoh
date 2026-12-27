@@ -564,17 +564,17 @@ fn each_reply_door_answers_through_one_body() {
 /// What a reply door was moved is consumed whatever it answers: refused for a null query, a null
 /// key or a key outside the query, in canon form or not, a Put has spent its payload, its
 /// attachment and its encoding, a Del its attachment and an Err its encoding, each a value that
-/// frees once. The CONTROL is each door's reply answered, which spends the same and is heard, a
+/// frees once; an encoding is left its id, as zenoh-pico's calls leave it. The CONTROL is each door's reply answered, which spends the same and is heard, a
 /// Put and an Err of no payload among them. Turned red by a refusal read before what the door was moved is taken (`send_reply`), as
 /// a split of the two may leave it.
 #[test]
 fn a_refused_reply_consumes_everything_it_was_moved() {
-    use crate::encoding::{z_internal_encoding_check, z_owned_encoding_t};
+    use crate::encoding::{spent, z_owned_encoding_t};
     let encoding = || {
         let mut owned = z_owned_encoding_t::null_value();
         // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
         assert_eq!(
-            unsafe { crate::encoding::z_encoding_from_str(&mut owned, c"text/x;s".as_ptr()) },
+            unsafe { crate::encoding::z_encoding_from_str(&mut owned, c"text/plain;s".as_ptr()) },
             Z_OK
         );
         owned
@@ -619,7 +619,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
                 if code != want
                     || crate::bytes::z_internal_bytes_check(&value) == paid
                     || crate::bytes::z_internal_bytes_check(&attachment)
-                    || z_internal_encoding_check(&coding)
+                    || !spent(&coding)
                 {
                     wrong.push(format!("put answered {code}, wanted {want}"));
                 }
@@ -658,7 +658,7 @@ fn a_refused_reply_consumes_everything_it_was_moved() {
                 let code = z_query_reply_err(query, moved, &err);
                 if code != want
                     || crate::bytes::z_internal_bytes_check(&value) == paid
-                    || z_internal_encoding_check(&coding)
+                    || !spent(&coding)
                 {
                     wrong.push(format!("err answered {code}, wanted {want}"));
                 }
@@ -814,7 +814,7 @@ fn a_clone_past_the_most_a_count_holds_is_refused() {
     // SAFETY: the kept query is live and owned here; its count is restored before its drop.
     unsafe {
         let marshal = &*first.handle.cast::<QueryMarshal>();
-        let copies = &marshal.deferred.as_ref().expect("a kept query").copies;
+        let copies = &marshal.deferred().expect("a kept query").copies;
         copies.store(u32::MAX - 1, Ordering::SeqCst);
         let mut taken: z_owned_query_t = core::mem::zeroed();
         assert_eq!(
@@ -894,8 +894,7 @@ fn a_take_of_an_owned_query_moves_it_and_leaves_it_null() {
     unsafe {
         let kept = first.handle;
         let copies = &(*kept.cast::<QueryMarshal>())
-            .deferred
-            .as_ref()
+            .deferred()
             .expect("a kept query")
             .copies;
         let owners = copies.load(Ordering::SeqCst);
@@ -1067,7 +1066,7 @@ fn refused_escapes_leave_the_next_one_its_place() {
                 )
             };
             let mut gone = QueryMarshal::new(&record);
-            gone.call = Some(Route {
+            gone.answered = Answered::Call(Route {
                 session: EngineHandle::vacant(),
                 row: QueryRow {
                     generation: 1,

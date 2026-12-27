@@ -40,11 +40,7 @@ pub const READS: Reads = Reads {
 };
 
 /// The crates whose comments this walks.
-const CRATES: [&str; 3] = [
-    "crates/wz-capi-c/src",
-    "crates/wz-capi-pico/src",
-    "crates/wz-capi-core/src",
-];
+const CRATES: [&str; 2] = ["crates/wz-capi-c/src", "crates/wz-capi-pico/src"];
 
 /// The identifier, in backticks, possibly with a trailing `*` wildcard.
 macro_rules! ident {
@@ -341,12 +337,11 @@ mod tests {
         let corpus = Corpus::in_memory([
             ("crates/wz-capi-c/src/lib.rs", "fn a() {}\n"),
             ("crates/wz-capi-pico/src/lib.rs", "fn a() {}\n"),
-            ("crates/wz-capi-core/src/lib.rs", "fn a() {}\n"),
-            ("crates/wz-capi-core/src/b.rs", "fn b() {}\n"),
+            ("crates/wz-capi-pico/src/b.rs", "fn b() {}\n"),
         ]);
         assert_eq!(
             run(&corpus).stdout,
-            "expired-blocker lint: 4 file(s), 0 expired blocker(s)\n"
+            "expired-blocker lint: 3 file(s), 0 expired blocker(s)\n"
         );
     }
 }

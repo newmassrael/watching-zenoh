@@ -590,7 +590,7 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.unit_over(unit, after))
     }
 
-    fn unit_after(&self, unit: HeldUnit) -> Option<HeldUnit> {
+    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         on_flow!(self, flow => flow.unit_after(unit))
     }
 

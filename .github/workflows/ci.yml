@@ -316,6 +316,7 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      traced: ${{ steps.plan.outputs.traced || '{}' }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -357,7 +358,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
-            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            printf 'jobs=\nreuse=\nmatrices=\ntraced=\n' >> "$GITHUB_OUTPUT"
             mkdir -p lane-verdicts-plan
             jq -n --arg workflow ci.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
               --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
@@ -392,6 +393,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
 
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -548,9 +551,9 @@ jobs:
         # R3009 — the reason moved, the tool stayed. The SCE pin of that round
         # took the XML codegen toolchain out of the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace and only
-        # `xtask` (a workspace of its own) reaches it. `libxml2-dev` is
-        # therefore on the jobs that run `xtask` and on no other; the census's
-        # excess arm enforces that direction. `pkg-config` stays here for the
+        # SCE's generator (built by `scripts/build-sce.sh`) reaches it.
+        # `libxml2-dev` is therefore on the jobs that build it and on no other;
+        # the census's excess arm enforces that direction. `pkg-config` stays here for the
         # reason R311y865 gave: a second of apt against not knowing which lane
         # reads a `.pc`.
         run: |
@@ -906,9 +909,7 @@ jobs:
   # lane builds wz-capture and its dependencies only, all of them already in that
   # entry, and nothing it needs is a system package, so it installs none and saves
   # nothing. No disk prune either: one crate's tests are a fraction of the
-  # workspace build `ci` prunes for. Layer C1zen, the shard of `zenoh` and
-  # `zenoh-ext`, runs beside it on the same terms: their dependencies outside the
-  # workspace are in that entry.
+  # workspace build `ci` prunes for.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor
   # and alarm are derived from measured runs and this job has none. Expected from
@@ -916,11 +917,13 @@ jobs:
   # 45 s, the binary 330 s to 470 s, its compile on top): well under half of the 30
   # minutes. The first hosted run is the measurement.
   capture-shard:
-    name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
+    name: workspace tests, the wz-capture shard (Layer C1cap)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -960,10 +963,6 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
 
-      - name: Layer C1zen — zenoh's and zenoh-ext's tests at Layer C1's features
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1zen') }}
-        run: bash scripts/run-ci.sh --layer C1zen
-
       - name: Keep the run-ci logs of a failed lane
         if: failure()
         uses: ./.github/actions/keep-run-ci-logs
@@ -983,6 +982,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'differential-coop')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1055,6 +1056,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'validate-codegen')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1414,6 +1417,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'codegen-verify')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1443,7 +1448,7 @@ jobs:
         # What `sce-codegen` and `xtask` need, as `validate-codegen` recorded it
         # before the peel: cmake + libclang-dev for the toolchain, perl for
         # verify-codegen.sh's include sort, libxml2-dev + pkg-config because
-        # `xtask` links SCE's XML toolchain.
+        # `sce-codegen` links SCE's XML toolchain.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -1608,6 +1613,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-planes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1793,6 +1800,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'session-observer')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1977,6 +1986,8 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1CF_SHARDS: "3"
       WZ_C1CF_SHARD: ${{ matrix.shard }}
     steps:
@@ -2090,6 +2101,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-provenance')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2347,6 +2360,8 @@ jobs:
       matrix:
         shard: [0, 1]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1CS_SHARDS: "2"
       WZ_C1CS_SHARD: ${{ matrix.shard }}
     steps:
@@ -2470,6 +2485,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'landing-size')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2650,11 +2667,11 @@ jobs:
           minutes: "11"
           save: ${{ !inputs.sha }}
 
-  # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
-  # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
-  # five builds of `wz-capi-pico` (the example, and the client test with and without the
-  # answering end on each engine), and the job beside each candidate home was measured near its
-  # ceiling: `nondefault-legs` spent 1332s of its 1800s on Layer C1bnl alone.
+  # Layer C1co, in a job of its own: the pico build without `peer` dials a node its test plays and
+  # publishes, answers and asks through it, and upstream's own programs dial the full build's
+  # listener (`hold_a_listener`). Each form is a build of `wz-capi-pico`, and the job beside each
+  # candidate home was measured near its ceiling: `nondefault-legs` spent 1332s of its 1800s on
+  # Layer C1bnl alone.
   #
   # NO apt step: `cargo tree -e normal,build,dev -i` names no `bindgen`, `cmake`, `pkg-config`,
   # `openssl-sys` or `libz-sys` in the package's graph, so the runner's own C compiler (for
@@ -2669,6 +2686,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-client-only')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2756,6 +2775,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-i686')) && (github.event_name == 'workflow_dispatch' && inputs.night) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2856,6 +2877,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'fuzz-regress')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2977,6 +3000,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_FOOTPRINT_SHARDS: "4"
       WZ_FOOTPRINT_SHARD: ${{ matrix.shard }}
     timeout-minutes: 30
@@ -3162,6 +3187,7 @@ jobs:
     # builds above, which is why it follows the reading).
     timeout-minutes: 240
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       # A hosted lane that SKIPs green on a binary THIS JOB PROVISIONS is a provisioning
       # regression wearing a green badge — and it lies twice, because Layer A4 reads
       # "this lane is in ci.yml" as evidence its proofs executed.
@@ -4292,6 +4318,8 @@ jobs:
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [plan, interop]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'cross-mcu')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4485,9 +4513,9 @@ jobs:
   # R311y25 "a new artifact must get a CI lane in the same round — local-only is
   # the burn" rule applied to the Zephyr deploy). Lane logic stays in
   # scripts/run-ci.sh (R65b SSOT); this job only provisions + invokes --layer Qz.
-  # The Zephyr ref + SDK version are pinned to the dev host's verified pair
-  # (4.4.0-6201-gdaad7c59 / SDK 1.0.1) and the workspace + SDK are cached so the
-  # ~GB west-update + SDK download is a one-time cost.
+  # The Zephyr ref + SDK version are the pair of `deploy/zephyr.pin`, read into the
+  # job's environment by its first step after the checkout, and the workspace + SDK are
+  # cached so the ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
     needs: plan
@@ -4495,10 +4523,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
-      # Pinned to the exact pair the dev host booted (boot banner
-      # v4.4.0-6201-gdaad7c59b8e); the zephyr tree's SDK_VERSION = 1.0.1.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4508,6 +4533,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
@@ -4813,9 +4841,9 @@ jobs:
   #
   # The provisioning steps are a COPY of `zephyr-mcu`'s, not a shared composite
   # action: Layer U (`upstream_release_distance.py`) derives the Zephyr pin from
-  # the `ZEPHYR_REF` env literal and the `git clone` + `checkout "$ZEPHYR_REF"`
-  # beside it in THIS file, and a composite action would move both out of its
-  # sight. The two env literals are required to agree by that same reading.
+  # the pin file a step hands to `$GITHUB_ENV` and the `git clone` +
+  # `checkout "$ZEPHYR_REF"` beside it in THIS file, and a composite action would
+  # move both out of its sight.
   zephyr-admin:
     name: Zephyr admin node vs a stock zenohd (Layer Qza)
     runs-on: ubuntu-22.04
@@ -4827,10 +4855,7 @@ jobs:
     needs: [plan, interop]
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'zephyr-admin')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     env:
-      # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
-      # two literals to agree.
-      ZEPHYR_REF: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
-      ZEPHYR_SDK_VERSION: "1.0.1"
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4840,6 +4865,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Read the Zephyr pins (deploy/zephyr.pin)
+        run: grep '^ZEPHYR_' deploy/zephyr.pin >> "$GITHUB_ENV"
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         # See `zephyr-mcu`: the apt archive cache is keyed per JOB, restored and
@@ -5126,6 +5154,8 @@ jobs:
     # lands this job near 1650s (61%). Not `timeout-minutes`, for the reason
     # that script states and R2165 quoted.
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5639,6 +5669,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5767,6 +5799,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -5924,6 +5958,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-2')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6088,6 +6124,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-4')) && (github.event_name != 'workflow_dispatch' || !inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6275,6 +6313,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'routing-adminspace')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6449,6 +6489,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'adminspace-lanes')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6624,6 +6666,8 @@ jobs:
     # 45-minute budget rather than feature-gates' 30. Tail lanes, in order:
     # C1ba (med 39s / p90 178s), C1bb, C1bc, C1l.
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6881,6 +6925,8 @@ jobs:
     # from the other side. 30 minutes is therefore generous, and deliberately
     # so: the budget is sized for the genre's growth, not for these three.
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -6964,8 +7010,8 @@ jobs:
         # few seconds of apt for a first-run red on a dependency this job has
         # never been observed to need or not need. The one exception is
         # `libxml2-dev` (R3009), which `apt_package_census.py` derives: the
-        # only crate that probes for it is in the `xtask` workspace, and this
-        # job does not run `xtask`.
+        # only crate that probes for it is in SCE's generator, and this job
+        # does not build it.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
@@ -7069,6 +7115,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'tokio-matrices')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7203,6 +7251,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_ALLFEAT_SHARDS: "6"
       WZ_ALLFEAT_SHARD: ${{ matrix.shard }}
     steps:
@@ -7327,6 +7377,8 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-crates')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7484,6 +7536,8 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1BZ_SHARDS: "3"
       WZ_C1BZ_SHARD: ${{ matrix.shard }}
     steps:

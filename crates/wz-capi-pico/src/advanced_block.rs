@@ -60,7 +60,6 @@ use crate::write_filter::{PicoSession, WriteFilter};
 #[cfg(all(
     test,
     feature = "entity-link-table",
-    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -99,7 +98,6 @@ pub(crate) fn sequenced_adv_key(
 #[cfg(all(
     test,
     feature = "entity-link-table",
-    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -849,7 +847,6 @@ impl Block {
             self.token = Some(crate::liveliness::declare_token(
                 session,
                 adv_keyexpr,
-                None,
                 options.links,
             )?);
         }

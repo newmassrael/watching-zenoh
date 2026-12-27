@@ -89,7 +89,7 @@ comparing digests selects the lanes in the reverse-dependency closure of the cha
 paths without a second index of the graph. A presubmit plan refuses a lane that
 declares no tier, and a presubmit lane that is opaque (its inputs are the whole
 tree, so every change would select it): the declaration is broken, and the checks
-that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
+that hold it say so (`runci_plan.py --check`, `lane_digest_check.py`).
 `postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
 
 ## Build shapes (docs/design/verify-incremental.md)
@@ -265,66 +265,70 @@ def tree_is_clean(root: Path) -> bool:
 
 class LaneDigest:
     """The lane set G(t), each lane's class and unit, and D(L, t), from
-    `scripts/lib/lane_digest.py`. Every read of that module is here."""
+    `scripts/lib/lane_digest.py`. Every read of that module is here, each by the name it calls: a
+    module kept as a value is one whose use no reader can say, and every unit that runs this one
+    would be keyed by all that module names."""
 
     def __init__(self, root: Path) -> None:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:
             sys.path.insert(0, here)
         try:
-            import lane_digest  # noqa: PLC0415 -- the module is stage M1's, read on use
+            import lane_digest  # noqa: F401, PLC0415 -- the module is stage M1's, read on use
         except ImportError as exc:
             raise LedgerError(f"scripts/lib/lane_digest.py cannot be imported: {exc}") from exc
         self.root = root
-        self.module = lane_digest
 
     def _read(self, call):
         """A tree the module cannot read is a plan that cannot be made (exit 2), with
         the module's sentence; never a traceback."""
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
         try:
             return call()
-        except (self.module.DigestError, self.module.lane_graph.GraphError,
-                self.module.GitError) as exc:
+        except (lane_digest.DigestError, lane_digest.lane_graph.GraphError, lane_digest.GitError) as exc:
             raise LedgerError(str(exc)) from exc
 
     def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
         return list(self._read(
-            lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=judged)))
+            lambda: lane_digest.lanes(self.root, rev, decls_from=decls_from, judged=judged)))
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
         return str(self._read(
-            lambda: self.module.digest(self.root, rev, lane_id, decls_from=decls_from)))
+            lambda: lane_digest.digest(self.root, rev, lane_id, decls_from=decls_from)))
 
     def reader_version(self) -> str:
         """The version of the code that computes these digests (the module's `_reader_version`): a
         digest kept between runs is kept by it, so one reader's is never compared with another's."""
-        return str(self._read(self.module._reader_version))
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        return str(self._read(lane_digest._reader_version))
 
     def told(self, base: str, head: str, lane_id: str) -> bool | None:
         """Whether the lane's digest at head differs from the one at base (read with head's
         declaration), told without making either; None where the digests must say."""
-        return self._read(lambda: self.module.told(self.root, base, head, lane_id))
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        return self._read(lambda: lane_digest.told(self.root, base, head, lane_id))
 
     def report(self) -> str:
-        return str(self.module.report())
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        return str(lane_digest.report())
 
     def keep(self) -> None:
         """Keeps the digests and explanations this plan made, so the next plan reads them back."""
-        keep = getattr(self.module, "keep_stores", None)
-        if keep is not None:
-            self._read(keep)
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        self._read(lane_digest.keep_stores)
 
     def narrow(self, base: str, head: str, lane_id: str) -> tuple[tuple[tuple[str, str, str], ...] | None, str]:
         """The tests of the unit the change moves (`lane_digest.narrow`): its filters, () where it
         does not move, None where it runs whole; and why."""
-        got = self._read(lambda: self.module.narrow(self.root, base, head, lane_id))
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        got = self._read(lambda: lane_digest.narrow(self.root, base, head, lane_id))
         return got.tests, got.why
 
-    def explain(self, base: str, head: str, lane_id: str) -> str | None:
-        explain = getattr(self.module, "explain", None)
-        if explain is None:
-            return None
-        return str(self._read(lambda: explain(self.root, base, head, lane_id)))
+    def explain(self, base: str, head: str, lane_id: str) -> str:
+        import lane_digest  # noqa: PLC0415 -- as in `__init__`
+        return str(self._read(lambda: lane_digest.explain(self.root, base, head, lane_id)))
 
 
 def lane_table(provider, rev: str, decls_from: str | None = None, judged: bool = True) -> dict[str, dict]:
@@ -433,7 +437,7 @@ def recorded_at(root: Path, rev: str) -> dict[str, set[tuple[str, str]]]:
     found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
                 f"{TEST_SETS}/*.txt", check=False)
     # Compiled here and not at import: a module that imports this one for its store reads no
-    # test record, and no lane may read them (`lane_digest.py --check`).
+    # test record, and no lane may read them (`lane_digest_check.py`).
     sets = re.escape(TEST_SETS)
     record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
     out: dict[str, set[tuple[str, str]]] = {}
@@ -960,7 +964,7 @@ def held_by(lane: dict, tier: str | None) -> bool:
                           f"(runci_plan.py --check refuses it): one of {', '.join(TIERS)}")
     if declared == "presubmit" and lane.get("opaque"):
         raise LedgerError(f"lane {lane['id']} is declared presubmit and is opaque, so every change "
-                          f"would select it (lane_digest.py --check refuses it)")
+                          f"would select it (the check of the lane digests refuses it)")
     return declared == "presubmit"
 
 

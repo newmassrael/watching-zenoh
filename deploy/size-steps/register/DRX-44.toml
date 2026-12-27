@@ -1,0 +1,12 @@
+title = "a declaration keeps the arms no scene runs out of the lines it runs"
+design = "docs/size/steps/decl-receive.md"
+section = "40"
+status = "branch"
+branch = "drx-verdict-1227"
+change = "Ie05346092acf8307947b1baf3c7c8b1f16656ded"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-43"]
+estimate = [-256, 64]
+deletes = []

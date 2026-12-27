@@ -56,7 +56,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::query::{stage_answer, AnswerOf};
 #[cfg(feature = "node-clock")]
 use wz_session_core::query_sink::AnswerParts;
-use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom, ShownQuery};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 #[cfg(feature = "node-clock")]
 use wz_session_core::reply_stage::TimestampParts;
@@ -107,7 +107,7 @@ pub(super) fn queryable_id<Abi: EngineCallbacks>(
 /// since the call was begun: the one place a query is handed to a queryable's callback.
 pub(super) fn ask<Abi: EngineCallbacks>(
     row: &super::EntityLatched<Abi>,
-    query: &QueryRef<'_>,
+    query: &impl ShownQuery,
     at: QueryRow,
 ) {
     if row.retired() {
@@ -226,8 +226,11 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
-        crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
-            .expect("the host has the memory"),
+        crate::arena::SessionArena::of_bytes(
+            held,
+            crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        )
+        .expect("the host has the memory"),
     ));
     // SAFETY: the arena holds the one table, made at its start, once.
     let laid = unsafe { arena.laid(held) };

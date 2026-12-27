@@ -1,8 +1,16 @@
-// SCE-MAP: network_message:28 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: e9d08780eb0f81ca4192a38996b4ef6f0eeee94a4c73a8076870c2733d8723da
+// source: network_message.scxml
+// SCE-MAP: network_message.scxml:28 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9d08780eb0f81ca;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -4422,8 +4430,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for NetworkMessageWalk {
 
 impl<'f, H: NetworkMessageHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for NetworkMessageWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        NetworkMessageView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        NetworkMessageView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -4998,6 +5006,13 @@ impl<'f> NetworkMessageRecords<'f> {
         self.0.verdict()
     }
 
+    /// The ordinal of the `<sce:refuse>` that refused a tag of a record read,
+    /// or of the body of an entry of its chains (docs/adr/0100 §2.2); `None`
+    /// where no rule refused one.
+    pub const fn refused_rule(&self) -> Option<u8> {
+        self.0.refused_rule()
+    }
+
     /// The next record, of the arm its tag names; `None` at the end of the
     /// bytes, at a tag no arm names and once a record was refused.
     // A record borrows the sequence it was read from, which `Iterator::next`
@@ -5055,8 +5070,10 @@ impl<'f> NetworkMessageRecords<'f> {
 
 /// What a read of a frame of `NetworkMessage` hands the arm its tag names to
 /// (docs/adr/0202): one method per arm, handed the arm's view, read whole, and
-/// the hook each chain entry of it was shown to. What the method answers is
-/// what [`NetworkMessageView::dispatch_with`] answers.
+/// the hook each chain entry of it was shown to, which
+/// [`NetworkMessageView::dispatch_by`] shows as a `JudgedBy` of the admission
+/// it reads by. What the method answers is what
+/// [`NetworkMessageView::dispatch_with`] answers.
 #[allow(dead_code)]
 pub trait NetworkMessageVisitor<'f, H = ()> {
     /// What each method answers.
@@ -5169,6 +5186,17 @@ impl<'a> NetworkMessageView<'a> {
                 Ok(visitor.other(NetworkMessageUnknownTag(other), view, hook))
             }
         }
+    }
+
+    /// [`Self::dispatch_with`] by `admission`, a type the caller names
+    /// (docs/adr/0202, amendment of 2026-12-25): the chains of the arm are
+    /// judged by the set the admission states, whatever set `cursor` carries,
+    /// and it carries its own again after the read. The arm is read with `hook`
+    /// shown as a `JudgedBy` of the admission, as `SceCursor::read_frame_by`
+    /// shows it, and the arm's method is handed the hook so shown, so what the
+    /// method reads further with it is walked by the same admission.
+    pub fn dispatch_by<'f, 'h, S: ::sce_forge_runtime::codec::Admission, H: ?Sized + NetworkMessageHook<'f>, V: NetworkMessageVisitor<'f, ::sce_forge_runtime::codec::JudgedBy<'h, S, H>>>(admission: S, cursor: &mut SceCursor<'f>, hook: &'h mut H, visitor: &mut V) -> Result<V::Out, CodecError> {
+        cursor.judged_by(admission, hook, |cursor, hook| Self::dispatch_with(cursor, hook, visitor))
     }
 }
 

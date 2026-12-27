@@ -187,7 +187,8 @@ tests).
   network the lane's `_runci_fixture` leg. A recipe that builds from the tree and its submodules
   (the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
   tree (store `cargo`) builds offline (`CARGO_NET_OFFLINE`), from the tree and the local
-  registry; neither is listed.
+  registry; neither is listed. A test that lists `wz-test-clock` runs on a clock of its own
+  there, lists every fixture it reads, and builds none inside.
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
   test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
   machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.
@@ -203,6 +204,7 @@ tests).
 | `isolated` (the base) | `netns_net_isolated` | `lo` alone, up, no multicast flag and no route off it. Every test a guarded leg runs through cargo runs here (`_runci_isolated_runner` of `scripts/lib/guarded-test.sh` gives cargo the runner), and a door asked for from it is a fresh stack of its own network | NET_ADMIN |
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `device-beside-loopback` | `netns_net_device_beside_loopback` | `lo` up and `wzdev0` (a dummy, up, with no address and no route): a device a socket can be bound to (`SO_BINDTODEVICE`) that the loopback's traffic never reaches | NET_ADMIN |
+| `scouting-interfaces` | `netns_net_scouting_interfaces` | the stack of `multicast-loopback`, `wzhost0` holding `fd00:250:255::1` as well, and `wzbare0` (a dummy, up, multicast on, no IPv4 address): the devices a node is told to scout by, by name or by address | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
@@ -242,6 +244,8 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | Layer Z: pico-zscout-source-on-wz-capi-matches-the-real-pico-against-a-zenohd, pico-zscout-source-on-wz-capi-reports-every-zenohd-on-the-group | the two zscout legs of pico_c_examples_on_wz_capi_dropin; the no-default-route witness re-runs them in its own stack of the same network | multicast-loopback |
 | Layer Z: pico-upstream-api-tests-on-wz, pico-local-delivery-upstream-tests-on-wz | the routed upstream pico programs, which open a default-config client that scouts (all but connectivity, which dials the locator it is handed), and the source-info and admin-space programs under the control (`WZ_PICO_API_ORACLE`) | multicast-loopback |
 | Layer Z: wz-gossip-autoconnect-zenohd-interop | the six legs with a third-party zenohd peer, whose flooded locators are its non-loopback ones | multicast-loopback |
+| Layer C1cc: the legs of zenoh_c_scouting_twice_and_diff | every test of the file: a node that scouts, one that is found, and one a gossiped listener introduces, whose locators are the stack's non-loopback ones | multicast-loopback |
+| Layer C1cc: a-node-scouting-by-an-interface-list-or-name, -on-an-ipv6-group-by-an-ipv6-interface | the two tests of that file that name the interface | scouting-interfaces |
 | Layer Z: quic-acceptor-iface | wz_quic_acceptor_honours_listen_iface_against_zenohd | device-beside-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
@@ -565,9 +569,11 @@ test of this step is a change that moves the input of one form only (a source un
 feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
 
 As built (step 4). `runci_plan.LEG_TABLE_PARTED` names C1bnl, a lane of `INPUT_PARTED` whose part
-is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-256 of the leg's
+is the legs of one build, those of one package and one set of tokens (`row_table.legs_by_part`), which
+so compile once: 1,225 legs were 990 builds on 2026-12-27. It is named by the first of them
+(`row_table.leg_part`): the package and twelve hex digits of the SHA-256 of the leg's
 name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
-`--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
+`--only-part` plans the legs of one; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
 which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
 keys a part by the leg's name and row in place of the table's blob (`LEG_ROWS`), so a row of one
 leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the packages its

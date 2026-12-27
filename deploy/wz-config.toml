@@ -148,6 +148,11 @@
 # session core states the feature to the C ABI crates' build scripts, so a build's conformance
 # statement says which default it was built with.
 #
+# `[limit.zenoh_preset]` raises a bound upstream zenoh has none of in that same build: `value`, over
+# the default, and `reason`. Of a bound a session's open reserves by (`open_count`,
+# `binding_fixed = "open"`) it is the most a session may state, and a session that states none opens
+# at the value the build has without the preset; of any other bound it is the limit's default there.
+#
 # `[limit.pico_preset]` states a bound zenoh-pico itself has and no value switch of its own sets, a
 # constant or a structure of its build (ten peers of a listener, one accept at a time, one receive
 # and one write buffer): `value` is that bound in place of `default`, which sizes a host's
@@ -261,11 +266,8 @@ schema_version = 1
 catalog_version = 2
 
 [base]
-# `open-plan`: what a zenoh configuration document means for an open, one value for every client
-# of the tokio engine (`wz_capi_core::open_plan`, docs/zenoh-api-on-the-engine.md section 5.2). It
-# is not a capability: no build chooses it, the zenoh-c ABI and the Rust API always have it, and
-# the pico ABI, which reads no zenoh configuration, names the features it wants and so never does.
-core = ["rx-busy-poll", "open-plan"]
+# The Rust API has no manifest of capabilities, so its base names no feature.
+core = []
 # `os-host`: the engine a pico build runs its sessions on, the cooperative one on the host's own
 # calls without `std` (docs/c-abi-engine-and-memory.md, E1 and P1; docs/size/win-budget/std-heap.md,
 # S1: a C library has no `std` form). It is not a capability: no plane comes or goes with it, and
@@ -1368,7 +1370,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -2122,8 +2124,9 @@ implies = ["unstable-api"]
 help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
-# (zext_encoding_get_parts), for a program without a heap, which zenoh-pico's z_encoding_to_string
-# allocates for. Off by default (docs/design/zext-publication-options.md, section 5).
+# (zext_encoding_get_parts), and the id's text alone as a C string (zext_encoding_name), for a program
+# without a heap, which zenoh-pico's z_encoding_to_string allocates for. Off by default
+# (docs/design/zext-publication-options.md, section 5).
 [[capability]]
 id = "encoding-parts"
 kconfig = "WZ_CAP_ENCODING_PARTS"
@@ -2132,7 +2135,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, wz-own door)."
+help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, zext_encoding_name, wz-own doors)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
@@ -3192,14 +3195,15 @@ kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
 # Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
 # sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
 # (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
-# declared with no set takes the set its row names; a door over the sets switch-doors states,
-# which it implies. Without it a document that states zext/link-sets, and a key set row that
-# names a set, are refused.
+# declared with no set takes the set its row names; a door over the sets switch-doors states and
+# the key set key-set-closed takes, which it implies: with no key set no row names a set, and
+# z_open would refuse every config that holds a table. Without it a document that states
+# zext/link-sets, and a key set row that names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["switch-doors"]
+implies = ["switch-doors", "key-set-closed"]
 help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
 
 [[capability]]
@@ -4177,11 +4181,7 @@ default = "off"
 # join whose transfer repairs what it missed. In neither form is a change taken back from the
 # destinations that took it, and a client's one link refusing a declaration fails it whole in both,
 # as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a change
-# (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The tokio
-# engine's feature carries the name alone: a link that refuses an announcement there goes untold and
-# is not ended (`crates/wz-capi-core/src/faces.rs` @
-# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form with
-# the capability off.
+# (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -5212,7 +5212,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 16
+default = 24
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5220,8 +5220,10 @@ binding_fixed = "open"
 read = "snapshot"
 wire = "none"
 help = '''
-The queries (gets) a session has waiting for their replies at once.
-Issuing one more is refused while the table is full.
+The gets a session has waiting for their answers at once, queries and
+liveliness gets (snapshots of the tokens alive) alike. Issuing one more of
+either is refused while the table is full. A session of the slot node keeps
+the two apart, each in a table of this many.
 '''
 
 [limit.pico]
@@ -5232,6 +5234,10 @@ reason = "zenoh-pico keeps the queries that wait for replies on its heap, bounde
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the queries it waits on in a map that grows with each get."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queries: HashMap<RequestId, QueryState>,`"]
+
+[limit.zenoh_preset]
+value = 1024
+reason = "A zenoh program may have as many gets waiting as its heap holds. A session of a zenoh preset opens with room for the default and states up to 1,024 where it asks more at once, reserved whole as it opens; the build sizes nothing by the number."
 
 [[limit]]
 id = "LINK_NOTED_REQUESTS"
@@ -6111,35 +6117,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh-pico copies each value into an allocation of its own length (`vendor/zenoh-pico/src/protocol/config.c` @ `res = _z_str_intmap_insert(ps, key, _z_str_clone(value));`). The default holds the five inline certificates and keys of zenoh-pico's TLS example, a trust bundle of 1,608 bytes and a certificate of 1,552 and a key of 2,052 for each of listen and connect, 8,816 bytes, with its other values and room to replace them."
 
 [[limit]]
-id = "MAX_PENDING_LIVELINESS_GETS"
-kconfig = "WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"
-kind = "bound"
-open_count = true
-driven = "local"
-on_heap = "advisory"
-default = 8
-storage = "both"
-scope = "session"
-binding_heap = "open"
-binding_fixed = "open"
-read = "snapshot"
-wire = "none"
-help = '''
-The liveliness gets (snapshots of the tokens alive) a session has waiting
-for their answer at once. A get ends as soon as its answer is complete, so
-few are waiting together; one more is refused while the table is full.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps its liveliness gets on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness gets in a map that grows with each one."
-cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_queries: HashMap<InterestId, LivelinessQueryState>,`"]
-
-[[limit]]
 id = "MAX_INBOUND_SUB_INTERESTS"
 kconfig = "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"
 kind = "bound"
@@ -6300,7 +6277,7 @@ kconfig = "WZ_LIMIT_MAX_REMOTE_DECLS"
 kind = "bound"
 driven = "remote"
 on_heap = "advisory"
-default = 16
+default = 256
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6312,6 +6289,8 @@ The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
 counted, and the application is not told of it. Until that peer's link is
 lost, writes and queries to it are then sent past its filter rather than lost.
+The cooperative engine keeps 16 rows of each kind for every peer, and the
+rows past them are shared by its peers (SESSION_MAX_REMOTE_DECLS).
 '''
 
 [limit.pico]
@@ -6322,6 +6301,10 @@ reason = "zenoh-pico keeps its peers' declarations in a list on its heap (`vendo
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the declarations of its peers in maps that grow with each one."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`", "`zenoh/src/api/session.rs` @ `pub(crate) remote_queryables: HashMap<Id, (KeyExpr<'static>, bool)>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that declares a few keys, and each row of the table is memory the image reserves for every link whether a peer declares or not."
 
 [[limit]]
 id = "MAX_PENDING_REPLIES"
@@ -7613,13 +7596,14 @@ refused and counted, and its message is dropped; the link stays up either
 way. The default holds a chain of each reliability and the message the last
 of them rejoined; 0 rejoins no fragmented message there. With the policy
 off, as zenoh-pico, which allocates each peer's buffer at a message's first
-fragment, each link rejoins in one buffer for each reliability of its own,
+fragment, each link rejoins in one buffer for each reliability of its own, and
+in a build of transport-qos one for each reliability of each priority, as zenoh,
 and this count does not bound them: the library lends the session a buffer
 for every chain its links and groups claim at once, its pages touched only
 as a fragment is written into one, so a first fragment never finds none
 free whatever the number of faces. A build whose chains grow with its peers
-(grow-with-peers) lends none at open: each link holds at most one buffer for
-each reliability, as zenoh and zenoh-pico bound none across the peers.
+(grow-with-peers) lends none at open: each link holds at most those buffers of
+its own, as zenoh and zenoh-pico bound none across the peers.
 '''
 
 [limit.pico]
@@ -7685,10 +7669,12 @@ The declarations of one kind (subscribers, queryables, liveliness tokens)
 all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 peer's own bound is, and the application is not told of it. The
-cooperative engine keeps them in one pool of each kind its faces share,
-the fewer of this and as many as its faces could hold. The default is
-MAX_REMOTE_DECLS for each face of the default MAX_FACES and the dial's, so
-it refuses nothing a face's bound admits.
+cooperative engine keeps them in one pool its faces share: 16 rows of
+each kind for every face, and more that any face takes for what its peer
+declares past them. The pool holds four times MAX_REMOTE_DECLS rows of the
+three kinds in all, or this many where that is less, or the kept rows where
+those are more, and one face alone what its bound admits of one kind. The
+default is 16 for each face of the default MAX_FACES and the dial's.
 '''
 
 [limit.pico]
@@ -9822,8 +9808,10 @@ its initial declarations, so a session whose declaration sync was cut short is
 reopened and the sync is redone, and a jump after that is accepted. `always`
 treats every forward jump on the reliable channel as a lost link. The frame
 that showed the jump is dropped, and the supervisor of a reconnecting session
-opens the session again and redoes the declaration sync. A frame that does not
-advance the number is dropped as before, and the best-effort channels are not
+opens the session again and redoes the declaration sync. One number left out
+before a fragment that carries nothing is no loss under any value: a sender
+that dropped the rest of a message for want of room tells its peer so. A frame
+that does not advance the number is dropped as before, and the best-effort channels are not
 affected. Only the tokio engine
 reconnects, so another engine ends the link and leaves it to the application.
 The tokio and cooperative engines report the end of the peer's declarations;
@@ -10049,8 +10037,7 @@ publisher attaches the timestamp it is given. On, an entity takes part only
 if it was declared to: a subscriber or a querier sees no timestamp unless it
 asks to, and a publisher refuses a timestamped put unless it was declared to
 stamp. Each declaration can still state its own choice either way; this sets
-the default for the ones that do not. A publisher given a time supplies its
-own node identity, so a caller cannot sign a sample as another node.
+the default for the ones that do not.
 '''
 
 [policy.original_default]
@@ -10663,44 +10650,6 @@ zenoh-pico = "drop"
 
 [policy.basis]
 restart = "upstream: zenoh clears what it was rejoining when a fragment carries the First marker, before it asks whether the fragment follows it (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`)."
-
-[[policy]]
-id = "stale-sn-chain"
-kind = "choice"
-kconfig = "WZ_POLICY_STALE_SN_CHAIN"
-choices = ["end", "keep"]
-default = "end"
-capability = "zenoh-session-rules"
-upstream = "Drops a Frame or a Fragment whose sequence number does not follow its channel's last and leaves the message being rejoined on that channel as it was, so the fragment that follows it in order completes it."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "none"
-on_node = "session"
-since = 2
-help = '''
-What a node does with the message it is rejoining from fragments on a channel
-when a Frame or a Fragment arrives on that channel whose sequence number does
-not follow the channel's last: a duplicate, or one older than the last. The
-stale Frame or Fragment is dropped under both values, unicast and in a group.
-`end` drops the message being rejoined with it, as zenoh-pico clears its
-buffer on an out-of-order message, so the fragments that follow it in order are
-dropped until the next First. `keep` leaves the message as it was, as zenoh
-does, and the next fragment in order goes on rejoining it.
-A build without the zenoh-session-rules capability has only end.
-'''
-
-[policy.original_default]
-# zenoh-pico clears the channel's defragmentation buffer where its gate drops a Frame
-# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`)
-# and a Fragment, and its group receive does the same.
-zenoh-pico = "end"
-# zenoh drops either and touches no buffer
-# (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`,
-# `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
-zenoh-c = "keep"
-zenoh = "keep"
 
 [[policy]]
 id = "link-tie-order"
@@ -12465,40 +12414,6 @@ zenoh-c = "stamped"
 zenoh = "stamped"
 
 [[policy]]
-id = "held-replies-at-deadline"
-kind = "choice"
-kconfig = "WZ_POLICY_HELD_REPLIES_AT_DEADLINE"
-choices = ["deliver", "discard"]
-default = "discard"
-upstream = "Hands a get asked for the latest reply of each key the replies it held back when its deadline passes before its last final, then the timeout reply (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`)."
-scope = "runtime"
-binding = "build"
-mutability = "fixed"
-# `wire` is none: what a get hands its program changes, and no byte a peer receives does.
-wire = "none"
-on_node = "session"
-since = 2
-help = '''
-What a get that asked for the latest reply of each key hands its program when
-its deadline passes before its last final arrived. `deliver` hands the replies
-it held back, then the timeout, as zenoh does. `discard` lets go of them unread
-and hands the timeout alone, as zenoh-pico does, so a program hears a held reply
-only when every final came. A get ended by its last final hands what it held
-under either value, and a get of any other consolidation holds nothing back.
-The library is built with one value, which no session or document chooses.
-'''
-
-[policy.original_default]
-# zenoh-pico drops a query whose deadline passed with what it held: the pending query's clear frees
-# its stored replies unread (`vendor/zenoh-pico/src/session/query.c` @
-# `_z_pending_reply_slist_free(&pen_qry->_pending_replies);`), and its timeout task clears every
-# query past its deadline (`vendor/zenoh-pico/src/session/query.c` @
-# `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`).
-zenoh-pico = "discard"
-zenoh-c = "deliver"
-zenoh = "deliver"
-
-[[policy]]
 id = "consolidation-tie"
 kind = "choice"
 kconfig = "WZ_POLICY_CONSOLIDATION_TIE"
@@ -12582,6 +12497,21 @@ reason = "every build begins a stream link's dial and asks it at later steps, wh
 id = "reply-ext-chain"
 kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
 reason = "a Reply's extension that is not mandatory is read past, as every other body's is, in every build"
+
+[[retired_policy]]
+id = "stale-sn-chain"
+kconfig = "WZ_POLICY_STALE_SN_CHAIN"
+reason = "a Frame or a Fragment whose number is behind its channel's is dropped alone, in every build"
+
+[[retired_policy]]
+id = "consolidation-numbering"
+kconfig = "WZ_POLICY_CONSOLIDATION_NUMBERING"
+reason = "a get's consolidation is written as the protocol numbers it in every build"
+
+[[retired_policy]]
+id = "held-replies-at-deadline"
+kconfig = "WZ_POLICY_HELD_REPLIES_AT_DEADLINE"
+reason = "a get its deadline ends hands the replies it held, then ends, in every build"
 
 [[policy]]
 id = "keyexpr-canonical-only"
@@ -12822,39 +12752,6 @@ zenoh-pico = "carry"
 omit = "upstream: zenoh-pico writes the default target into every Request, so none carries the one its asker stated (`vendor/zenoh-pico/src/protocol/definitions/network.c` @ `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`)."
 
 [[policy]]
-id = "consolidation-numbering"
-kind = "choice"
-kconfig = "WZ_POLICY_CONSOLIDATION_NUMBERING"
-choices = ["none-at-zero", "auto-at-zero"]
-default = "none-at-zero"
-capability = "zenoh-session-rules"
-upstream = "Numbers the consolidation field of a Query `Auto` 0 and the modes `None`, `Monotonic` and `Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`)."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-# `wire` is visible: the consolidation field of a Request carries another byte for one mode.
-wire = "visible"
-on_node = "session"
-since = 2
-help = '''
-How the Request of a get numbers the consolidation mode its asker states.
-`auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
-`monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
-its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
-writes the field for a mode left to the default. A peer reads the byte in its
-own numbering, so the sessions of one deployment state the same.
-A build without the zenoh-session-rules capability has only none-at-zero.
-'''
-
-[policy.original_default]
-# zenoh-pico writes its API enum as it is
-# (`vendor/zenoh-pico/src/protocol/codec/message.c` @
-# `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`).
-zenoh-pico = "none-at-zero"
-zenoh-c = "auto-at-zero"
-zenoh = "auto-at-zero"
-
-[[policy]]
 id = "liveliness-interest-qos"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_QOS"
@@ -12961,7 +12858,7 @@ zenoh-pico = "ask"
 id = "declared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARED_KEY_ANNOUNCE"
-choices = ["at-declare", "at-first-entity"]
+choices = ["at-declare", "at-first-entity", "at-first-match"]
 default = "at-declare"
 upstream = "Sends a key expression's declaration as the program declares it (`zenoh/src/api/session.rs` @ `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`)."
 scope = "session"
@@ -12978,9 +12875,18 @@ and zenoh-pico's: the declaration is sent as the program declares the key.
 `at-first-entity` keeps it in the session until a publisher, subscriber,
 queryable, querier, token or liveliness subscriber is declared on it, and sends
 it then, before that entity; a put, a delete or a get on a key no entity named
-yet sends the key whole. A key no entity ever named is never on the wire, and
-its undeclaration sends nothing. What the session receives is read the same
-under either value.
+yet sends the key whole. `at-first-match` does the same for a subscriber, a
+queryable, a token and a liveliness subscriber, whose own declaration names the
+key, and keeps a publisher's and a querier's key, and one the program only
+declared, in the session until a peer declares a subscriber or a queryable whose
+key meets it or a key beneath it: every link is told the key then, once, and
+each later link as it comes up. Until then a put, a delete, a get and the
+Interest a publisher or a querier asks send the key whole, so it suits a session
+most of whose publishers no peer listens to. A peer's declaration is known only
+where the peer is asked for it, so a key put on with no publisher declared may
+stay whole. A key told stays told when the peer's declaration goes. A key that
+was never told is never on the wire, and its undeclaration sends nothing. What
+the session receives is read the same under every value.
 '''
 
 [policy.original_default]
@@ -12988,6 +12894,9 @@ under either value.
 # (`vendor/zenoh-pico/src/net/primitives.c` @
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "at-declare"
+
+[policy.basis]
+at-first-match = "use: A node most of whose publishers have no subscriber spends no declaration, and no row of its peer's, on the keys nobody listens to."
 
 [[policy]]
 id = "declared-key-retire"
@@ -13581,6 +13490,9 @@ that stays within the peer's lease where the lease holds more than two.
 after-last-send: one interval after the link last sent anything, as zenoh does,
 so the link is never silent for longer than an interval, whatever the lease's
 division.
+A blocking send waits for a full link within what the lease leaves past that
+silence, and at least one interval: where the pace alone uses the lease up, a
+wait of nothing would keep no lease and only fail the send.
 A build without the keep-alive-after-send capability has only tick.
 '''
 
@@ -13654,7 +13566,6 @@ routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
-stale-sn-chain = "end"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -13715,7 +13626,6 @@ reply-err-key = "empty"
 reply-err-qos = "data-block"
 unwritable-reply = "refuse"
 request-target = "carry"
-consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
 closed-entity-key = "take"
 liveliness-interest-keyexprs = "ask"
@@ -13781,7 +13691,6 @@ routing-table-sharing = "rwlock"
 router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "restart"
-stale-sn-chain = "end"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
@@ -13842,7 +13751,6 @@ reply-err-key = "empty"
 reply-err-qos = "data-block"
 unwritable-reply = "refuse"
 request-target = "carry"
-consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
 closed-entity-key = "take"
 liveliness-interest-keyexprs = "ask"
@@ -13900,11 +13808,10 @@ states it with the transport_compression capability instead.
 id = "request-id-resolution"
 pico = "32"
 c = "32"
-holds = ["crates/wz-capi-core/src/drive.rs @ req_id_res: 2,", "crates/wz-capi-coop/src/engine.rs @ req_id_res: 2,", "crates/wz-session-core/src/handshake_encode.rs @ sn_res: pack_sn_res(caps.seq_num_res, caps.req_id_res),"]
+holds = ["crates/wz-capi-coop/src/engine.rs @ req_id_res: 2,", "crates/wz-session-core/src/handshake_encode.rs @ sn_res: pack_sn_res(caps.seq_num_res, caps.req_id_res),"]
 help = '''
 The request id resolution, in bits, a session states in its Init: 32 (the code
-0b10). Both engines give every session the code 2 (the tokio engine's
-`init_params`, the cooperative engine's session parameters), and the Init
+0b10). The engine gives every session the code 2 (its session parameters), and the Init
 always carries its size parameters, so the resolution is on the wire whatever
 the frame resolution policy says. An InitAck states the smaller of its own and
 the peer's.
@@ -13927,11 +13834,10 @@ states it with the router-node capability instead.
 id = "tcp-link"
 pico = "yes"
 c = "yes"
-holds = ["crates/wz-capi-core/Cargo.toml @ transport-link-tcp", "crates/wz-runtime-posix/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial,", "crates/wz-runtime-zephyr/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<ZephyrUdpSocket, ZephyrTcpDial,"]
+holds = ["crates/wz-runtime-posix/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial,", "crates/wz-runtime-zephyr/src/links.rs @ wz_runtime_coop::ip_stack::IpLinks<ZephyrUdpSocket, ZephyrTcpDial,"]
 help = '''
 Whether a session runs over the tcp link, a link that does not keep message
-boundaries. Every engine and platform the ABIs build for has it: the tokio
-engine takes the tcp link in every build, and the cooperative engine's links on
+boundaries. Every platform the ABIs build for has it: the engine's links on
 a host and on Zephyr dial and accept tcp beside udp.
 '''
 

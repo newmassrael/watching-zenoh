@@ -541,7 +541,7 @@ fn a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole() {
     });
     assert_eq!(
         owing.undeclared(),
-        [],
+        [] as [wz_session_core::wire_id::ExprId; 0],
         "the put named a declaration the link was not told yet"
     );
     assert_eq!(
@@ -629,7 +629,7 @@ fn a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it() 
         });
         assert_eq!(
             owing.undeclared(),
-            [],
+            [] as [wz_session_core::wire_id::ExprId; 0],
             "{way}: the put named a declaration the link was not told yet"
         );
         assert_eq!(
@@ -680,7 +680,7 @@ fn a_droppable_put_on_a_new_link_not_told_its_declaration_goes_whole_at_once() {
     );
     assert_eq!(
         owing.undeclared(),
-        [],
+        [] as [wz_session_core::wire_id::ExprId; 0],
         "no Push named an id the link does not hold"
     );
     owing.close();
@@ -843,7 +843,7 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
                 SessionPolicy::defaults(),
                 crate::OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &crate::arena::AllocatorMemory,
+                    memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )

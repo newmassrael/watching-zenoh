@@ -1,0 +1,17 @@
+title = "a handshake's first send is made over no frame of a replay"
+design = "docs/size/steps/session2-stack.md"
+section = "9.27"
+status = "branch"
+branch = "s2st3-1227"
+change = "I0634c1c9a1e0c7acf14bc05682f97507c8d29da0"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the open of session 2 in the one-thread profile: 3,480 bytes at 9d21e0ae7d4, the
+# reference 3,096. The instructions of an open are read from the same pair.
+deletes = [
+    "Session::look_told, a frame between the look and its part under the lock",
+    "a replay's hold and legs in the frame a handshake's first send is made under",
+]
+adds = []
+after = ["S2K-2"]

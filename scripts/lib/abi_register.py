@@ -33,6 +33,9 @@ every file that states a number is generated from the register.
                                  (shown_summary: its last correction's words, else its own), of
                                  the checkout or of the index or a commit (S as for --check): the
                                  one reading a text outside this repository takes them by
+    abi_register.py --landed-before
+                                 print the last landing HEAD holds before itself, or `NO_LANDING`:
+                                 what a gate that is given a base by name is given in run-ci.sh
     abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
                                  git repository
 
@@ -345,7 +348,9 @@ from typing import Callable
 
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_tree import GitError, GitTree  # noqa: E402
+# Whole, and not by its names: a program that imports this module without reading a commit then
+# reads nothing of it but its loading (lane_digest.py), and a GitTree reads the whole environment.
+import git_tree  # noqa: E402
 from decl_toml import read_decl_toml  # noqa: E402
 from wz_config import (  # noqa: E402
     BUILD_BINDING, DEFECT_KEY, ZEXT_INCLUDE, built_default, original_own_value, original_policy_default, policy_domain)
@@ -1868,6 +1873,16 @@ def landed_before(rev: str, message: str, root: Path = ROOT) -> str | None:
     return None
 
 
+#: What is said for the last landing where the clone holds none: a name git resolves to nothing, so a gate given it as its base
+#: says it had none.
+NO_LANDING = "no-landing-in-this-clone"
+
+
+def base_name(root: Path = ROOT) -> str:
+    """The name of the last landing before the checkout of 'root'."""
+    return landed_before("HEAD", landing_message(root), root) or NO_LANDING
+
+
 def base_register(family: Family, base: str | None) -> tuple[str | None, str]:
     """The register of 'family' at the landing 'base', and what was compared."""
     if base is None:
@@ -1883,8 +1898,8 @@ def read_git(spec: str, root: Path = ROOT):
     of git answers: a check reads hundreds."""
     if spec != ":":
         try:
-            tree = GitTree(root, spec[:-1])
-        except GitError as err:
+            tree = git_tree.GitTree(root, spec[:-1])
+        except git_tree.GitError as err:
             raise Refusal(str(err)) from err
         return lambda path: tree.text(path.as_posix())
 
@@ -1967,7 +1982,7 @@ NAMING_OBJECTS = ("vendor/zenoh-pico", "scripts/lib/abi_stamp_gate.py")
 NAMING_PROGRAMS = ("scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
 
 
-def surface_names(tree: GitTree, family: Family) -> set[object]:
+def surface_names(tree: git_tree.GitTree, family: Family) -> set[object]:
     """What names the surface of 'family' in 'tree': a tree that has nothing another lacks adds no name to it."""
     headers = {path: tree.text(path) or "" for path in tree.under(family.headers.as_posix()) if path.endswith(".h")}
     names: set[object] = set()
@@ -1979,7 +1994,7 @@ def surface_names(tree: GitTree, family: Family) -> set[object]:
     return names | objects_of(tree, NAMING_OBJECTS)
 
 
-def objects_of(tree: GitTree, paths: tuple[str, ...]) -> set[object]:
+def objects_of(tree: git_tree.GitTree, paths: tuple[str, ...]) -> set[object]:
     return {(path, tree.entries[path].oid) for path in paths if path in tree.entries}
 
 
@@ -1992,7 +2007,7 @@ def nameless_additions(root: Path, base: str, head: str, family: Family) -> list
     baselines."""
     if family.baselines is None:
         return []
-    now = GitTree(root, head)
+    now = git_tree.GitTree(root, head)
     kept = []
     for name in pending_git(f"{head}:", root):
         try:
@@ -2010,8 +2025,8 @@ def nameless_additions(root: Path, base: str, head: str, family: Family) -> list
     written = done.stdout.strip()
     if done.returncode != 0 or not written:
         return []
-    if surface_names(now, family) - surface_names(GitTree(root, written), family) \
-            or objects_of(now, NAMING_PROGRAMS) != objects_of(GitTree(root, base), NAMING_PROGRAMS):
+    if surface_names(now, family) - surface_names(git_tree.GitTree(root, written), family) \
+            or objects_of(now, NAMING_PROGRAMS) != objects_of(git_tree.GitTree(root, base), NAMING_PROGRAMS):
         return []
     return [f"{', '.join((PENDING / f'{name}.toml').as_posix() for name in kept)}: change = \"addition\", and no name "
             f"of a header is new since the baselines were last written ({written[:10]}) and it gives no row and turns "
@@ -3152,6 +3167,12 @@ def base_arms(arm) -> None:
         arm("base: it is the same whatever the clone last fetched", refs == [wanted, wanted], refs)
         (repo / "bx.toml").write_text(f'[land]\nderive_message = "{message}"\n', encoding="utf-8")
         arm("base: a landing is told by the message bx.toml gives the integrator", landing_message(repo) == message)
+        named = [base_name(repo)]
+        git("checkout", "-q", first)
+        named.append(base_name(repo))
+        unknown = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", named[1]], capture_output=True, check=False).returncode
+        arm("base: it is named for a gate that takes one, and by a name git does not know where there is none",
+            named == [second, NO_LANDING] and unknown != 0, named)
         (repo / "bx.toml").write_text("[land]\n", encoding="utf-8")
         try:
             landing_message(repo)
@@ -3606,6 +3627,14 @@ def main(argv: list[str]) -> int:
     if argv == ["--pending"]:
         for name in pending_fs(ROOT):
             print(name)
+        return 0
+    if argv == ["--landed-before"]:
+        try:
+            print(base_name())
+        except (OSError, Refusal) as err:
+            print(f"abi_register: REFUSED {err}", file=sys.stderr)
+            print(NO_LANDING)
+            return 1
         return 0
     if argv == ["--generated"]:
         try:

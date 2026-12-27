@@ -120,15 +120,35 @@ reference both are; a BASE that draws no reference draws nothing. A function BAS
 again, is a comparison taken away, whatever else the range moves. The landing's preflight asks it
 of the item (`land_preflight.py`, gate `pico-diff`), as it asks `abi_register.py --added`. A BASE
 that has no list judges nothing: the list is born in the range.
+
+## The record of an answer that parts from zenoh-pico's (--added)
+
+A cell judged `compared` at one end of the range and `stronger` or `pico-defect` at the other says
+that an answer of the public interface came to differ from zenoh-pico's, or to be its own again. A
+consumer reads that in the interface's record and not in these tables, so `--added` refuses a range
+that moves such a verdict and writes no record: a pending record of the pico family
+(docs/abi/pending, `abi_register.py`), or the register a landing files it in. Where wz's answer
+stands and only the judgement of it was wrong, the record is a `correction` of the revision whose
+words said it, or the `meaning` no revision said. The rule asks that a
+record is there; what it says is its approver's.
+
+It reads verdicts, so it sees an answer only where zenoh-pico has one. It does not see a door of wz's
+own (`zext_*`), a policy's answer past the cell its `defect` names, an answer changed under a
+verdict that stands (`stronger` before and after), or a cell born or taken away in the range: those
+are recorded because their author records them.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
+import io
 import json
 import pathlib
 import os
 import re
+import signal
 import string
 import subprocess
 import sys
@@ -138,6 +158,7 @@ from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
+from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
@@ -200,12 +221,20 @@ _DIVERGES = re.compile(
     r"|\bpico\b[^.]{0,80}\b(diverg\w*|departs?|differs?|not follow(ed)?|bug|defect\w*|quirk)\b"
     r"|where (zenoh-)?pico\b|pico-faithful", re.I)
 _COMMENT = re.compile(r"\s*//[/!]?\s?(.*)")
+#: Lines that hold a comment and nothing else, one after another.
+_COMMENT_RUN = re.compile(r"^[^\S\n]*//.*(?:\n[^\S\n]*//.*)*", re.M)
+#: What a source holds wherever a paragraph of it names a cell, over two lines too.
+_CELL_WRITTEN = re.compile(r"cell[\s/!]+\x60")
 _CELL_NAMED = re.compile(r"\bcell \x60([A-Za-z_]\w* \d+ [a-z0-9-]+)\x60")
 #: The sources whose comments are read.
 COMMENTED = "crates"
 
 #: The verdicts that hold the two libraries to two answers.
 APART = ("stronger", "pico-defect")
+#: Where a range records what changed in the public interface: the records a lane declares, and the
+#: register a landing numbers the pico family's into (abi_register.py).
+PENDING_RECORDS = "docs/abi/pending"
+REGISTER = "docs/abi/capi-pico/register.toml"
 #: A test's naming of the cell in which it holds each library to its own answer.
 _HOLDS = re.compile(r'\bJudgedCell::named\(\s*(?:"([^"\\]*)"\s*,?\s*\))?')
 #: What a source that runs wz's library, one that runs zenoh-pico's and one that judges the two by the
@@ -213,6 +242,8 @@ _HOLDS = re.compile(r'\bJudgedCell::named\(\s*(?:"([^"\\]*)"\s*,?\s*\))?')
 #: another file is missed.
 _RUNS_WZ = re.compile(r'\bwz_capi_pico_cdylib(_of)?\(|\bwz_cdylib\(|"wz_capi_pico"')
 _RUNS_PICO = re.compile(r"\bzenoh_pico_(shared_library|library_dir)\(|\bpico_library\(")
+#: What every form of _RUNS_PICO holds, asked first of a source: few hold one.
+_PICO_CALLS = ("zenoh_pico_shared_library(", "zenoh_pico_library_dir(", "pico_library(")
 _JUDGES = re.compile(r'\btwo_libraries::|"--compare"')
 
 
@@ -347,32 +378,42 @@ def comment_paragraphs(text: str) -> list[tuple[int, str]]:
     """The paragraphs of the line comments of the Rust source `text`, each with the line it begins
     at: a run of comment lines a blank one or a line of code ends."""
     out: list[tuple[int, str]] = []
-    at, held = 0, []
-    for number, line in enumerate([*text.splitlines(), ""], 1):
-        m = _COMMENT.fullmatch(line)
-        if m and m[1].strip():
-            at = at if held else number
-            held.append(m[1].strip())
-        elif held:
-            out.append((at, " ".join(held)))
-            held = []
+    first, counted = 1, 0
+    for run in _COMMENT_RUN.finditer(text):
+        first += text.count("\n", counted, run.start())
+        counted = run.start()
+        at, held = 0, []
+        for number, line in enumerate([*run[0].split("\n"), ""], first):
+            m = _COMMENT.fullmatch(line)
+            if m and m[1].strip():
+                at = at if held else number
+                held.append(m[1].strip())
+            elif held:
+                out.append((at, " ".join(held)))
+                held = []
     return out
 
 
 def cells_named(text: str) -> list[tuple[int, str]]:
     """The cell each comment of the Rust source `text` names, with the line its paragraph begins at."""
+    if _CELL_WRITTEN.search(text) is None:
+        return []  # most sources, and their paragraphs are not read
     return [(at, key) for at, said in comment_paragraphs(text) for key in _CELL_NAMED.findall(said)]
 
 
 def judging_comments(text: str) -> list[tuple[int, str]]:
     """The paragraphs of comments of `text` that say zenoh-pico and wz differ and name no cell."""
+    if "pico" not in text.lower():
+        return []  # every form of _DIVERGES names pico
     return [(at, said) for at, said in comment_paragraphs(text)
-            if _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
+            if "pico" in said.lower() and _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
 
 
 def cells_held(text: str) -> list[tuple[int, str | None]]:
     """The cells in which the code of the Rust source `text` holds two answers, each with its line, and
     None where the name is no literal. A comment holds nothing."""
+    if "JudgedCell" not in text:
+        return []
     code = "\n".join("" if _COMMENT.fullmatch(line) else line for line in text.splitlines())
     return [(code.count("\n", 0, m.start()) + 1, m[1]) for m in _HOLDS.finditer(code)]
 
@@ -393,6 +434,8 @@ def held_findings(path: str, text: str, rows: dict[str, str]) -> list[str]:
 def judges_by_itself(text: str) -> bool:
     """Whether the Rust source `text` has a test that runs the two libraries and judges them by
     neither the doors nor the table."""
+    if "#[test]" not in text or not any(call in text for call in _PICO_CALLS):
+        return False
     code = "\n".join(line for line in text.splitlines() if not _COMMENT.fullmatch(line))
     return ("#[test]" in code and _RUNS_WZ.search(code) is not None and _RUNS_PICO.search(code) is not None
             and _JUDGES.search(code) is None)
@@ -655,6 +698,7 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
 
 
 def tree_reader(root: pathlib.Path) -> Reader:
+    @functools.cache  # many rows cite one file
     def read(path: str) -> str | None:
         target = root / path
         # A path that leaves the tree reads nothing, whatever place the tree has. zenoh-pico's place in a
@@ -692,6 +736,28 @@ def added_findings(before: dict[str, str] | None, after: dict[str, str], drawn_b
     return found
 
 
+def parted_findings(before: dict[str, str], after: dict[str, str], recorded: bool) -> list[str]:
+    """The cells of `after` (HEAD's rows) whose verdict moved, against `before` (BASE's), between
+    `compared` and one that holds two answers, where the range records no change of the interface."""
+    if recorded:
+        return []
+    found = []
+    for key in sorted(set(before) & set(after)):
+        was, now = (rows[key].split(" ", 1)[0] for rows in (before, after))
+        if (was == "compared" and now in APART) or (was in APART and now == "compared"):
+            found.append(f"{CELLS}: {key}: `{was}` at the base and `{now}` now, and the range records no change of "
+                         f"the interface; say it in {PENDING_RECORDS}/<name>.toml, as a `correction` where only the "
+                         f"words of a revision were wrong")
+    return found
+
+
+def records_pico(register_moved: bool, pending: dict[str, str]) -> bool:
+    """Whether a range that writes the pending records `pending` (path to text), and moves the pico
+    family's register or not, records a change of that family: a record that names no family is its."""
+    return register_moved or any(read_decl_toml(text).get("family", "capi-pico") == "capi-pico"
+                                 for text in pending.values())
+
+
 def _git(root: pathlib.Path, *args: str, stdin: bytes | None = None) -> bytes:
     done = subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, check=False)
     if done.returncode != 0:
@@ -718,10 +784,9 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
     return out
 
 
-def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, set[str]]:
+def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, dict[str, str]]:
     """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
-    its drawn reference (None where it has none) and those its cell rows compare, a function's named
-    scene comparing none."""
+    its drawn reference (None where it has none) and its cell rows."""
     present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
@@ -733,7 +798,12 @@ def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[
             raise ValueError(f"{rev[:12]}:{REFERENCE} is not in the form --draw writes")
         drawn = {*doc["functions"], *doc.get("option_values", ())}
     cells = table_rows(blobs[CELLS].decode("utf-8"), f"{rev[:12]}:{CELLS}") if CELLS in present else {}
-    return rows, drawn, {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
+    return rows, drawn, cells
+
+
+def functions_compared(cells: dict[str, str]) -> set[str]:
+    """The functions and values the rows `cells` compare, a function's named scene comparing none."""
+    return {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
 
 
 def texts_at(root: pathlib.Path, rev: str, moved: list[str]) -> dict[str, str]:
@@ -780,8 +850,12 @@ def run_added(root: pathlib.Path, range_: str) -> int:
         was, now = texts_at(root, base, moved), texts_at(root, head, moved)
         said = comment_findings(*({path: judging_comments(text) for path, text in side.items()} for side in (was, now)))
         said += bypass_findings(was, now)
-        before, drawn_before, compared = at_commit(root, base)
-        after, drawn_after, _ = at_commit(root, head)
+        before, drawn_before, cells_before = at_commit(root, base)
+        after, drawn_after, cells_after = at_commit(root, head)
+        written = _git(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, head, "--",
+                       PENDING_RECORDS, REGISTER).decode("utf-8").split("\0")
+        pending = texts_at(root, head, [path for path in written if path.endswith(".toml") and path != REGISTER])
+        said += parted_findings(cells_before, cells_after, records_pico(REGISTER in written, pending))
     except (LookupError, ValueError) as err:
         print(f"capi-pico-differential: could not read the range: {err}", file=sys.stderr)
         return 2
@@ -795,13 +869,14 @@ def run_added(root: pathlib.Path, range_: str) -> int:
     if before is None:
         print(f"capi-pico-differential: PASS {base[:12]} holds no {NOT_COMPARED}: the list is born in the range")
         return 0
-    findings = added_findings(before, after, drawn_before, drawn_after, compared)
+    findings = added_findings(before, after, drawn_before, drawn_after, functions_compared(cells_before))
     for line in findings:
         print(f"capi-pico-differential: FAIL {line}")
     if findings:
         return 1
     print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
-          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, and no comment or test that judges zenoh-pico by itself")
+          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, no comment or test that judges zenoh-pico by itself, and no "
+          "answer that parts from zenoh-pico's, or comes back to it, unrecorded")
     return 0
 
 
@@ -1041,8 +1116,19 @@ _DEFAULTS = {
 #: What a member of an enum's type out of its range holds: past the greatest value of each.
 PAST_ENUM = 0x7F
 OVER_LIMIT = 65536
-#: How long a cell's child may run before it is stopped, in seconds: a stop is its outcome.
+#: How long a cell's child may run before it is stopped, in seconds.
 CELL_SECONDS = 10
+#: The field of a cell stopped so. Of zenoh-pico it may be the outcome of a call that never returns;
+#: of wz's library it measures nothing (`compare`).
+STOPPED = f"signal={int(signal.SIGALRM)}"
+#: The exit of a cell whose world could not be made: neither did it measure anything.
+NO_WORLD = 97
+#: What a cell waiting for a value a callback lends is told of a callback dropped with none lent.
+NONE_CAME = 2
+#: How many cells run at once. A cell waits more than it computes: for a time-out of zenoh-pico's
+#: socket as its session closes, or for the end of a scout. Each is a process of its own with a peer
+#: of its own, so the waits of the cells stand side by side.
+CELLS_AT_ONCE = 16
 
 #: The class a parameter takes in a cell that varies another: the first of these the runner can
 #: make. A family absent here is not made yet, and its functions' cells are unmade.
@@ -1063,6 +1149,10 @@ TYPICAL = {
     "callback": ("counting",),
     "context": ("sentinel",),
     "bytes-target": ("valid",),
+    "cursor": ("fresh",),
+    "view-read": ("typical",),
+    "boolean": ("true",),
+    "floating": ("one",),
 }
 
 #: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
@@ -1071,13 +1161,26 @@ TYPICAL = {
 LENGTH_OF = {
     ("z_bytes_copy_from_buf", 3): 2,
     ("z_bytes_from_buf", 3): 2,
+    ("z_bytes_from_static_buf", 3): 2,
+    ("z_bytes_writer_write_all", 3): 2,
+    ("z_encoding_from_substr", 3): 2,
+    ("z_encoding_set_schema_from_substr", 3): 2,
     ("z_get_with_parameters_substr", 4): 3,
+    ("z_keyexpr_concat", 4): 3,
+    ("z_keyexpr_from_substr", 3): 2,
     ("z_keyexpr_is_canon", 2): 1,
     ("z_querier_get_with_parameters_substr", 3): 2,
     ("z_slice_copy_from_buf", 3): 2,
     ("z_slice_from_buf", 3): 2,
     ("z_string_copy_from_substr", 3): 2,
+    ("z_view_keyexpr_from_substr", 3): 2,
+    ("z_view_keyexpr_from_substr_unchecked", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
+    ("z_view_string_from_substr", 3): 2,
+    ("ze_serialize_buf", 3): 2,
+    ("ze_serialize_substr", 3): 2,
+    ("ze_serializer_serialize_buf", 3): 2,
+    ("ze_serializer_serialize_substr", 3): 2,
 }
 #: A role: a parameter that is a key of a config, whose typical value is one a config has.
 CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
@@ -1087,7 +1190,18 @@ DIALS = frozenset({("z_open", 2)})
 TEXT_RETURNS = frozenset({"zp_config_get"})
 #: A role: a length the call keeps with its buffer and reads no byte by, so one past the buffer is
 #: asked too, and of what the call made the bytes are not read.
-KEPT_LENGTH = frozenset({("z_bytes_from_buf", 3), ("z_slice_from_buf", 3)})
+KEPT_LENGTH = frozenset({("z_bytes_from_buf", 3), ("z_bytes_from_static_buf", 3), ("z_slice_from_buf", 3),
+                         ("z_view_slice_from_buf", 3), ("z_view_string_from_substr", 3)})
+#: A role: a payload the call reads one value out of, whose typical one holds a value of that type.
+SERIALIZED = {
+    ("ze_deserialize_bool", 1): "ze_serialize_bool(&{v}, true)",
+    ("ze_deserialize_double", 1): "ze_serialize_double(&{v}, 1.5)",
+    ("ze_deserialize_float", 1): "ze_serialize_float(&{v}, 1.5f)",
+    **{(f"ze_deserialize_{sign}int{bits}", 1): f"ze_serialize_{sign}int{bits}(&{{v}}, {'' if sign else '-'}2)"
+       for sign in ("", "u") for bits in (8, 16, 32, 64)},
+    ("ze_deserialize_slice", 1): 'ze_serialize_buf(&{v}, (const uint8_t *)"live", 4)',
+    ("ze_deserialize_string", 1): 'ze_serialize_str(&{v}, "live")',
+}
 #: A role: a text that names an address of the cell's own link, whose port is another in each run.
 PORTED = frozenset({("z_link_src", 2), ("z_link_dst", 2)})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
@@ -1167,6 +1281,12 @@ _LIVE = {
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
     "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
               'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    "bytes_writer": ('(z_bytes_writer_empty(&{v}), z_bytes_writer_write_all(z_bytes_writer_loan_mut(&{v}), (const uint8_t *)"live", 4))',
+                     "z_bytes_writer_empty(&{v})",
+                     '(z_bytes_writer_empty(&{v}), z_bytes_writer_write_all(z_bytes_writer_loan_mut(&{v}), (const uint8_t *)"a", 1))'),
+    "serializer": ('(ze_serializer_empty(&{v}), ze_serializer_serialize_str(ze_serializer_loan_mut(&{v}), "live"))',
+                   "ze_serializer_empty(&{v})",
+                   "(ze_serializer_empty(&{v}), ze_serializer_serialize_uint8(ze_serializer_loan_mut(&{v}), 97))"),
     # zenoh-pico's null config is the config of no property, so its empty one is that state.
     "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
                "z_internal_config_null(&{v})", "z_config_default(&{v})"),
@@ -1180,6 +1300,8 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));', '{p}_payload({k}, "{f}.data", {l});'),
     "string_array": ('{p}_strings({k}, "{f}", {l});',),
+    "bytes_writer": ('{p}_written({k}, "{f}.data", {l});',),
+    "serializer": ('{p}_serialized({k}, "{f}.data", {l});',),
     "encoding": ('{p}_encoding({k}, "{f}.text", {l});',),
     "cancellation_token": ('{p}_int({k}, "{f}.cancelled", z_cancellation_token_is_cancelled({l}));',),
     "reply_err": ('{p}_payload({k}, "{f}.payload", z_reply_err_payload({l}));',),
@@ -1207,6 +1329,13 @@ _VALUE_READERS = {
     "z_entity_global_id_t": ('{p}_size({k}, "{f}.eid", (size_t)z_entity_global_id_eid({v}));',
                              '{{ z_id_t {p}_z = z_entity_global_id_zid({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
     "z_id_t": ('{p}_hex({k}, "{f}.id", ({v})->id, sizeof ({v})->id);',),
+    # A cursor is read by what is left of it. The deserializer's own functions tell no more than
+    # whether anything is.
+    "z_bytes_reader_t": ('{p}_int({k}, "{f}.tell", (long long)z_bytes_reader_tell({v}));',
+                         '{p}_size({k}, "{f}.remaining", z_bytes_reader_remaining({v}));'),
+    "z_bytes_slice_iterator_t": ('{p}_slices({k}, "{f}", {v});',),
+    "ze_deserializer_t": ('{p}_int({k}, "{f}.done", ze_deserializer_is_done({v}));',
+                          '{p}_size({k}, "{f}.remaining", z_bytes_reader_remaining(&({v})->_reader));'),
     "z_matching_status_t": ('{p}_int({k}, "{f}.matching", ({v})->matching);',),
     "z_query_consolidation_t": ('{p}_int({k}, "{f}.mode", ({v})->mode);',),
     "z_source_info_t": ('{p}_size({k}, "{f}.sn", z_source_info_sn({v}));',
@@ -1222,9 +1351,18 @@ _TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typi
 _BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
 _UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint64_t": "UINT64_MAX", "uint32_t": "UINT32_MAX",
                  "uint16_t": "UINT16_MAX", "uint8_t": "UINT8_MAX"}
-_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
+_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX"), "int32_t": ("INT32_MIN", "INT32_MAX"),
+           "int16_t": ("INT16_MIN", "INT16_MAX"), "int8_t": ("INT8_MIN", "INT8_MAX")}
+_FLOATING = {"zero": "0.0", "negative-zero": "-0.0", "one": "1.0", "infinity": "__builtin_inf()", "nan": '__builtin_nan("")'}
+#: How a cursor of each type is made over a payload of two pieces, and what takes the first of them.
+_CURSORS = {
+    "z_bytes_reader_t": ("z_bytes_get_reader({b})", "{{ uint8_t {v}_d[4]; z_bytes_reader_read(&{v}, {v}_d, sizeof {v}_d); }}"),
+    "z_bytes_slice_iterator_t": ("z_bytes_get_slice_iterator({b})", "{{ z_view_slice_t {v}_d; z_bytes_slice_iterator_next(&{v}, &{v}_d); }}"),
+    "ze_deserializer_t": ("ze_deserializer_from_bytes({b})",
+                          "{{ z_owned_string_t {v}_d; if (ze_deserializer_deserialize_string(&{v}, &{v}_d) == 0) z_string_drop(z_string_move(&{v}_d)); }}"),
+}
 _STEM = re.compile(r"(?:const )?ze?_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
-_PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
+_PLAIN = re.compile(r"(?:const )?([A-Za-z_0-9]+) [*]")
 
 
 @dataclass
@@ -1294,6 +1432,26 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             low, top = _SIGNED[ctype]
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
         return Made([], f"({ctype})({value})")
+    if family == "boolean":
+        return Made([], cls)
+    if family == "floating":
+        return Made([], f"({spelling})({_FLOATING[cls]})")
+    if family == "cursor":
+        ctype = spelling.removeprefix("const ").removesuffix(" *")
+        begin, first = _CURSORS[ctype]
+        decls = [f"z_owned_bytes_t o{at};", f"{_P}_pieces(&o{at});",
+                 f"{ctype} {v} = {begin.format(b=f'z_bytes_loan(&o{at})')};"]
+        if cls != "fresh":
+            decls += [first.format(v=v)] * {"partly-read": 1, "exhausted": 2}[cls]
+        return Made(decls, f"&{v}", f"&{v}", [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS[ctype]],
+                    ends=[f"z_bytes_drop(z_bytes_move(&o{at}));"])
+    if family == "view-read":
+        view = f"z_view_{stem}_t"
+        full = {"keyexpr": 'z_view_keyexpr_from_str(&{v}, "demo/example/a")', "string": 'z_view_string_from_str(&{v}, "live")',
+                "slice": 'z_view_slice_from_buf(&{v}, (const uint8_t *)"live", 4)'}.get(stem)
+        if full is None:
+            return f"no view of a {stem} is made yet"
+        return Made([f"{view} {v};", f"z_view_{stem}_empty(&{v});" if cls == "empty" else full.format(v=v) + ";"], f"&{v}", f"&{v}")
     if family in ("owned-target", "owned-read", "moved", "loaned-read", "loaned-write"):
         owned = f"{ns}_owned_{stem}_t"
         o = v if family == "owned-target" else f"o{at}"
@@ -1302,6 +1460,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         states = [state and state.format(v=o, p=_P, at=at) for state in _LIVE.get(stem, ())]
         if (fn, at) in DIALS:
             states[0] = f"{_P}_dials(&{o})"
+        if (fn, at) in SERIALIZED:
+            states[0] = SERIALIZED[(fn, at)].format(v=o)
         # Every value is let go of once all is read, so the records hold the drops its end brings. A
         # closure a cell made is let go of by the call that was moved it or by nobody, which its count tells.
         ends = [f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));"]
@@ -1472,7 +1632,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     elif ret in _VALUE_READERS:
         out += [f"{ret} {_P}_r = {fn}({args});", f'{_P}_say({key}, "ret", "value");',
                 *(r.format(p=_P, k=key, f="ret", v=f"&{_P}_r") for r in _VALUE_READERS[ret]), f"int {_P}_ok = 1;"]
-    elif ret in ("_Bool", "bool", "int") or ("enum" in families and families["enum"][0].fullmatch(ret)):
+    elif ret in ("_Bool", "bool", *_SIGNED) or ("enum" in families and families["enum"][0].fullmatch(ret)):
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
@@ -1609,6 +1769,53 @@ static void @_texts(z_owned_string_array_t *v, int n) {
         z_string_array_push_by_copy(z_string_array_loan_mut(v), z_view_string_loan(&s));
     }
 }
+// A payload of two pieces, each a length and its bytes, so a cursor that has read one stands between.
+static void @_pieces(z_owned_bytes_t *v) {
+    z_owned_bytes_writer_t w;
+    z_owned_bytes_t b;
+    z_bytes_writer_empty(&w);
+    z_bytes_from_static_buf(&b, (const uint8_t *)"\x04live", 5);
+    z_bytes_writer_append(z_bytes_writer_loan_mut(&w), z_bytes_move(&b));
+    z_bytes_from_static_buf(&b, (const uint8_t *)"\x04more", 5);
+    z_bytes_writer_append(z_bytes_writer_loan_mut(&w), z_bytes_move(&b));
+    z_bytes_writer_finish(z_bytes_writer_move(&w), v);
+}
+static void @_slices(const char *k, const char *f, z_bytes_slice_iterator_t *i) {
+    z_view_slice_t s;
+    char part[64];
+    size_t n = 0;
+    for (; n < 8 && z_bytes_slice_iterator_next(i, &s); n++) {
+        snprintf(part, sizeof part, "%s.%zu", f, n);
+        @_hex(k, part, z_slice_data(z_view_slice_loan(&s)), z_slice_len(z_view_slice_loan(&s)));
+    }
+    snprintf(part, sizeof part, "%s.left", f);
+    @_size(k, part, n);
+}
+// What a writer wrote is told by finishing it, so this read is the last of the writer's value.
+static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_t *l) {
+    z_owned_bytes_writer_t w;
+    z_owned_bytes_t b;
+    z_result_t rc = z_bytes_writer_take_from_loaned(&w, (z_loaned_bytes_writer_t *)l);
+    if (rc != 0) {
+        @_int(k, f, rc);
+        return;
+    }
+    z_bytes_writer_finish(z_bytes_writer_move(&w), &b);
+    @_payload(k, f, z_bytes_loan(&b));
+    z_bytes_drop(z_bytes_move(&b));
+}
+static void @_serialized(const char *k, const char *f, const ze_loaned_serializer_t *l) {
+    ze_owned_serializer_t w;
+    z_owned_bytes_t b;
+    z_result_t rc = ze_serializer_take_from_loaned(&w, (ze_loaned_serializer_t *)l);
+    if (rc != 0) {
+        @_int(k, f, rc);
+        return;
+    }
+    ze_serializer_finish(ze_serializer_move(&w), &b);
+    @_payload(k, f, z_bytes_loan(&b));
+    z_bytes_drop(z_bytes_move(&b));
+}
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
     for (unsigned key = 0; key <= UINT8_MAX; key++) {
         const char *v = zp_config_get(c, (uint8_t)key);
@@ -1621,21 +1828,22 @@ static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
 #: that plays one script on both arms, and what the cell opens, declares and counts. The peer answers
 #: the handshake (an InitAck of a peer whose id is a0a1a2a3, sequence numbers and request ids of 32
 #: bits, batches of 1,024 bytes; an OpenAck of a lease of 600 s and the sequence number 0), sends what
-#: the cell gave it to say (@_tells: a query, a sample, a reply) at the message that carries @ASK, a put
-#: its session sends once what it declared stands or the get itself (a count of frames would not tell
-#: that one: a key may be declared before it), and says no more. A reply names the request it answers,
-#: read off that get.
+#: the cell gives it to say (@_tells: a query, a sample, a reply) at each message that carries @ASK, a
+#: put its session sends once what it declared stands or the get itself (a count of frames would not
+#: tell that one: a key may be declared before it), and says nothing else. The cell gives it over a
+#: socket of the two before each asking, so as many values come as a cell asks for. A reply names the
+#: request it answers, read off that get.
 #: It ends once the session's end of the link does.
 _WORLD = r'''
 static struct { int called, dropped, handed; } @_counts[16];
 static z_id_t @_zid;
 static int @_zid_told;
-static uint8_t @_tells[192];
-static size_t @_tells_n;
-static size_t @_rids[2];
-static uint8_t @_rid;
+static struct { size_t rids[2], n; uint8_t said[192]; } @_tells;
+static uint8_t @_rid[10];
+static size_t @_rid_n;
 static z_owned_session_t @_shared;
 static int @_is_shared;
+static int @_says, @_shared_says;
 
 static int *@_count_of(void *c) { return c != NULL ? (int *)c : &@_counts[0].called; }
 static void @_dropped(void *c) { @_count_of(c)[1]++; }
@@ -1671,9 +1879,10 @@ static void @_key(const char *k, const char *f, const z_loaned_keyexpr_t *key) {
         @_hex(k, f, z_string_data(l), z_string_len(l));
     }
 }
+static const char *@_running;
 static void @_no_world(const char *why, int rc) {
-    printf("harness\t%s=%d\n", why, rc);
-    _exit(97);
+    printf("%s\tharness=%s %d\n", @_running, why, rc);
+    _exit(@NO_WORLD);
 }
 static void @_send(int s, const uint8_t *b, uint8_t n) {
     uint8_t framed[2 + UINT8_MAX] = {n, 0};
@@ -1681,21 +1890,36 @@ static void @_send(int s, const uint8_t *b, uint8_t n) {
     if (write(s, framed, 2u + n) != 2 + n) _exit(0);
 }
 static void @_say_of(const void *b, size_t n) {
-    if (@_tells_n + n > sizeof @_tells) @_no_world("no-room", (int)n);
-    memcpy(@_tells + @_tells_n, b, n);
-    @_tells_n += n;
+    if (@_tells.n + n > sizeof @_tells.said) @_no_world("no-room", (int)n);
+    memcpy(@_tells.said + @_tells.n, b, n);
+    @_tells.n += n;
 }
 static void @_text_of(const char *t) {
     uint8_t n = (uint8_t)strlen(t);
     @_say_of(&n, 1);
     @_say_of(t, n);
 }
-// The request id of a frame whose first message is a request, one byte of it.
-static uint8_t @_rid_of(const uint8_t *b, size_t n) {
-    size_t at = 1;
+// The request id of a frame whose first message is a request, as the bytes it is written in: a
+// library may number its requests as it likes, so one byte is not all an id takes.
+static void @_rid_of(const uint8_t *b, size_t n) {
+    size_t at = 1, len = 0;
+    @_rid_n = 0;
     while (at < n && (b[at] & 0x80) != 0) at++;
-    if (at + 2 >= n || (b[at + 1] & 0x1f) != 0x1c || (b[at + 2] & 0x80) != 0) return 0;
-    return b[at + 2];
+    if (at + 2 >= n || (b[at + 1] & 0x1f) != 0x1c) return;
+    for (at += 2; at + len < n && len < sizeof @_rid; len++) {
+        @_rid[len] = b[at + len];
+        if ((b[at + len] & 0x80) == 0) {
+            @_rid_n = len + 1;
+            return;
+        }
+    }
+}
+// Put the id in the place 'at' of what the peer says, which holds one byte for it.
+static void @_say_rid(size_t at) {
+    if (@_rid_n == 0 || @_tells.n + @_rid_n - 1 > sizeof @_tells.said) _exit(0);
+    memmove(@_tells.said + at + @_rid_n, @_tells.said + at + 1, @_tells.n - at - 1);
+    memcpy(@_tells.said + at, @_rid, @_rid_n);
+    @_tells.n += @_rid_n - 1;
 }
 static uint8_t @_heard(int s, const char *key) {
     uint8_t part[2048];
@@ -1705,16 +1929,16 @@ static uint8_t @_heard(int s, const char *key) {
     size_t k = strlen(key);
     for (size_t at = 0; at + k <= n; at++)
         if (memcmp(part + at, key, k) == 0) {
-            @_rid = @_rid_of(part, n);
+            @_rid_of(part, n);
             return 1;
         }
     return 0;
 }
-static void @_peer(int listener) {
+static void @_peer(int listener, int given) {
     static const uint8_t init[] = {0x61, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3, 0x0a, 0x00, 0x04, 0x02, 0xc0, 0x01};
     static const uint8_t open[] = {0x22, 0xc0, 0xcf, 0x24, 0x00};
     for (int fd = 0; fd < 256; fd++)
-        if (fd != listener) close(fd);
+        if (fd != listener && fd != given) close(fd);
     alarm(@SECONDS);
     int s = accept(listener, NULL, NULL);
     if (s < 0) _exit(0);
@@ -1724,14 +1948,16 @@ static void @_peer(int listener) {
     @_send(s, init, sizeof init);
     @_heard(s, "");
     @_send(s, open, sizeof open);
-    if (@_tells_n != 0) {
-        while (!@_heard(s, @ASK)) {
-        }
-        for (int at = 0; at < 2; at++)
-            if (@_rids[at] != 0) @_tells[@_rids[at]] = @_rid;
-        @_send(s, @_tells, (uint8_t)@_tells_n);
+    // Every value is said in a reliable frame, and a library drops one numbered as the one before it.
+    for (uint8_t sn = 0;;) {
+        if (!@_heard(s, @ASK)) continue;
+        if (recv(given, &@_tells, sizeof @_tells, 0) != sizeof @_tells) _exit(0);
+        // The later place first, so the earlier one stays where the cell wrote it.
+        for (int at = 1; at >= 0; at--)
+            if (@_tells.rids[at] != 0) @_say_rid(@_tells.rids[at]);
+        if (@_tells.said[0] == 0x25) @_tells.said[1] = sn++;
+        @_send(s, @_tells.said, (uint8_t)@_tells.n);
     }
-    for (;;) @_heard(s, "");
 }
 static void @_dials(z_owned_config_t *c) {
     struct sockaddr_in at;
@@ -1743,10 +1969,14 @@ static void @_dials(z_owned_config_t *c) {
     if (bind(listener, (struct sockaddr *)&at, sizeof at) != 0 || listen(listener, 1) != 0 ||
         getsockname(listener, (struct sockaddr *)&at, &n) != 0)
         @_no_world("no-port", listener);
+    int says[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, says) != 0) @_no_world("no-pair", 0);
     pid_t peer = fork();
-    if (peer == 0) @_peer(listener);
+    if (peer == 0) @_peer(listener, says[1]);
     if (peer < 0) @_no_world("no-peer", (int)peer);
     close(listener);
+    close(says[1]);
+    @_says = says[0];
     char where[32];
     snprintf(where, sizeof where, "tcp/127.0.0.1:%u", (unsigned)ntohs(at.sin_port));
     z_config_default(c);
@@ -1792,9 +2022,20 @@ static void @_open(z_owned_session_t *s, int tasks) {
 static const z_loaned_session_t *@_session(void) {
     if (!@_is_shared) {
         @_open(&@_shared, 1);
+        @_shared_says = @_says;
         @_is_shared = 1;
     }
     return z_session_loan(&@_shared);
+}
+// Give the peer what was put together for it, which it says once it is asked.
+static void @_gives(void) {
+    @_session();
+    if (send(@_shared_says, &@_tells, sizeof @_tells, MSG_NOSIGNAL) != sizeof @_tells) @_no_world("no-peer", 0);
+    memset(&@_tells, 0, sizeof @_tells);
+}
+static z_result_t @_asks_for_it(void) {
+    @_gives();
+    return @_puts(@_session(), @ASK);
 }
 static void @_over(void) {
     if (@_is_shared) z_session_drop(z_session_move(&@_shared));
@@ -1808,7 +2049,7 @@ static const z_loaned_keyexpr_t *@_key_of(const char *text) {
 static void @_told(z_result_t rc, const char *what) {
     char told = 1;
     if (rc != 0) @_no_world(what, (int)rc);
-    if (read(@_asks[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
+    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
 }
 // What a message may state besides its payload, each once: a source (the id b0b1, the entity 7, the
 // number 9), the encoding 4 with a schema, a timestamp (one second, of the id b0b1), an attachment.
@@ -1852,7 +2093,7 @@ static void @_query(z_owned_query_t *v, const char *key) {
     }
     z_moved_closure_query_t *taking = @_taking_query();
     z_result_t rc = z_declare_background_queryable(@_session(), @_key_of(key), taking, NULL);
-    @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-query");
+    @_told(rc == 0 ? @_asks_for_it() : rc, "no-query");
     memcpy(v, &@_taken_query, sizeof *v);
 }
 static void @_sample(z_owned_sample_t *v, const char *key, const char *payload) {
@@ -1864,7 +2105,7 @@ static void @_sample(z_owned_sample_t *v, const char *key, const char *payload) 
     @_say_put(payload);
     z_moved_closure_sample_t *taking = @_taking_sample();
     z_result_t rc = z_declare_background_subscriber(@_session(), @_key_of(key), taking, NULL);
-    @_told(rc == 0 ? @_puts(@_session(), @ASK) : rc, "no-sample");
+    @_told(rc == 0 ? @_asks_for_it() : rc, "no-sample");
     memcpy(v, &@_taken_sample, sizeof *v);
 }
 static void @_reply(z_owned_reply_t *v, const char *key, const char *payload, int err) {
@@ -1872,7 +2113,7 @@ static void @_reply(z_owned_reply_t *v, const char *key, const char *payload, in
                          by[] = {0x43, 0x04, 0x10, 0xb2, 0xb3, 0x0b}, reply[] = {0x04}, error[] = {0x05},
                          encoded[] = {0x45}, final[] = {0x1a, 0x00};
     @_say_of(@_is_full(payload) ? states : answers, sizeof answers);
-    @_rids[0] = 3;
+    @_tells.rids[0] = 3;
     @_text_of(key);
     if (@_is_full(payload)) @_say_of(by, sizeof by);
     if (!err) {
@@ -1887,7 +2128,8 @@ static void @_reply(z_owned_reply_t *v, const char *key, const char *payload, in
         @_text_of(payload);
     }
     @_say_of(final, sizeof final);
-    @_rids[1] = @_tells_n - 1;
+    @_tells.rids[1] = @_tells.n - 1;
+    @_gives();
     z_moved_closure_reply_t *taking = @_taking_reply();
     @_told(z_get(@_session(), @_key_of(key), @ASK, taking, NULL), "no-reply");
     memcpy(v, &@_taken_reply, sizeof *v);
@@ -1915,7 +2157,7 @@ static void @_closes(int going) {
     if (going) @_say_of(close, sizeof close);
 }
 static z_result_t @_asks_going(z_result_t rc, int going) {
-    return rc == 0 && going ? @_puts(@_session(), @ASK) : rc;
+    return rc == 0 && going ? @_asks_for_it() : rc;
 }
 static void @_transport_event(z_owned_transport_event_t *v, int going) {
     z_transport_events_listener_options_t o;
@@ -1944,13 +2186,13 @@ static void @_answers(int s, int locators) {
     socklen_t len = sizeof from;
     @_say_of(hello, sizeof hello);
     if (n != 0) {
-        @_tells[0] |= 0x20;
+        @_tells.said[0] |= 0x20;
         @_say_of(&n, 1);
     }
     for (int i = 0; i < locators; i++) @_text_of(at[i]);
     alarm(@SECONDS);
     if (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
-        sendto(s, @_tells, @_tells_n, 0, (struct sockaddr *)&from, len);
+        sendto(s, @_tells.said, @_tells.n, 0, (struct sockaddr *)&from, len);
     _exit(0);
 }
 static void @_hello(z_owned_hello_t *v, int locators) {
@@ -1977,7 +2219,6 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
     o.timeout_ms = 500;
     z_result_t rc = z_scout(z_config_move(&c), taking, &o);
-    if (rc == 0 && !@_is_taken) @_no_world("no-hello", 0);
     @_told(rc, "no-hello");
     memcpy(v, &@_taken_hello, sizeof *v);
 }
@@ -2014,21 +2255,95 @@ def _world() -> str:
                    f"    static z_owned_closure_{kind}_t c;\n"
                    f"    z_closure_{kind}(&c, {_P}_on_closure_{kind}, NULL, NULL);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
-    # The first value each callback lends is the one taken: a later one finds nobody that waits.
-    out.append(f"static int {_P}_asks[2];\nstatic int {_P}_is_taken;")
+    # The first value lent to a closure is the one taken, and a closure dropped with none lent says so:
+    # the cell then ends at once and tells what never came, instead of waiting out its alarm.
+    out.append(f"static struct {_P}_asked {{ int told[2], is_taken; }} {_P}_asked[16];\nstatic size_t {_P}_askings;\n"
+               f"static void {_P}_untaken(void *c) {{\n    struct {_P}_asked *a = c;\n    char told = {NONE_CAME};\n"
+               f"    if (!a->is_taken && write(a->told[1], &told, 1) != 1) _exit({NO_WORLD});\n}}")
     for kind in _LENT:
         out.append(f"static z_owned_{kind}_t {_P}_taken_{kind};\n"
                    f"static void {_P}_takes_{kind}(z_loaned_{kind}_t *x, void *c) {{\n"
-                   f"    (void)c;\n    if ({_P}_is_taken) return;\n    {_P}_is_taken = 1;\n"
+                   f"    struct {_P}_asked *a = c;\n    if (a->is_taken) return;\n    a->is_taken = 1;\n"
                    f"    char told = (char)z_{kind}_clone(&{_P}_taken_{kind}, x);\n"
-                   f"    if (write({_P}_asks[1], &told, 1) != 1) _exit(97);\n}}\n"
+                   f"    if (write(a->told[1], &told, 1) != 1) _exit({NO_WORLD});\n}}\n"
                    f"static z_moved_closure_{kind}_t *{_P}_taking_{kind}(void) {{\n"
                    f"    static z_owned_closure_{kind}_t c;\n"
-                   f"    if (pipe({_P}_asks) != 0) {_P}_no_world(\"no-pipe\", 0);\n"
-                   f"    z_closure_{kind}(&c, {_P}_takes_{kind}, NULL, NULL);\n"
+                   f"    if ({_P}_askings == sizeof {_P}_asked / sizeof {_P}_asked[0]) {_P}_no_world(\"no-room\", 0);\n"
+                   f"    struct {_P}_asked *a = &{_P}_asked[{_P}_askings++];\n"
+                   f"    if (pipe(a->told) != 0) {_P}_no_world(\"no-pipe\", 0);\n"
+                   f"    z_closure_{kind}(&c, {_P}_takes_{kind}, {_P}_untaken, a);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
     return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS)).replace("@OVER", str(OVER_LIMIT))
-            .replace("@ASK", '"harness/ask"').replace("@", _P))
+            .replace("@NO_WORLD", str(NO_WORLD)).replace("@ASK", '"harness/ask"').replace("@", _P))
+
+
+#: The cells run, each in a child that records into a file of its own: what it wrote before a crash
+#: stands there, and is printed in the order of the table, in whatever order the cells end.
+_MAIN = r'''
+static struct { pid_t pid; FILE *file; char *said; size_t n; int status, ended; } @_runs[sizeof @_cells / sizeof @_cells[0]];
+
+static void @_begin(size_t i) {
+    @_runs[i].file = tmpfile();
+    @_runs[i].pid = @_runs[i].file == NULL ? -1 : fork();
+    if (@_runs[i].pid == 0) {
+        alarm(@SECONDS);
+        dup2(fileno(@_runs[i].file), STDOUT_FILENO);
+        @_running = @_cells[i].key;
+        @_cells[i].run();
+        _exit(0);
+    }
+}
+static void @_end(size_t i, int status) {
+    FILE *file = @_runs[i].file;
+    fseek(file, 0, SEEK_END);
+    long n = ftell(file);
+    rewind(file);
+    @_runs[i].said = malloc((size_t)n + 1);
+    if (@_runs[i].said != NULL) @_runs[i].n = fread(@_runs[i].said, 1, (size_t)n, file);
+    fclose(file);
+    @_runs[i].status = status;
+    @_runs[i].ended = 1;
+}
+static void @_tell(size_t i) {
+    int status = @_runs[i].status;
+    if (@_runs[i].pid < 0) {
+        printf("%s\tharness=no child\n", @_cells[i].key);
+        return;
+    }
+    fwrite(@_runs[i].said, 1, @_runs[i].n, stdout);
+    free(@_runs[i].said);
+    if (WIFSIGNALED(status)) {
+        printf("%s\tsignal=%d\n", @_cells[i].key, WTERMSIG(status));
+    } else if (WEXITSTATUS(status) != 0) {
+        printf("%s\texit=%d\n", @_cells[i].key, WEXITSTATUS(status));
+    }
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    memset(@_over_limit, 'a', @OVER);
+    printf("@\terr-null=%d\terr-invalid=%d\n", (int)_Z_ERR_NULL, (int)_Z_ERR_INVALID);
+    size_t n = sizeof @_cells / sizeof @_cells[0], begun = 0, told = 0, going = 0;
+    while (told < n) {
+        for (; begun < n && going < @AT_ONCE; begun++) {
+            @_begin(begun);
+            if (@_runs[begun].pid < 0) @_runs[begun].ended = 1;
+            else going++;
+        }
+        for (; told < begun && @_runs[told].ended; told++) @_tell(told);
+        int status = 0;
+        pid_t ended = going != 0 ? waitpid(-1, &status, 0) : -1;
+        for (size_t i = told; ended > 0 && i < begun; i++) {
+            if (@_runs[i].pid != ended || @_runs[i].ended) continue;
+            @_end(i, status);
+            going--;
+            break;
+        }
+    }
+    printf("@\tcells=%zu\n", n);
+    return 0;
+}
+'''
 
 
 def program(inputs: Inputs, functions: list[str], enums: dict[str, list[tuple[str, str]]] | None = None) -> str:
@@ -2050,33 +2365,9 @@ def program(inputs: Inputs, functions: list[str], enums: dict[str, list[tuple[st
             out += [f"static void {name}(void) {{", *("    " + line for line in body), "}", ""]
             table.append((key, name))
     out += ["static const struct {", "    const char *key;", "    void (*run)(void);", f"}} {_P}_cells[] = {{",
-            *(f'    {{"{key}", {name}}},' for key, name in table), "};", "",
-            "int main(void) {",
-            "    setvbuf(stdout, NULL, _IONBF, 0);",
-            f"    memset({_P}_over_limit, 'a', {OVER_LIMIT});",
-            f'    printf("{_P}\\terr-null=%d\\terr-invalid=%d\\n", (int)_Z_ERR_NULL, (int)_Z_ERR_INVALID);',
-            f"    size_t n = sizeof {_P}_cells / sizeof {_P}_cells[0];",
-            "    for (size_t i = 0; i < n; i++) {",
-            "        pid_t child = fork();",
-            "        if (child == 0) {",
-            f"            alarm({CELL_SECONDS});",
-            f"            {_P}_cells[i].run();",
-            "            _exit(0);",
-            "        }",
-            "        int status = 0;",
-            "        if (child < 0 || waitpid(child, &status, 0) != child) {",
-            f'            printf("%s\\tharness=no child\\n", {_P}_cells[i].key);',
-            "            continue;",
-            "        }",
-            "        if (WIFSIGNALED(status)) {",
-            f'            printf("%s\\tsignal=%d\\n", {_P}_cells[i].key, WTERMSIG(status));',
-            "        } else if (WEXITSTATUS(status) != 0) {",
-            f'            printf("%s\\texit=%d\\n", {_P}_cells[i].key, WEXITSTATUS(status));',
-            "        }",
-            "    }",
-            f'    printf("{_P}\\tcells=%zu\\n", n);',
-            "    return 0;",
-            "}", ""]
+            *(f'    {{"{key}", {name}}},' for key, name in table), "};",
+            _MAIN.replace("@SECONDS", str(CELL_SECONDS)).replace("@AT_ONCE", str(CELLS_AT_ONCE))
+            .replace("@OVER", str(OVER_LIMIT)).replace("@", _P)]
     return "\n".join(out)
 
 
@@ -2147,7 +2438,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         failed.append(f"the wz arm said {got_own.get('cells', 'nothing')} cell(s), the reference {ref_own.get('cells', 'nothing')}")
     for key in sorted(set(got) - set(ref)):
         failed.append(f"{key}: the wz arm recorded a cell the reference did not")
-    counts = {"equal": 0, "differ": 0, "unmade": 0}
+    counts = {"equal": 0, "differ": 0, "unmade": 0, "stopped": 0}
     for key, expected in ref.items():
         actual = got.get(key)
         row = rows.get(key, "")
@@ -2163,12 +2454,18 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
             told.append(f"{key}: {'; '.join(expected)}")
             continue
         same = actual == expected
-        counts["equal" if same else "differ"] += 1
-        said = f"{key}: {'equal' if same else 'DIFFER'} ({verdict or 'no row'})\n    pico: {'; '.join(expected)}"
+        no_world = [f for f in actual + expected if f.startswith("harness=") or f == f"exit={NO_WORLD}"]
+        stopped = STOPPED in actual or bool(no_world)
+        counts["stopped" if stopped else "equal" if same else "differ"] += 1
+        said = f"{key}: {'NOT MEASURED' if stopped else 'equal' if same else 'DIFFER'} ({verdict or 'no row'})\n    pico: {'; '.join(expected)}"
         if not same:
             said += f"\n    wz:   {'; '.join(actual)}"
         told.append(said)
-        if verdict == "compared" and not same:
+        # Two stops read alike and compare nothing: each arm waited for what never came.
+        if stopped:
+            failed.append(f"{key}: not measured: " + (f"the wz arm was stopped at the {CELL_SECONDS} s a cell has"
+                          if STOPPED in actual else f"its world was not made: {no_world[0]}"))
+        elif verdict == "compared" and not same:
             failed.append(f"{key}: its row says compared and the records differ")
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
@@ -2176,7 +2473,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
             why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
-    told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped")
+    told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped, {counts['stopped']} not measured")
     return told, failed
 
 
@@ -2506,6 +2803,33 @@ def selftest() -> int:
         if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
             failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
 
+    # The record of an answer that parts from zenoh-pico's, or comes back to it (--added).
+    same, stronger, defect, exempt = ("compared a::b", "stronger a::b", "pico-defect `p` @ `t` against x by a::b",
+                                      "exempt it is not reachable")
+    for what, was, now, recorded, red in (
+        ("an answer that parts", same, stronger, False, True),
+        ("an answer judged zenoh-pico's defect", same, defect, False, True),
+        ("an answer that comes back", defect, same, False, True),
+        ("one that comes back from stronger", stronger, same, False, True),
+        ("an answer that parts, recorded", same, defect, True, False),
+        ("a verdict that stands under another test", same, "compared a::c", False, False),
+        ("two answers judged the other way", stronger, defect, False, False),
+        ("a cell judged for the first time", exempt, stronger, False, False),
+    ):
+        got = parted_findings({"z_put 0 call": was, "z_old 0 call": same}, {"z_put 0 call": now, "z_new 0 call": defect}, recorded)
+        if red != any("z_put 0 call" in line for line in got) or len(got) != int(red):
+            failures.append(f"--added, {what}: expected {'one finding' if red else 'none'}, got {got}")
+    for what, moved, pending, want in (
+        ("no record", False, {}, False),
+        ("the register a landing files into", True, {}, True),
+        ("a record that names no family", False, {"r": 'change = "meaning"\n'}, True),
+        ("a record of the pico family", False, {"r": 'family = "capi-pico"\n'}, True),
+        ("a record of the other family alone", False, {"r": 'family = "capi-c"\n'}, False),
+    ):
+        if records_pico(moved, pending) != want:
+            failures.append(f"--added, the range's records, {what}: expected {want}")
+    failures += _range_selftest(same, stronger)
+
     # The mutations of the real tables the check must turn red: one line taken out of the list,
     # one export added to the inventory, and one function said to be lacked by wz.
     try:
@@ -2582,6 +2906,50 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators")
 
 
+def _range_selftest(same: str, stronger: str) -> list[str]:
+    """What `--added` answers of a range as git holds it: a cell parts, then a record says so, then the
+    register takes the record's place."""
+    failures: list[str] = []
+    row = '# The cells.\n\n"z_put 0 call" = "{}"\n'.format
+    # git asks the environment for a repository first, which a commit hook's names the committer's by.
+    saved = {name: os.environ.pop(name) for name in list(os.environ) if name.startswith("GIT_")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="pico-differential-range-") as tmp:
+            root = pathlib.Path(tmp)
+
+            def commit(files: dict[str, str | None]) -> None:
+                for path, text in files.items():
+                    at = root / path
+                    at.parent.mkdir(parents=True, exist_ok=True)
+                    if text is None:
+                        at.unlink()
+                    else:
+                        at.write_text(text, encoding="utf-8")
+                for args in (("add", "-A"), ("commit", "-q", "-m", "a step")):
+                    _git(root, "-c", "user.name=s", "-c", "user.email=s@invalid", "-c", "core.hooksPath=/dev/null",
+                         "-c", "commit.gpgsign=false", *args)
+
+            _git(root, "init", "-q")
+            record = f"{PENDING_RECORDS}/parts.toml"
+            commit({CELLS: row(same), REGISTER: "revision = 1\n"})
+            commit({CELLS: row(stronger)})
+            commit({record: 'change = "meaning"\n'})
+            commit({record: None, REGISTER: "revision = 2\n"})
+            for what, range_, want in (
+                ("an answer that parts", "HEAD~3..HEAD~2", 1),
+                ("one a record says", "HEAD~3..HEAD~1", 0),
+                ("one the register says", "HEAD~3..HEAD", 0),
+            ):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    got = run_added(root, range_)
+                if got != want or (want == 1) != ("z_put 0 call: `compared` at the base" in said.getvalue()):
+                    failures.append(f"--added over a range, {what}: ended {got}, expected {want}: {said.getvalue()!r}")
+    finally:
+        os.environ.update(saved)
+    return failures
+
+
 def _runner_selftest() -> list[str]:
     failures = []
     own = f"{_P}\terr-null=-127\terr-invalid=-75\n"
@@ -2597,6 +2965,12 @@ def _runner_selftest() -> list[str]:
         ("a compared row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "compared t::x"}, None),
         ("a compared row whose records differ", run((k, "rc=0")), run((k, "rc=-1")), {k: "compared t::x"},
          "its row says compared"),
+        ("two arms that were stopped", run((k, STOPPED)), run((k, STOPPED)), {k: "compared t::x"}, "not measured"),
+        ("two arms that were stopped and no row", run((k, STOPPED)), run((k, STOPPED)), {}, "not measured"),
+        ("a defect of zenoh-pico's wz was stopped in", run((k, "rc=0")), run((k, STOPPED)), {k: "pico-defect x"}, "not measured"),
+        ("two worlds that were not made", run((k, "harness=no-reply 2")), run((k, "harness=no-reply 2")), {k: "compared t::x"},
+         "its world was not made: harness=no-reply 2"),
+        ("a call zenoh-pico alone never returns from", run((k, STOPPED)), run((k, "rc=-127")), {k: "stronger t::x"}, None),
         ("a pico-defect row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "pico-defect x"},
          "the row is stale"),
         ("a stronger row wz holds", run((k, "signal=11")), run((k, "rc=-127"), (k, "a1.check=0")), {k: "stronger t::x"}, None),
@@ -2715,7 +3089,12 @@ def _runner_selftest() -> list[str]:
         ('_key("z_declare_subscriber 2 gravestone", "a2.key"', "the key of what was declared is read"),
         (f"a5.held.mode = {PAST_ENUM};", "a member of an enum's type is put out of its range"),
         ("#if (Z_FEATURE_X == 1)\na5.late = " + str(PAST_ENUM) + ";\n#endif", "a member a build may lack is under its condition"),
-        ("pid_t child = fork();", "each cell runs in a child"),
+        (f"{_P}_runs[i].pid = {_P}_runs[i].file == NULL ? -1 : fork();", "each cell runs in a child"),
+        (f"begun < n && going < {CELLS_AT_ONCE}", "cells run at once, up to a bound"),
+        ("if (recv(given, ", "the peer is told what to say at every asking"),
+        (".said[1] = sn++;", "each frame the peer says has a number of its own"),
+        (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
+        (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
     ):
         if needle not in text:

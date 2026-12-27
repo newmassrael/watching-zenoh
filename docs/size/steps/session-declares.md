@@ -15,6 +15,8 @@ history, a publisher whose matching is watched. The bar is the reference's total
 | SD-10 | a key walked against the one it is equal to | a declaration received on a key watched or written |
 | SD-12 | a pass of the session's own entry to tell a matching listener | a declaration received on a key written |
 | SD-13 | a second round of the watches' hand-out, to find it empty | a declaration received on a key watched |
+| SD-14 | the walk of the peers' rows for a filter a declaration opened | a declaration received on a key written |
+| SD-15 | the walk that looks for the matching listener just declared | a publisher's matching |
 
 Instructions of the session that declares, on main of `57d5640d7da` (M):
 
@@ -201,3 +203,52 @@ one held after it by the caller that held it, which finds the claim free. The se
 What goes: the round that finds nothing. Memory: none.
 
 **Expected (E).** 200 of a declaration or an undeclaration that a watch is told. Not measured.
+
+## 8. SD-14: a declaration answers the filter it opens
+
+The record that binds a peer's declaration asks each filter whether the key meets its own, and the let-go then walked every
+face's rows to ask whether any meets it. A declaration adds a row, so it can only open a filter: where it met one, the peers'
+half of that filter's verdict is known. It is written there, stamped with the count of the tables' writes this declaration is
+about to make, and the judging that finds the stamp of the count it judges at reads it and walks nothing.
+
+A filter that does not open for the meeting alone is judged by the walk, as before: one that counts a complete queryable, or one
+whose key covers its own; one whose Interest names one node; and one that asked for an aggregated answer, but on its own key.
+So is every filter after an undeclaration, which may close it, and in a build with the router, whose own tables answer for
+the other nodes. A declaration the peer's rows had no room for opens it too: rows that miss one are read as reaching every
+key.
+
+A session with no write filter compared what a verdict is read off twice, once to know whether to judge and once to know what
+stood; the second is asked where a filter is judged.
+
+| a declaration on a key the session writes | before | after |
+|---|---|---|
+| the filter's key, against the declaration's | once | once |
+| the peers' rows | walked for each filter | not read for a filter it opened |
+
+What goes: no body, since the walk still answers an undeclaration. Memory: none; the stamp is the word the listener's
+answer was kept in.
+
+**Expected (E).** Of a subscriber declared to a session that writes the key, 170; with a matching listener on it 600, of
+which 443 are SD-12's too. Not measured.
+
+## 9. SD-15: a matching listener's first call is begun where it is declared
+
+A listener declared on a filter that matches already is called before its declaration returns. The hold that declared it read
+the filter's status and let the session go. The telling then took the session again, walked the table of entities for a
+listener owed its status, and found the row just written; after the call it walked once more, to find none owed.
+
+| a listener declared | before | after |
+|---|---|---|
+| holds of the session after the declaring one, the filter matching | two | one, after the call |
+| walks of the table of entities, the filter matching | two | one, after the call |
+| both, the filter not matching | one each | none |
+
+The hold begins the call on the row it wrote and records the status as told. The walk after the call stays: a status that
+moves while the call runs is told by the thread that ran it.
+
+The door that names the filter's row for the declaration is part of its caller's body now, and no function of its own.
+
+What goes: the walk that looked for the row just written. Memory: none.
+
+**Expected (E).** 13 lines of the first level of the cache for a publisher declared with its listener, and 3 for the door.
+Not measured.

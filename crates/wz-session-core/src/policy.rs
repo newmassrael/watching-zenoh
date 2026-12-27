@@ -113,29 +113,24 @@ impl InterestForm {
 }
 
 /// How a session writes the Request of a query it asks, read off its policy where the Request is
-/// written: whether the Request carries the target its asker states (`request-target`) and how
-/// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
-/// session's, not the query's: every query a session asks goes in one form.
+/// written: whether the Request carries the target its asker states (`request-target`). The form is
+/// the writing session's, not the query's: every query a session asks goes in one form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueryForm {
     /// Whether a Request carries its asker's target.
     pub target: RequestTarget,
-    /// How a Request numbers its consolidation mode.
-    pub numbering: ConsolidationNumbering,
 }
 
 impl QueryForm {
     /// The form of a session at the build's defaults, zenoh-pico's.
     pub const DEFAULT: Self = Self {
         target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
-        numbering: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
     };
 
     /// The form `policy` states.
     pub const fn of(policy: &SessionPolicy) -> Self {
         Self {
             target: policy.request_target(),
-            numbering: policy.consolidation_numbering(),
         }
     }
 
@@ -941,55 +936,30 @@ mod tests {
         zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
         zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
-        zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
-        zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
-    /// A session's query form is its `request-target` and its `consolidation-numbering`: the
-    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
-    /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
-    /// that reads another policy, or a default that numbers as zenoh.
+    /// A session's query form is its `request-target`: the default carries the asker's target as
+    /// its policy's default says. Turned red by a form that reads another policy.
     #[test]
-    fn a_query_form_is_the_target_and_numbering_its_policy_states() {
+    fn a_query_form_is_the_target_its_policy_states() {
         let defaults = SessionPolicy::defaults();
         assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
-        assert_eq!(
-            QueryForm::of(&defaults).numbering,
-            defaults.consolidation_numbering()
-        );
         assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
         assert_eq!(
             QueryForm::DEFAULT.carries_target(),
             RequestTarget::DEFAULT == RequestTarget::Carry
         );
-        if !ConsolidationNumbering::STATED {
-            assert_eq!(
-                QueryForm::DEFAULT.numbering,
-                ConsolidationNumbering::NoneAtZero,
-                "zenoh-pico's numbers none 0"
-            );
-        }
         if RequestTarget::DOMAIN.contains(RequestTarget::Omit) {
             let mut policy = SessionPolicy::defaults();
             policy
                 .select_request_target(RequestTarget::Omit)
                 .expect("inside the domain");
             assert!(!QueryForm::of(&policy).carries_target());
-        }
-        if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
-                .expect("inside the domain");
-            assert_eq!(
-                QueryForm::of(&policy).numbering,
-                ConsolidationNumbering::AutoAtZero
-            );
         }
     }
 
@@ -1168,20 +1138,6 @@ mod tests {
             original_default("lookup-after-loss", Original::ZenohC),
             Some("off")
         );
-        // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
-        // them before the timeout, and zenoh-c's get is zenoh's.
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::Zenoh),
-            Some("deliver")
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohC),
-            Some("deliver")
-        );
         // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
         // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
         assert_eq!(
@@ -1281,20 +1237,6 @@ mod tests {
                 original.id()
             );
         }
-        // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::Zenoh),
-            Some("keep")
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohC),
-            Some("keep")
-        );
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
@@ -1584,15 +1526,6 @@ mod tests {
                 SessionPolicy::of_original(pico).request_target(),
                 RequestTarget::DEFAULT
             );
-            if !ConsolidationNumbering::STATED
-                && !ConsolidationNumbering::own_allowance_stated(pico)
-            {
-                assert!(ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::NoneAtZero));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).consolidation_numbering(),
-                    ConsolidationNumbering::NoneAtZero
-                );
-            }
             if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
             {
                 assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
@@ -1634,13 +1567,6 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).loss_close(),
                     LossClose::ClientSessions
-                );
-            }
-            if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
-                assert!(StaleSnChain::DOMAIN.contains(StaleSnChain::End));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).stale_sn_chain(),
-                    StaleSnChain::End
                 );
             }
             if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
@@ -1770,17 +1696,6 @@ mod tests {
                 "the build default, served alone: {served:?}"
             );
             assert_eq!(defaults.lease_expiry(), opens);
-        }
-        if unstated(
-            HeldRepliesAtDeadline::STATED,
-            HeldRepliesAtDeadline::own_allowance_stated,
-        ) {
-            let opens = if served.is_some() {
-                HeldRepliesAtDeadline::Deliver
-            } else {
-                HeldRepliesAtDeadline::Discard
-            };
-            assert_eq!(defaults.held_replies_at_deadline(), opens);
         }
         if unstated(
             ConsolidationTie::STATED,
@@ -1934,14 +1849,12 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(StaleSnChain, StaleSnChain::End);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
@@ -1959,7 +1872,6 @@ mod tests {
         if cfg!(feature = "original-zenoh") || cfg!(feature = "original-zenoh-c") {
             return;
         }
-        pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
         pico!(ConsolidationTie, ConsolidationTie::First);
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);

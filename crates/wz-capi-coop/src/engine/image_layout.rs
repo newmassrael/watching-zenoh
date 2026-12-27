@@ -185,8 +185,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
     #[cfg(any(feature = "listen", feature = "group"))]
-    engine.push(("stirred", offset_of!(Engine, stirred)));
-    #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
     #[cfg(wz_leaders)]
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
@@ -221,6 +219,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("published", offset_of!(Engine, published)));
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     engine.push(("rows_moved", offset_of!(Engine, rows_moved)));
+    #[cfg(feature = "gossip")]
+    engine.push(("gateways", offset_of!(Engine, gateways)));
     #[cfg(test)]
     engine.push(("takes", offset_of!(Engine, takes)));
     #[cfg(any(feature = "engine-rows", test))]
@@ -261,15 +261,19 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("stop_state", offset_of!(Engine, stop_state)));
     #[cfg(feature = "group")]
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
+    #[cfg(any(feature = "listen", feature = "group"))]
+    engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(wz_window_waits)]
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]
     engine.push(("groups_rest_owed", offset_of!(Engine, groups_rest_owed)));
     engine.push(("batching", offset_of!(Engine, batching)));
+    #[cfg(feature = "liveliness-to-self")]
+    engine.push(("hears_own", offset_of!(Engine, hears_own)));
     engine.push(("held_drop", offset_of!(Engine, held_drop)));
     #[cfg(feature = "push")]
     engine.push(("droppable", offset_of!(Engine, droppable)));
@@ -341,7 +345,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     parts.push(("delivery", offset_of!(State, delivery)));
     parts.push(("entities", offset_of!(State, entities)));
     parts.push(("keys", offset_of!(State, keys)));
-    parts.push(("key_ids", offset_of!(State, key_ids)));
     parts.push(("local_requests", offset_of!(State, local_requests)));
     parts.push(("matching", offset_of!(State, matching)));
     parts.push(("replay_pacing", offset_of!(State, replay_pacing)));
@@ -380,7 +383,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    #[cfg(not(wz_prepared_puts))]
+    #[cfg(all(feature = "push", not(wz_prepared_puts)))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
     half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -441,6 +444,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ));
     #[cfg(feature = "link-loss-detail")]
     half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
+    #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+    half.push(("other_nodes", offset_of!(Half, other_nodes)));
     #[cfg(feature = "ticker")]
     half.push(("tickers", offset_of!(Half, tickers)));
     half.push(("face_chains", offset_of!(Half, face_chains)));
@@ -503,6 +508,8 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         ),
         #[cfg(wz_plans)]
         ("plans", size_of::<plan::PlanRoom>()),
+        #[cfg(wz_prepared_puts)]
+        ("prepared puts", size_of::<PreparedPuts>()),
     ];
     for (name, bytes) in heads {
         std::println!("engine-table: {name} {bytes}");
@@ -510,7 +517,7 @@ fn the_engines_own_tables_keep_their_heads_alone() {
     }
 }
 
-/// The tables of a row for each write filter, which the open does not write, end the engine one
+/// The tables of a row for each write filter, whose rows the open does not write, end the engine one
 /// right after another, so no field the open writes lies past the first of them: only the engine's
 /// padding does. Turned red by a field declared after or between them.
 #[test]

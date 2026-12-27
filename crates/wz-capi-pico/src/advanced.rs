@@ -64,7 +64,6 @@ use wz_session_core::bounded::ZeroOption;
 use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
-use wz_session_core::WhatAmI;
 
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
@@ -1278,15 +1277,12 @@ unsafe fn miss_row_of<'a>(state: *const AdvSubState) -> &'a AtomicU64 {
 /// Each entity's key is declared as its plain entry point declares it, and the session's record of
 /// the entity holds what names it from its declaration on, so nothing is kept for it here and a
 /// refusal of any of them refuses the subscriber, as zenoh-pico's does.
-struct PlainEntities {
+struct PlainEntities<'a> {
     /// The caller's key: what the subscription is announced on, and what the heartbeat's key is
     /// joined to (`z_keyexpr_join`).
     caller: *const z_loaned_keyexpr_t,
-    /// The session's role, which decides whether a subscription's retraction names its key.
-    mode: WhatAmI,
-    /// The session's `entity-key-declaration`, which every entity of the subscriber declares its
-    /// key by.
-    keys: crate::session_ext::EntityKeys,
+    /// What every entity of the subscriber is declared on.
+    of: crate::door::PartsOf<'a>,
     /// The links every entity of the subscriber is declared on: the set its session's config gives
     /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
     /// where the subscription is not.
@@ -1296,22 +1292,20 @@ struct PlainEntities {
     refused: core::cell::Cell<ZResult>,
 }
 
-impl PlainEntities {
-    /// The entities of a subscriber on the caller's key `caller` of a session whose role is
-    /// `mode` and whose `entity-key-declaration` is `keys`, declared on the links of `links`.
+impl<'a> PlainEntities<'a> {
+    /// The entities of a subscriber on the caller's key `caller`, declared as `of` states on the
+    /// links of `links`.
     ///
     /// # Safety
     /// `caller` is null or a live loan for as long as these stand.
     unsafe fn new(
         caller: *const z_loaned_keyexpr_t,
-        mode: WhatAmI,
-        keys: crate::session_ext::EntityKeys,
+        of: crate::door::PartsOf<'a>,
         links: EntityLinks,
     ) -> Self {
         Self {
             caller,
-            mode,
-            keys,
+            of,
             links,
             refused: core::cell::Cell::new(Z_ERR_GENERIC),
         }
@@ -1325,7 +1319,7 @@ impl PlainEntities {
     }
 }
 
-impl Declarer<crate::session::EngineUnder> for PlainEntities {
+impl Declarer<crate::session::EngineUnder> for PlainEntities<'_> {
     // Out of line: each entity of a subscriber, its token's included, is declared through this one
     // body.
     #[inline(never)]
@@ -1336,19 +1330,18 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
         role: EntityRole,
         order: ListenerAsk<wz_capi_port::OrderCallback<crate::session::Callbacks>>,
     ) -> Result<EntityRow, HostError> {
-        let facts = facts_of(role);
-        crate::door::declare_by(
-            &facts,
-            engine,
-            self.keys,
-            Some(self.mode),
+        // The host's own reach of the one engine the entities are of.
+        debug_assert!(core::ptr::eq::<crate::session::Engine>(
+            &**engine,
+            EngineHold::as_ref(self.of.engine)
+        ));
+        crate::door::declare_part(
+            facts_of(role),
+            self.of,
             keyexpr,
             self.existing(),
-            facts.announced_on_callers(self.keys),
             crate::session::RowAsk::Listener(&mut Some(order)),
             self.links,
-            core::ptr::null(),
-            false,
         )
         .map(|(row, _)| row)
         .map_err(|code| {
@@ -1361,11 +1354,11 @@ impl Declarer<crate::session::EngineUnder> for PlainEntities {
 /// The facts of the plain kind each entity of an advanced subscriber is: its subscription and its
 /// heartbeat subscription are subscribers, its late-publisher subscription a liveliness
 /// subscriber, and its token a token, each declared as that kind's own door declares it.
-fn facts_of(role: EntityRole) -> crate::door::EntityFacts {
+fn facts_of(role: EntityRole) -> &'static crate::door::EntityFacts {
     match role {
-        EntityRole::Subscriber | EntityRole::Heartbeat => crate::pubsub::SUBSCRIBER_FACTS,
-        EntityRole::LatePublishers => crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
-        EntityRole::Token => crate::liveliness::TOKEN_FACTS,
+        EntityRole::Subscriber | EntityRole::Heartbeat => &crate::pubsub::SUBSCRIBER_FACTS,
+        EntityRole::LatePublishers => &crate::liveliness::LIVELINESS_SUBSCRIBER_FACTS,
+        EntityRole::Token => &crate::liveliness::TOKEN_FACTS,
     }
 }
 
@@ -1766,8 +1759,7 @@ unsafe fn declare_subscriber_state(
     let entities = unsafe {
         PlainEntities::new(
             keyexpr,
-            crate::write_filter::session_mode(handle),
-            handle.ext.entity_keys(),
+            crate::write_filter::PicoSession::of(handle).parts(),
             links,
         )
     };
@@ -2397,7 +2389,6 @@ unsafe fn detect_publishers_on(
             &engine,
             state.entity_keys,
             ke,
-            None,
             closure,
             history,
             session,
@@ -2897,7 +2888,7 @@ mod tests {
             (EntityRole::Token, crate::liveliness::TOKEN_FACTS),
         ] {
             assert_eq!(
-                facts_of(role),
+                *facts_of(role),
                 facts,
                 "{role:?} is declared by another kind's facts"
             );
@@ -3100,7 +3091,6 @@ mod tests {
     /// on every link (`Block::begin`, `Block::declare_rest`) or a part that reads its own row.
     #[cfg(all(
         feature = "entity-link-table",
-        feature = "key-set-closed",
         feature = "link-set-reads",
         feature = "peer",
         feature = "config-policy",
@@ -6344,16 +6334,19 @@ mod last_holder_tests {
         let refused = |declare: &dyn Fn(*const ze_advanced_publisher_options_t) -> ZResult| {
             let mut encoding = z_owned_encoding_t::null_value();
             // SAFETY: a live encoding block and a NUL-terminated text.
-            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain".as_ptr()) };
+            let made = unsafe { z_encoding_from_str(&mut encoding, c"text/plain;s".as_ptr()) };
             assert_eq!(made, Z_OK);
-            assert!(!encoding.handle.is_null(), "CONTROL: it holds a value");
+            assert!(!crate::encoding::spent(&encoding), "CONTROL: it holds one");
             // SAFETY: a zeroed options value the default writes over.
             let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
             // SAFETY: a live options value.
             unsafe { ze_advanced_publisher_options_default(&mut options) };
             options.publisher_options.encoding = core::ptr::from_mut(&mut encoding).cast();
             let code = declare(&options);
-            assert!(encoding.handle.is_null(), "taken by the refusal {code}");
+            assert!(
+                crate::encoding::spent(&encoding),
+                "taken by the refusal {code}"
+            );
             code
         };
         // SAFETY: a null session, handle and key; live options.

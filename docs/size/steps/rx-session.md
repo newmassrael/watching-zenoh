@@ -271,12 +271,11 @@ With no link holding anything, nothing owed and the earliest due later than now,
 wait is gathered, no row turned, no lock taken, and the walk hands its due to the report
 (`StepRead::left_us`). No copy is kept of either answer.
 
-**The stack answers in three ways** (`LinkHolds`): nothing, something, or that it keeps no word of
-the entry. A link of the program's transport has its mark, one bit of the transport's ready word. A
-socket of the system has none, and only a wait finds out. The third answer is not the second: a
-socket read as holding input had every step turn every row and make every receive call. So an entry
-its stack keeps no word of has the step gather its wait as before; and as the answer stands as long
-as the entry does, the reader keeps it (`ReaderOwn::untold`) and asks no more until the links move.
+**The stack marks an entry or names no bit for it** (`LinkWaits::mark_of`). A link of the program's
+transport has its mark, one bit of the transport's ready word. A socket of the system has none, and
+only a wait finds out. An entry with no bit is not one that holds input: a socket read so had every step
+turn every row and make every receive call. So a look over an entry with no bit is left to no step
+(`Session::look_stands`), and each step gathers its wait.
 
 **What a step does with the answer.**
 
@@ -833,7 +832,7 @@ over twenty layouts and with both linkers. One layout spreads by 10 misses, so a
 instructions and L1 by twenty. A code line a receive need not read again is one miss less: the misses are of
 the cache's size, not of where the lines lie, as d9 measured with a cache that knows no conflict.
 
-**The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
+**The one look.** `Session::door` answers one of three: nothing came; input came on marked links and all else
 stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
 due is the one the door read, and turns the rows its marks name. No other row is reached: each was seen quiet.
 
@@ -1542,6 +1541,34 @@ that way is `read_stamps`. S1 asked once whether a time or an encoding follows, 
 encoding, a test and a branch more for each record that has neither: 32 of a stretch of sixteen. The other 25 and 30 have
 no line of the source to them and are not explained. S4 leaves that as it is, and the instructions of a receive were not
 counted on this step.
+
+**S5, a source is what its read judged** (`rxs-S5`). The codec's read of a source, and of a replier's name, now judges the
+body as its document says it and hands its parts, and keeps no run of the whole body. The run of S4 would be a second walk of
+bytes already judged. So the wire's form is one writer's and one reader's, and everything between holds the parts:
+
+| who | S4 | now |
+|---|---|---|
+| `SourceRef` | the body's run | the zid where it lies, and the two numbers in the order the body says them |
+| a view's source | read again, by `said` | `SourceRef::judged`, one question for the 32 bits of both numbers |
+| bytes no view judged (a repeat of a Push, an owned chain) | `said` | `SourceRef::read`, the one reader |
+| a Request, a Response and a Push that state one | lay the run | `Layout::source`, the one writer, by the body a replier's name is written by |
+| who asks for a number | a walk of the bytes | a field |
+| a record of a cache | the run behind its length | the two numbers and the zid's length, and the zid behind them |
+| a reply left past its read (`LentBody`, `ReplyAsk`) | the runs of its source and its replier, read as it was handed | their parts |
+
+It deletes `SourceInfo::laid`, `SourceRef::kept` with its unsafe contract, `bytes`, `eid_and_sn`, `id_and_sn` and `said`.
+A Hello is read by its document as every other message is, where the build has one rule for its chain
+(`ScoutingExtRule::HELD`), so such a build links no walk by a set.
+
+**Owed: instructions.** S4 made a source its bytes for who receives one, sends one on and keeps one. Those are the cells that
+must not lose, each against the commit before S5:
+
+- a receive of a put with one node's source, with two nodes' in turn, with a source here and gone, and of a deletion with a
+  source: one and sixteen in a batch, with threads and in one thread;
+- a kept C sample with a source, and an advanced cache's record of one, kept and replayed;
+- a put, a query and a reply that state a source.
+
+`SourceRef` takes 24 bytes on a target of 64 bits, 16 before, so a query and a reply each hold eight more.
 
 ## 3. Axis 1: the read of the link
 

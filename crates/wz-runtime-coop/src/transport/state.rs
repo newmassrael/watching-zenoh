@@ -65,7 +65,7 @@ use crate::session_drive::{
     DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
-use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
+use crate::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
@@ -130,20 +130,25 @@ pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 
 /// The session of a link as its owner's row keeps it: the cell of the link's actions, and apart
 /// from it the session's kernel the actions reach by a reference that counts nothing
-/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
-/// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
-/// joins is held by both links' actions and may outlive the cell of the link the face came up on,
-/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
-/// `RowSession::drop_kernel`).
+/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared:
+/// the kernel holds nothing of the cell, and the actions' drop reaches no kernel. Laid out so too
+/// (`repr(C)`; `peer_row`, "Lines"): the kernel ends in what each send reads and the cell starts
+/// with it. The kernel of a face a second link joins is held by both links' actions and may
+/// outlive the cell of the link the face came up on, so with `transport-multilink` the two are
+/// dropped apart as well (`RowSession::drop_cell`, `RowSession::drop_kernel`).
+#[repr(C)]
 pub struct RowSession<R: SessionRuntime, T: TimeSource> {
-    cell: ActionsCell<R, T>,
     kernel: SessionCore<R, T>,
+    cell: ActionsCell<R, T>,
 }
 
 /// What the cell of a link's actions holds: the actions, and beside them the link's own state,
 /// which the actions reach by a reference that counts nothing, as they reach the session's kernel
 /// beside the cell ([`RowSession`]). The cell's drop drops the two in the order they are
 /// declared, the actions first, whose drop reaches no half.
+///
+/// Laid out as declared (`repr(C)`), the actions first (`peer_row`, "Lines").
+#[repr(C)]
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
@@ -418,7 +423,7 @@ pub struct TransportState<T: TransportFaces> {
 /// ([`TransportState::place_wire`]): the namespace it is made in, and what it borrows of
 /// the session's driver (the set whose runtime the session runs on, its source of entropy, its
 /// clock and the deadlines of its handshake).
-pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
+pub struct WireMaking<'a, C: ClockSource + 'static, N: CountKind = OneTask> {
     /// The namespace the link's session is made in, which it keeps for its life
     /// (`wz_session_core::session_actions::HalvesMaking::made_in`).
     pub made_in: MadeIn,
@@ -500,19 +505,76 @@ pub struct RowLend<'g, T: TransportFaces> {
 }
 
 /// The place of the parameters of the kernel of the session a row lends at `session`
-/// ([`RowLend::session`]), the rest of the kernel zeroed: the making of the row's link writes them there, as its one
-/// value of them, and its statements over them where they lie; the kernel is made around them
-/// ([`TransportState::place_actions`]).
+/// ([`RowLend::session`]), the rest of the kernel zero: the making of the row's link writes them
+/// there, as its one value of them, and its statements over them where they lie; the kernel is made
+/// around them ([`TransportState::place_actions`]).
 ///
 /// # Safety
 /// `session` is the place of a whole [`RowSession`] that holds nothing, which nothing else reaches
-/// for `'p`.
+/// for `'p`. Its row was made in zeroed memory, and nothing wrote the place but the sessions made
+/// in it since.
 #[inline(always)]
 pub unsafe fn kernel_params<'p, T: TransportFaces>(
     session: NonNull<RowSessionOf<T>>,
 ) -> ValuePlace<'p, LentInitParams> {
     // SAFETY: the caller's contract; the kernel is a field of the session's place.
-    unsafe { SessionCore::params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
+    unsafe { SessionCore::kept_params_place(core::ptr::addr_of_mut!((*session.as_ptr()).kernel)) }
+}
+
+/// Write what `stated`, a link's own statement, says of its offer over `params`, the session's,
+/// where they lie: the actions and the handshake read them there.
+// Out of line, as [`state_on`]: most links state nothing of their own, and the making of one runs
+// neither body.
+#[cfg(feature = "link-settings")]
+#[inline(never)]
+fn offer_stated(stated: &LinkSettings, params: &mut LentInitParams) {
+    params.seq_num_res = stated.width(params.seq_num_res);
+    params.batch_size = stated.batch(params.batch_size);
+    params.lease_ms = stated.lease(params.lease_ms);
+    // What a wait made inside the link's own send reads; one made apart from the link reads the
+    // actions' ([`state_on`]).
+    #[cfg(feature = "link-times")]
+    {
+        if let Some(wait_us) = stated.send_wait_us(params.lease_ms) {
+            params.tx_queue.state_send_wait(wait_us);
+        }
+        if let Some(window_us) = stated.no_progress_us() {
+            params.tx_queue.no_progress_us = Some(window_us);
+        }
+    }
+    if let Some(per_lease) = stated.keep_alive() {
+        params.keep_alive.per_lease = per_lease;
+    }
+}
+
+/// Tell the actions of a link made with [`offer_stated`]'s parameters, which advertise the lease
+/// `lease_ms`, what `stated` says that no parameter holds. The rule a second link to the node, gone
+/// the other way, is judged by is read back by the supervisor as the link reaches its node.
+#[cfg(feature = "link-settings")]
+#[inline(never)]
+fn state_on<T: TransportFaces>(
+    stated: &LinkSettings,
+    actions: &LinkHandle<T>,
+    #[cfg(feature = "link-times")] lease_ms: u64,
+) {
+    if let Some(origin) = stated.initial_sn() {
+        actions.state_initial_sn(origin);
+    }
+    if let Some(crossing) = stated.crossing() {
+        actions.state_crossing(crossing);
+    }
+    if stated.unbatched() {
+        actions.state_unbatched();
+    }
+    #[cfg(feature = "link-times")]
+    {
+        if let Some(wait_us) = stated.send_wait_us(lease_ms) {
+            actions.state_send_wait(wait_us);
+        }
+        if let Some(window_us) = stated.no_progress_us() {
+            actions.state_no_progress(window_us);
+        }
+    }
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -865,32 +927,36 @@ impl<T: TransportFaces> TransportState<T> {
     /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
     /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
-    /// the endpoint's own config states where neither does ([`LinkSettings::read_endpoint_config`]);
-    /// one that states nothing when none does, or for a link of no endpoint.
+    /// the endpoint's own config states where neither does ([`LinkSettings::read_endpoint_config`]).
+    /// `None` for a link of no endpoint, and in a session that makes no statement for one whose
+    /// endpoint's config is empty: a link that reads none runs none of what reads or applies one.
     #[cfg(feature = "link-settings")]
-    pub fn link_settings_of(
+    #[inline(always)]
+    fn link_settings_of(
         &self,
         endpoint: Option<&str>,
         node: Option<&crate::faces::NodeZid>,
-    ) -> LinkSettings {
-        match endpoint {
-            Some(endpoint) => self.link_settings_for(endpoint, node),
-            None => LinkSettings::default(),
-        }
+    ) -> Option<LinkSettings> {
+        let endpoint = endpoint.filter(|endpoint| {
+            !self.link_settings.is_empty()
+                || !wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty()
+        })?;
+        let node: &[u8] = node.map_or(&[], |node| node);
+        let mut stated = self.link_settings.of_node(Some(endpoint), node);
+        stated.read_endpoint_config(endpoint);
+        Some(stated)
     }
 
-    /// [`Self::link_settings_of`] of the endpoint whose text, as the config writes it, is
-    /// `endpoint`.
+    /// The statement [`Self::link_settings_of`] reads for the endpoint whose text, as the config
+    /// writes it, is `endpoint`: one that states nothing where it reads none.
     #[cfg(feature = "link-settings")]
     pub fn link_settings_for(
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
     ) -> LinkSettings {
-        let node: &[u8] = node.map_or(&[], |node| node);
-        let mut stated = self.link_settings.of_node(Some(endpoint), node);
-        stated.read_endpoint_config(endpoint);
-        stated
+        self.link_settings_of(Some(endpoint), node)
+            .unwrap_or_default()
     }
 
     /// The rule the tries of the port in `row` are paced by, where the session's ports' is
@@ -920,13 +986,17 @@ impl<T: TransportFaces> TransportState<T> {
     /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
     /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.
+    // Out of line: the statement is read into this frame alone, and has gone when the caller goes
+    // on to open a port, make a link or tell a face what the session holds.
     #[cfg(feature = "link-settings")]
+    #[inline(never)]
     pub fn life_times(
         &self,
         endpoint: &str,
         node: Option<&crate::faces::NodeZid>,
     ) -> wz_session_core::link_settings::LifeTimes {
-        self.link_settings_for(endpoint, node).life_times()
+        self.link_settings_of(Some(endpoint), node)
+            .map_or_else(Default::default, |stated| stated.life_times())
     }
 
     /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
@@ -1206,33 +1276,17 @@ impl<T: TransportFaces> TransportState<T> {
         // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint, node.as_ref());
-        #[cfg(feature = "link-times")]
-        let send_wait_us = stated.send_wait_us(stated.lease(params.lease_ms));
-        #[cfg(feature = "link-times")]
-        let no_progress_us = stated.no_progress_us();
         // The endpoint's statements and the session's offer are written over the parameters where
         // they lie, in the kernel's place of the owner's row ([`kernel_params`]), so no value of
         // them is made here.
         #[cfg(any(feature = "link-settings", feature = "handshake-offer"))]
         let mut params = params;
         #[cfg(feature = "link-settings")]
-        {
-            params.seq_num_res = stated.width(params.seq_num_res);
-            params.batch_size = stated.batch(params.batch_size);
-            params.lease_ms = stated.lease(params.lease_ms);
-            // What a wait made inside the link's own send reads; one made apart from the link
-            // reads the actions' (`SessionLinkActions::stated_send_wait_us`).
-            #[cfg(feature = "link-times")]
-            {
-                if let Some(wait_us) = send_wait_us {
-                    params.tx_queue.wait_before_close_us = wait_us;
-                }
-                params.tx_queue.no_progress_us = no_progress_us.or(params.tx_queue.no_progress_us);
-            }
-            if let Some(per_lease) = stated.keep_alive() {
-                params.keep_alive.per_lease = per_lease;
-            }
+        if let Some(stated) = &stated {
+            offer_stated(stated, &mut params);
         }
+        #[cfg(feature = "link-times")]
+        let lease_ms = params.lease_ms;
         // The request-id resolution the session's offer states, in the parameters both the
         // InitSyn a link dials with and the InitAck a link it takes answers are written from.
         #[cfg(feature = "handshake-offer")]
@@ -1248,27 +1302,14 @@ impl<T: TransportFaces> TransportState<T> {
             (role, dial_role),
             row,
         );
-        // The rule a second link to the node, gone the other way, is judged by, where the endpoint
-        // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]
-        {
-            if let Some(origin) = stated.initial_sn() {
-                actions.state_initial_sn(origin);
-            }
-            if let Some(crossing) = stated.crossing() {
-                actions.state_crossing(crossing);
-            }
-            if stated.unbatched() {
-                actions.state_unbatched();
-            }
-        }
-        #[cfg(feature = "link-times")]
-        if let Some(wait_us) = send_wait_us {
-            actions.state_send_wait(wait_us);
-        }
-        #[cfg(feature = "link-times")]
-        if let Some(window_us) = no_progress_us {
-            actions.state_no_progress(window_us);
+        if let Some(stated) = &stated {
+            state_on::<T>(
+                stated,
+                &actions,
+                #[cfg(feature = "link-times")]
+                lease_ms,
+            );
         }
         if let Some(node) = node {
             actions.expect_peer_zid(node);
@@ -1376,15 +1417,19 @@ impl<T: TransportFaces> TransportState<T> {
         // steps the link first, which then closes for a reason of this end's a handshake no one
         // answered. A bound stated for the endpoint holds the handshake of a link taken on it too,
         // and a bound of one of its exchanges ends it there.
+        #[cfg(feature = "link-settings")]
+        let stated = stated.as_ref();
         // Read last: a copy of the bounds made before a call would lie in this frame across it.
         let timeouts = SessionTimeouts {
             opening_ms: u64::MAX,
             #[cfg(feature = "link-settings")]
-            accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
+            accepting_inactivity_ms: stated.map_or(timeouts.accepting_inactivity_ms, |stated| {
+                stated.handshake(timeouts.accepting_inactivity_ms)
+            }),
             #[cfg(feature = "link-times")]
             phases: wz_session_core::session_timeouts::PhaseBounds {
-                init_ms: stated.init_phase_ms(),
-                open_ms: stated.open_phase_ms(),
+                init_ms: stated.and_then(LinkSettings::init_phase_ms),
+                open_ms: stated.and_then(LinkSettings::open_phase_ms),
             },
             ..*timeouts
         };

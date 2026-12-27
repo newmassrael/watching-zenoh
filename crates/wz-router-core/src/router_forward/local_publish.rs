@@ -53,8 +53,15 @@ use crate::router_engine::RouterEngine;
 use crate::router_locks::RouterLocks;
 use crate::tables_hold::TablesHold;
 
+/// What the publisher still owes, in the order the route produced it.
+pub(super) enum Owed<F: FaceIo> {
+    Send(WaitingPush<F>),
+    /// A gateway left out of the route, to be looked at once the sends before it were made.
+    LeftOut(super::handing_over::PassedGateway),
+}
+
 /// A send the publisher still owes: the destination, and the message that found no room.
-pub(super) struct Owed<F: FaceIo> {
+pub(super) struct WaitingPush<F: FaceIo> {
     actions: F,
     msg: NetworkMessage,
     reliable: bool,
@@ -62,7 +69,7 @@ pub(super) struct Owed<F: FaceIo> {
     priority: Priority,
 }
 
-impl<F: FaceIo> Owed<F> {
+impl<F: FaceIo> WaitingPush<F> {
     /// Make the send, waiting for room as long as the message's congestion control allows; how
     /// long it waited is read on `clock`, the router's.
     pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) {
@@ -312,38 +319,55 @@ pub(super) fn send_or_owe<F: FaceIo>(
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
-            let owed = Owed {
+            let owed = Owed::Send(WaitingPush {
                 actions: actions.clone(),
                 msg,
                 reliable,
                 express,
                 priority,
-            };
-            let unowed = OWED.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                let Some(list) = slot.as_mut() else {
-                    return Some(owed);
-                };
-                match list
-                    .get_or_insert_with(|| Box::new(Vec::<Owed<F>>::new()))
-                    .downcast_mut::<Vec<Owed<F>>>()
-                {
-                    Some(list) => {
-                        list.push(owed);
-                        None
-                    }
-                    // The span was opened by a router over faces of another type, whose list
-                    // cannot hold this send: it is made here, waiting, as before a span owed any.
-                    None => Some(owed),
-                }
             });
-            if let Some(owed) = unowed {
-                owed.send(clock);
+            // Given back where the span was opened by a router over faces of another type, whose
+            // list cannot hold this send: it is made here, waiting, as before a span owed any.
+            if let Some(Owed::Send(send)) = push_owed(owed) {
+                send.send(clock);
             }
             true
         }
         Err(Unsent::Failed(_)) => false,
     }
+}
+
+/// Owe `owed` to the span open on this thread; given back where none is, or its list is of faces of
+/// another type.
+fn push_owed<F: FaceIo>(owed: Owed<F>) -> Option<Owed<F>> {
+    OWED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(list) = slot.as_mut() else {
+            return Some(owed);
+        };
+        match list
+            .get_or_insert_with(|| Box::new(Vec::<Owed<F>>::new()))
+            .downcast_mut::<Vec<Owed<F>>>()
+        {
+            Some(list) => {
+                list.push(owed);
+                None
+            }
+            None => Some(owed),
+        }
+    })
+}
+
+/// Whether the span open on this thread owes a send.
+pub(super) fn owes_sends() -> bool {
+    OWED.with(|owed| matches!(&*owed.borrow(), Some(Some(_))))
+}
+
+/// Owe the look at `left` to the span open on this thread, which owes a send ([`owes_sends`]). One
+/// whose list is of another router's faces owes this router none, so the look would find what the
+/// route did.
+pub(super) fn owe_left_out<F: FaceIo>(left: super::handing_over::PassedGateway) {
+    let _ = push_owed::<F>(Owed::LeftOut(left));
 }
 
 #[cfg(test)]

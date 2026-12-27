@@ -345,7 +345,7 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
 /// whether it is handed a token first or the session knows none it hears. The key of a subscriber
 /// that hears its own session alone, which is told to no peer, goes alone. The CONTROL is the peer,
 /// which holds the token and lets go of it. Turned red by an engine that hands its link the two
-/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::write_owed`) or in the
+/// apart (`Beside::on`, `Replays::tell_made`, `wz_session_control::owed::OwedWalk`) or in the
 /// other order, by a key passed over with the entity that tells nothing (`Replays::tell_made`), and
 /// by a key told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
@@ -544,12 +544,13 @@ fn watched_with_history(
     (session, stand_ins, told)
 }
 
-/// Both values of `declared-key-announce`, whose held-back keys go to the wire by one body
+/// Every value of `declared-key-announce`, whose held-back keys go to the wire by one body
 /// (`SessionTables::tell_keyexpr`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
-const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 2] = [
+const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 3] = [
     wz_session_core::policy::DeclaredKeyAnnounce::AtDeclare,
     wz_session_core::policy::DeclaredKeyAnnounce::AtFirstEntity,
+    wz_session_core::policy::DeclaredKeyAnnounce::AtFirstMatch,
 ];
 
 /// The callback of a history that declares a subscriber on the key its own subscriber watches: each
@@ -683,7 +684,9 @@ fn a_key_the_program_takes_within_a_history_is_told_as_the_policy_says() {
             );
             let expected = match announce {
                 DeclaredKeyAnnounce::AtDeclare => vec![vec!["keyexpr"], vec!["interest-end"]],
-                DeclaredKeyAnnounce::AtFirstEntity => vec![vec!["interest-end"]],
+                DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
+                    vec![vec!["interest-end"]]
+                }
             };
             let retracted = expected.len() - 1;
             assert_eq!(told, [expected], "{announce:?}");
@@ -784,6 +787,57 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
             2,
             "a retracted subscriber hears nothing"
         );
+    });
+}
+
+/// A peer's token taken while no liveliness subscriber stands is bound with no walk of the one
+/// hand-out, and is there for all that reads it after: a subscriber with history is handed it as it
+/// declares, one with none hears it go, and neither hears a token retracted before they came. The
+/// CONTROL is the token declared while they stand, which each hears by a walk. Turned red by news
+/// written with none to hear it (`TokenNews::heard`), by a token dropped with its news, or by a
+/// session that says none hears while one stands (`SessionTables::hears_tokens`).
+#[test]
+fn a_token_no_subscriber_stands_to_hear_is_bound_with_no_walk() {
+    each_seed(|seed| {
+        use std::sync::atomic::Ordering;
+        use wz_session_core::driver_loop::RecordKind;
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let walks = || engine.takes.hand_outs.load(Ordering::SeqCst);
+        let taken =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let (walks_before, taken_before) = (walks(), taken());
+        router.send(Command::DeclareToken(1, "demo/gone"));
+        router.send(Command::UndeclareToken(1));
+        router.send(Command::DeclareToken(2, "demo/stays"));
+        sim.reads_until(&engine, "the three records to be taken", || {
+            taken() - taken_before == 3
+        });
+        assert_eq!(walks(), walks_before, "none stands, and none is looked for");
+
+        let (_, live) = subscribe(&engine, "demo/**", false);
+        let (_, history) = subscribe(&engine, "demo/**", true);
+        assert_eq!(
+            *history.lock(),
+            [put("demo/stays")],
+            "the token bound unheard is the history's"
+        );
+        let walks_before = walks();
+        router.send(Command::UndeclareToken(2));
+        router.send(Command::DeclareToken(3, "demo/c"));
+        sim.reads_until(
+            &engine,
+            "both to hear the one go and the other come",
+            || live.lock().len() == 2 && history.lock().len() == 3,
+        );
+        assert_eq!(*live.lock(), [delete("demo/stays"), put("demo/c")]);
+        assert_eq!(
+            *history.lock(),
+            [put("demo/stays"), delete("demo/stays"), put("demo/c")]
+        );
+        assert_eq!(walks() - walks_before, 2, "CONTROL: a walk for each heard");
     });
 }
 
@@ -987,10 +1041,15 @@ fn a_declaration_writes_no_leg_of_its_plan() {
 fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        for to_self in [true, false] {
+        for to_self in [
+            Some(crate::LivelinessToSelf::EachToken),
+            #[cfg(feature = "liveliness-by-key")]
+            Some(crate::LivelinessToSelf::EachKey),
+            None,
+        ] {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+                liveliness_to_self: to_self,
                 ..config
             }));
             let token = |key: &str| {
@@ -1011,7 +1070,7 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             let _elsewhere = token("other/self");
             engine.undeclare_entity(fresh);
 
-            let (told_live, told_history) = if to_self {
+            let (told_live, told_history) = if to_self.is_some() {
                 (
                     vec![put("demo/self/fresh"), delete("demo/self/fresh")],
                     vec![
@@ -1023,11 +1082,11 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
             } else {
                 (Vec::new(), Vec::new())
             };
-            assert_eq!(*live.lock(), told_live, "liveliness_to_self {to_self}");
+            assert_eq!(*live.lock(), told_live, "liveliness_to_self {to_self:?}");
             assert_eq!(
                 *history.lock(),
                 told_history,
-                "liveliness_to_self {to_self}"
+                "liveliness_to_self {to_self:?}"
             );
         }
     });
@@ -1048,7 +1107,7 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-            liveliness_to_self: Some(crate::LivelinessToSelf),
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
             ..config
         }));
         let token = |key: &str| {
@@ -1604,14 +1663,28 @@ mod searches {
     /// own tokens, is told to the subscriber once, in every order of the two declarations: read by
     /// its history where the token stood first, and as news where the subscriber did. The CONTROL is
     /// the probe, which stood before both. Turned red by news of an own token handed to a subscriber
-    /// declared since the token was (`Session::hand_own_token`).
+    /// declared since the token was (`Session::hand_own_token`), or by a history that reads an own
+    /// token declared since its subscriber (`registry::next_known_token`).
     #[cfg(feature = "liveliness-to-self")]
     #[test]
     fn an_own_token_declared_beside_a_subscriber_with_history_is_told_once() {
-        every_schedule(|sim| {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachToken);
+    }
+
+    /// [`an_own_token_declared_beside_a_subscriber_with_history_is_told_once`] in a session told of
+    /// keys, whose history is read as the subscriber is declared.
+    #[cfg(feature = "liveliness-by-key")]
+    #[test]
+    fn an_own_key_declared_beside_a_subscriber_with_history_is_told_once() {
+        an_own_token_beside_a_history(crate::LivelinessToSelf::EachKey);
+    }
+
+    #[cfg(feature = "liveliness-to-self")]
+    fn an_own_token_beside_a_history(told: crate::LivelinessToSelf) {
+        every_schedule(move |sim| {
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                liveliness_to_self: Some(crate::LivelinessToSelf),
+                liveliness_to_self: Some(told),
                 ..config
             }));
             let (_probe, known) = subscribe(&engine, "demo/*", false);

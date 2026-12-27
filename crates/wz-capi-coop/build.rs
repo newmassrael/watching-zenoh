@@ -55,6 +55,10 @@
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
+//! A put whose links may all be lost between the take that decides it and its last leg is made
+//! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form whose
+//! put may pass its faces more than once. Where it writes each face once, under the send lock, the
+//! write that finds no link says what the put comes to, as the cfg `wz_lane_finds_lost` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -262,6 +266,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
@@ -464,7 +470,8 @@ fn main() {
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
-    if pushes && (face_places || send_lock) {
+    let prepared_puts = pushes && (face_places || send_lock);
+    if prepared_puts {
         println!("cargo:rustc-cfg=wz_prepared_puts");
         // Such a put may name the nodes it goes to and ask what became of it on each link, both
         // read off what each face tells with no lock: its node, which a face tells in a build that
@@ -544,6 +551,20 @@ fn main() {
     let in_place = !never_waits && !one_lock;
     if in_place {
         println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // A put lets go of what keeps its links between the take that decides it and the last of its
+    // legs, so every one of them may be lost to it there: it waits for its links' room with nothing
+    // held, pauses between the passes of its admission retry, or asks its faces for promises before
+    // it sends to any. The dial role's one face is decided again on each pass.
+    let retries = set("CARGO_FEATURE_ADMISSION_RETRY") && set("CARGO_FEATURE_LISTEN");
+    let many_legs = !in_place || retries || promises;
+    if pushes && !dial_alone && !one_link && many_legs {
+        println!("cargo:rustc-cfg=wz_puts_let_go");
+    }
+    // Where that take is followed by one write to each face, under the send lock, and by nothing
+    // else, the write that finds no link is what learns the link lost.
+    if pushes && send_lock && !many_legs {
+        println!("cargo:rustc-cfg=wz_lane_finds_lost");
     }
     // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     if one_link || in_place {
@@ -782,14 +803,6 @@ fn main() {
     if face_set_lends {
         println!("cargo:rustc-cfg=wz_face_set_lends");
     }
-    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face) and the synced event. A Push reads its
-    // peer's class and link in the lend that finds its face.
-    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
-    {
-        println!("cargo:rustc-cfg=wz_face_set_reads");
-    }
     // What is handed to the program's subscribers past a walk's pin: a sample, and a token's
     // news (`liveliness`), which stop at the session's close.
     // A sample handed to the subscribers a fan reaches (`Walk::Sample`): a Push's, and a sample a
@@ -838,28 +851,45 @@ fn main() {
             pushes_apart = true;
         }
     }
-    // A link's read keeps the keys its peer's ids name, each with the row it reached, where asking the
-    // session again costs what the name does not: of every id where a team's threads would meet on its
-    // lock, and elsewhere of the ids alone of a list every node holds, the build's or one handed to the
-    // session, a key its peer declared having its plan in the peer's row of it
+    // A link's read keeps the keys its peer's ids name, each with the row it reached: with their texts
+    // where a team's threads would meet on the session's lock for them, and else, in a build whose peers
+    // name keys by a list every node holds, by where each lies, those its peer declared with them
     // (`src/engine/push/repeats.rs`).
     let listed = set("CARGO_FEATURE_STATIC_KEY_IDS") || set("CARGO_FEATURE_SHARED_KEY_IDS");
-    if pushes_apart || (push_runs && listed) {
+    let names_placed = push_runs && listed && !pushes_apart;
+    if pushes_apart || names_placed {
         println!("cargo:rustc-cfg=wz_names_kept");
     }
+    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
+    // (`get-legs-by-face`; a count of Finals reads no face), the synced event, and the text of a name
+    // kept by where it lies.
+    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
+        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
+        || names_placed
+    {
+        println!("cargo:rustc-cfg=wz_face_set_reads");
+    }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
-    // marks of the faces' owners.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans, the
+    // marks of the faces' owners and the slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables = plans
+    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
+    let row_tables = plans
         || pushes_apart
         || owes_answers
-        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
+    if row_tables {
+        println!("cargo:rustc-cfg=wz_row_tables");
+    }
+    let engine_tables = row_tables
+        || owners
+        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
+        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {

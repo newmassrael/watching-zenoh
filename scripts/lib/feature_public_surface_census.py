@@ -761,15 +761,12 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
 # session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
 # Nor is `program-driver`, the open that hands its session to a driver of the program's, which
-# the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
-# nor `app-transport`, the transport a program supplies in place of the system's sockets, which
-# that engine alone carries too and the tokio engine's build refuses by name,
-# nor `time-base`, the time a program supplies in place of the system's clock, carried and
-# refused the same way,
+# names the cooperative engine it is a door of,
+# nor `app-transport`, the transport a program supplies in place of the system's sockets,
+# nor `time-base`, the time a program supplies in place of the system's clock, each naming that
+# engine the same way,
 # nor `test-support`, the simulated world the crate's own tests open sessions in, handed to the
-# tests of a crate above it,
-# nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
-# which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
+# tests of a crate above it.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -781,10 +778,10 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "app-transport",
             "atomic-publish",
             "declaration-watch",
-            "engine-coop",
             "link-restriction",
             "open-policies",
             "program-driver",
+            "session-lifecycle",
             "storage-placement",
             "targeted-query",
             "test-support",
@@ -831,16 +828,7 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # both/neither rule below is what forces that landing to be deliberate. An
 # empty residue is not the same as no residue mechanism.
 #
-# R3059 -- `wz-capi-core` lands here, which is the use this set was kept for: its row's
-# reason is a claim about who consumes the crate (the two C ABI crates and nothing else,
-# MEASURED in the dependency graph this round), and no predicate above holds a row to that.
-# The set is no longer empty for exactly one row, and retiring it is a predicate for
-# "every workspace consumer of this package is a package this file already holds to
-# `ABI_CONTRACT`", which `wz-capi-pico` does not yet have a row for.
-# R3416 -- `wz-capi-pico` has that row now, so both workspace consumers of `wz-capi-core` are
-# held to `ABI_CONTRACT`; what is left is writing the predicate, not waiting for a row.
-#
-# `wz-host-net` lands here for the same reason `wz-capi-core` did: its row's reason is a claim
+# `wz-host-net` lands here, which is the use this set was kept for: its row's reason is a claim
 # about who consumes the crate (the tokio runtime, whose `link-interfaces` and `locator-iface`
 # forward to it, and the cooperative host), and no predicate above holds a row to that. Its one
 # feature, `locator-iface`, is run by the crate's own tests.
@@ -868,12 +856,12 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # predicate above holds the row; the doors themselves are held under `wz-capi-pico`.
 #
 # `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
-# runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
-# row to.
+# runtime's re-exports, the cooperative engine, the zenoh-c ABI and the Rust API) is a claim no
+# predicate above holds a row to.
 #
 # `wz-auth` for the same reason: who turns its `pubkey` on (the tokio runtime's
-# `access-extauth-pubkey` and the tokio engine's C ABI crate through it) is a claim no predicate
-# above holds a row to.
+# `access-extauth-pubkey` and the cooperative engine's host) is a claim no predicate above holds a
+# row to.
 #
 # `wz-shm-host` too: who links it (both engines, the zenoh-c ABI and the top crate) and who turns
 # its `session-extshm` on is a claim no predicate above holds a row to.
@@ -890,7 +878,6 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
-        "wz-capi-core",
         "wz-capi-coop",
         "wz-capi-pico-ext",
         "wz-capi-port",

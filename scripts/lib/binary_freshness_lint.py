@@ -91,9 +91,10 @@ the call is not a class at all but a check with no subject, and it FAILS.
 
 Each count is of the fixtures by name (`counted`), and a landing that raises one of main's
 is refused (`held_counts.py`): a new unchecked subject fixture is one, and the repair is
-the call. One tree alone says its numbers and holds them to nothing. A subject fixture that
+the call. A check with no subject is counted too, and `--check` fails the tree that holds one.
+One tree alone says its other numbers and holds them to nothing. A subject fixture that
 arrives WITH the check raises none, which is the freedom worth having. A population of zero
-and a check with no subject fail the tree that holds them.
+is no count and no pass.
 
 ## The population comes from the corpus SSOT, not a grep
 
@@ -119,9 +120,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus as corpus  # noqa: E402
 import test_sources  # noqa: E402
 from tree_counts import NO_BASE, Counts, Keep, anew, merged, tallied  # noqa: E402
-
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": ("crates/wz-integration-tests/tests/**", "crates/wz-integration-tests/src/lib.rs")}
 
 # The binary whose staleness has actually cost a wrong diagnosis. The other wz
 # e2e binaries (`wz-e2e-*`) have the same hole and are deliberately NOT counted
@@ -167,6 +165,7 @@ REFUSAL_ONLY = "one-shot refusals"
 # This gate does NOT adjudicate them -- picking a side is a decision about the harness, not a
 # counting fix. What the count buys is that a landing which takes R2200's side once more says so.
 EXEMPT_CHECKED = "exempt-route fixtures that check anyway"
+ORPHAN_CHECK = "freshness checks of a demo the fixture never uses"
 REPAIR = {
     SUBJECT_CARRIED: f"call `{FRESHNESS_CALL}` where the fixture resolves the demo, in the helper its file's "
                      "legs share: that takes the older ones out as well",
@@ -175,6 +174,7 @@ REPAIR = {
     REFUSAL_ONLY: "the fixture runs the demo to its exit: where it held the demo up, the waits it lost are why",
     EXEMPT_CHECKED: "the route is one a stale demo does not mislead: take the check out, or settle the split for "
                     "the whole class",
+    ORPHAN_CHECK: "the fixture lost the route it was testing, or the call is a copy that should go",
 }
 #: Where the fixtures and their harness are.
 TESTS = "crates/wz-integration-tests/tests/"
@@ -220,7 +220,7 @@ class Triage:
 
     def counts(self) -> Counts:
         held = {SUBJECT_CARRIED: self.subject_carried, PROBE_ROUTE: self.probe, REFUSAL_ONLY: self.refusal,
-                EXEMPT_CHECKED: self.exempt_route_checked}
+                EXEMPT_CHECKED: self.exempt_route_checked, ORPHAN_CHECK: self.orphan_check}
         return {name: (tallied(labels), REPAIR[name]) for name, labels in held.items()}
 
 
@@ -814,7 +814,7 @@ def selftest() -> bool:
     held = {name: set(of) for name, (of, _) in counted(git_tree.MemoryTree(files)).items()}
     want = {name: {label for label, cls in _SELFTEST_EXPECTED.items() if cls == classed}
             for name, classed in ((SUBJECT_CARRIED, "subject-carried"), (PROBE_ROUTE, "probe"),
-                                  (REFUSAL_ONLY, "refusal"))}
+                                  (REFUSAL_ONLY, "refusal"), (ORPHAN_CHECK, "orphan-check"))}
     want[EXEMPT_CHECKED] = _SELFTEST_EXEMPT_ROUTE_CHECKED
     if held != want:
         ok = False

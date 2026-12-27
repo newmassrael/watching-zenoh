@@ -89,9 +89,9 @@ pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
 fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
-    let mut body = LentBody::plain(&[], None);
+    let mut body = core::mem::MaybeUninit::uninit();
     match push.body().lent(&mut body) {
-        Ok(said) => Ok(said.then_some(body)),
+        Ok(said) => Ok(said.copied()),
         #[cfg(feature = "pubsub-put")]
         Err(()) => Err(Fallback::Sliced),
         // Only a Put is sliced, and a Push of this build reads none.
@@ -151,7 +151,7 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    let source_info = body.source_info.and_then(crate::sample::SourceRef::read);
+    let source_info = body.source_info;
     #[cfg(not(feature = "pubsub-source-info"))]
     let source_info: Option<crate::sample::SourceRef<'s>> = None;
     // The self-echo rule of `dispatch_push`, on the same fields: a
@@ -197,6 +197,17 @@ fn sample_of<'s, E>(
         ts_stack: None,
         ..SampleRef::new(keyexpr, body.payload(), body.kind(), reliability)
     }))
+}
+
+impl<'v, Q: Storage> crate::table_view::TableView<'v, SubscriberPeer<Q>> {
+    /// The key the peer declared under the id `parts` name alone, where it lies in its row: for a reader
+    /// that kept which row that key reaches (`super::PlacedNames`), and asks for no plan of it.
+    #[cfg(any(feature = "shared-key-ids", feature = "static-key-ids"))]
+    pub fn declared_key(self, parts: &ViewedParts<'_>) -> Option<&'v str> {
+        let (table, keys) = self.parts();
+        let spaces = table.naming.spaces(keys).from_sender(0);
+        crate::wireexpr_resolve::declared_row_of(parts, &spaces).map(|(key, _, _)| key)
+    }
 }
 
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
@@ -1208,6 +1219,7 @@ mod tests {
         let rows = crate::peer_tables::PeerPoolRows {
             aliases: 4,
             remote_decls: 4,
+            shared_decls: 0,
             interests: 4,
         };
         crate::peer_tables::lend_peer_pools(

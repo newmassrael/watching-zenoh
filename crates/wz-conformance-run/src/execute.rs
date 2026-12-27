@@ -4,12 +4,14 @@
 //! The run of one test case to its end, over the implementation or over a record.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::resume_unwind;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use sce_rust_runtime::test::{
-    LogKind, ModuleParameters, Recorded, RecordingAdapter, SystemAdapter, TestCase, TestCaseResult,
-    TestCaseRun, TraceAdapter, Verdict,
+    LogKind, ModuleParameters, Recorded, RecordingAdapter, Stop, SystemAdapter, TestCase,
+    TestCaseEnd, TestCaseRun, TraceAdapter, Verdict,
 };
 use wz_conformance_lt::adapter::{AdapterControl, Environment, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
@@ -20,10 +22,10 @@ use wz_conformance_lt::stream_link::WriteRefused;
 use wz_conformance_lt::tap::{Crossings, Tap};
 
 use crate::catalog::Prepared;
+use crate::follow::{Followed, RunLog};
 use crate::interpreted::executable;
-use crate::log::{head, lines, LogRecord};
+use crate::log::{head, LogRecord};
 use crate::record::Record;
-use crate::watch::{Seen, Watched};
 
 /// How long a live run waits for an input, on the host's clock, before it reads the caller's
 /// clock again.
@@ -135,9 +137,10 @@ pub enum At {
     Record,
 }
 
-/// Run `case` to its end `over` the implementation or a record, and hand its log to `log`, a
-/// record at a time. The components and `log` run on the calling thread, which this holds until
-/// the run ends; `cancel` is for another.
+/// Run `case` to its end `over` the implementation or a record, and hand its log to `log`, each
+/// record as the run writes it. `log` is called on the calling thread, which this holds until the
+/// run ends; the components run on one of their own. `cancel` is for any thread, `log` included. A
+/// `log` that panics cancels the run, and its panic goes on to the caller.
 ///
 /// The run's instant 0 is what `clock` reads when this is called: the instants of the log and of
 /// the tap count from it. A live run is timed by `clock` alone. `cancel` ends the run whatever
@@ -168,52 +171,35 @@ pub fn execute(
         }
         Over::Recorded(record) => replayed(&case, record).map_err(|why| Some((At::Record, why))),
     };
+    let none = |failure: Option<(At, String)>, record: Record| match failure {
+        Some((at, why)) if !cancel.is_cancelled() => Outcome::TestSystem { at, why, record },
+        _ => Outcome::Cancelled { record },
+    };
+    let record = |recorded: &Recorded| Record::of(&case.suite, &case.test_case.name, recorded);
     let (adapter, watch) = match ran {
         Ok(ran) => ran,
-        Err(failure) => {
-            let record = Record::of(&case.suite, &case.test_case.name, &Recorded::default());
-            return match failure {
-                Some((at, why)) if !cancel.is_cancelled() => {
-                    Outcome::TestSystem { at, why, record }
-                }
-                _ => Outcome::Cancelled { record },
-            };
-        }
+        Err(failure) => return none(failure, record(&Recorded::default())),
     };
-    let ran = drive(&case, adapter, &watch, cancel);
-
-    let crossed = watch
-        .crossings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let until = ran.seen.stopped_at();
-    let configuration = &case.test_case.configuration;
-    for (json, octets, unsent) in lines(&ran.result.records, until, configuration, &crossed) {
-        log(LogRecord {
-            json: &json,
-            octets,
-            unsent,
-        });
-    }
-
-    let record = Record::of(&case.suite, &case.test_case.name, &ran.recorded);
-    if ran.cancelled {
-        return Outcome::Cancelled { record };
-    }
-    if let Some((at, why)) = watch.failure(until.is_some()) {
+    let (end, recorded) = drive(&case, adapter, &watch, log, cancel);
+    let record = record(&recorded);
+    let result = match end {
+        TestCaseEnd::Ended(result) => result,
+        TestCaseEnd::Stopped(_) => return none(watch.failure(true), record),
+    };
+    if let Some((at, why)) = watch.failure(false) {
         return Outcome::TestSystem { at, why, record };
     }
-    if let Some(why) = watch.replays.and_then(|held| held.parted(&ran.recorded)) {
+    if let Some(why) = watch.replays.and_then(|held| held.parted(&recorded)) {
         return Outcome::TestSystem {
             at: At::Record,
             why,
             record,
         };
     }
-    let errors = ran.result.log.iter();
+    let errors = result.log.iter();
     Outcome::Judged {
-        verdict: ran.result.verdict,
-        ended_at: Duration::from_micros(ran.result.ended_at.unsigned_abs()),
+        verdict: result.verdict,
+        ended_at: Duration::from_micros(result.ended_at.unsigned_abs()),
         error: errors
             .filter(|line| line.kind == LogKind::Error)
             .map(|line| line.detail.clone())
@@ -301,6 +287,7 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             | Unsent::Value(_)
             | Unsent::Octets(_)
             | Unsent::Unknown(_)
+            | Unsent::GroupHeld
             | Unsent::Refused(
                 WriteRefused::FirstWriteEmpty
                 | WriteRefused::SecondWriteEmpty { .. }
@@ -398,47 +385,73 @@ fn replayed<'a>(
     Ok((Box::new(adapter), watch))
 }
 
-/// A run that ended.
-struct Ran {
-    result: TestCaseResult,
-    seen: Seen,
-    recorded: Recorded,
-    /// Whether the cancel came before the run had ended.
-    cancelled: bool,
+/// Cancels a run when the log of its caller panics, or the panic would wait for the run's own end.
+struct CancelledByPanic<'a>(&'a Cancel);
+
+impl Drop for CancelledByPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.cancel();
+        }
+    }
 }
 
+/// Run `case` over `adapter` on a thread of its own, and hand `log` its records on this one as
+/// the run writes them: `log` is the caller's and need not cross threads, which what the runtime
+/// calls must.
 fn drive(
     case: &Executable,
     adapter: Box<dyn SystemAdapter>,
     watch: &Watch<'_>,
+    log: &mut dyn FnMut(LogRecord<'_>),
     cancel: &Cancel,
-) -> Ran {
+) -> (TestCaseEnd, Recorded) {
     let test_case = &case.test_case;
     let recorder = RecordingAdapter::wrapping(adapter, test_case.codecs);
     let recorded = recorder.record();
     let (faults, upper) = (Arc::clone(&watch.faults), watch.upper.clone());
-    let watched = Watched::over(
-        Box::new(recorder),
-        cancel.clone(),
-        Box::new(move || failure(&faults, upper.as_deref(), true).is_some()),
-    );
-    let seen = watched.seen();
-    let result = TestCaseRun::new(
+    let (to, lines) = mpsc::channel();
+    let crossings = Arc::clone(&watch.crossings);
+    let written = RunLog::new(test_case.configuration.clone(), crossings, to);
+    let stop = Stop::new();
+    let cancelled = cancel.clone();
+    let followed = Followed {
+        inner: Box::new(recorder),
+        log: written.clone(),
+        stops: Box::new(move || {
+            cancelled.is_cancelled() || failure(&faults, upper.as_deref(), true).is_some()
+        }),
+        stop: stop.clone(),
+    };
+    let run = TestCaseRun::new(
         test_case.configuration.clone(),
         Arc::clone(&test_case.machines),
-        Box::new(watched),
+        Box::new(followed),
         Some(instant_of(case.guard)),
         case.module_parameters.clone(),
     )
     .with_codecs(test_case.codecs)
-    .run();
-    let cancelled = cancel.is_cancelled();
-    Ran {
-        result,
-        seen: held(&seen),
-        recorded: held(&recorded),
-        cancelled,
-    }
+    .with_record_sink(written.sink());
+    let end = thread::scope(|scope| {
+        let _cancels = CancelledByPanic(cancel);
+        let running = scope.spawn(move || {
+            let end = run.run_unless_stopped(&stop);
+            written.end();
+            end
+        });
+        // The lines end as the run drops what writes them.
+        for line in lines {
+            log(LogRecord {
+                json: &line.json,
+                octets: line.octets,
+                unsent: line.unsent,
+            });
+        }
+        running
+            .join()
+            .unwrap_or_else(|panicked| resume_unwind(panicked))
+    });
+    (end, held(&recorded))
 }
 
 fn held<T: Clone>(shared: &Mutex<T>) -> T {
@@ -481,6 +494,7 @@ mod tests {
             (ended("ut", closed()), true, Some(At::UpperTester)),
             (ended("ut", closed()), false, None),
             (on("ac", Unsent::Unknown("X".into())), true, Some(At::Suite)),
+            (on("ac", Unsent::GroupHeld), true, Some(At::Suite)),
             (on("x", Unsent::NotHeld), true, Some(At::Suite)),
             (
                 ended("link", Ended::Unread(host())),

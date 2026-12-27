@@ -299,7 +299,7 @@ from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_entry,
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {
     "--check": ("bx.toml", "mnemosyne.toml", ".gitattributes", ".gitmodules", ".githooks/**", "scripts/**",
-                "configs/**", "deploy/**", "vendor/zenoh-pico", "crates/wz-capi-core/src/lib.rs",
+                "configs/**", "deploy/**", "vendor/zenoh-pico",
                 "crates/wz-capi-pico/src/lib.rs", "crates/wz-session-core/src/static_key_ids/fixture.json",
                 "crates/*/Cargo.toml", "crates/wz-zenoh/DEFAULT_CONFIG.json5"),
 }
@@ -716,6 +716,12 @@ class GitHost(CrateHost):
                                             `marker_size` characters long, and its status
     """
 
+    #: The entry of the merge this host derives for, and each root `materialize` gave with its tree,
+    #: whether it is written out and the globs it is read by. Of the class, so a host made without
+    #: `__init__` has them.
+    _entry: pathlib.Path | None = None
+    _roots: dict[pathlib.Path, list] | None = None
+
     def __init__(self, env: dict | None = None, marker_size: int = MARKER_SIZE) -> None:
         super().__init__(env)
         self.marker_size = marker_size
@@ -823,7 +829,7 @@ class GitHost(CrateHost):
 
     def merged_tree(self, commit: str, reads: tuple[str, ...] | None = None) -> tuple[str, list[str]]:
         entry = self._kept_entry(commit)
-        self.__dict__["_entry"] = entry
+        self._entry = entry
         self._keep_objects(entry)
         whole, part = entry / "merged.json", entry / "merged-in-part.json"
         held = _read_json(whole) or (_read_json(part) if reads is not None else None)
@@ -880,7 +886,9 @@ class GitHost(CrateHost):
         """The root the tree is written out at, written when a method first reads it (_ready), so
         a path whose derivation is kept writes out nothing."""
         made = scratch_dir("tree")
-        roots = self.__dict__.setdefault("_roots", {})
+        if self._roots is None:
+            self._roots = {}
+        roots = self._roots
         root = made / "tree"
         roots[root] = [tree, False, reads]
         try:
@@ -890,7 +898,7 @@ class GitHost(CrateHost):
             shutil.rmtree(made, ignore_errors=True)
 
     def _ready(self, root: pathlib.Path) -> None:
-        held = self.__dict__.get("_roots", {}).get(root)
+        held = (self._roots or {}).get(root)
         if held is not None and not held[1]:
             self.missing = self._write_tree(held[0], root, held[2])
             held[1] = True
@@ -1048,12 +1056,12 @@ class GitHost(CrateHost):
         if made is None or path not in made["paths"]:
             # A path the merge's own run did not name to the driver: derived here, for it alone.
             made = self._derive(root, [path], None)
-        return _taken(made["paths"][path], self.__dict__.get("_entry"))
+        return _taken(made["paths"][path], self._entry)
 
     def _made(self, root: pathlib.Path) -> dict | None:
         """What the generators wrote for every path of this merge git hands the driver, derived on
         the merge's first such path and kept for the others; None outside a kept merge."""
-        entry = self.__dict__.get("_entry")
+        entry = self._entry
         if entry is None:
             return None
         made = _read_json(entry / "made.json")
@@ -1093,7 +1101,7 @@ class GitHost(CrateHost):
             else:
                 refused[generator.name] = why
         made: dict = {"paths": {}, "fmt": {}}
-        tree = self.__dict__.get("_roots", {}).get(root, [None])[0]
+        tree = (self._roots or {}).get(root, [None])[0]
         for path in paths:
             name = generator_of(path).name
             target = root / path
@@ -1151,7 +1159,7 @@ class GitHost(CrateHost):
                 f"{said[-1] if said else 'no word from it'}")
 
     def rustfmt(self, root: pathlib.Path, tree: str, path: str, text: str) -> str:
-        entry = self.__dict__.get("_entry")
+        entry = self._entry
         made = _read_json(entry / "made.json") if entry is not None else None
         laid = (made or {}).get("fmt", {}).get(path)
         if laid is not None and laid["from"] == hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest():
@@ -1408,11 +1416,26 @@ def hook_scripts(root: pathlib.Path) -> list[str]:
                    if not line.lstrip().startswith("#") for m in re.findall(r"\bscripts/lib/(\w+)\.py\b", line)})
 
 
-@functools.lru_cache(maxsize=None)
+#: What each source read imports, by its digest: the sources of the tree are megabytes a caller would hold to its end.
+_IMPORTED: dict[bytes, tuple[str, ...]] = {}
+
+
 def _imported(text: str) -> tuple[str, ...]:
     """The modules the python source `text` imports, by the first part of their names."""
+    name = hashlib.sha256(text.encode("utf-8")).digest()
+    if name not in _IMPORTED:
+        _IMPORTED[name] = _imports_of(text)
+    return _IMPORTED[name]
+
+
+def _imports_of(text: str) -> tuple[str, ...]:
     out: list[str] = []
-    for node in ast.walk(ast.parse(text)):
+    # The statements alone: an import is one, and the expressions are most of a tree.
+    todo: list[ast.AST] = [ast.parse(text)]
+    while todo:
+        node = todo.pop()
+        for held in ("body", "orelse", "finalbody", "handlers", "cases"):
+            todo += getattr(node, held, ())
         if isinstance(node, ast.Import):
             out += [a.name.partition(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:

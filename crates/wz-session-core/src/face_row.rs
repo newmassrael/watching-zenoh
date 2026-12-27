@@ -127,15 +127,6 @@ impl<P: Storage, R> FaceRow<P, R> {
         self.peer.queries.set_reply_keys(dialect);
     }
 
-    /// Read in the face's tables the key ids every node of the deployment shares: an id the peer
-    /// never declared, and that no declaration of this session holds, is read on every plane. The
-    /// dictionary is the session's, so each link the face is opened over installs the same one
-    /// again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
-        self.peer.subscribers.set_shared_key_ids(ids);
-    }
-
     /// Read in the face's tables an id of the build's key table no declaration names as `event`
     /// tells, where it is the receive's report of the face's link (`PeerTables::follow_link`).
     /// Each link the face is opened over reports its own after each handshake message, before any

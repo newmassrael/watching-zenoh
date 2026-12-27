@@ -1,8 +1,16 @@
-// SCE-MAP: wireexpr_local:114 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 05388147964038e9cf08e099d4b2259a85ff878b42b92444652fde6f88ca369d
+// source: wireexpr_local.scxml
+// SCE-MAP: wireexpr_local.scxml:114 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x05388147964038e9;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -653,14 +661,15 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for WireexprLocalWalk {
 
 impl<'f, H: WireexprLocalHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for WireexprLocalWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        WireexprLocalView::read_with(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        WireexprLocalView::read_into_with(_r, _out, _a[0], _h);
     }
 }
 
-/// How the scan of a chain of `WireexprLocal` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `WireexprLocal` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct WireexprLocalHeldWalk;
 
@@ -680,8 +689,8 @@ impl ::sce_forge_runtime::codec::ListWalk<1> for WireexprLocalHeldWalk {
 
 impl<'f, H: WireexprLocalHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 1> for WireexprLocalHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 1], _h: &mut H) -> Self::Entry<'f> {
-        WireexprLocalView::read_with_inline(_r, _a[0], _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 1], _h: &mut H) {
+        *_out = WireexprLocalView::read_with_inline(_r, _a[0], _h);
     }
 }
 

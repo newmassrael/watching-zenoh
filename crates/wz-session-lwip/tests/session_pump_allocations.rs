@@ -97,6 +97,8 @@ use wz_session_lwip::app_layer;
 #[cfg(feature = "session-slot")]
 use wz_session_lwip::datagram::{LwipBody, LwipPump};
 
+#[path = "support/handshake_cookie.rs"]
+mod handshake_cookie;
 // The binds of `lwip_link`: with `static-link-storage` also on (the two selectors compose,
 // and `--all-features` turns both on) each claims a socket from a pool the test leaks. Every
 // bind in this file is outside a counting window, so the leak is not read as a cost.
@@ -720,14 +722,11 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
             }
         }
     });
-    // An acceptor that mints a stateless cookie builds it on the heap profile's heap; one that
-    // answers with its configured cookie (a held `handshake-cookie`, zenoh-pico's own) mints
-    // none, and its handshake then costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck, by executor passes";
-    if acceptor_actions.fixed_cookie() {
-        costs.check_free(what, n);
-    } else {
+    if handshake_cookie::cookie_has_bytes(acceptor_actions.fixed_cookie()) {
         costs.check(what, n);
+    } else {
+        costs.check_free(what, n);
     }
     assert!(
         acceptor_actions.is_established() && initiator_actions.is_established(),

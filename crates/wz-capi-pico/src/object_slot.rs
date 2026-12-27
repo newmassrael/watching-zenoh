@@ -80,6 +80,16 @@ pub(crate) enum Kind {
     // 23 was a bytes writer's and a serializer's, which are the five words of the program's own
     // struct (`crate::serde::WriterState`).
     // 24 is the payload arena's.
+    /// The dictionary of key ids a document states, in the block its holders share
+    /// (`wz_session_core::shared_key_ids`). Its pool is the last, and no door's number names it:
+    /// the pools of its size class report it.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "os-host",
+        any(unix, windows)
+    ))]
+    Dictionary = crate::process_pool::DICTIONARY_POOL as isize,
     /// A cancellation token the program holds (`crate::cancellation`), lodged with its counts.
     /// Its pool follows the payload arena's, and no door's number names it: the pools of its size
     /// class report it.
@@ -478,7 +488,6 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     [
-        None,
         None,
         None,
         None,
@@ -1547,12 +1556,7 @@ mod tests {
             .into_iter()
             .flatten()
             .filter_map(|kind| Some(entity_place(kind)?.0))
-            .any(|entity| {
-                matches!(
-                    entity,
-                    EntityKind::PendingGet | EntityKind::PendingLivelinessGet
-                )
-            });
+            .any(|entity| matches!(entity, EntityKind::PendingGet));
         assert!(!placed, "a pending get keeps no place");
         #[cfg(any(feature = "query", feature = "advanced"))]
         {

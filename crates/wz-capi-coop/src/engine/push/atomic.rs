@@ -52,7 +52,7 @@ pub(in crate::engine) type OwnedPushes = wz_session_core::lent_push::DeclinedPub
 /// link promised for the Push the link writes from the put's parts, which holds nothing of the
 /// Push; or, for a put the link is sent as an owned message, that message and its room, in a build
 /// that sends one ([`OwnedPushes`]). Kept past the send by a face whose link has more of the Push
-/// to take (`SendWait::to_the_end`), its room spent.
+/// to take (`SendWait::go_to_the_end`), its room spent.
 pub(in crate::engine) enum Promised {
     Parts(PushRoom),
     Owned(<OwnedPushes as Presence>::Record<Box<OwnedPush>>),
@@ -238,6 +238,20 @@ pub(in crate::engine) enum NodesPass {
     /// A face of a node of the set was lost since the take that judged it, or its link's egress
     /// gate refused the Push: nothing was sent.
     Lost,
+}
+
+#[cfg(feature = "publish-targets")]
+impl NodesPass {
+    /// What the publish came to where its sender waits for no room and its links had none, `why`
+    /// being what its caller is told: a droppable one no face was sent stays short of room, which
+    /// is answered as its drop, and any other ends with the refusal.
+    pub(in crate::engine) fn refused(self, why: FanoutError) -> Self {
+        if self == Self::Short && why == FanoutError::HeldConduit {
+            self
+        } else {
+            Self::Ended(Err(why))
+        }
+    }
 }
 
 #[cfg(test)]

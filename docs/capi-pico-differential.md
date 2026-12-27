@@ -124,8 +124,10 @@ or definition of zenoh-pico (no `#if` reads it), so it moves no function of the 
 
 ### 2.2 What it does not hold
 
-Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
-functions are and are no function: a cell needs a call. The single-threaded profile
+The well-known encodings (`ZP_ENCODING_*`) are data a program links as it links a function, and no
+function: a cell needs a call. One program that names every one zenoh-pico's header declares holds
+wz's library to the real one's (`pico_encoding_values_twice_and_diff.rs`). `ENCODING_VALUES_ID_TO_STR`,
+which zenoh-pico's library exports beside them, is in none of its headers. The single-threaded profile
 (`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
 inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
 the functions it calls are, where the headers declare them under a name a program may write.
@@ -370,6 +372,15 @@ gate cannot read is a test that compares by hand and holds two answers without t
 whose test runs both libraries through neither the doors nor `--compare` is therefore counted,
 `--check` prints the number, and `--added` refuses a range that raises it.
 
+An answer that parts from zenoh-pico's is a change of the public interface, so the same arm asks for
+its record. A cell `compared` at one end of the range and `stronger` or `pico-defect` at the other
+is refused where the range writes no pending record of the pico family (`docs/abi/pending`) and does
+not move the register a landing files one into. Where only the judgement was wrong, the record is a
+`correction` of the revision whose words said it, or the `meaning` no revision said. The rule reads
+verdicts, so it sees no answer of wz's own doors (`zext_*`), none of a policy past the cell its
+`defect` names, and none that changes under a verdict that stands; their records are their author's
+to write.
+
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
 lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
 reaches it.
@@ -531,7 +542,8 @@ red.
 2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
    refused unless the commit's drawing gained the function, read from the two commits as
    `abi_register.py --added BASE..HEAD` reads them, and asked by the landing's preflight (gate
-   `pico-diff`). Built.
+   `pico-diff`). Built, with the record it asks of a verdict that parts from zenoh-pico's or comes
+   back to it.
 3. The inventory drawn from the reference (2.1), its `missing` cells, and Layer Zpu's leg
    `pico-reference` that holds the committed drawing to the tree it builds. Built; the census
    reading its names from the same drawing is not.
@@ -559,7 +571,8 @@ red.
 functions named, from the same reading of the inventory, families and rows the check makes, so the
 cells run are the cells counted. A cell's varied parameter takes its class, every other parameter
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
-A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
+A cell runs in a child the program forks, under an alarm, several children at once because a cell
+waits more than it computes, and its record, printed in the order of the cells, is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
 `inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's
 check and readers, whether a moved source was left with the program, how often a closure was called
@@ -578,7 +591,10 @@ the preprocessor condition each stands under; a struct with none has that class 
 
 A session, and what one declares, are made in the cell's own world until step 6 brings the
 deterministic one: the child forks a peer that plays one script on both arms over a loopback link,
-the handshake and, where the cell needs a query, one query. A session with its tasks sends one put
+the handshake and, at each put or get that asks it, the query, the sample or the reply the cell gave
+it over a socket of the two just before: as many values come as a cell asks for, each in a frame
+with a number of its own, and an answer names the request by the id the library gave it. A value
+that never comes ends the cell as soon as its callback is dropped, and the record says which. A session with its tasks sends one put
 before they start, because zenoh-pico's first keep-alive goes out as they start unless something was
 sent, and a put that may be dropped is refused when it meets one. The peer asks at a put the session
 sends once its queryable is declared: a key may be declared in a frame before the queryable's, so a
@@ -587,7 +603,9 @@ A loaned-write argument of the class aliased is the mutable loan of the object a
 of its type holds, so the call reads and writes one object through both; a function with no such
 other argument has that class unmade. An unmade cell must read alike on the two arms.
 
-`--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
+`--compare REFERENCE WZ` judges the two records by each cell's row, and fails a cell whose wz record
+is the alarm, or whose world one arm could not make, whatever its row says: two such records read
+alike and compare nothing. `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
 own header constants, an owned target left the gravestone), `pico-defect` holds them different,
 and a cell with no row is told with both records and judges nothing: that told output is what a

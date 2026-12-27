@@ -25,7 +25,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, Authority, End};
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
+    admitted_faces, admitted_handshakes, AllocatorMemory, AnyMemory, OpenStorage, PlanFrom,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::EngineHold;
@@ -110,6 +110,7 @@ fn base_config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -156,7 +157,7 @@ fn open(
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &AllocatorMemory,
+            memory: AnyMemory::of(&AllocatorMemory),
             plan: PlanFrom::config(),
         },
     )

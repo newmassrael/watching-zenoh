@@ -4890,14 +4890,6 @@ mod negotiated_mtu_tests {
     }
 }
 
-/// R311ke — unicast RX SN gate: handshake seeding + the reassembly
-/// chain-clear a channel-gate rejection triggers. The half-window admit
-/// logic itself is unit-tested in `wz_session_core::sn` (RxSn) and the
-/// dispatcher wiring in the core's `session_fsm_driver_loop.rs` tests; these pin
-/// the two stateful seams — OpenAck `initial_sn` seeds the gate through
-/// the production `handle_inbound` path (peer.c:212-214 parity), and a
-/// `RxSnRejected` outcome clears the channel's in-progress chain through
-/// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
 /// (zenoh's `compute_sn`, `io/zenoh-transport/src/unicast/establishment/mod.rs` @
 /// `pub(super) fn compute_sn(`, at both Open seams),
@@ -5193,77 +5185,12 @@ mod rx_sn_gate_tests {
         );
     }
 
-    /// The receive in place that reassembles ends the chain of a channel whose `Frame` or
-    /// `Fragment` the SN gate drops, where the gate drops it, and reports each drop once.
+    /// The receive in place that reassembles leaves the chain under way where the SN gate drops a
+    /// `Frame` or a `Fragment` of its channel, and reports each drop once. Turned red by a receive
+    /// that ends the chain of a dropped head (`drive::fragment_in_place`, `drive::dispatch_unit`).
     #[cfg(feature = "reassembly")]
     #[test]
-    fn the_reassembling_receive_in_place_ends_the_chain_of_a_dropped_head() {
-        use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
-        use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
-        use wz_session_core::policy::StaleSnChain;
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        let mut read = 0;
-        for (value, expected) in [
-            (StaleSnChain::End, [1usize, 0, 1, 0]),
-            (StaleSnChain::Keep, [1, 1, 1, 1]),
-        ] {
-            let mut params = fixture_session_init_params();
-            if params.policy.select_stale_sn_chain(value).is_err() {
-                continue;
-            }
-            read += 1;
-            let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
-            actions.fact_remote_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-            let mut engine = super::new_session_engine(&actions);
-            engine.initialize().unwrap_or_else(|never| match never {});
-            wz_runtime_tokio_test_support::drive_to_established(&mut engine);
-            let mut reasm: ReassemblyDispatcher<4, 4096> =
-                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-            let mut reader = DatagramReader::new();
-            // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
-            // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
-            let fragment = |sn: u8| vec![0x66, sn, 0x01];
-            let frame = |sn: u8| vec![0x25, sn];
-            let mut rejected = 0usize;
-            let mut chains = Vec::new();
-            for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
-                let mut sink = |e: IterationEvent<'_, '_>| {
-                    if matches!(
-                        e,
-                        IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
-                    ) {
-                        rejected += 1;
-                    }
-                };
-                dispatch_datagram_reassembling(
-                    &unit,
-                    wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
-                    &mut engine,
-                    &mut reader,
-                    &mut reasm,
-                    0,
-                    &mut sink,
-                );
-                chains.push(reasm.active_chains());
-            }
-            // Under `end`: a chain begun, ended by the dropped Frame, begun again, ended by the
-            // dropped Fragment. Under `keep`: one chain, which neither drop ends.
-            assert_eq!(chains, expected, "{value:?}");
-            assert_eq!(rejected, 2, "{value:?}: each drop reported once");
-        }
-        assert!(
-            read >= 1,
-            "the build's domain holds a value of stale-sn-chain"
-        );
-    }
-
-    /// The clear a dropped head makes is its own channel's: a best-effort `Frame` the SN gate drops
-    /// leaves the reliable chain staged. CONTROL: the best-effort frame was dropped. Turned red by
-    /// a clear that ends every chain of the session (`drive::abort_rejected_channel`).
-    #[cfg(feature = "reassembly")]
-    #[test]
-    fn a_dropped_best_effort_head_leaves_the_reliable_chain_staged() {
+    fn the_reassembling_receive_in_place_leaves_the_chain_of_a_dropped_head() {
         use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
@@ -5277,13 +5204,19 @@ mod rx_sn_gate_tests {
         let mut reasm: ReassemblyDispatcher<4, 4096> =
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
         let mut reader = DatagramReader::new();
-        // A reliable Fragment with more to come (`0x06 | R | M`), then a best-effort Frame with no
-        // record (`0x05`) twice at one SN: the second is stale on its own channel.
-        let mut rejected = Vec::new();
-        for unit in [vec![0x66u8, 10, 0x01], vec![0x05, 9], vec![0x05, 9]] {
+        // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
+        // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
+        let fragment = |sn: u8| vec![0x66, sn, 0x01];
+        let frame = |sn: u8| vec![0x25, sn];
+        let mut rejected = 0usize;
+        let mut chains = Vec::new();
+        for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
             let mut sink = |e: IterationEvent<'_, '_>| {
-                if let IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { reliable, .. }) = e {
-                    rejected.push(*reliable);
+                if matches!(
+                    e,
+                    IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
+                ) {
+                    rejected += 1;
                 }
             };
             dispatch_datagram_reassembling(
@@ -5295,17 +5228,10 @@ mod rx_sn_gate_tests {
                 0,
                 &mut sink,
             );
+            chains.push(reasm.active_chains());
         }
-        assert_eq!(
-            rejected,
-            [false],
-            "CONTROL: the best-effort frame was dropped"
-        );
-        assert_eq!(
-            reasm.active_chains(),
-            1,
-            "the reliable chain is still staged"
-        );
+        assert_eq!(chains, [1, 1, 1, 1], "one chain, which neither drop ends");
+        assert_eq!(rejected, 2, "each drop reported once");
     }
 
     /// The reassembling receive raises the chain an ingest evicted, beside the fragment's own
@@ -7118,8 +7044,9 @@ mod link_congestion_tests {
 
     /// R2926 — a droppable chain that finds no room part-way is ABANDONED as
     /// upstream abandons it: the fragments already out are followed by a stop
-    /// fragment carrying the Drop extension, on the next sequence number, and
-    /// the message is a congestion drop, closing nothing.
+    /// fragment carrying the Drop extension, one sequence number past the
+    /// fragment that did not leave, and the message is a congestion drop,
+    /// closing nothing.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_droppable_chain_that_runs_out_mid_way_ends_with_a_drop_stop_fragment() {
@@ -7137,8 +7064,8 @@ mod link_congestion_tests {
         assert_eq!(frames.len(), 3, "two fragments, then the stop fragment");
         assert_eq!(
             frames[2],
-            wz_session_core::frame_encode::build_fragment_drop_wire(9, true, None),
-            "the stop fragment names the SN the third fragment would have had"
+            wz_session_core::frame_encode::build_fragment_drop_wire(10, true, None),
+            "the stop fragment leaves out the SN the third fragment would have had"
         );
         assert!(
             !actions.take_congestion_close(),
@@ -7151,8 +7078,8 @@ mod link_congestion_tests {
             .expect("push");
         assert_eq!(
             link.frames()[3][1],
-            10,
-            "the stop fragment spent SN 9; the next frame carries 10"
+            11,
+            "the stop fragment spent SN 10; the next frame carries 11"
         );
     }
 

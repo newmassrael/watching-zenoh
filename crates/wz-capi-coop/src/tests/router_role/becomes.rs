@@ -129,6 +129,109 @@ fn a_peer_routes_from_its_first_client_on() {
     });
 }
 
+/// A publisher the session gated by its history while it was a peer keeps its gates as its first
+/// client has it become a node, whose router sends its puts: the link that stood is sent each, a
+/// client's link none until the history's callback returned for a query that came over it, and the
+/// other client's none until the wait passed. A put named by the filter's row, one that names its
+/// publisher in its options and one addressed to a client alone are held back alike. The CONTROLs
+/// are A, whose link stood, and a put that names no publisher, which each of the three hears. Turned
+/// red by a router asked for each face with no gate (`Session::gate_admits`), by one that is asked
+/// nothing for a put to one node (`route_local_push_to`), and by a routed query that names no link
+/// (`RoutedTo::link`: C's gate opens by the wait).
+#[cfg(all(feature = "link-history-gate", feature = "queryable"))]
+#[test]
+fn a_publisher_gated_as_a_peer_is_gated_as_the_node_it_becomes() {
+    use super::super::history_gate::{
+        history, publisher, put_sent, wait, ASKED, HISTORY, KEY as LIVE, WAIT_MS,
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, at) = becoming_hub(&sim);
+        let a = peer_beside(&sim, &hub, at);
+        a.send(Command::DeclareSubscriber(2, LIVE));
+        let queryable = history(&hub, HISTORY, || {});
+        let gated = publisher(&hub);
+        assert_eq!(
+            hub.gate_write_filter_links(gated, queryable, wait()),
+            Ok(())
+        );
+        let c = client_beside(&sim, at);
+        let d = sim.tcp_stand_in_dialling_with(host(6), at, 0xe5, WhatAmI::Client, CatchAll::Held);
+        sim.turns_until("C and D to be up on the hub", || {
+            hub.faces_up() == 3 && c.established() && d.established()
+        });
+        for client in [&c, &d] {
+            client.send(Command::DeclareSubscriber(2, LIVE));
+        }
+        sim.turns_to_rest();
+        assert!(hub.router_made(), "CONTROL: the hub is a node");
+
+        let nodes = [&a, &c, &d];
+        let heard = |put: &dyn Fn()| {
+            let before = nodes.map(|node| node.seen(|seen| seen.pushes));
+            put();
+            sim.turns_to_rest();
+            let mut heard = nodes.map(|node| node.seen(|seen| seen.pushes));
+            for (heard, before) in heard.iter_mut().zip(before) {
+                *heard -= before;
+            }
+            heard
+        };
+        let by_options = |opts: &PublishOptions<'_>| {
+            let sent = hub.publish_on_wire_all(LIVE, &WireKey::literal(), b"live", opts);
+            assert!(sent.is_ok(), "seed {seed:#x}: {sent:?}");
+        };
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        let named = remote.clone().with_publisher(gated);
+        assert_eq!(
+            heard(&|| by_options(&remote)),
+            [1, 1, 1],
+            "CONTROL, seed {seed:#x}: a put that names no publisher"
+        );
+        assert_eq!(
+            heard(&|| put_sent(&hub, gated)),
+            [1, 0, 0],
+            "seed {seed:#x}: the clients' links are closed to the filter's put"
+        );
+        assert_eq!(
+            heard(&|| by_options(&named)),
+            [1, 0, 0],
+            "seed {seed:#x}: and to one that names the publisher"
+        );
+        #[cfg(feature = "publish-target")]
+        {
+            let c_is = wz_session_core::session_zid::SessionZid::from([0xc3; 4]);
+            let to_c = named.clone().with_target_peer(c_is);
+            assert_eq!(
+                heard(&|| by_options(&to_c)),
+                [0, 0, 0],
+                "seed {seed:#x}: and to one addressed to C"
+            );
+        }
+        c.send(Command::Query(7, ASKED));
+        sim.turns_until("the history's final", || {
+            c.seen(|seen| seen.answers.contains(&"final"))
+        });
+        assert_eq!(
+            heard(&|| put_sent(&hub, gated)),
+            [1, 1, 0],
+            "seed {seed:#x}: C's gate alone opened"
+        );
+        sim.advance_ms(u64::from(WAIT_MS) + 1);
+        assert_eq!(
+            heard(&|| put_sent(&hub, gated)),
+            [1, 1, 1],
+            "seed {seed:#x}: the wait opened D's"
+        );
+        hub.undeclare_write_filter(gated);
+        assert_eq!(
+            heard(&|| by_options(&named)),
+            [0, 0, 0],
+            "seed {seed:#x}: the publisher the put names is gone"
+        );
+    });
+}
+
 /// The link that has the hub become a node is not read while another read steps a face still: what C
 /// puts by then is the router's to send on, and the hub hears it once it is a node, a while after
 /// that read is over. The CONTROL is a hub that is no node by then, C up on it. Turned red by a link
@@ -159,6 +262,44 @@ fn the_first_clients_put_waits_for_the_router() {
         sim.turns_to_rest();
         assert_eq!(times(&a, b"of a client"), 1, "A hears it once");
         assert_eq!(heard(&at_hub).len(), 1, "and the hub once");
+    });
+}
+
+/// A first client whose link holds input of its own, as one over TLS does with the records its
+/// channel took off the socket, has the hub become a node too: no pass steps the link for what it
+/// may not read, so the turn that makes the router finds the link's read slot free. The CONTROL is
+/// a hub that is no node by the time its link holds input. Turned red by a step owed to a face
+/// for the input its session does not read (`Session::step_owed` that asks no gate: each pass
+/// claims the face, and the hub stays plain).
+#[test]
+fn a_first_client_whose_link_holds_input_has_the_hub_become_a_node() {
+    use std::sync::atomic::Ordering;
+    use wz_session_core::policy::ConcurrentReads;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // A read that leads keeps the slots of the faces it claimed over the session's own turn.
+        let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+            let leads = policy.select_concurrent_reads(ConcurrentReads::On);
+            assert_eq!(leads.is_ok(), cfg!(feature = "concurrent-reads"));
+        });
+        let at_hub = hearing(&hub, KEY);
+        hub.takes.lends_no_slot.store(true, Ordering::Relaxed);
+        let c = client_beside(&sim, at);
+        sim.turns_until("C to be up on the hub", || {
+            hub.faces_up() == 1 && c.established()
+        });
+        c.push(KEY, b"of a client");
+        assert!(!hub.router_made(), "CONTROL: no node yet");
+        hub.takes.lends_no_slot.store(false, Ordering::Relaxed);
+        // Told before each turn, as a channel no read empties says so after each step of its link.
+        sim.turns_with_time(1, "the hub to become a node", || {
+            let made = hub.router_made();
+            if !made {
+                hub.tell_input_held(true);
+            }
+            made
+        });
+        sim.turns_until("the hub to hear C", || heard(&at_hub).len() == 1);
     });
 }
 

@@ -1,0 +1,13 @@
+title = "the rows pinned in the body that calls them"
+design = "docs/size/steps/decl-receive.md"
+section = "26"
+status = "branch"
+branch = "drx-token-one-1226"
+change = "I8f04d967c73f0240d2b98688d10025da425dfde5"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-27"]
+# A step for instructions.
+estimate = [-192, 128]
+deletes = ["pin_and_call, the body between a producer and the hand-out"]

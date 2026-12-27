@@ -27,16 +27,20 @@ use wz_session_core::scouting_host::{
 };
 
 use crate::abi::{
-    z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t, z_moved_hello_t,
-    z_owned_closure_hello_t, z_owned_hello_t, z_owned_string_array_t, z_view_string_t, Handle,
+    z_closure_hello_callback_t, z_loaned_hello_t, z_moved_closure_hello_t, z_moved_config_t,
+    z_moved_hello_t, z_owned_closure_hello_t, z_owned_hello_t, z_owned_string_array_t,
+    z_view_string_t, Handle,
 };
 use crate::config::ConfigState;
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, CClosure};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::string::view_string_over;
 use crate::string_array::StringArrayState;
 use crate::zid::z_id_t;
+
+/// The closure a scout hands each Hello to.
+type CHelloClosure = CClosure<z_closure_hello_callback_t>;
 
 /// What `z_scout` reads of its options before it scouts: the roles asked for and the budget.
 #[derive(Debug, PartialEq, Eq)]
@@ -501,11 +505,13 @@ pub unsafe extern "C" fn z_closure_hello_drop(closure_: *mut z_moved_closure_hel
 /// signal `z_scout.c` prints "Dropping scout" on.
 ///
 /// Refused with `Z_EINVAL`, as zenoh-c refuses them: a `what` that names no set
-/// of roles, which leaves the config the caller's; no config; and a config whose
-/// scouting group is not a socket address.
+/// of roles, which leaves the config the caller's (zenoh-c `src/scouting.rs` @
+/// `let Ok(what) = WhatAmIMatcher::try_from(options.what as u8) else {`, above the line that takes
+/// the config); no config; and a config whose scouting group is not a socket address. Every other
+/// refusal consumes the config.
 ///
 /// # Safety
-/// `config` must be null or a valid moved config, which is consumed;
+/// `config` must be null or a valid moved config, which is consumed as stated above;
 /// `callback` must be null or a valid moved closure, which is consumed;
 /// `options` must be null or a valid scout options struct.
 #[no_mangle]
@@ -515,69 +521,36 @@ pub unsafe extern "C" fn z_scout(
     options: *const z_scout_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
-        // Take the closure APART first, exactly as upstream does: the parts are
-        // lifted out and the slot nulled, so the `drop` this function runs at
-        // the end cannot also be run by a later `z_closure_hello_drop` on the
-        // same storage.
-        // SAFETY: the caller's contract.
-        let (user_call, user_drop, user_ctx) = unsafe {
-            let owned = &mut (*callback)._this;
-            let parts = (owned.call, owned.drop, owned.context);
-            *owned = z_owned_closure_hello_t::null_value();
-            parts
-        };
-        // The user's drop is armed on EVERY exit path below — an early return
-        // that skipped it would leave the C program waiting for a completion
+        // The closure drops with the frame, whichever way it returns, after the last callback:
+        // an exit that skipped its `drop` would leave the C program waiting for a completion
         // signal that never comes.
-        let run_drop = || {
-            if let Some(dropfn) = user_drop {
-                // SAFETY: upstream's contract — drop runs once; unwinds caught.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                    dropfn(user_ctx);
-                }));
-            }
-        };
-
-        // The options are read before the config is taken, as zenoh-c reads them: a `what` it
-        // refuses leaves the config the caller's.
+        // SAFETY: the caller's contract.
+        let closure = unsafe { CHelloClosure::take(callback) };
+        // Read before the config is taken: a `what` refused here leaves the config the caller's,
+        // as zenoh-c leaves it.
         // SAFETY: the caller's contract: `options` is null or a valid struct.
         let Some(ScoutRequest { what, budget_ms }) =
             ScoutRequest::read(unsafe { options.as_ref() })
         else {
-            run_drop();
             return Z_EINVAL;
         };
-        // Consume the config: read what we need, then release the handle.
-        let cfg: Option<Box<ConfigState>> = if config.is_null() {
-            None
-        } else {
-            // SAFETY: the caller's contract.
-            unsafe {
-                let handle = (*config)._this.handle;
-                (*config)._this = crate::abi::z_owned_config_t::null_value();
-                if handle.is_null() {
-                    None
-                } else {
-                    Some(Box::from_raw(handle as *mut ConfigState))
-                }
-            }
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
+        let cfg =
+            unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
+        let Some(closure) = closure else {
+            return Z_ENULL;
         };
         // A scout of no config is refused, as zenoh-c refuses it ("Config not provided").
         let Some(cfg) = cfg else {
-            run_drop();
             return Z_EINVAL;
         };
         let Some((plan, policy)) = scout_plan(&cfg, what) else {
-            run_drop();
             return Z_EINVAL;
         };
 
         // The config is kept for the window, which may run on a time base it holds.
         let scouted = window::scout(&cfg, &plan, &policy, what, budget_ms, |hello| {
-            let Some(call) = user_call else {
+            let Some(call) = closure.callback() else {
                 return;
             };
             let mut state = HelloState::new(hello.clone());
@@ -589,11 +562,10 @@ pub unsafe extern "C" fn z_scout(
             // borrowed hello is valid only for its duration. An unwind across
             // the C boundary is UB, so it is caught.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                call(loaned, user_ctx);
+                call(loaned, closure.context());
             }));
         });
 
-        run_drop();
         if scouted {
             Z_OK
         } else {

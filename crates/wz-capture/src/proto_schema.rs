@@ -105,7 +105,9 @@ pub use wz_app_frame::proto_schema::{
 };
 // The linked tables the value, description, range and size doors of this crate
 // read. Not part of this crate's surface, as they were not before they moved.
-pub(crate) use wz_app_frame::proto_schema::{FieldKind, Fld, Linker, MapValueKind, Msg};
+pub(crate) use wz_app_frame::proto_schema::{
+    FieldKind, Fld, LinkedNames, LinkedTypes, Linker, MapValueKind, Msg,
+};
 
 /// The most lines the result for ONE key pattern may hold, the file lines and
 /// the rule line included.

@@ -82,7 +82,7 @@ use wz_session_core::publish_options::PublishError;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
-    z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
+    z_moved_closure_sample_t, z_owned_subscriber_t, Handle,
 };
 use crate::bytes::{take_outbound, take_payload, Outbound};
 use crate::entity::z_entity_global_id_t;
@@ -160,7 +160,7 @@ pub struct ze_moved_closure_miss_t {
     pub(crate) _this: ze_owned_closure_miss_t,
 }
 
-crate::abi::owned_type!(closure ze_owned_closure_miss_t, ze_moved_closure_miss_t);
+crate::abi::owned_type!(closure ze_owned_closure_miss_t, ze_moved_closure_miss_t, ze_closure_miss_callback_t);
 
 impl ze_owned_closure_miss_t {
     /// The gravestone: no context, no callbacks.
@@ -1565,11 +1565,13 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
+        // Consume the moved closure FIRST, as `crate::sub` documents.
+        // SAFETY: the caller's contract.
+        let Some(cclosure) = (unsafe { CClosure::take(callback) }) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_subscriber_state(session, key_expr, callback, options) } {
+        match unsafe { declare_subscriber_state(session, key_expr, cclosure, options) } {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends.
@@ -1598,14 +1600,17 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
+        // Consume the moved closure FIRST, as `crate::sub` documents.
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, subscriber.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // The gravestone contract, written before any fallible work.
         // SAFETY: the caller's contract.
         unsafe { *subscriber = ze_owned_advanced_subscriber_t::null_value() };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_subscriber_state(session, key_expr, callback, options) } {
+        match unsafe { declare_subscriber_state(session, key_expr, cclosure, options) } {
             Ok(boxed) => {
                 // SAFETY: `subscriber` was checked non-null above.
                 unsafe { (*subscriber).handle = Box::into_raw(boxed) as Handle };
@@ -1617,26 +1622,17 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 }
 
 /// What an advanced subscriber's two entry points, owned and background, both make: the
-/// subscriber on the session's engine, and the state a handle to it stands on. Consumes the moved
-/// sample closure on every path.
+/// subscriber on the session's engine, and the state a handle to it stands on. `cclosure` is the
+/// program's, let go of on a refusal.
 ///
 /// # Safety
-/// As [`ze_declare_advanced_subscriber`], with `callback` non-null.
+/// As [`ze_declare_advanced_subscriber`].
 unsafe fn declare_subscriber_state(
     session: *const z_loaned_session_t,
     key_expr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
+    cclosure: CClosure,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> Result<Box<AdvSubState>, ZResult> {
-    // Consume the moved closure FIRST (consume-on-all-paths, as
-    // `crate::sub` documents): from here the `CClosure` owns the C
-    // `drop(context)` responsibility, so every early return frees the
-    // caller's context exactly as upstream does.
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*callback)._this };
-    let cclosure = Arc::new(CClosure::new(owned.context, owned.call, owned.drop));
-    *owned = z_owned_closure_sample_t::null_value();
-
     // SAFETY: the caller's contract for both handles.
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
         keyexpr_str(key_expr)
@@ -1653,7 +1649,7 @@ unsafe fn declare_subscriber_state(
     let engine = held.engine();
     let subscriber = {
         let miss = miss.clone();
-        let inner = crate::sub::make_subscriber_callback(cclosure);
+        let inner = crate::sub::make_subscriber_callback(Arc::new(cclosure));
         EngineSubscriber::declare_with_miss_listener(
             &engine,
             ke,
@@ -1925,25 +1921,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = Arc::new(CMissClosure::new(owned.context, owned.call, owned.drop));
-        *owned = ze_owned_closure_miss_t::null_value();
-
-        if listener.is_null() {
+        let taken = unsafe { CMissClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, listener.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *listener = ze_owned_sample_miss_listener_t::null_value() };
         // SAFETY: the caller's contract.
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
-        let id = state.miss.insert(cclosure);
+        let id = state.miss.insert(Arc::new(cclosure));
         let boxed = Box::new(MissListenerState {
             slot: state.miss.clone(),
             id,
@@ -1974,23 +1964,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST, so an early return still runs the C
         // `drop(context)` exactly once.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = Arc::new(CMissClosure::new(owned.context, owned.call, owned.drop));
-        *owned = ze_owned_closure_miss_t::null_value();
-
+        let Some(cclosure) = (unsafe { CMissClosure::take(callback) }) else {
+            return Z_ENULL;
+        };
         // SAFETY: the caller's contract.
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
         // The id is not kept: no handle exists to remove it, which is what
         // "background" means.
-        let _ = state.miss.insert(cclosure);
+        let _ = state.miss.insert(Arc::new(cclosure));
         Z_OK
     })
 }
@@ -2098,18 +2084,12 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
-
-        if liveliness_subscriber.is_null() {
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, liveliness_subscriber.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *liveliness_subscriber = z_owned_subscriber_t::null_value() };
         // SAFETY: the caller's contract.
@@ -2129,7 +2109,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
         // are spent, which this ABI answers as it answers every declaration it cannot number.
         // Told of the key, as the liveliness door's subscriber is.
-        let sink = LivelinessSink::per_key(crate::liveliness::make_liveliness_callback(Arc::new(
+        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
             cclosure,
         )));
         let row = match state.engine.declare_entity_on_wire(
@@ -2548,7 +2528,7 @@ mod tests {
         DETECTED.store(0, Ordering::SeqCst);
         DETECTION_DROPS.store(0, Ordering::SeqCst);
         let mut callback = z_moved_closure_sample_t {
-            _this: z_owned_closure_sample_t {
+            _this: crate::abi::z_owned_closure_sample_t {
                 context: std::ptr::null_mut(),
                 call: Some(count_detection),
                 drop: Some(count_detection_drop),
