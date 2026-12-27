@@ -6378,6 +6378,28 @@
       "carry_forward_bullets": [
         "On C11 each chain still carries its names as text in the image, about 22 bytes a codec; the engine's next commits replace them by a number"
       ]
+    },
+    "Round 8085": {
+      "decision_summary": "A body a program runs with zext_interface_run_in_callback is one of its callbacks to every wait of the engine. The library marked the body, and what may block asked the mark, but an undeclaration, a close and a close with a deadline asked the session's own deliveries alone: made inside the body they waited for a callback on another thread, which could be waiting for the body, for good. The header promised the return without waiting. The port's callbacks answer now whether the thread runs such a body, and the one question every wait on the session's calls asks reads it; what the session defers by its own deliveries still asks them alone.",
+      "changes_bullets": [
+        "crates/wz-capi-port: EngineCallbacks::runs_callback_here, whether the calling thread runs a body of the program's as a callback; false by default",
+        "crates/wz-capi-coop: Session::delivers_here asks it beside the session's own deliveries, so an undeclaration and a close inside such a body wait for no callback, and a close with a deadline there is refused as from a callback",
+        "crates/wz-capi-pico: the body's threads are noted beside the mark the blocking doors ask, in the builds that carry the function"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico ext_interface tests with replay-cache, e2e-supervision and supervision on 506f7f3a9c952957832c819a3a26b8e777408f67: 19 passed, 0 failed",
+        "wz-capi-coop inside_a_body_run_as_a_callback on 4320c734aab, the commit before main was taken under it: 2 passed; the held close's: 2 passed",
+        "With the engine's question left as it was, both coop tests fail as every thread of the run sleeps",
+        "clippy of wz-capi-pico, wz-capi-coop and wz-capi-port: pass; the static gates and the land preflight: pass",
+        "Size against its merge base: pdef +0, api +0, RAM +0",
+        "Not run on the merged tip: the coop tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
