@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A closure that a supervisor calls holds the supervisor's lock, on whichever thread polls. The stop of the library's polling task was refused only on that task: asked from a closure the program's own poll ran, it waited for a task that waited for the lock the closure's thread held, and neither ended. The refusal asks now whether the calling thread holds the supervisor, which is the condition both cases share, so the stop is refused with the general error from the closure and from the time base on any thread while a task runs, and the task polls on. The lock's own word says that it is held and not by whom, so the hold names its thread beside it, in builds with threads only.
+'''
+changes = '''
+- crates/wz-capi-pico/src/stream_supervision.rs: the state is reached through one hold, which names the holding thread; the stop asks it, and the comparison with the task's own thread is deleted. crates/wz-capi-port/include/zext/e2e.h: the two sentences of the refused stop. crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs: the closure of the program's poll. scripts/run-ci.sh and scripts/lib/nondefault-tests-gate.sh: the test joins the leg stream-task of Layer C1mc.
+'''
+verification = '''
+- Before the fix a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task failed in the model checker as a deadlock, the program's thread on the end of the task and the task on the lock's word, none to a deadline. On the tip the 6 tests of the supervision doors and the 9 unit tests of the module passed. Clippy is clean for wz-capi-pico in its default form, in the form of the model's features, and in two forms without threads, the default and the two without threads read before the last edit of a unit test they do not compile.
+'''
+carry = '''
+- Nothing new.
+'''
