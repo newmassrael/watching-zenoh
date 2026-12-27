@@ -240,7 +240,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
-    println!("cargo:rustc-check-cfg=cfg(wz_blocking_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_window_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_lends)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_set_reads)");
@@ -691,12 +690,6 @@ fn main() {
     if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
         println!("cargo:rustc-cfg=wz_room_asks");
     }
-    // A blocking message's wait read of the session's configuration (`blocking_wait_us`): a send
-    // that waits for room with nothing held, the wait for what a link left owing, and the reply a
-    // queryable owes. A link's own wait in place is the session core's, read of the link.
-    if send_waits || owes_answers || ((one_link || in_place) && stated(LINK_OWES) == Some(true)) {
-        println!("cargo:rustc-cfg=wz_blocking_waits");
-    }
     // A flush or a stop of a client waits after its step for what its link still owes its stack
     // (`Session::written_or_wait`), where a link of the runtime may be left owing
     // (`wz_runtime_link_owes`). Where each write ends in its call, the step answers it.
@@ -891,13 +884,9 @@ fn main() {
     if pushes_apart || names_placed {
         println!("cargo:rustc-cfg=wz_names_kept");
     }
-    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face), the synced event, and the text of a name
+    // A read of a face's set in place (`FaceSets::set`): the synced event, and the text of a name
     // kept by where it lies.
-    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
-        || names_placed
-    {
+    if set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT") || names_placed {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the

@@ -2282,3 +2282,98 @@ shared entry no longer asks whether the record is a key's.
 
 The estimate is 9 to 12 lines and 40 to 55 instructions for a key's declaration; it is not measured. The body is new beside the
 shared one, so an image that reads declarations grows by what of it the shared entry does not give back.
+
+## 53. A text no block may keep is walked for in none: DRX-60
+
+The arena keeps a text once, so a key declared is looked for among the blocks held before a block is made for it. A peer that
+declares names a key it has not named before, and the walk reads every block to find none. zenoh-pico looks for no text and keeps
+one copy for each declaration; the one block a text has here is what an alias, a row and our own keys share.
+
+The reading of a key declaration (fdf4ea7724de, one thread, one order of the sections) puts 8 lines and 153 instructions in the
+walk and its compares.
+
+Each text a block is made of now leaves one of 31 marks, made of its length and last four bytes, and a text whose mark is not
+set is in no block. A mark set is walked for as before. The marks lie in the word that held the far area's flag alone, so no
+session grows by them; a build whose arenas are of near blocks alone has no such word and walks as before. A block given back
+leaves its mark, so a walk that found nothing makes the marks of a small arena again.
+
+The estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block
+keeps; it is not measured.
+
+## 54. A table given back unlinks no row: DRX-61
+
+A table was given back by the walk that keeps some of its rows and lets go of the rest, asked to keep none. Each row was
+unlinked from those after it, its run cut in two and its tree mended, for a table that is empty a moment later. In the images
+that hold a peer's declarations that walk had no other user: the bodies `RawRows::retain` (233 bytes), `RawRows::detach` (423)
+and the jump to them (5) stood for it alone.
+
+A table is now of no row from the start, and each row is given back once the next is known; a table whose rows hang in a tree
+gives back the last under each first, so nothing it goes on from was given back. The walk that keeps some rows stays in the
+source for the tables whose owners filter them, and leaves the images whose owners do not.
+
+A walk that finds a text in no near block asks nothing of the far blocks where none was laid.
+
+The estimate is 490 to 530 bytes in the images of a peer's tables and none in the image without them, against the 160 to 352
+bytes the doors and the named finds of sections 48 to 52 added; it is not measured.
+
+## 55. A new block's rare arms lie past its run: DRX-62
+
+The run list of 6223d1bba190 (one thread, defaults, a peer's second declaration of a key) has `KeySpace::block` run 85
+instructions once, 286 bytes of its 542, over eight lines of code. Between the pieces that ran lay the arms that did not:
+
+| arm | bytes stepped over |
+|---|--:|
+| no bytes to keep, and a length no block holds | 78 |
+| the walk of the freed blocks | 66 |
+| no room, and the far blocks | 28 |
+
+None of these is taken by a declaration of a new text in a session whose freed blocks were none. They are marked as the rare
+side, so the run lies together. Nothing else of the body moves: `ChainSlots::take` steps over 74 bytes, but its two arms are
+the first slot of a place and a used one, and a session takes both.
+
+The estimate is 2 to 3 lines and no instruction; it is not measured.
+
+## 56. A passed Interest is read by a body of its own: DRX-63
+
+A session that answers no peer's Interest reads one and drops it. The run list of the same tree has the read of an Interest
+run 117 instructions, 536 bytes over 14 lines, of a body made for one that is handed on:
+
+| part of the run | instructions | bytes |
+|---|--:|--:|
+| whether the consumer passes it | 11 | 44 |
+| the view's fields moved to where it is lent from, twice | 21 | 159 |
+| the frame begun and ended, its error's arm stepped over | 17 | 90 |
+| the read itself | 48 | 180 |
+| the frame of the body | 20 | 63 |
+
+The question is asked where the record's kind is, and a passed one is read by a body that makes no view to lend. It is one
+body for every consumer. The error a frame is refused with is named by the body that names it for the other reads
+(`ChainAdmission::admitted`), out of both reads' run.
+
+One body for a Declare's and an Interest's read was weighed too: the two share the frame of the body, its begin and its end,
+3 to 4 lines, and would share one stack frame that holds the larger view for either. It is not taken.
+
+The estimate is 4 to 8 lines and 25 to 40 instructions where a passed Interest arrives. An image whose session answers
+Interests and may pass them holds one more body, 200 to 420 bytes; one that passes them all holds a shorter body than before.
+None of it is measured.
+
+## 57. A plain way is made with no level read: DRX-64
+
+A session's own declaration is a cell of its own, and its largest body is `SessionTables::write_row`, the one write of every
+row. The run of a publisher and its matching listener (744085ba613, threads, the named profile) ran 2,442 bytes of it:
+
+| part | bytes |
+|---|--:|
+| the rows written, a filter's 276 and a listener's 326 | 602 |
+| the body's own lines | 464 |
+| admission, the slot and the bounds | 330 |
+| options and results told apart | 290 |
+| the filter's plain way | 226 |
+| the kind of the listener, told three times | 126 |
+
+The plain way was asked of the levels its word holds: the word was unpacked to levels, the levels packed to a word again, and
+the facts of a Put made of it, to learn whether any come of it. A build that sends plain Puts sends one of every levels word,
+and a build that sends none sends none, so the answer is the build's. It is written so, and a test reads every word.
+
+The estimate is 4 lines and 25 to 35 instructions of each declaration of a publisher or a querier, and 200 bytes less in an
+image with an allocator; it is not measured.

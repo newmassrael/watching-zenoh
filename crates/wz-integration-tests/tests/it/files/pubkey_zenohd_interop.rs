@@ -67,6 +67,8 @@ use wz_integration_tests::common::{
 use zenoh::config::WhatAmI;
 use zenoh::{Config, Session, Wait};
 
+use super::router_events::until_said;
+
 /// How long to wait for zenohd's startup dial to reach the wz listener. Generous
 /// because it covers zenohd's whole boot, not just the connect.
 const ZENOHD_DIAL_BUDGET: Duration = Duration::from_secs(30);
@@ -134,10 +136,9 @@ fn generate_pkcs1_keypair() -> (NamedTempFile, NamedTempFile) {
 fn spawn_pubkey_zenohd(port: u16) -> (ChildGuard, NamedTempFile, NamedTempFile, std::fs::File) {
     let (priv_pem, pub_pem) = generate_pkcs1_keypair();
 
-    // Capture zenohd's log (it writes tracing to stdout/stderr; both routed to
-    // one tempfile). RUST_LOG=zenoh=trace surfaces the auth FSM's per-stage log,
-    // and zenohd flushes its buffered log on graceful (SIGTERM) shutdown -- the
-    // read happens after `graceful_terminate`.
+    // Capture zenohd's log (it writes tracing to stdout/stderr, a line at a
+    // time; both routed to one tempfile). RUST_LOG=zenoh=trace surfaces the auth FSM's
+    // per-stage log.
     let log = tempfile::tempfile().expect("zenohd log tempfile");
     let out_writer = log.try_clone().expect("dup zenohd stdout");
     let err_writer = log.try_clone().expect("dup zenohd stderr");
@@ -263,37 +264,22 @@ fn open_with_pubkey(
 fn wz_pubkey_wire_decodes_on_zenohd_blocked_only_by_known_keys_todo() {
     let port_res = PortReservation::pick();
     let port = port_res.port();
-    let (mut zenohd, _priv, _pub, mut zenohd_log) = spawn_pubkey_zenohd(port);
+    let (zenohd, _priv, _pub, mut zenohd_log) = spawn_pubkey_zenohd(port);
     drop(port_res);
     let (wz_private, wz_public) = generate_pkcs1_keypair();
 
-    // Each open MUST fail, as stock zenohd rejects every pubkey client; the repeats clear the
-    // cold-start window so at least one reaches zenohd's auth FSM (its buffered log is read
-    // after SIGTERM, not mid-run).
-    for _ in 1..=5 {
-        assert!(
-            open_with_pubkey(port, &wz_private, &wz_public).is_err(),
-            "stock zenohd cannot admit a pubkey client (known_keys TODO), so the open must fail"
-        );
-        sleep(Duration::from_millis(150));
-    }
-
-    // SIGTERM so zenohd flushes its buffered log, then read it.
-    graceful_terminate(zenohd.child_mut(), Duration::from_secs(2));
-    sleep(Duration::from_millis(300));
-    let log = read_captured(&mut zenohd_log);
+    // The open MUST fail, as stock zenohd rejects every pubkey client. zenohd took the connection:
+    // its listener was open, and what it refuses it refuses by an answer to the InitSyn.
+    assert!(
+        open_with_pubkey(port, &wz_private, &wz_public).is_err(),
+        "stock zenohd cannot admit a pubkey client (known_keys TODO), so the open must fail"
+    );
 
     // zenohd logs `Unauthorized PubKey` ONLY after it has DECODED wz's InitSyn ZPublicKey (the
     // bail is past the decode), so this single positive witness proves wz's pubkey wire is
     // canonical-router decodable. A malformed wire would log a pubkey `Decoding error` and never
     // reach the lookup.
-    assert!(
-        log.contains("Unauthorized PubKey"),
-        "expected zenohd to decode wz's pubkey InitSyn and reject at its lookup \
-         ('Unauthorized PubKey'); none seen: did the handshake reach zenohd's \
-         auth FSM?\n--- zenohd log tail ---\n{}",
-        log_tail(&log, 25)
-    );
+    until_said(&zenohd, &mut zenohd_log, "Unauthorized PubKey");
 }
 
 /// A wz peer on the cooperative engine listening on `port`, holding the identity whose PKCS#1
@@ -369,7 +355,6 @@ fn wz_pubkey_responder_completes_the_handshake_a_real_zenohd_dials() {
     };
 
     graceful_terminate(zenohd.child_mut(), Duration::from_secs(2));
-    sleep(Duration::from_millis(300));
     let log = read_captured(&mut zenohd_log);
 
     assert!(

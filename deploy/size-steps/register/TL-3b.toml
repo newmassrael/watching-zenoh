@@ -1,0 +1,15 @@
+title = "the put's take back in the body that sends its legs"
+design = "docs/size/steps/send-pico.md"
+section = "13"
+status = "branch"
+branch = "put-take-back-1228"
+change = "I5627ac9b890dc9d958ad522e1b721d37b09bbb9c"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# TL-3 taken back whole: at 7e78ed868962 (one thread, default settings) the deepest call of a
+# session was 5,176 bytes on the scene fan, from 3,320, and 4,520 on main, from 3,272.
+estimate = [-300, 100]
+deletes = ["take_for_faces, put_on_faces_told, named_of and TakenPut"]
+adds = []
+after = ["TL-3"]

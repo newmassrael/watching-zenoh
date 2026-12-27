@@ -4255,7 +4255,12 @@ mod read_open_tests {
         let policy = &super::OPENING_POLICY;
         assert!(super::asks_at_open(&cfg, &open, &endpoints, policy));
         let mut stated = Stated::OPENING;
-        let mut reading = super::OpenReading::unasked(&open, &mut endpoints, None, policy);
+        let mut reading = super::OpenReading::unasked(
+            &open,
+            &mut endpoints,
+            None,
+            super::OpenPolicy::Held(policy),
+        );
         assert_eq!(
             super::judge_open(&cfg, &mut reading, Ok(()), stated.at().limits),
             Err(OpenRefused::Listens)

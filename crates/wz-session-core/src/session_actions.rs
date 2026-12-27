@@ -284,6 +284,10 @@ pub struct OutOfBandState {
     /// (`tx.congestion.exhaust`), as zenoh's `handle_push_result` deletes its
     /// transport, without a Close frame since 1.10.2.
     pub tx_congested: bool,
+    /// Ask the node's admission again of a link that waits for the end of a dial of the node
+    /// ([`SessionLinkActions::ask_admission_again`]).
+    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+    pub admission_asked: bool,
     /// The run of blocking messages that found no room, one after another: what the
     /// `TX_EXPIRY_CLOSE_AFTER` limit of `tx-expiry-keeps-session` counts. It is state of this
     /// lock and not a request, so it wakes no one and `Self::any` does not read it.
@@ -296,6 +300,10 @@ impl OutOfBandState {
     fn any(&self) -> bool {
         #[cfg(feature = "session-close-ingress")]
         if self.close {
+            return true;
+        }
+        #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+        if self.admission_asked {
             return true;
         }
         self.tx_congested
@@ -11325,6 +11333,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
+    /// Whether this link, which its node did not admit, waits for the end of a link the node
+    /// dialled to the same node in place of being refused; `false` for a link the node does not
+    /// guard. See [`crate::link_admission::LinkAdmission::waits`].
+    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+    pub fn link_waits(&self) -> bool {
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            slot.as_ref()
+                .is_some_and(crate::link_admission::LinkLease::waits)
+        })
+    }
+
+    /// A link the node dialled was confirmed or left its admission: where this link waits for one
+    /// ([`Self::link_waits`]), have its loop ask the node again. Whether it does, for the engine to
+    /// have the link stepped. Staged, not raised, as [`Self::request_congestion_close`] is: the
+    /// caller drives another link.
+    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
+    pub fn ask_admission_again(&self) -> bool {
+        let waits = self.link_waits();
+        if waits {
+            self.core.out_of_band.raise(|s| s.admission_asked = true);
+            self.owe_request();
+        }
+        waits
+    }
+
+    /// Take the request [`Self::ask_admission_again`] staged, if one stands and the link waits
+    /// still: one answered or ended meanwhile is asked nothing.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-open-body",
+        feature = "session-unicast-accept",
+        wz_frame_admission
+    ))]
+    pub(crate) fn take_admission_ask(&self) -> bool {
+        self.core
+            .out_of_band
+            .take(|s| core::mem::replace(&mut s.admission_asked, false))
+            && self.link_waits()
+    }
+
     /// Whether this link is admitted by its node in its handshake: a lease of the node's admission
     /// is installed ([`Self::install_link_admission`]), as on every link of a node that admits
     /// its links (a tokio peer's or router's, and a cooperative session's whose build carries
@@ -12494,13 +12543,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 PushDeadline::new(droppable, conf)
             }
         };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
-        // read where it has a wait to make, so a probe reads none.
-        let deadline = if droppable {
-            deadline
-        } else {
-            deadline.within(|| self.lease_left_us())
-        };
+        // A message holds the link's KeepAlive behind its wait, whether it may be dropped or not: its
+        // lease is read where it has a wait to make, so a probe reads none.
+        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || self.lease_left_us());
         #[cfg(feature = "tx-kept-chain")]
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
@@ -14112,7 +14157,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
         let mut deadline =
-            PushDeadline::new(false, &self.params.tx_queue).within(|| self.lease_left_us());
+            PushDeadline::new(false, &self.params.tx_queue).within(false, || self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested
