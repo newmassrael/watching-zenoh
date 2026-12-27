@@ -2081,6 +2081,39 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
     );
 }
 
+/// A reopen of a session with a link still live is a no-op of what its links share: the link
+/// stays live and the numbers go on, since a survivor's peer holds each channel to them. Once the
+/// last link is gone the reopen numbers the session from its origin again. Turned red by a reset
+/// that reaches the numbers under a live link, or one that misses them once none is.
+#[cfg(all(feature = "transport-multilink", feature = "session-reconnect"))]
+#[test]
+fn reset_for_reopen_preserves_shared_sn_while_a_link_is_live() {
+    let mut params = params();
+    params.initial_sn = 42;
+    let link = Arc::new(CountingLink::default());
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    actions.register_first_link(actions.link.clone());
+    actions.enter_established();
+    let next = || {
+        let mask = crate::sn::mask_from_res(2);
+        actions.next_outbound_frame_sn(crate::qos::Priority::DEFAULT, true, mask)
+    };
+    assert_eq!([next(), next()], [42, 43]);
+
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(actions.live_link_count(), 1, "the survivor stays live");
+    assert_eq!(next(), 44, "and its numbers go on");
+
+    assert_eq!(actions.del_link(&actions.link), 0, "the last link is gone");
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(next(), 42, "numbered from the origin again");
+}
+
 /// An Init states the widths its session's parameters carry and a batch no wider than its link
 /// receives, as zenoh caps its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 /// `.min(link_unicast.config.batch.mtu)`), and an InitAck is held to the batch stated, not to the
