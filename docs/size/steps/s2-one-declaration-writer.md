@@ -200,8 +200,8 @@ In `crates/wz-capi-coop/src/engine.rs`:
   `let_go_of_keyexpr`, `retract_keyexpr`, `remove_row`, `take_back_row`, `take_entity`,
   `unwatch_filter`, `stand_on_aggregate`, `ask_liveliness_subscriber`, `hold_unasked` (into
   `declare`), `publish_verdicts`, `publish_verdicts_at`, `verdict_inputs`, `wanted_here` (into
-  `judge_filters` and the view's one publish), `install_key_gates`, `keep_peer_interests` (the
-  open's rule setting), `peers`, `hand` (where they are the faces' and the deliveries', their
+  `judge_filters` and the view's one publish), `keep_peer_interests` (the open's
+  rule setting), `peers`, `hand` (where they are the faces' and the deliveries', their
   own modules);
 - `RowOrder`, `FilterAsk`, `Naming`, `KeyNaming`, `RetractAs`, `RowMade`, `Stepped`,
   `built_ask`, `counts_own`, `owned_filter`;
