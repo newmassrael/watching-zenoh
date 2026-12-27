@@ -429,22 +429,154 @@ def static_legs(runci: str) -> set[str]:
     return set(re.findall(rf"(?m)^\s*_runci_leg .*-- python3 ({LIB_PREFIX}\w+\.py) {SELFTEST}(?=\s|$)", body))
 
 
-def importers(changed: list[str], read, modules: list[str]) -> tuple[list[Arm], list[str]]:
-    """(the `--selftest` of each module of `modules` that imports a changed one by name, declares nothing of what that arm
-    reads and is a leg of the static gates; the names of those left out for `LONG`)."""
-    moved = {rel for rel in changed if is_lib_module(rel)}
-    legs = static_legs(read(RUNCI) or "") if moved else set()
-    picked, long = [], []
-    for rel in sorted(legs.intersection(modules) - moved):
-        source = read(rel)
-        hit = min(sibling_imports(source or "", moved), default=None)
-        if hit is None or SELFTEST in declared_reads(source or ""):
+#: What reads a module's names by text: a definition that calls one may reach any other of its module.
+_BY_TEXT = frozenset({"globals", "vars", "eval", "exec"})
+
+
+def _parsed(source: str | None) -> ast.Module | None:
+    try:
+        return ast.parse(source) if source is not None else None
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _bound(statement: ast.stmt) -> set[str]:
+    """The names of its module a top-level statement gives a value or changes one of; empty where it does something else."""
+    out: set[str] = set()
+    todo: list[ast.AST] = [statement]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(node.name)
+            out |= {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
             continue
-        if Path(rel).stem in LONG:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            out |= {alias.asname or alias.name.partition(".")[0] for alias in node.names}
+        elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store):
+            whose: ast.expr = node
+            while isinstance(whose, (ast.Attribute, ast.Subscript)):
+                whose = whose.value
+            out |= {whose.id} if isinstance(whose, ast.Name) else set()
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            out.add(node.id)
+        todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _of_program(statement: ast.stmt) -> bool:
+    """Whether the statement is what the module does as a program: `if __name__ == "__main__":`."""
+    return isinstance(statement, ast.If) and any(isinstance(node, ast.Name) and node.id == "__name__"
+                                                 for node in ast.walk(statement.test))
+
+
+def moved_names(now: str | None, before: str | None) -> set[str] | None:
+    """The names of a module that mean another thing to whoever imports it than they did: each a top-level statement of
+    `now` or of `before` gives another value, and each whose statement uses one of those, to the end. None where that is
+    not told by names: a side that is not there or does not parse, or a statement that gives no name a value and is another
+    or uses a moved one. What a comment says moves nothing."""
+    trees = (_parsed(now), _parsed(before))
+    if trees[0] is None or trees[1] is None:
+        return None
+    given: list[dict[str, list[str]]] = []
+    uses: list[tuple[set[str], set[str]]] = []
+    for tree in trees:
+        said: dict[str, list[str]] = {"__doc__": [ast.get_docstring(tree, clean=False) or ""]}
+        for at, statement in enumerate(tree.body):
+            if _of_program(statement) or (at == 0 and said["__doc__"][0]):
+                continue
+            bound, text = _bound(statement), ast.dump(statement)
+            for name in bound or {""}:
+                said.setdefault(name, []).append(text)
+            uses.append((bound or {""}, {node.id for node in ast.walk(statement) if isinstance(node, ast.Name)}))
+        given.append(said)
+    moved = {name for name in {*given[0], *given[1]} if given[0].get(name) != given[1].get(name)}
+    while more := {name for bound, used in uses if used & moved or (moved and used & _BY_TEXT) for name in bound} - moved:
+        moved |= more
+    return None if "" in moved else moved
+
+
+def names_used(source: str, stem: str) -> tuple[set[str], set[str]] | None:
+    """The names of the module `stem` that `source`, which imports it, says: in what it defines, and in what it does as a
+    program alone. None where that is not told by them: it hands the module itself on (`getattr`, a value, a star), asks
+    where its file is, or names it in no import of its code."""
+    tree = _parsed(source)
+    if tree is None:
+        return None
+    parts_of_it = ([node for node in tree.body if not _of_program(node)], [node for node in tree.body if _of_program(node)])
+    said: tuple[set[str], set[str]] = (set(), set())
+    names: set[str] = set()
+    found = False
+    walked = [[node for statement in statements for node in ast.walk(statement)] for statements in parts_of_it]
+    for out, nodes in zip(said, walked):
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                names |= {alias.asname or alias.name for alias in node.names if alias.name == stem}
+            elif isinstance(node, ast.ImportFrom) and node.module == stem and not node.level:
+                out |= {alias.name for alias in node.names}
+                found = True
+    for out, nodes in zip(said, walked):
+        of_it: set[int] = set()
+        for node in nodes:
+            # A node is walked before what it holds, so an attribute of the module before the module's name.
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in names:
+                out.add(node.attr)
+                of_it.add(id(node.value))
+            elif isinstance(node, ast.Name) and node.id in names and id(node) not in of_it:
+                return None
+    whole_of_it = {name for out in said for name in out if name == "*" or (name.startswith("__") and name != "__doc__")}
+    return None if whole_of_it or not (found or names) else (said[0], said[1] - said[0])
+
+
+#: What a module does as a program, where that is the end of its text: a line at the margin begins it and only indented ones follow.
+_PROGRAM_END = re.compile(r"""^if __name__ == ["']__main__["']:[^\n]*\n(?:(?:[ \t][^\n]*)?(?:\n|\Z))*\Z""", re.M)
+
+
+def reached_names(source: str, stem: str) -> tuple[set[str], set[str]] | None:
+    """What `names_used` says, of the end of the text alone where nothing before it spells `stem`: every tool names
+    `tool_memory` there and nowhere else, and reading them all whole takes longer than most of the selftests."""
+    end = _PROGRAM_END.search(source)
+    if end is not None and re.search(rf"\b{stem}\b", source[:end.start()]) is None:
+        return names_used(source[end.start():], stem)
+    return names_used(source, stem)
+
+
+def importers(changed: list[str], read, modules: list[str], was=lambda rel: None) -> tuple[list[Arm], list[str]]:
+    """(the `--selftest` of each module of `modules` that imports a changed one by name and says a name of it that the
+    change moved, or cannot be told not to (`names_used`, `moved_names`), declares nothing of what that arm reads and is a
+    leg of the static gates; the names of those left out for `LONG`). Of those that say one only in what they do as a
+    program, the first is asked for all: they say it alike, and none of their cases does. `was` is read as `selection`
+    reads it."""
+    of_change = {rel for rel in changed if is_lib_module(rel)}
+    legs = static_legs(read(RUNCI) or "") if of_change else set()
+    moved = {rel: moved_names(read(rel), was(rel)) for rel in sorted(of_change)}
+    picked: list[Arm] = []
+    long: list[str] = []
+    as_program: dict[str, Arm] = {}
+    for rel in sorted(legs.intersection(modules) - of_change):
+        source = read(rel) or ""
+        imported = sorted(sibling_imports(source, of_change))
+        if not imported or SELFTEST in declared_reads(source):
+            continue
+        why = ""
+        for hit in imported:
+            used, names = reached_names(source, Path(hit).stem), moved[hit]
+            if used is None:
+                why = f"it imports {hit}"
+            elif names is None:
+                why = f"it imports {hit}" if used[0] or not used[1] else ""
+            elif said := sorted(names & used[0]):
+                why = f"it uses {said[0]} of {hit}"
+            if why:
+                break
+            if used is not None and used[1] and (names is None or names & used[1]) and Path(rel).stem not in LONG:
+                as_program.setdefault(hit, Arm(rel, SELFTEST, f"it starts by {hit}, as others do"))
+        if why and Path(rel).stem in LONG:
             long.append(Path(rel).stem)
-        else:
-            picked.append(Arm(rel, SELFTEST, f"it imports {hit}"))
-    return picked, long
+        elif why:
+            picked.append(Arm(rel, SELFTEST, why))
+    asked = {arm.module for arm in picked}
+    picked += {arm.module: arm for arm in as_program.values() if arm.module not in asked}.values()
+    return sorted(picked), long
 
 
 def part_changed(part: Part, read, was) -> bool:
@@ -671,9 +803,10 @@ def run(diff_range: str, root: Path = REPO_ROOT) -> int:
     """The arms the range selects, run in the checkout at `root`, which holds the range's end."""
     here = checkout_at(root)
     changed = git_lines(root, "diff", "--name-only", diff_range)
+    was = reader_at(root, diff_range.partition("..")[0])
     try:
-        arms = selection(changed, here.read, here.modules, was=reader_at(root, diff_range.partition("..")[0]))
-        users, long = importers(changed, here.read, here.modules)
+        arms = selection(changed, here.read, here.modules, was=was)
+        users, long = importers(changed, here.read, here.modules, was)
         arms = sorted([*arms, *users])
     except ValueError as err:
         print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
@@ -1293,6 +1426,62 @@ def selftest() -> int:
     expect("one the change deleted asks them too", [a.module for a in got] == ["scripts/lib/late.py", "scripts/lib/user.py"], got)
     expect("a change of no module asks none", importers(["README.md", RUNCI], using.get, modules) == ([], []))
 
+    # Which names of a module a change moves. Red where one that reaches a changed definition is taken for unmoved.
+    before = ("import re\nLIMIT = 3\nA, B = 1, 2\nT = {}\nT['k'] = 1\n\n\ndef inner(n):\n    return n < LIMIT\n\n\n"
+              "def outer(n):\n    return inner(n)\n\n\nclass K:\n    x = 1\n\n\ndef make():\n    return K()\n\n\ndef apart():\n    return 1\n\n\n"
+              "def sets():\n    global STATE\n    STATE = 1\n\n\ndef by_text():\n    return globals()['apart']\n\n\n"
+              "if re:\n    WHERE = apart()\n\nif __name__ == '__main__':\n    make()\n")
+    for said, old, new, want in (
+            ("a comment moves none", "LIMIT = 3", "# three\nLIMIT = 3", set()),
+            ("what it does as a program moves none", "    make()\n", "    outer(1)\n", set()),
+            ("a constant moves what reads it, to the end", "LIMIT = 3", "LIMIT = 4", {"LIMIT", "inner", "outer", "by_text"}),
+            ("an attribute of a class moves what makes one", "    x = 1", "    y = 1", {"K", "make", "by_text"}),
+            ("a value given in a block, or to several names", "def apart():\n    return 1", "def apart():\n    return 2", {"apart", "WHERE", "by_text"}),
+            ("one name of several moves them all", "A, B = 1, 2", "A, B = 1, 3", {"A", "B", "by_text"}),
+            ("an entry of a table moves the table", "T['k'] = 1", "T['k'] = 2", {"T", "by_text"}),
+            ("a name a function sets is moved with it", "    STATE = 1", "    STATE = 2", {"sets", "STATE", "by_text"}),
+            ("a name taken away is moved", "def make():", "def made():", {"make", "made", "by_text"}),
+            ("a statement that gives no name a value is told by none", "LIMIT = 3", "LIMIT = 3\nre.purge()", None),
+            ("a text that does not parse is told by none", "LIMIT = 3", "LIMIT =", None)):
+        got = moved_names(before.replace(old, new), before)
+        expect(f"moved names: {said}", old in before and got == want, got)
+    expect("moved names: a module that was not there is told by none", moved_names(before, None) is None and moved_names(None, before) is None)
+    expect("moved names: the docstring is one", moved_names('"""b"""\nX = 1\n', '"""a"""\nX = 1\n') == {"__doc__"})
+    for said, text, want in (
+            ("an attribute of it, by any name it is given", "import base as b\nb.f(b.C.x)\n", {"f", "C"}),
+            ("a name taken from it", "def f():\n    from base import x as y, z\n", {"x", "z"}),
+            ("a name read by its text", "import base\ngetattr(base, 'x')\n", None),
+            ("the module handed on", "import base\nfor m in (base,):\n    m.f()\n", None),
+            ("every name", "from base import *\n", None),
+            ("where its file is", "import base\nopen(base.__file__)\n", None),
+            ("an import only its text holds", "PROGRAM = '''\nimport base\nbase.f()\n'''\n", None)):
+        got = names_used(text, "base")
+        expect(f"names used: {said}", got == (None if want is None else (want, set())), got)
+    start = "\n\nif __name__ == '__main__':\n    import base\n\n    base.make()\n"
+    for said, text, want in (("what it does as a program is told apart", "X = 1" + start, (set(), {"make"})),
+                             ("a name its code says too is of its code", "import base\nbase.make()" + start, ({"make"}, set())),
+                             ("the module handed on as it starts", "X = 1" + start.replace("base.make()", "run(base)"), None),
+                             ("a text whose program is not its end", "X = 1" + start + "import base\nbase.apart()\n", ({"apart"}, {"make"}))):
+        got = reached_names(text, "base")
+        expect(f"names used: {said}", got == want and got == names_used(text, "base"), got)
+    asked = {"scripts/lib/base.py": before.replace("LIMIT = 3", "LIMIT = 4"), "scripts/lib/other.py": "Y = 2\n",
+             "scripts/lib/calls.py": f"import base\nbase.outer(1)\n{word}", "scripts/lib/idle.py": f"import base\nbase.make()\n{word}",
+             "scripts/lib/text.py": f"import base\ngetattr(base, name)\n{word}", "scripts/lib/two.py": f"import base\nimport other\nbase.make(other.Y)\n{word}",
+             RUNCI: f"\n{STATIC_LANE}() {{\n" + "".join(f"    _runci_leg {name}.selftest -- python3 scripts/lib/{name}.py --selftest\n"
+                                                      for name in ("calls", "idle", "text", "two")) + "}\n"}
+    was = {"scripts/lib/base.py": before, "scripts/lib/other.py": "Y = 1\n"}
+    got = {a.module: a.why for a in importers(["scripts/lib/base.py", "scripts/lib/other.py"], asked.get, [*asked], was.get)[0]}
+    expect("an importer is asked for a moved name it uses, of any changed module, or where it cannot be told; one that uses none is not",
+           got == {"scripts/lib/calls.py": "it uses outer of scripts/lib/base.py", "scripts/lib/text.py": "it imports scripts/lib/base.py",
+                   "scripts/lib/two.py": "it uses Y of scripts/lib/other.py"}, got)
+    starts = {"scripts/lib/base.py": before.replace("    x = 1", "    y = 1"), RUNCI: asked[RUNCI],
+              **{f"scripts/lib/{name}.py": word + start for name in ("calls", "idle", "text")}, "scripts/lib/two.py": f"import base\nbase.apart()\n{word}{start}"}
+    got = {name: [(a.module, a.why) for a in importers(["scripts/lib/base.py"], starts.get, [*starts], old.get)[0]]
+           for name, old in (("told", was), ("untold", {}), ("unused", {"scripts/lib/base.py": starts["scripts/lib/base.py"].replace("LIMIT = 3", "LIMIT = 4")}))}
+    first = ("scripts/lib/calls.py", "it starts by scripts/lib/base.py, as others do")
+    expect("of those that say it only as they start, one is asked for all", got == {
+        "told": [first], "untold": [first, ("scripts/lib/two.py", "it imports scripts/lib/base.py")], "unused": []}, got)
+
     # The two changes of 2026-12-12, on this tree's own declarations. Red while the module that
     # judged each declares nothing of what it reads.
     modules = lib_modules_on_disk()
@@ -1305,8 +1494,10 @@ def selftest() -> int:
     expect("the script the landing's gates are run by is selected where it changes, and the lanes' is not",
            got == [("scripts/wz-verify.sh", SELFTEST)], got)
     # Red once the lane of the static gates is called or written otherwise, so that no importer is asked.
-    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], on_disk.get, modules)[0]}
-    expect("a change of the ledger asks what stands on it (f4c0d61a446)", "scripts/lib/dll_lanes.py" in got, got)
+    ledger = on_disk["scripts/lib/gate_ledger.py"] or ""
+    changed_class = {"scripts/lib/gate_ledger.py": re.sub(r"(?m)^(class \w+[^\n]*:)$", r"\1\n    ANOTHER = 1", ledger)}
+    got = {arm.module for arm in importers(["scripts/lib/gate_ledger.py"], on_disk.get, modules, changed_class.get)[0]}
+    expect("a change of the ledger's classes asks what stands on them (f4c0d61a446)", "scripts/lib/dll_lanes.py" in got, got)
     unknown = LONG - {Path(rel).stem for rel in static_legs(on_disk[RUNCI] or "")}
     expect("each selftest left out for its length is a leg of the static gates", not unknown, unknown)
     got = selection(["LICENSE"], on_disk.get, modules)
