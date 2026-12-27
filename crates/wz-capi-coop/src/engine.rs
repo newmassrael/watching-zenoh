@@ -23839,7 +23839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of ([`Self::answer`]).
     #[cfg(feature = "queryable")]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        let (generation, raised) = (answer.generation, &answer.raised);
+        let generation = answer.generation;
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
             return self.answer_own_get(parts);
@@ -23848,11 +23848,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reply: a reply goes there while the place holds the session the query came on, and is
         // refused and counted once it holds another, whose peer never asked it.
         let at = answer.at;
-        // Held from the first reply, so the rest and the Final join its frame and the answer
-        // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
-        // is the operation's own message: its parts are the caller's, written to the query's
-        // face as they lie.
-        let raises = !raised.get();
+        // Its link's replies are held from the first one, so the rest and the Final join its frame
+        // and the answer leaves in one send. A hold another turn raised is that turn's to let go of.
+        // The reply is the operation's own message: its parts are the caller's, written to the
+        // query's face as they lie.
+        //
         // The session's reader, and every caller of a session its program drives, waits for no
         // room (`Self::waits_for_no_room`): a reply it makes that its link has no room for is held for
         // the link (`owed`), and the read of that link stops until it left, its query's Final
@@ -23870,8 +23870,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             session: self,
             answer,
             parts,
-            raises,
-            raised: core::cell::Cell::new(false),
             went: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
@@ -23889,9 +23887,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
         if stale == Some(true) {
             self.plane.note_stale();
-        }
-        if reply.raised.get() {
-            raised.set(true);
         }
         reply.told()
     }

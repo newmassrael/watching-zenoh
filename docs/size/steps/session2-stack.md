@@ -1773,3 +1773,32 @@ after the send. Of the rest 300 belong to arms the change does not take.
 Expected 256 bytes less under every declaration told to a link, in either session. A change with its
 key beside it holds `send_with_key` besides, about 100. What `walk_owed` (592) and `declare_row`
 (704) hold for a refusal and for a row told ahead are the next steps of this row.
+
+### 9.36 S2K-13: a reply's door and its send are one frame
+
+At 6223d1bba190 (one-thread default form) the reply a queryable makes in its callback is the deepest
+chain of both sessions, 3,752 bytes, where the reference is 2,984 in session 1 and 3,096 in session
+2. The door of the C reply (480) and the engine's body under it (464) are the largest two of it.
+
+What has to stand while the reply is written, in either: the payload moved in (32), what the options
+moved in (56) and the source info read of them (28), the answer (120), the parts that name it (72),
+the query's record (40), the reply's own message (32) and the session's zid (16): 396 bytes, and one
+set of saved registers (56). The two frames hold 944.
+
+- `reply_query` lies in its caller's body. The kind and the responder handed between the two (40),
+  the key read twice, and the second set of saved registers are no longer there, and what each read
+  for the last time gives its place to what the other makes.
+- The reply's message holds no mark of its own for the hold on its link's replies: the record's
+  `raised` is the one, set where the hold is taken.
+
+| step | sessions 1 and 2, bytes |
+|---|--:|
+| read at 6223d1bba190 | 3,752 |
+| S2K-9 | -110 |
+| S2K-10 | -296 |
+| S2K-13 | -150 to -250 |
+| left | 3,096 to 3,196 |
+| the reference, session 1 and session 2 | 2,984 and 3,096 |
+
+All but the first row are estimated. Session 1 stays over by this count. The next frames are the two
+the callback stands on, `request_in` (368) and `within` (368), and the send's (448).
