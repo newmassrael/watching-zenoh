@@ -116,6 +116,13 @@ impl Ledger {
     }
 
     /// The bookkeeping is owed at the next step, whatever the time and the counts.
+    #[cfg(any(
+        test,
+        wz_plans,
+        wz_request_places,
+        feature = "gossip",
+        feature = "scout-answer"
+    ))]
     #[inline]
     pub(super) fn owe(&mut self) {
         self.moved();
