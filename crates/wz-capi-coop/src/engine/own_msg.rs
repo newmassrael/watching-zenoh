@@ -264,11 +264,12 @@ where
                     .reply_behind_owed(actions, to, self.parts, self.reads)
             }
         };
-        // A reply after one told as sent was lost is refused, as the answer is not whole any more.
+        // A reply after one told as sent was lost, or past what its program gave up, is refused, as
+        // the answer is not whole any more.
         #[cfg(wz_holds_in_call)]
         let whole = !answer.short && !actions.replies_lost();
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
-        let whole = true;
+        let whole = !answer.short;
         #[cfg(not(wz_owes_answers))]
         let went = if whole {
             actions.send_reply_or_err(self.parts).map(|_| ())
@@ -282,7 +283,7 @@ where
                 .with_holds(|holds| holds.joined_held(answer.generation, answer.rid));
         }
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
-        let _ = (self.session, answer);
+        let _ = self.session;
         self.went.set(Some(went));
     }
 
