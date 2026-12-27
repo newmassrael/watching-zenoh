@@ -1,0 +1,4 @@
+[[inventory_set]]
+id         = "transport-multilink"
+reason_old = '''session_glue.rs:3356'''
+reason_new = '''held by wz-session-core session_actions::bundle_tests::reset_for_reopen_preserves_shared_sn_while_a_link_is_live'''
