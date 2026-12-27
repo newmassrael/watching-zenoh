@@ -10,14 +10,19 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{
+    FilterPlane, FilteredPut, FilteredWrite, ListenerAsk, SessionDrive, SubscriberSink, WireKey,
+};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim};
+use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim, StandIn};
 use super::{client_config, CatchAll, Command, Stated};
 use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
 
@@ -147,7 +152,18 @@ fn open_told_over<L: CoopLinks + 'static>(
     before: impl FnOnce(&Session<L, SetClock>),
     assembled: impl FnOnce() -> EngineHold<Session<L, SetClock>>,
 ) -> (EngineHold<Session<L, SetClock>>, Result<(), OpenError>) {
-    let peer = sim.tcp_stand_in(PEER_AT, PEER, CatchAll::None);
+    tells_behind_its_answer(sim, said);
+    let engine = assembled();
+    before(&engine);
+    let came = engine.open_links_until(OpenUntil::LinkUp);
+    (engine, came)
+}
+
+/// The peer that says `said` behind its last answer ([`open_told`]), and answers every write of the
+/// session's inside it from then on.
+fn tells_behind_its_answer(sim: &Sim, said: Vec<Command>) -> Rc<StandIn> {
+    let peer = Rc::new(sim.tcp_stand_in(PEER_AT, PEER, CatchAll::None));
+    let told = peer.clone();
     sim.waits_block();
     let mut said = Some(said);
     sim.beside_stream_writes(move || {
@@ -159,10 +175,7 @@ fn open_told_over<L: CoopLinks + 'static>(
             answer_inside_the_write();
         }
     });
-    let engine = assembled();
-    before(&engine);
-    let came = engine.open_links_until(OpenUntil::LinkUp);
-    (engine, came)
+    told
 }
 
 /// What a peer says that puts the first `puts` of [`PLACES`] on [`TOLD`].
@@ -305,5 +318,58 @@ fn an_open_leaves_a_close_behind_the_answer_to_the_first_step_after_it() {
             );
             SessionDrive::close(&*engine);
         }
+    });
+}
+
+/// What a program puts right after its open on a key its peer subscribed to behind the answer, no
+/// read having told the session of it yet: a put of no declared entity asks no filter and is sent. A
+/// publisher's is held back until a read told of the subscriber, and sent from then on, for a write
+/// filter is made holding back, as zenoh-pico's is (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `ctx->state = WRITE_FILTER_ACTIVE;`). CONTROL: the subscriber lay in the link as the open
+/// returned. Turned red by a put of no entity that waits for what its peers declared
+/// (`Session::put_on_links`), and by a subscriber behind the answer that the first step passes over.
+#[test]
+fn a_put_right_after_the_open_goes_and_a_publishers_waits_for_its_filter() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = tells_behind_its_answer(&sim, vec![Command::DeclareSubscriber(1, TOLD)]);
+        let engine = sim.assembled_ip(client_config().dial(vec![format!("tcp/{PEER_AT}")]));
+        engine
+            .open_links_until(OpenUntil::LinkUp)
+            .expect("the peer answers");
+        assert!(engine.holds_input(), "CONTROL: seed {seed:#x}");
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        let pushes = || peer.seen(|seen| seen.pushes);
+
+        let sent = engine.publish_on_wire_all(TOLD, &WireKey::literal(), b"x", &options);
+        assert!(sent.is_ok(), "seed {seed:#x}: {sent:?}");
+        assert_eq!(pushes(), 1, "seed {seed:#x}: a put asks no filter");
+
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                TOLD,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(TOLD),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let put = || engine.publish_filtered(filter, b"x", FilteredWrite::Options(&options));
+        assert_eq!(put(), FilteredPut::Suppressed, "seed {seed:#x}: untold");
+        assert_eq!(pushes(), 1, "seed {seed:#x}");
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        let put = put();
+        assert!(
+            matches!(put, FilteredPut::Sent(Ok(_))),
+            "seed {seed:#x}: the first step told of the subscriber: {put:?}"
+        );
+        assert_eq!(pushes(), 2, "seed {seed:#x}");
+        SessionDrive::close(&*engine);
     });
 }
