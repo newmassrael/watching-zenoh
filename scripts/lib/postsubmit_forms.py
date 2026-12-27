@@ -262,7 +262,7 @@ _NO_ANSWER = "the newest night of ci.yml that had ended on 2026-12-26 gave no an
 REST_FIRST = {
     "C1cc": _NO_RECORD,
     **dict.fromkeys(("C1nh", "C1ns"), "none of the five newest nights of ci.yml that had ended on 2026-12-26 gave an answer of it"),
-    **dict.fromkeys(("B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c", "E6d"), _NO_ANSWER),
+    **dict.fromkeys(("B2", "Bc", "C1ay", "C1ba", "C1bb", "C1bc", "C1m", "C1n", "E6c"), _NO_ANSWER),
 }
 #: How many units a turn of every other lane takes by day, and for each hour left of the night. A first value, to be moved by
 #: what its first turns take: the jobs of those lanes took some 17 hours of hosted machines together (2026-12-24), five

@@ -70,8 +70,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, listen_port, read_captured, wait_for_substring, wz_ap_demo_binary,
-    zenoh_pico_cli_binary, ChildGuard,
+    read_captured, wait_for_substring, zenoh_pico_cli_binary, ChildGuard, MeshNode,
 };
 
 use super::router_events::{until_a_later_token, until_alive};
@@ -89,40 +88,10 @@ const SAMPLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// `history`, and of what the router replayed before it.
 const LATER_TOKEN: &str = "group1/later-token";
 
-/// Spawn a `--peer` demo on an ephemeral port, optionally dialing `connect`, and
-/// read the bound port back out of its own listen log.
-fn spawn_peer(label: &str, connect: Option<&str>) -> (ChildGuard, File, u16) {
-    let stderr = tempfile::tempfile().expect("tempfile for peer stderr");
-    let writer = stderr.try_clone().expect("dup peer stderr handle");
-    let mut reader = stderr;
-    let mut cmd = Command::new(wz_ap_demo_binary());
-    cmd.args(["--peer", "127.0.0.1:0", "--subscribe", "**"]);
-    if let Some(target) = connect {
-        cmd.args(["--connect", target]);
-    }
-    let mut guard = ChildGuard::wrap(
-        format!("liveliness-token peer {label}"),
-        cmd.env("RUST_LOG", "info")
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(writer))
-            .spawn()
-            .expect("spawn wz-ap-demo --peer"),
-    );
-    let captured = wait_for_substring(
-        &mut reader,
-        "peer: listening on 127.0.0.1:",
-        Duration::from_secs(5),
-    )
-    .unwrap_or_else(|c| {
-        let _ = guard.child_mut().kill();
-        let _ = guard.child_mut().wait();
-        panic!(
-            "wz-ap-demo did not bind a peer listener within 5s (is the binary built \
-             with --features routing-peer?)\n--- peer {label} stderr ---\n{c}"
-        );
-    });
-    let port = listen_port(&captured);
-    (guard, reader, port)
+/// A peer that listens, and dials `connect` where it is given one.
+fn spawn_peer(label: &str, connect: Option<&str>) -> MeshNode {
+    let args = connect.map_or(Vec::new(), |at| vec!["--connect", at]);
+    MeshNode::spawn(label, &args, tempfile::tempfile().expect("a log file"))
 }
 
 /// Spawn `z_liveliness` and BLOCK until it has actually declared the token. The
@@ -214,12 +183,12 @@ fn collect_asker_output(
 /// The CLIENT-LEAF tier: pico A's token and pico B's request land on the SAME wz
 /// peer, so the reply comes from that peer's `client_tokens`.
 fn run_client_leaf_arm(history: bool) -> String {
-    let (mut peer, mut peer_reader, port) = spawn_peer("P", None);
-    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let mut peer = spawn_peer("P", None);
+    let endpoint = format!("tcp/{}", peer.addr());
 
     let (mut holder, mut holder_reader) = spawn_token_holder(&endpoint);
     // The banner is the holder's own; the declaration still has to reach the peer.
-    until_alive(&endpoint, PICO_TOKEN, &mut [&mut peer, &mut holder]);
+    until_alive(&endpoint, PICO_TOKEN, &mut [&mut peer.guard, &mut holder]);
     let (mut asker, mut asker_reader) = spawn_asker(&endpoint, history);
     let (seen, asker_captured) =
         collect_asker_output(&endpoint, &mut asker, &mut asker_reader, history);
@@ -229,8 +198,7 @@ fn run_client_leaf_arm(history: bool) -> String {
     let _ = asker.child_mut().wait();
     let _ = holder.child_mut().kill();
     let _ = holder.child_mut().wait();
-    graceful_terminate(peer.child_mut(), Duration::from_secs(5));
-    let peer_captured = read_captured(&mut peer_reader);
+    let peer_captured = peer.finish();
 
     if history && !seen {
         panic!(
@@ -251,25 +219,14 @@ fn run_client_leaf_arm(history: bool) -> String {
 /// `client_tokens` is EMPTY for this keyexpr, so a reply can only come from the
 /// mesh table B's flood populated.
 fn run_mesh_arm(history: bool) -> String {
-    let (mut peer_b, mut b_reader, b_port) = spawn_peer("B", None);
-    // pico endpoints carry the `tcp/` scheme; wz's `--connect` takes a bare
-    // socket address. Two spellings of one address, kept apart deliberately -- the
-    // first draft passed the pico form to --connect and the peer refused to bind.
-    let b_dial = format!("127.0.0.1:{b_port}");
-    let b_endpoint = format!("tcp/{b_dial}");
-    let (mut peer_a, mut a_reader, a_port) = spawn_peer("A", Some(&b_dial));
-    let a_endpoint = format!("tcp/127.0.0.1:{a_port}");
+    let mut peer_b = spawn_peer("B", None);
+    let b_endpoint = format!("tcp/{}", peer_b.addr());
+    let mut peer_a = spawn_peer("A", Some(&peer_b.addr()));
+    let a_endpoint = format!("tcp/{}", peer_a.addr());
 
     // The mesh edge must EXIST before the token is declared, or the flood has no
     // path and the leg would be measuring a race rather than the plane.
-    if let Err(captured) = wait_for_substring(&mut a_reader, "face 0 UP", Duration::from_secs(10)) {
-        let _ = peer_a.child_mut().kill();
-        let _ = peer_b.child_mut().kill();
-        panic!(
-            "peer A never held a face to peer B within 10s; there is no mesh for a \
-             token to cross.\n--- peer A stderr ---\n{captured}"
-        );
-    }
+    peer_a.says("face 0 UP");
 
     // The token is declared on B, and the asker attaches to A.
     let (mut holder, mut holder_reader) = spawn_token_holder(&b_endpoint);
@@ -277,7 +234,7 @@ fn run_mesh_arm(history: bool) -> String {
     until_alive(
         &a_endpoint,
         PICO_TOKEN,
-        &mut [&mut peer_a, &mut peer_b, &mut holder],
+        &mut [&mut peer_a.guard, &mut peer_b.guard, &mut holder],
     );
     let (mut asker, mut asker_reader) = spawn_asker(&a_endpoint, history);
     let (seen, asker_captured) =
@@ -288,10 +245,8 @@ fn run_mesh_arm(history: bool) -> String {
     let _ = asker.child_mut().wait();
     let _ = holder.child_mut().kill();
     let _ = holder.child_mut().wait();
-    graceful_terminate(peer_a.child_mut(), Duration::from_secs(5));
-    graceful_terminate(peer_b.child_mut(), Duration::from_secs(5));
-    let a_captured = read_captured(&mut a_reader);
-    let b_captured = read_captured(&mut b_reader);
+    let a_captured = peer_a.finish();
+    let b_captured = peer_b.finish();
 
     if history && !seen {
         panic!(
@@ -310,7 +265,7 @@ fn run_mesh_arm(history: bool) -> String {
 
 // wz-proves: routing-token-tables pico->wz
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
 fn wz_peer_replays_a_co_attached_pico_token() {
     run_client_leaf_arm(true);
 }
@@ -319,7 +274,7 @@ fn wz_peer_replays_a_co_attached_pico_token() {
 // observation. It shares every process and differs only in the `-h` flag, so its
 // silence isolates the CURRENT bit; it witnesses no atom of its own.
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
 fn wz_peer_without_history_replays_no_co_attached_token() {
     let captured = run_client_leaf_arm(false);
     assert!(
@@ -332,14 +287,14 @@ fn wz_peer_without_history_replays_no_co_attached_token() {
 
 // wz-proves: routing-token-tables pico->wz
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
 fn wz_peer_replays_a_pico_token_held_across_the_mesh() {
     run_mesh_arm(true);
 }
 
 // wz-proves: none -- the mesh leg's twin, same role as the client-leaf twin above.
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,engine-coop + zenoh-pico z_liveliness/z_sub_liveliness); Layer E6 runs via --ignored"]
 fn wz_peer_without_history_replays_no_mesh_token() {
     let captured = run_mesh_arm(false);
     assert!(
