@@ -2321,10 +2321,10 @@ mod publisher_options {
     /// What the declaring door hands its body for the options at `at`, on no session.
     fn declared(at: *const zext_publisher_options_t) -> ZResult {
         // SAFETY: the caller's: null or a struct of its `struct_size` readable bytes.
-        let (links, publisher) = unsafe { declared_on(core::ptr::null(), at) };
+        let (links, node, _) = unsafe { declared_on(core::ptr::null(), at) };
         links
             .admitted()
-            .and(publisher.node.admitted())
+            .and(node.admitted())
             .map_or_else(|code| code, |_| Z_OK)
     }
 
@@ -2430,12 +2430,12 @@ mod publisher_options {
             ..full
         };
         // SAFETY: a live struct of its `struct_size` bytes, no session.
-        let (links, publisher) = unsafe { declared_on(core::ptr::null(), &older) };
+        let (links, node, _) = unsafe { declared_on(core::ptr::null(), &older) };
         assert_eq!(
             links.admitted(),
             Ok(wz_session_core::link_restriction::LinkRestriction::Any)
         );
-        assert_eq!(publisher.node.admitted(), Ok(None));
+        assert_eq!(node.admitted(), Ok(None));
         let reserved = zext_publisher_options_t {
             reserved_rule: [0, 0, 0, 0, 0, 0, 1],
             ..zext_publisher_options_t::default()
@@ -3705,18 +3705,17 @@ mod tests {
         // SAFETY: null pointers are the cases under test; the declaration is a live struct.
         unsafe {
             assert_eq!(
-                declared_on(core::ptr::null(), core::ptr::null()).1.node,
+                declared_on(core::ptr::null(), core::ptr::null()).1,
                 DoorNode::NONE
             );
             assert_eq!(
-                declared_on(core::ptr::null(), &addressed).1.node.admitted(),
+                declared_on(core::ptr::null(), &addressed).1.admitted(),
                 Err(Z_ERR_NULL),
                 "a destination on no session"
             );
             assert_eq!(
                 declared_on(core::ptr::null(), &zext_publisher_options_t::default())
                     .1
-                    .node
                     .admitted(),
                 Ok(None)
             );
