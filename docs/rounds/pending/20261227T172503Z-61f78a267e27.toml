@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put's decision is gone before its legs are sent
+
+A put to a session's faces took the session, decided what it sends and sent its legs in one frame, and
+the whole of the decision lay there while the link was written. The take is a body of its own now. It
+leaves the record, the key's name and the faces it reached, and its frame is gone before the first
+leg. The places of a report are held for a put that states a report. What a put does is unchanged.
+'''
+changes = '''
+- take_for_faces decides a put and answers what its legs read; put_on_faces sends the legs
+- put_on_faces_told holds the places a report is kept by, for a put that states one
+- TxRoute::send_filled is compiled where a unicast session sends data, which is where it is called
+'''
+verification = '''
+- Exit 0 on the step merged onto main eeb0180ee93: 950 tests of the one-thread engine, 16 of the puts to targets, 44 of the plain puts, 95 of the groups' puts
+- Clippy of the coop engine in two feature forms and of the session core with groups and no unicast session, exit 0
+- The 18 static gates and the landing preflight on the tip, exit 0
+- The sizes of the four images, the frames and the instructions of a put are not judged yet
+'''
+carry = '''
+- The sizes of the four images and the frames under a put are to be written in row TL-3
+- push_message_apart is to give back what a send in two bodies cost: 69 instructions a message and 64 bytes of stack
+'''
