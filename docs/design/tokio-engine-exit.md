@@ -23,7 +23,7 @@ The router left on tokio is the demo's (T9).
 | T5 | done: the C ABI is on it; five cells are open debts | `crates/wz-capi-c/Cargo.toml:647`, `deploy/engine_swap_perf.json:112` |
 | T7 | done: the default is the cooperative engine and there is no other, and no feature of the crate reaches the tokio crates; a build that names no engine refuses each open; `wz-capi-core` is deleted | `crates/wz-zenoh/Cargo.toml:57`, `crates/wz-zenoh/build.rs:87`, `deploy/tokio_exit_ratchet.json:23` |
 | T8 | row 1 done, row 2 open | 3.9 |
-| T9 | in part: 41 flags the cooperative peer run refuses, and the rows of 3.11 | `UNCARRIED_FLAGS` of `crates/wz-ap-demo/src/coop_mesh.rs` |
+| T9 | in part: the rows of 3.11; the cooperative peer run carries every flag of the tokio one but `--peer-mode linkstate` | `asked_members` of `crates/wz-ap-demo/src/coop_mesh.rs` |
 
 **Who depends on the tokio crates** (`tokio_exit_ratchet.py --check` passes).
 
@@ -325,7 +325,6 @@ tasks. Read by `grep -c` at the base (lines, lines naming `tokio::`, lines with 
 | `interceptor/` | 5,221 | 0 | 0 |
 | `zenoh_config.rs` | 16,130 | 2 | 1 |
 | `route_cache.rs`, `future_interest.rs`, `linkstate_interest.rs`, `linkstate_routes.rs`, `interest_broker.rs` | | 0 | 0 |
-| `gossip_plane.rs` (an `mpsc` of dials, `:858`) | | 2 | 0 |
 | `storage_service.rs` | | 1 | 0 |
 | `accept_loop.rs` (async glue) | 9,593 | 153 | 178 |
 | `multicast_glue.rs` (async glue) | 7,141 | 98 | 102 |
@@ -1306,9 +1305,8 @@ the reason to make the door. The cooperative engine holds its table by value, wh
 T7 took both out of `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs`, with the lock they
 changed the table under and the dictionary loader only a test called; a dictionary is read by
 `wz_open_plan::usrpwd_file::read_dictionary`. What is left there, the table one node's sessions
-share, has no reader left and goes with the crate, and with it
-`UsrPwdMethod::responder_with_source` where nothing else calls it, row 31 of
-`docs/zenoh-logic-as-sce-kinds/S5.md`, the row of `files.md`, and row 11 of 1.2 of this note.
+share, went with it once nothing called it, and with it the seam it was read through
+(`UsrPwdMethod::responder_with_source` and its `CredentialSource`): a method holds its table.
 
 Two atoms speak of it in their reasons: `access-extauth-usrpwd` names it as what is left to do, and
 `session-extauth` says no crate defines the two functions, which is not so today. If the census counts
@@ -1538,7 +1536,7 @@ uses. Every other row starts now.
 | demo-run-group | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers`, and the sessions mode's `group_member`, `group_view`, group transport and `access` | done: the group is `wz-zenoh-ext`'s over the session port (`group_join.rs`, the roles `group_member` and `group_view`), the aggregates are the document's `aggregation`, and a group entry of the sessions mode is joined as it states, its `access` over the group with it (`sessions_coop.rs`, `Link::Joins`) | no |
 | demo-sessions-schemes | the sessions mode reads the schemes the zenoh crate's links carry (`tls`, `quic`, `unixsock-stream`, `vsock` beside `tcp` and `udp`) off `zenoh::FEATURES` (`sessions.rs`, `coop_schemes`) | done: `coop_schemes` reads every link the zenoh crate carries off `zenoh::FEATURES`, `tls`, `quic`, `ws`, `serial`, `unixpipe`, `unixsock-stream` and `vsock` beside `tcp` and `udp`, and the demo's link keys turn them on | no |
 | demo-legs-coop | the demo's E-layer legs of the single-session run and of `--sessions` in a `--coop-engine` form, the condition that deletes each tokio run | the rows above that a leg's flags need | no |
-| demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | in part: `--coop-engine` beside either runs one zenoh session of the node's role, listening on every endpoint of its list and dialling every `--connect` one, with `--zid`, `--publish`, `--subscribe`, `--unsubscribe-after-data`, the carried tuning, `--timestamping` and the connect phase (`coop_mesh.rs`); every other flag of the tokio mesh is refused by name (`UNCARRIED_FLAGS`, the start window's two, `--peer-mode linkstate`), each the rest of this row | no |
+| demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | in part: `--coop-engine` beside either runs one zenoh session of the node's role, listening on every endpoint of its list and dialling every `--connect` one, every flag of the tokio mesh a key of the document it writes (`coop_mesh.rs`, `asked_members`) or a put of its application (`MeshAppAsks`); `--peer-mode linkstate` is refused by the name of its debt; left are the legs, which the tokio mesh still runs | no |
 | demo-storage-host | `--storage-host` on the cooperative engine over `wz-storage-host`, the hot reload with it | done: `--coop-engine --storage-host` opens one peer node that hosts its admin space under the flags' permits and starts the storage manager on it as a plugin (`coop_storage_host.rs`); a storage added without a volume is placed on the filesystem volume `--storage-host-dir` roots, or in memory without it (`place_unnamed_storages`); the tokio host's flags this one has no part for (`--storage-gc-*`, `--storage-volume*`, the aggregates) are refused by name with the document key that states the same; Layer E13c runs E13's legs 1 to 4 on it, on a demo built with `engine-coop` and `storage-backend-filesystem`, since the AP-full one turns on `api-compat-rust` and so the tokio engine | no |
 | plugin-plane-coop | a node of the cooperative engine acts on its document's `plugins` section: the open keeps it for the session that hosts plugins (`SessionReach::plugin_host`), a plugin the application starts (`Session::start_plugin`) is handed its document and each later write of it, and the storage manager is one (`StorageManagerPlugin`) | done: under `plugin-dynamic-loading` the node loads the plugins its section names from libraries (a plugin's `__path__`, or its name in `plugins_loading/search_dirs` when `plugins_loading/enabled` is on) as it opens and at each later change of the section, 3.7 (b)'s plugins manager (`wz-zenoh`'s `api::loader`); the tokio host's `--plugin`, `--plugins-loading` and `--plugin-search-dirs` are gone with its library plane, and the cooperative storage host takes the two keys in `--cfg` | no |
 | integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | done: the REST legs serve a `wz-zenoh` session already (`wz_rest_zenohd_interop`); each storage host leg of Layers E6h, E6i and E6j stands twice, its `coop_engine` form on `--coop-engine --storage-host` with the demo built `engine-coop,zenoh-config`, reading upstream's words where the node's are upstream's (the `memory` volume, the plugin `Started` throughout, the refusal of a write of `adminspace/permissions/read`, which the tokio host takes by its own `admin-read` key, 1.4) | no |
@@ -1593,7 +1591,7 @@ cells of 3.9 row 2, and it holds one deletion, `compare-tools` below. Every othe
 |---|---|---|---|
 | demo-storage-run | `run_storage_host` (907 lines) and, in the runtime, the storage services and `plugins_config.rs` (4,574) | 10 integration files, 42 tests, name `--storage-host` | the flags the cooperative host refuses having a document key a leg can state (demo-storage-host) |
 | demo-single-run | `run_demo` (848), `install_session_handles` (649), the sessions mode's tokio half (`sessions_run.rs`, `sessions_driver/port.rs`) | the single run is the one without a mode flag; 5 files, 25 tests, name `--sessions` | demo-legs-coop |
-| demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; the 41 flags of `UNCARRIED_FLAGS` first, most of them a key of the document the single run already writes | demo-peer-modes |
+| demo-peer-run | `run_peer_until` (1,913) and, with the row below, the accept loop, the face pump, the peers' board of dials and the forwarder (12,510 in the runtime) | 60 integration files, 193 tests, name `--peer`; its flags are carried | demo-peer-modes |
 | demo-router-run | `run_router_hat_until` (1,921) and `--router`; `OTHER_RUN_MODES` empties, and `--coop-engine` has nothing left to choose | 40 files, 184 tests, name `--router-hat`; 11 files, 31 tests, name `--router` | demo-router-modes: a cooperative router run beside it first |
 | probe | the probe's calls onto `wz::capi_coop`, Layer F's baseline read again in the same commit | 319 lines, one baseline | nothing |
 | facade | `wz/runtime-tokio`, `wz/runtime-tokio-uring`, every `wz-runtime-tokio?/` forward of the facade, and the three refusals `deploy/crate_layers.toml` accepts as paid by this exit; `preset-ap-client`, `preset-ap-full`, `preset-ap-router`, `preset-zenoh-cpp` and `domain-runtime` name the cooperative engine | one manifest, one `lib.rs` | the four demo rows, probe |

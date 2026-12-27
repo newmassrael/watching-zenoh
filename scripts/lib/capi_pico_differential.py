@@ -1149,6 +1149,10 @@ TYPICAL = {
     "callback": ("counting",),
     "context": ("sentinel",),
     "bytes-target": ("valid",),
+    "cursor": ("fresh",),
+    "view-read": ("typical",),
+    "boolean": ("true",),
+    "floating": ("one",),
 }
 
 #: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
@@ -1157,13 +1161,26 @@ TYPICAL = {
 LENGTH_OF = {
     ("z_bytes_copy_from_buf", 3): 2,
     ("z_bytes_from_buf", 3): 2,
+    ("z_bytes_from_static_buf", 3): 2,
+    ("z_bytes_writer_write_all", 3): 2,
+    ("z_encoding_from_substr", 3): 2,
+    ("z_encoding_set_schema_from_substr", 3): 2,
     ("z_get_with_parameters_substr", 4): 3,
+    ("z_keyexpr_concat", 4): 3,
+    ("z_keyexpr_from_substr", 3): 2,
     ("z_keyexpr_is_canon", 2): 1,
     ("z_querier_get_with_parameters_substr", 3): 2,
     ("z_slice_copy_from_buf", 3): 2,
     ("z_slice_from_buf", 3): 2,
     ("z_string_copy_from_substr", 3): 2,
+    ("z_view_keyexpr_from_substr", 3): 2,
+    ("z_view_keyexpr_from_substr_unchecked", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
+    ("z_view_string_from_substr", 3): 2,
+    ("ze_serialize_buf", 3): 2,
+    ("ze_serialize_substr", 3): 2,
+    ("ze_serializer_serialize_buf", 3): 2,
+    ("ze_serializer_serialize_substr", 3): 2,
 }
 #: A role: a parameter that is a key of a config, whose typical value is one a config has.
 CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
@@ -1173,7 +1190,18 @@ DIALS = frozenset({("z_open", 2)})
 TEXT_RETURNS = frozenset({"zp_config_get"})
 #: A role: a length the call keeps with its buffer and reads no byte by, so one past the buffer is
 #: asked too, and of what the call made the bytes are not read.
-KEPT_LENGTH = frozenset({("z_bytes_from_buf", 3), ("z_slice_from_buf", 3)})
+KEPT_LENGTH = frozenset({("z_bytes_from_buf", 3), ("z_bytes_from_static_buf", 3), ("z_slice_from_buf", 3),
+                         ("z_view_slice_from_buf", 3), ("z_view_string_from_substr", 3)})
+#: A role: a payload the call reads one value out of, whose typical one holds a value of that type.
+SERIALIZED = {
+    ("ze_deserialize_bool", 1): "ze_serialize_bool(&{v}, true)",
+    ("ze_deserialize_double", 1): "ze_serialize_double(&{v}, 1.5)",
+    ("ze_deserialize_float", 1): "ze_serialize_float(&{v}, 1.5f)",
+    **{(f"ze_deserialize_{sign}int{bits}", 1): f"ze_serialize_{sign}int{bits}(&{{v}}, {'' if sign else '-'}2)"
+       for sign in ("", "u") for bits in (8, 16, 32, 64)},
+    ("ze_deserialize_slice", 1): 'ze_serialize_buf(&{v}, (const uint8_t *)"live", 4)',
+    ("ze_deserialize_string", 1): 'ze_serialize_str(&{v}, "live")',
+}
 #: A role: a text that names an address of the cell's own link, whose port is another in each run.
 PORTED = frozenset({("z_link_src", 2), ("z_link_dst", 2)})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
@@ -1253,6 +1281,12 @@ _LIVE = {
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
     "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
               'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    "bytes_writer": ('(z_bytes_writer_empty(&{v}), z_bytes_writer_write_all(z_bytes_writer_loan_mut(&{v}), (const uint8_t *)"live", 4))',
+                     "z_bytes_writer_empty(&{v})",
+                     '(z_bytes_writer_empty(&{v}), z_bytes_writer_write_all(z_bytes_writer_loan_mut(&{v}), (const uint8_t *)"a", 1))'),
+    "serializer": ('(ze_serializer_empty(&{v}), ze_serializer_serialize_str(ze_serializer_loan_mut(&{v}), "live"))',
+                   "ze_serializer_empty(&{v})",
+                   "(ze_serializer_empty(&{v}), ze_serializer_serialize_uint8(ze_serializer_loan_mut(&{v}), 97))"),
     # zenoh-pico's null config is the config of no property, so its empty one is that state.
     "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
                "z_internal_config_null(&{v})", "z_config_default(&{v})"),
@@ -1266,6 +1300,8 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));', '{p}_payload({k}, "{f}.data", {l});'),
     "string_array": ('{p}_strings({k}, "{f}", {l});',),
+    "bytes_writer": ('{p}_written({k}, "{f}.data", {l});',),
+    "serializer": ('{p}_serialized({k}, "{f}.data", {l});',),
     "encoding": ('{p}_encoding({k}, "{f}.text", {l});',),
     "cancellation_token": ('{p}_int({k}, "{f}.cancelled", z_cancellation_token_is_cancelled({l}));',),
     "reply_err": ('{p}_payload({k}, "{f}.payload", z_reply_err_payload({l}));',),
@@ -1293,6 +1329,13 @@ _VALUE_READERS = {
     "z_entity_global_id_t": ('{p}_size({k}, "{f}.eid", (size_t)z_entity_global_id_eid({v}));',
                              '{{ z_id_t {p}_z = z_entity_global_id_zid({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
     "z_id_t": ('{p}_hex({k}, "{f}.id", ({v})->id, sizeof ({v})->id);',),
+    # A cursor is read by what is left of it. The deserializer's own functions tell no more than
+    # whether anything is.
+    "z_bytes_reader_t": ('{p}_int({k}, "{f}.tell", (long long)z_bytes_reader_tell({v}));',
+                         '{p}_size({k}, "{f}.remaining", z_bytes_reader_remaining({v}));'),
+    "z_bytes_slice_iterator_t": ('{p}_slices({k}, "{f}", {v});',),
+    "ze_deserializer_t": ('{p}_int({k}, "{f}.done", ze_deserializer_is_done({v}));',
+                          '{p}_size({k}, "{f}.remaining", z_bytes_reader_remaining(&({v})->_reader));'),
     "z_matching_status_t": ('{p}_int({k}, "{f}.matching", ({v})->matching);',),
     "z_query_consolidation_t": ('{p}_int({k}, "{f}.mode", ({v})->mode);',),
     "z_source_info_t": ('{p}_size({k}, "{f}.sn", z_source_info_sn({v}));',
@@ -1308,9 +1351,18 @@ _TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typi
 _BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
 _UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint64_t": "UINT64_MAX", "uint32_t": "UINT32_MAX",
                  "uint16_t": "UINT16_MAX", "uint8_t": "UINT8_MAX"}
-_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
+_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX"), "int32_t": ("INT32_MIN", "INT32_MAX"),
+           "int16_t": ("INT16_MIN", "INT16_MAX"), "int8_t": ("INT8_MIN", "INT8_MAX")}
+_FLOATING = {"zero": "0.0", "negative-zero": "-0.0", "one": "1.0", "infinity": "__builtin_inf()", "nan": '__builtin_nan("")'}
+#: How a cursor of each type is made over a payload of two pieces, and what takes the first of them.
+_CURSORS = {
+    "z_bytes_reader_t": ("z_bytes_get_reader({b})", "{{ uint8_t {v}_d[4]; z_bytes_reader_read(&{v}, {v}_d, sizeof {v}_d); }}"),
+    "z_bytes_slice_iterator_t": ("z_bytes_get_slice_iterator({b})", "{{ z_view_slice_t {v}_d; z_bytes_slice_iterator_next(&{v}, &{v}_d); }}"),
+    "ze_deserializer_t": ("ze_deserializer_from_bytes({b})",
+                          "{{ z_owned_string_t {v}_d; if (ze_deserializer_deserialize_string(&{v}, &{v}_d) == 0) z_string_drop(z_string_move(&{v}_d)); }}"),
+}
 _STEM = re.compile(r"(?:const )?ze?_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
-_PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
+_PLAIN = re.compile(r"(?:const )?([A-Za-z_0-9]+) [*]")
 
 
 @dataclass
@@ -1380,6 +1432,26 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             low, top = _SIGNED[ctype]
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
         return Made([], f"({ctype})({value})")
+    if family == "boolean":
+        return Made([], cls)
+    if family == "floating":
+        return Made([], f"({spelling})({_FLOATING[cls]})")
+    if family == "cursor":
+        ctype = spelling.removeprefix("const ").removesuffix(" *")
+        begin, first = _CURSORS[ctype]
+        decls = [f"z_owned_bytes_t o{at};", f"{_P}_pieces(&o{at});",
+                 f"{ctype} {v} = {begin.format(b=f'z_bytes_loan(&o{at})')};"]
+        if cls != "fresh":
+            decls += [first.format(v=v)] * {"partly-read": 1, "exhausted": 2}[cls]
+        return Made(decls, f"&{v}", f"&{v}", [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS[ctype]],
+                    ends=[f"z_bytes_drop(z_bytes_move(&o{at}));"])
+    if family == "view-read":
+        view = f"z_view_{stem}_t"
+        full = {"keyexpr": 'z_view_keyexpr_from_str(&{v}, "demo/example/a")', "string": 'z_view_string_from_str(&{v}, "live")',
+                "slice": 'z_view_slice_from_buf(&{v}, (const uint8_t *)"live", 4)'}.get(stem)
+        if full is None:
+            return f"no view of a {stem} is made yet"
+        return Made([f"{view} {v};", f"z_view_{stem}_empty(&{v});" if cls == "empty" else full.format(v=v) + ";"], f"&{v}", f"&{v}")
     if family in ("owned-target", "owned-read", "moved", "loaned-read", "loaned-write"):
         owned = f"{ns}_owned_{stem}_t"
         o = v if family == "owned-target" else f"o{at}"
@@ -1388,6 +1460,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         states = [state and state.format(v=o, p=_P, at=at) for state in _LIVE.get(stem, ())]
         if (fn, at) in DIALS:
             states[0] = f"{_P}_dials(&{o})"
+        if (fn, at) in SERIALIZED:
+            states[0] = SERIALIZED[(fn, at)].format(v=o)
         # Every value is let go of once all is read, so the records hold the drops its end brings. A
         # closure a cell made is let go of by the call that was moved it or by nobody, which its count tells.
         ends = [f"{ns}_{stem}_drop({ns}_{stem}_move(&{o}));"]
@@ -1558,7 +1632,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     elif ret in _VALUE_READERS:
         out += [f"{ret} {_P}_r = {fn}({args});", f'{_P}_say({key}, "ret", "value");',
                 *(r.format(p=_P, k=key, f="ret", v=f"&{_P}_r") for r in _VALUE_READERS[ret]), f"int {_P}_ok = 1;"]
-    elif ret in ("_Bool", "bool", "int") or ("enum" in families and families["enum"][0].fullmatch(ret)):
+    elif ret in ("_Bool", "bool", *_SIGNED) or ("enum" in families and families["enum"][0].fullmatch(ret)):
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
@@ -1694,6 +1768,53 @@ static void @_texts(z_owned_string_array_t *v, int n) {
         z_view_string_from_str(&s, texts[at]);
         z_string_array_push_by_copy(z_string_array_loan_mut(v), z_view_string_loan(&s));
     }
+}
+// A payload of two pieces, each a length and its bytes, so a cursor that has read one stands between.
+static void @_pieces(z_owned_bytes_t *v) {
+    z_owned_bytes_writer_t w;
+    z_owned_bytes_t b;
+    z_bytes_writer_empty(&w);
+    z_bytes_from_static_buf(&b, (const uint8_t *)"\x04live", 5);
+    z_bytes_writer_append(z_bytes_writer_loan_mut(&w), z_bytes_move(&b));
+    z_bytes_from_static_buf(&b, (const uint8_t *)"\x04more", 5);
+    z_bytes_writer_append(z_bytes_writer_loan_mut(&w), z_bytes_move(&b));
+    z_bytes_writer_finish(z_bytes_writer_move(&w), v);
+}
+static void @_slices(const char *k, const char *f, z_bytes_slice_iterator_t *i) {
+    z_view_slice_t s;
+    char part[64];
+    size_t n = 0;
+    for (; n < 8 && z_bytes_slice_iterator_next(i, &s); n++) {
+        snprintf(part, sizeof part, "%s.%zu", f, n);
+        @_hex(k, part, z_slice_data(z_view_slice_loan(&s)), z_slice_len(z_view_slice_loan(&s)));
+    }
+    snprintf(part, sizeof part, "%s.left", f);
+    @_size(k, part, n);
+}
+// What a writer wrote is told by finishing it, so this read is the last of the writer's value.
+static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_t *l) {
+    z_owned_bytes_writer_t w;
+    z_owned_bytes_t b;
+    z_result_t rc = z_bytes_writer_take_from_loaned(&w, (z_loaned_bytes_writer_t *)l);
+    if (rc != 0) {
+        @_int(k, f, rc);
+        return;
+    }
+    z_bytes_writer_finish(z_bytes_writer_move(&w), &b);
+    @_payload(k, f, z_bytes_loan(&b));
+    z_bytes_drop(z_bytes_move(&b));
+}
+static void @_serialized(const char *k, const char *f, const ze_loaned_serializer_t *l) {
+    ze_owned_serializer_t w;
+    z_owned_bytes_t b;
+    z_result_t rc = ze_serializer_take_from_loaned(&w, (ze_loaned_serializer_t *)l);
+    if (rc != 0) {
+        @_int(k, f, rc);
+        return;
+    }
+    ze_serializer_finish(ze_serializer_move(&w), &b);
+    @_payload(k, f, z_bytes_loan(&b));
+    z_bytes_drop(z_bytes_move(&b));
 }
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
     for (unsigned key = 0; key <= UINT8_MAX; key++) {

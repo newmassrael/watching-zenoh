@@ -901,10 +901,9 @@ ECOSYSTEM_FEATURE = "ecosystem"
 #: It is generated as a member of the first's workspace, in a directory of this name, so both are
 #: built in one graph, over one lock and one build directory.
 EXT_EXAMPLES = "zenoh-ext-examples"
-#: The seconds a `stand` role is given to come up before the next role starts.
-SETTLE_S = 2.0
-#: The seconds a scenario waits after its last role, for what is in flight to arrive.
-DRAIN_S = 2.0
+#: The seconds an event of a scenario that never comes is waited for. A verdict on what came never
+#: depends on it: it ends the wait for a line the program was never going to print.
+EVENT_BOUND_S = 120.0
 #: The seconds a program the scenario stops is given to end before it is killed.
 STOP_GRACE_S = 3.0
 
@@ -1183,6 +1182,9 @@ class Running:
             self.proc.kill()
             self.proc.wait()
 
+    def ended(self) -> bool:
+        return self.proc.poll() is not None
+
     def ending(self) -> str:
         """`stopped` when the scenario ended the program, else `exit <status>`. On POSIX a program
         that was sent the interrupt and still returned a status of its own had ended by itself."""
@@ -1201,13 +1203,14 @@ class Ran(NamedTuple):
     how each role ended, what each role that panicked said of it (`panic_reasons` of its errors) and
     the last line each role wrote to its errors, which is what a row the control does not show is
     read by: a role that returned an error or gave up says so there or in its last line of output,
-    not in a panic."""
+    not in a panic. `missing` is the step that did not come, after which no step was taken."""
 
     port: int
     lines: dict[str, list[str]]
     endings: dict[str, str]
     panics: dict[str, list[str]] = {}
     last_errors: dict[str, str] = {}
+    missing: str = ""
 
 
 class Unbuilt(NamedTuple):
@@ -1216,46 +1219,94 @@ class Unbuilt(NamedTuple):
     programs: dict[str, list[str]]
 
 
-def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]], logs: pathlib.Path) -> Ran | Unbuilt:
-    """Run the roles of `row` in order on one arm, with their output under `logs`."""
+class World(NamedTuple):
+    """What a scenario runs in: a port to serve on, how a program starts, and the clock its events
+    are looked for on. The host's is `host_world`'s; the selftest's is a script."""
+
+    port: Callable[[], int]
+    start: Callable[[list[str], pathlib.Path, pathlib.Path], Running]
+    now: Callable[[], float]
+    look_again: Callable[[], None]
+
+    def came(self, event: Callable[[], bool], over: Callable[[], bool]) -> bool:
+        """Whether `event` came: it is looked for until it did, until `over` says nothing is left
+        that could bring it, or for `EVENT_BOUND_S`."""
+        end = self.now() + EVENT_BOUND_S
+        while True:
+            # Asked before the look: what a program printed before it ended is in its file by then.
+            last = over() or self.now() >= end
+            if event():
+                return True
+            if last:
+                return False
+            self.look_again()
+
+
+def host_world() -> World:
+    return World(free_port, Running, time.monotonic, lambda: time.sleep(0.02))
+
+
+def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]], logs: pathlib.Path,
+                 world: World) -> Ran | Unbuilt:
+    """Take the steps of `row` in order on one arm in `world`, with the programs' output under `logs`, and end the
+    programs once nothing the row observes is still to come."""
     unbuilt = {
         role.program: built[role.program] for role in row.roles if not isinstance(built[role.program], pathlib.Path)
     }
     if unbuilt:
         return Unbuilt({program: errors for program, errors in unbuilt.items() if isinstance(errors, list)})
     logs.mkdir(parents=True, exist_ok=True)
-    port = free_port()
-    started: list[tuple[gate.Role, Running]] = []
+    port = world.port()
+    roles = {role.name: role for role in row.roles}
+    started: dict[str, Running] = {}
+
+    def printed(name: str) -> list[str]:
+        return (logs / f"{name}.out").read_text(encoding="utf-8", errors="replace").splitlines()
+
+    def settled() -> bool:
+        """Whether nothing the row observes is still to come: the program that would show it has ended,
+        or has printed as many of the lines."""
+        ended = {name for name, running in started.items() if running.ended()}
+        ran = Ran(port, {name: printed(name) for name in started}, {})
+        return all(obs.role in ended or obs.op != "exit" and len(selected(obs, ran)) >= obs.count
+                   for obs in row.observations)
+
+    def take(step: gate.Step) -> str:
+        """Take `step`; what did not come of it, or nothing."""
+        if step.act == "stop":
+            started[step.role].stop()
+            return ""
+        if step.act == "says":
+            running, text = started[step.role], substitute(step.text, port)
+            if world.came(lambda: any(text in line for line in printed(step.role)), running.ended):
+                return ""
+            return f"{step.role} never said {text!r}"
+        role = roles[step.role]
+        argv = [str(built[role.program]), *(substitute(arg, port) for arg in role.args)]
+        started[role.name] = world.start(argv, logs / f"{role.name}.out", logs / f"{role.name}.err")
+        if role.mode == "stand" or world.came(started[role.name].ended, lambda: False):
+            return ""
+        return f"{role.name} never ended"
+
     try:
-        for role in row.roles:
-            argv = [str(built[role.program]), *(substitute(arg, port) for arg in role.args)]
-            running = Running(argv, logs / f"{role.name}.out", logs / f"{role.name}.err")
-            started.append((role, running))
-            if role.mode == "stand":
-                time.sleep(SETTLE_S)
-            elif not running.wait(role.seconds):
-                running.stop()
-        time.sleep(DRAIN_S)
+        missing = next(filter(None, map(take, row.steps)), "")
+        if not missing:
+            world.came(settled, lambda: False)
     finally:
-        for _role, running in started:
+        for running in started.values():
             running.stop()
             running.close()
-    lines = {
-        role.name: (logs / f"{role.name}.out").read_text(encoding="utf-8", errors="replace").splitlines()
-        for role, _running in started
-    }
-    errors = {
-        role.name: (logs / f"{role.name}.err").read_text(encoding="utf-8", errors="replace")
-        for role, _running in started
-    }
+    lines = {name: printed(name) for name in started}
+    errors = {name: (logs / f"{name}.err").read_text(encoding="utf-8", errors="replace") for name in started}
     panics = {name: panic_reasons(text) for name, text in errors.items()}
     last_errors = {name: last_line(text.splitlines()) for name, text in errors.items()}
     return Ran(
         port,
         lines,
-        {role.name: running.ending() for role, running in started},
+        {name: running.ending() for name, running in started.items()},
         {name: said for name, said in panics.items() if said},
         {name: said for name, said in last_errors.items() if said},
+        missing,
     )
 
 
@@ -1323,14 +1374,15 @@ def judge(row: gate.Scenario, stock: Ran | Unbuilt, wz: Ran | Unbuilt) -> tuple[
     if isinstance(stock, Unbuilt):
         return "control", f"the stock arm did not compile {unbuilt_text(stock)}"
     misses = [obs for obs in row.observations if not met(obs, stock)]
-    if misses:
+    if misses or stock.missing:
         said = "".join(f"; its {role} panicked: {' | '.join(why)}" for role, why in sorted(stock.panics.items()))
+        shows = [f"{describe(obs)} (it shows {seen(obs, stock)})" for obs in misses]
         return "control", "the stock arm does not show " + "; ".join(
-            f"{describe(obs)} (it shows {seen(obs, stock)})" for obs in misses
+            ([f"a step of the row: {stock.missing}"] if stock.missing else []) + shows
         ) + unshown_roles(stock, misses) + said
     if isinstance(wz, Unbuilt):
         return "no-compile", unbuilt_text(wz)
-    differences: list[str] = []
+    differences = [f"a step of the row: wz: {wz.missing}"] if wz.missing else []
     for obs in row.observations:
         if not met(obs, wz):
             differences.append(f"{describe(obs)}: stock {seen(obs, stock)}, wz {seen(obs, wz)}")
@@ -1342,8 +1394,9 @@ def judge(row: gate.Scenario, stock: Ran | Unbuilt, wz: Ran | Unbuilt) -> tuple[
                     f"{describe(obs)}: only stock {sorted(ours - theirs)[:2]}, only wz {sorted(theirs - ours)[:2]}"
                 )
     for role in row.roles:
-        if stock.endings[role.name] != wz.endings[role.name]:
-            differences.append(f"{role.name} ended: stock {stock.endings[role.name]}, wz {wz.endings[role.name]}")
+        ends = [arm.endings.get(role.name, "not run") for arm in (stock, wz)]
+        if ends[0] != ends[1]:
+            differences.append(f"{role.name} ended: stock {ends[0]}, wz {ends[1]}")
     if differences:
         return "differs", " || ".join(differences)
     return "same", "; ".join(f"{describe(obs)}: stock {seen(obs, stock)}, wz {seen(obs, wz)}" for obs in row.observations)
@@ -1381,7 +1434,7 @@ def examples_run(names: list[str], src: pathlib.Path, root: pathlib.Path) -> int
         out.append(f"# programs of the package no scenario runs: {', '.join(unrun)}")
     print("\n".join(out), flush=True)
     for name in chosen:
-        ran = {arm: run_scenario(rows[name], built[arm], report / name / arm) for arm in EXAMPLES_ARMS}
+        ran = {arm: run_scenario(rows[name], built[arm], report / name / arm, host_world()) for arm in EXAMPLES_ARMS}
         status, detail = judge(rows[name], ran["stock"], ran["wz"])
         out.append(f"{name}\t{status}\t{report_cell(detail)}")
         print(out[-1], flush=True)
@@ -2154,6 +2207,7 @@ def selftest() -> int:
     selftest_ecosystem()
     selftest_report_head()
     selftest_examples_bridge()
+    selftest_scenario_events()
     print("z8-upstream-suite selftest: OK")
     return 0
 
@@ -2388,7 +2442,7 @@ def selftest_examples_bridge() -> None:
     assert shape("[   3] zid 0123456789abcdef at 12345678.9 msg/s") == "[ #] zid <id> at #.# msg/s", shape(
         "[   3] zid 0123456789abcdef at 12345678.9 msg/s")
     row = gate.parse_examples_table(
-        "put_sub\tsub:stand=z_sub -l {ep} ; put:run:10=z_put -e {ep}\t"
+        "put_sub\tsub:stand=z_sub -l {ep} ; sub:says=Press ; put:run=z_put -e {ep}\t"
         "sub =1 Received PUT ('k': 'v') ; put exit 0 ; sub >=1 Opening\tsame\tyes\tx\n"
     )["put_sub"]
     stock_ran = Ran(7001, {"sub": ["Opening session...", ">> [Subscriber] Received PUT ('k': 'v')"], "put": []},
@@ -2436,10 +2490,102 @@ def selftest_examples_bridge() -> None:
         "; its put panicked: 1x called `Result::unwrap()` on an `Err` value"), (status, detail)
     status, _ = judge(row, unbuilt, wz_ran)
     assert status == "control", status
+    # A step that did not come is the verdict of its arm, though the row is shown.
+    status, detail = judge(row, stock_ran._replace(missing="sub never said 'Press'"), wz_ran)
+    assert (status, detail) == (
+        "control", "the stock arm does not show a step of the row: sub never said 'Press'"), detail
+    status, detail = judge(row, stock_ran, wz_ran._replace(missing="sub never said 'Press'"))
+    assert (status, detail) == ("differs", "a step of the row: wz: sub never said 'Press'"), detail
     # A control that fails outranks a wz arm that did not compile: the row judges nothing then.
     status, _ = judge(row, stock_ran._replace(endings={"sub": "stopped", "put": "exit 1"}), unbuilt)
     assert status == "control", status
     assert report_cell("a\tb\nc", 3) == "a b", report_cell("a\tb\nc", 3)
+
+
+class Scripted:
+    """The programs of a scenario as the selftest plays them, on a clock of looks: `z_sub` says it
+    listens at the first look after it stands and what it received at the first after `z_put` ran,
+    `z_put` ends with 3 where nobody listens yet, `z_quit` ends with 4 having said nothing."""
+
+    def __init__(self) -> None:
+        self.looks = 0
+        self.listens = self.put = False
+        self.programs: list[Scripted.Program] = []
+
+    class Program:
+        def __init__(self, name: str, out: pathlib.Path) -> None:
+            self.name, self.out, self.code = name, out, ""
+
+        def say(self, line: str) -> None:
+            with self.out.open("a", encoding="utf-8") as out:
+                out.write(line + "\n")
+
+        def ended(self) -> bool:
+            return self.code != ""
+
+        def stop(self) -> None:
+            self.code = self.code or "stopped"
+
+        def close(self) -> None:
+            pass
+
+        def ending(self) -> str:
+            return self.code
+
+    def start(self, argv: list[str], out: pathlib.Path, err: pathlib.Path) -> "Scripted.Program":
+        for file in (out, err):
+            file.write_text("", encoding="utf-8")
+        program = Scripted.Program(argv[0], out)
+        self.programs.append(program)
+        if program.name == "z_put":
+            self.put = True
+            program.code = "exit 0" if self.listens else "exit 3"
+        elif program.name == "z_quit":
+            program.code = "exit 4"
+        return program
+
+    def look_again(self) -> None:
+        self.looks += 1
+        for program in self.programs:
+            if program.name == "z_sub" and not program.ended():
+                if not self.listens:
+                    self.listens = True
+                    program.say("Press")
+                elif self.put:
+                    self.put = False
+                    program.say("Received")
+
+    def world(self) -> World:
+        return World(lambda: 7001, self.start, lambda: float(self.looks), self.look_again)
+
+
+def selftest_scenario_events() -> None:
+    """A scenario goes on at what its programs say and not after a time: a runner that starts the next
+    program without the word finds it refused, and one that ends the scenario with the last role's
+    end reads no line of what was received."""
+    built: dict[str, pathlib.Path | list[str]] = {name: pathlib.Path(name) for name in ("z_sub", "z_put", "z_quit")}
+
+    def ran(roles: str, observe: str) -> tuple[Ran, int]:
+        row = gate.parse_examples_table(f"a\t{roles}\t{observe}\tsame\tyes\tx\n")["a"]
+        script = Scripted()
+        with tempfile.TemporaryDirectory(prefix="z8-events-") as tmp:
+            done = run_scenario(row, built, pathlib.Path(tmp), script.world())
+        assert isinstance(done, Ran), done
+        return done, script.looks
+
+    done, _ = ran("sub:stand=z_sub -l {ep} ; sub:says=Press ; put:run=z_put", "sub =1 Received ; put exit 0")
+    assert (done.endings, done.missing) == ({"sub": "stopped", "put": "exit 0"}, ""), done
+    assert done.lines["sub"] == ["Press", "Received"], done
+    # A role that is stopped ends there, and the scenario with it.
+    done, _ = ran("sub:stand=z_sub ; sub:says=Press ; sub:stop", "sub >=1 Received")
+    assert (done.endings, done.lines["sub"]) == ({"sub": "stopped"}, ["Press"]), done
+    # A program that ended without the word is waited for no longer, and no step is taken after it.
+    done, looks = ran("sub:stand=z_quit ; sub:says=Press ; put:run=z_put", "put exit 0")
+    assert (done.endings, done.missing, looks) == ({"sub": "exit 4"}, "sub never said 'Press'", 0), done
+    # One that stays up and never says it is given up at the bound.
+    done, looks = ran("sub:stand=z_sub ; sub:says=Bound", "sub >=1 Press")
+    assert (done.endings, done.missing) == ({"sub": "stopped"}, "sub never said 'Bound'"), done
+    assert looks == EVENT_BOUND_S, looks
 
 
 def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:

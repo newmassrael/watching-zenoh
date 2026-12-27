@@ -603,7 +603,7 @@ pub const ALLOWED: &[Allowed] = &[
         "wz-session-core/passive_messages.rs",
         "self.wire_ends.remove(&row.end_key());",
         at("wz-session-core/passive_messages.rs", "self.hold(key, frame)"),
-        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (which a bound counts through the `#[must_use] Discarded` receipt, and a release of containers by the number `release_while` returns) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
+        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (which a bound counts in the census `discard_oldest` is handed, and a release of containers by the number `release_while` returns) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
     ),
     (
         "wz-session-core/passive_messages.rs",
