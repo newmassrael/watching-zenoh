@@ -14,9 +14,6 @@
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
-    digests(root, rev, *, env_reader=None, tables=None) -> list[tuple[str, str]]
-        each unit of G(rev) and its digest, in G's order: with `lanes`, what `wz-plan parity`
-        compares with the Rust port's.
     keyed_lanes(root, rev, names=None, *, decls_from=None, env_reader=None, tables=None) -> list[dict]
         the units of `lanes` that `names` names (a unit by its id, every part of a lane by the
         lane's; every unit when None), each with its "digest"; a lane not named is not analysed.
@@ -69,7 +66,6 @@
                                        tool that holds less than an analysis asks in a process
                                        of its own (`postsubmit.LaneReader`)
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R] [--decls-from D]
-    python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON, with the
                                        directories the unit reads whole and what names each
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
@@ -8797,12 +8793,6 @@ def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
 
 
-def digests(root: Path, rev: str, *, env_reader: EnvReader | None = None,
-            tables: dict | None = None) -> list[tuple[str, str]]:
-    """Each unit of G(rev) and its D(L, t), in G's order."""
-    return [(u["id"], digest(root, rev, u["id"], env_reader=env_reader)) for u in lanes(root, rev, tables=tables)]
-
-
 def keyed_lanes(root: Path, rev: str, names: Iterable[str] | None = None, *, decls_from: str | None = None,
                 env_reader: EnvReader | None = None, tables: dict | None = None) -> list[dict]:
     """The units of G(rev) that `names` names, each with its D(L, t): a unit by its id, every part
@@ -11088,11 +11078,6 @@ def selftest() -> int:
             got_r, asked_r, _ = row_change({JOB_DECL: decl_text + "\n[[job]]\nid = 3\n"}, again_row)
             expect("a row that does not read is the change's finding", asked_r == 0 and len(got_r) == 1
                    and "entry 2 is not an `id`" in got_r[0], (got_r, asked_r))
-        listed = digests(root, first, env_reader=reader, tables=tables)
-        # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
-        # than `digest`: the parity of the Rust port would compare other digests than the plan's.
-        expect("digests gives each unit of G(t) its digest, in G's order",
-               listed == [(u["id"], d(first, u["id"])) for u in got] and len(set(v for _, v in listed)) > 1, listed)
         # Red if `_resolve_call` stops normalising the crates/-relative manifest it tries.
         ctx = context(root, first)
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
@@ -11591,7 +11576,7 @@ def selftest() -> int:
     # Red if two call sites' runs are read as one run, if a run reaches the code after a statement
     # that surely ends its block, or a branch of a test of the whole command line whose words it is
     # not given; if a path joined onto a directory the code made with tempfile names a path of the
-    # tree; or if a case that may run anything is narrowed. The table is the one the Rust port's test reads, so the two readers give one answer.
+    # tree; or if a case that may run anything is narrowed. The cases are lane_digest_run_reach.json's.
     reach = json.loads((_SELF.parent / "lane_digest_run_reach.json").read_text(encoding="utf-8"))
     for case in reach["cases"]:
         if "sites" in case:
@@ -11972,8 +11957,8 @@ def selftest() -> int:
            own_list.count("sys") == 2 and py_options(own_list) == py_options(_READER_FIXTURE)
            and not any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
     # Red if a parse handed its list by a parameter is read where a caller can hand it one made
-    # elsewhere, or a mode no such caller is reached in is not read alone. The table is the one
-    # the Rust port's test reads, so the two readers are held to one answer.
+    # elsewhere, or a mode no such caller is reached in is not read alone. The cases are
+    # lane_digest_argv_seams.json's.
     seams = json.loads((_SELF.parent / "lane_digest_argv_seams.json").read_text(encoding="utf-8"))
     for case in seams["cases"]:
         text = seams["base"]
@@ -15046,7 +15031,6 @@ def main() -> int:
     group.add_argument("--keyed", nargs="?", const="", metavar="IDS",
                        help="each unit of IDS, comma-separated, or every one, with its digest")
     group.add_argument("--digest", metavar="ID")
-    group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--tests", metavar="ID",
@@ -15058,16 +15042,15 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not (args.explain or args.tests) and any(
-            (args.selftest, args.lanes, args.keyed is not None, args.digest, args.digests, args.record,
-             args.select, args.range, args.plan_for_paths)):
+            (args.selftest, args.lanes, args.keyed is not None, args.digest, args.record, args.select, args.range,
+             args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone, with --explain or with --tests")
     if args.selftest:
         with wz_jobs.fixed(2):
             return selftest()
-    if not any((args.selftest, args.lanes, args.keyed is not None, args.digest, args.digests,
-                args.record, args.explain, args.tests, args.select, args.range, args.plan_for_paths,
-                args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --lanes, --keyed, --digest, --digests, --record, --explain, "
+    if not any((args.selftest, args.lanes, args.keyed is not None, args.digest, args.record, args.explain, args.tests,
+                args.select, args.range, args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --lanes, --keyed, --digest, --record, --explain, "
                  "--tests, --select, --range, --plan-for-paths or --plan-for-diff")
     if ((args.explain or args.tests) and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain, --tests and --select compare two trees: give --base (or --plan-for-diff with "
@@ -15088,9 +15071,6 @@ def main() -> int:
         elif args.digest:
             print(digest(args.root, args.rev, args.digest, decls_from=args.decls_from))
             keep_stores()
-        elif args.digests:
-            for lane_id, value in digests(args.root, args.rev):
-                print(lane_id, value)
         elif args.record:
             print(json.dumps({**record(args.root, args.rev, args.record),
                               "named": named_reads(args.root, args.rev, args.record)}, sort_keys=True, indent=1))

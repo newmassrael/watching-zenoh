@@ -112,6 +112,8 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It drops a message whole in one Fragment.
+    DropsLoneFragment,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
     /// It takes no Request of a consolidation the base does not name.
@@ -124,12 +126,18 @@ faults! {
     DropsWideText,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
+    /// It ends a Request that reached several queryables with the first query of it that ends.
+    EndsAtFirst,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends the Requests whose queries a queryable holds when that one is undeclared.
+    EndsAtUndeclare,
     /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
     EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
     EndsCutMessage,
+    /// It ends a Request that reached several queryables with each query of it that ends.
+    EndsEach,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
@@ -144,10 +152,14 @@ faults! {
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
     EndsOverUnread,
+    /// It ends with a declaration of a key expression every one of the same.
+    EndsSameKey,
     /// It ends a Request twice.
     EndsTwice,
     /// It answers a Close with none, which it need not.
     EndsUnsaid,
+    /// It forgets the queries a queryable holds when that one is undeclared.
+    ForgetsHeld,
     /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
     ForgetsTold,
     /// It gives the encoding of an error as the beginning of its payload.
@@ -302,6 +314,8 @@ faults! {
     OffersNoPriorities,
     /// Its OpenSyn states an initial sequence number past the largest of 8 bits.
     OpensPastLast,
+    /// Its OpenSyn states an initial sequence number past the largest of 16 bits.
+    OpensPastShort,
     /// Its OpenSyn gives back another cookie.
     OtherCookie,
     /// Its OpenSyn states a lease the PICS does not.
@@ -316,6 +330,8 @@ faults! {
     PassesResolution,
     /// The next sequence number of a priority of its Join is past the resolution.
     PriorityPassesResolution,
+    /// It gives a Request to all to one queryable.
+    ReachesOne,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
     /// It tells its user that a put it gave up in the middle failed.
@@ -498,8 +514,8 @@ struct Implementation {
     declared: Vec<(u8, String)>,
     /// The key expressions it declared, each after its id.
     named: Vec<(u8, String)>,
-    /// The id of the Request of each query it indicated, after the handle of the query.
-    queries: Vec<(u8, u8)>,
+    /// The queries it indicated, in the order it gave them.
+    queries: Vec<Query>,
     /// Its gets, in the order it made them.
     gets: Vec<Get>,
     /// The sequence number of the last Frame or Fragment it took of each priority, on the
@@ -578,6 +594,16 @@ const TOKEN: u8 = 0x06;
 type Declared = (u8, bool);
 /// True, in CBOR.
 const TRUE: u8 = 0xf5;
+
+/// A query the made implementation indicated.
+struct Query {
+    handle: u8,
+    /// The handle of the queryable it was given to.
+    queryable: u8,
+    /// The id of its Request.
+    request: u8,
+    ended: bool,
+}
 
 /// A get of the made implementation.
 struct Get {
@@ -1148,6 +1174,9 @@ impl Implementation {
             Some(other) => panic!("{other} is no marker of a Fragment"),
         }
         let ends = header & MORE == 0;
+        if ends && held.is_empty() && self.fault == Fault::DropsLoneFragment {
+            return;
+        }
         if !ends || self.fault != Fault::CutsFragments {
             held.extend_from_slice(bytes);
         }
@@ -1381,7 +1410,9 @@ impl Implementation {
             self.undeclares(after("subscriber").unwrap()[0], now);
             self.confirms(now, number, 0);
         } else if holds("QUERYABLE_UNDECLARE") {
-            self.undeclares(after("queryable").unwrap()[0], now);
+            let queryable = after("queryable").unwrap()[0];
+            self.undeclares(queryable, now);
+            self.leaves_queries(queryable, now);
             self.confirms(now, number, 0);
         } else if holds("TOKEN_UNDECLARE") {
             self.undeclares(after("token").unwrap()[0], now);
@@ -1479,8 +1510,10 @@ impl Implementation {
             ];
             self.answers(now, "confirm", &record);
         } else if holds("QUERY_REPLY") {
+            let Some(request) = self.request_of(after("query").unwrap()[0]) else {
+                return self.confirms(now, number, 5);
+            };
             self.confirms(now, number, 0);
-            let request = self.request_of(after("query").unwrap()[0]);
             let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
             if self.fault == Fault::EndsFirst {
@@ -1503,9 +1536,12 @@ impl Implementation {
                 self.answers_request(now, request, &keyexpr, &body);
             }
         } else if holds("QUERY_END") {
+            let query = after("query").unwrap()[0];
+            let Some(request) = self.request_of(query) else {
+                return self.confirms(now, number, 5);
+            };
             self.confirms(now, number, 0);
-            let request = self.request_of(after("query").unwrap()[0]);
-            self.ends_request(now, request);
+            self.ends_query(now, query, request);
         } else if holds("GET") {
             let selector = after("selector").map(read_text).unwrap();
             if self.makes(now, number) && self.fault != Fault::SendsNothing {
@@ -1759,12 +1795,20 @@ impl Implementation {
         Some([before, after].concat())
     }
 
-    /// The handle of the queryable a Request on `key` reaches.
-    fn reached(&self, key: &str) -> Option<u8> {
-        let mut queryables = self.entities.iter().filter(|of| of.kind == QUERYABLE);
-        let last = queryables.next_back()?;
-        let reaches = self.matches(&last.key, key) || self.fault == Fault::GivesUnmatched;
-        reaches.then_some(last.handle)
+    /// The handles of the queryables a Request on `key` reaches: every one it matches where it is
+    /// `to_all`, else the last one where it matches that.
+    fn reached(&self, key: &str, to_all: bool) -> Vec<u8> {
+        let queryables = self.entities.iter().filter(|of| of.kind == QUERYABLE);
+        let to_all = to_all && self.fault != Fault::ReachesOne;
+        let behind = if to_all { usize::MAX } else { 1 };
+        let mut reached: Vec<u8> = queryables
+            .rev()
+            .take(behind)
+            .filter(|of| self.matches(&of.key, key) || self.fault == Fault::GivesUnmatched)
+            .map(|of| of.handle)
+            .collect();
+        reached.reverse();
+        reached
     }
 
     /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
@@ -1825,9 +1869,59 @@ impl Implementation {
         }
     }
 
-    fn request_of(&self, query: u8) -> u8 {
-        let of = self.queries.iter().find(|(handle, _)| *handle == query);
-        of.expect("a query it indicated").1
+    /// Indicates the query of the handle it gave last, on `selector`, to the queryable `queryable`,
+    /// with `body` for its payload's field where it has one.
+    fn gives_query(&mut self, now: Instant, queryable: u8, selector: &str, body: &[u8]) {
+        let fields = 3 + u8::from(!body.is_empty());
+        let record: [&[u8]; 8] = [
+            &[0xa0 | fields],
+            &text("query"),
+            &[self.handle],
+            body,
+            &text("selector"),
+            &text(selector),
+            &text("queryable"),
+            &[queryable],
+        ];
+        self.indicates(now, "QUERY", &record);
+    }
+
+    /// The id of the Request of the query `query`, where it holds that one.
+    fn request_of(&self, query: u8) -> Option<u8> {
+        let of = self.queries.iter().find(|of| of.handle == query)?;
+        Some(of.request)
+    }
+
+    /// Ends the query `query` of the Request `request`, and the Request with the last of its queries.
+    fn ends_query(&mut self, now: Instant, query: u8, request: u8) {
+        let of = self.queries.iter_mut().find(|of| of.handle == query);
+        if std::mem::replace(&mut of.expect("a query it holds").ended, true) {
+            return;
+        }
+        let of_request = || self.queries.iter().filter(|of| of.request == request);
+        let done = match self.fault {
+            Fault::EndsEach => true,
+            Fault::EndsAtFirst => of_request().filter(|of| of.ended).count() == 1,
+            _ => of_request().all(|of| of.ended),
+        };
+        if done {
+            self.ends_request(now, request);
+        }
+    }
+
+    /// Goes on with the queries of a queryable that was undeclared, which are its user's to answer.
+    fn leaves_queries(&mut self, queryable: u8, now: Instant) {
+        match self.fault {
+            Fault::ForgetsHeld => self.queries.retain(|of| of.queryable != queryable),
+            Fault::EndsAtUndeclare => {
+                let of = self.queries.iter().filter(|of| of.queryable == queryable);
+                let held: Vec<(u8, u8)> = of.map(|of| (of.handle, of.request)).collect();
+                for (query, request) in held {
+                    self.ends_query(now, query, request);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Takes the Interest `message` in the subscribers, the queryables or the tokens on a key
@@ -2026,6 +2120,11 @@ impl Implementation {
                 0 if self.declared_under(message[2]).is_none() => {
                     self.declared.push((message[2], key(3).0));
                 }
+                1 if self.fault == Fault::EndsSameKey => {
+                    if let Some(ended) = self.declared_under(message[2]).map(str::to_string) {
+                        self.declared.retain(|(_, key)| *key != ended);
+                    }
+                }
                 1 if self.fault != Fault::KeepsExpression => {
                     self.declared.retain(|(id, _)| *id != message[2]);
                 }
@@ -2043,39 +2142,33 @@ impl Implementation {
                 let Some(key) = self.key_of_request(message) else {
                     return self.ends_request(now, message[1]);
                 };
-                let Some(reached) = self.reached(&key) else {
+                let reached = self.reached(&key, target == Some(1));
+                if reached.is_empty() {
                     if self.fault == Fault::AnswersUnmatched {
                         self.answers_request(now, message[1], &key, b"\x01\x04none");
                     }
                     return self.ends_request(now, message[1]);
-                };
-                self.handle += 1;
-                self.queries.push((self.handle, message[1]));
-                let (query, selector) = (text("query"), text("selector"));
+                }
                 let key = match asked_of(message).1 {
                     "" => key,
                     _ if self.fault == Fault::LeavesParameters => key,
                     parameters => format!("{key}?{parameters}"),
                 };
-                let (queryable, key) = (text("queryable"), text(&key));
-                let (handle, of) = ([self.handle], [reached]);
                 let body = held.filter(|_| self.fault != Fault::GivesNoBody);
                 // What follows the encoding, which has no schema.
                 let body = body.map_or(Vec::new(), |body| {
                     [text("payload"), bytes_of(read_number(&body).1)].concat()
                 });
-                let fields = 3 + u8::from(!body.is_empty());
-                let record: [&[u8]; 8] = [
-                    &[0xa0 | fields],
-                    &query,
-                    &handle,
-                    &body,
-                    &selector,
-                    &key,
-                    &queryable,
-                    &of,
-                ];
-                self.indicates(now, "QUERY", &record);
+                for queryable in reached {
+                    self.handle += 1;
+                    self.queries.push(Query {
+                        handle: self.handle,
+                        queryable,
+                        request: message[1],
+                        ended: false,
+                    });
+                    self.gives_query(now, queryable, &key, &body);
+                }
             }
             RESPONSE if self.fault == Fault::GivesNothing => {}
             RESPONSE => self.takes_response(message, now),
@@ -2278,6 +2371,7 @@ impl Implementation {
         };
         let first: &[u8] = match self.fault {
             Fault::OpensPastLast => &[self.numbered[DATA] | 0x80, 1],
+            Fault::OpensPastShort => &[0x80, 0x80, 1],
             _ => &[self.numbered[DATA]],
         };
         self.puts(now, &[open, first, &[COOKIE as u8], &cookie].concat());

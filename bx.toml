@@ -514,24 +514,6 @@ install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
 needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py", "cc_manifest.py --pinned", "cc_manifest.py --digest --pinned"]
 
-# THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
-# --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
-# not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
-# files it reads (bx RFC 0020), and a machine's own interpreter is neither. The release is
-# python-build-standalone's `install_only` CPython, pinned by version, URL and digest in
-# `scripts/python-tool.json`, with the packages a selftest imports beyond the standard library
-# (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
-# fetches, admits and installs both, by its own fetch and admission. A unit's
-# command line holds `python_selftest_determinism --member`, which `needed_by` names.
-[platform.linux.tools.python3]
-version_file    = "scripts/python-tool.json"
-version_pattern = '^  "python": \{"version": "([0-9.]+)"'
-path            = "~/.local/python/{version}/bin/python3"
-prefix_link     = "~/.local/python/{version}"
-install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
-install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
-needed_by       = ["python_selftest_determinism --member"]
-
 # THE IMAGE THIS TREE'S BUILDS RUN IN (bx RFC 0034, 4.1; docs/build-image.md). The lock is the
 # tree's file and its line for `select` is the image; a lock with no such line, as now, is no
 # image, and what names it runs on the machine and says why. The recipe is
@@ -1838,7 +1820,6 @@ inputs = [
     "tools/wz-verify/Cargo.toml",
     "tools/wz-verify/Cargo.lock",
     "tools/wz-verify/wz-home-path/Cargo.toml",
-    "tools/wz-verify/wz-plan/Cargo.toml",
     "tools/wz-verify/wz-verify/Cargo.toml",
     "rust-toolchain.toml",
     ".cargo/**",

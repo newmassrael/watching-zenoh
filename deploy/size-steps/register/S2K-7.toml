@@ -1,0 +1,19 @@
+title = "a query's calls are made in the frame its parts lie in"
+design = "docs/size/steps/session2-stack.md"
+section = "9.32"
+status = "branch"
+branch = "s2k7-1227"
+change = "Ifde86b566bb59dc103874d25098ab3e9fb687de2"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the frames of the chain that answers a query in its callback, 4,168 bytes in the
+# one-thread profile at b735396b24e. The loop of calls stands twice in a build with subscribers
+# and queryables: the images' growth is read against the arm of the hand-out this deletes.
+deletes = [
+    "the frame of call_pinned under a queryable's callback",
+    "Walk::Query, its arm in the hand-out and the far end's node beside it",
+    "the route laid beside the C query object that holds it",
+]
+adds = ["Session::make_calls", "Session::pin_query", "Session::call_queryables"]
+after = ["S2K-6"]

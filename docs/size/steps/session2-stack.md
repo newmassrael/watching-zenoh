@@ -1675,3 +1675,23 @@ stood in three of them.
   step of the declaration's own accounts for).
 
 Target: the three answering bodies 1,184 to 890 (estimated).
+
+### 9.32 S2K-7: a query's calls are made in the frame its parts lie in
+
+Between the read of a query and its callback stand `request_in` 336 bytes, `call_pinned` 176 and
+`run_peer_queryable` 336 (measured at 065e639af00). `call_pinned` is the hand-out of every kind of
+record, and what it keeps for a query is the loop's own state: the walk is an enum the caller fills
+from what it already holds, the far end's node a second time with it.
+
+- The loop that makes the calls one pin began is one source, `Session::make_calls`, given how a row
+  is told and how the walk is taken up again. `call_pinned` makes a sample's, a token's and a
+  verdict's calls by it, and `call_queryables` a query's, in the frame of `request_in`.
+- `Walk::Query` is gone with its arm in the hand-out and its two places in `request_in`. The pin
+  stays one body (`pin_reach`), of a record's fan and of a query's reach.
+- `run_peer_queryable` is left to the compiler: a build whose queries are its peers' alone has one
+  call of it.
+- The C query object's route is made in the frame that writes the object, which is given back before
+  the callback is called.
+
+The loop is compiled twice where a build has both subscribers and queryables. Target: the three
+frames 848 to about 580 (estimated).
