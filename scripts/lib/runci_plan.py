@@ -1260,7 +1260,7 @@ def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], Non
     return child.returncode
 
 
-#: What bx keeps of a line, in characters (its `REASON_WIDTH`).
+#: What bx keeps of a unit's last line, in characters.
 LINE_MOST = 240
 
 

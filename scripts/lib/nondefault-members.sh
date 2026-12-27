@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# The workspace members that have a feature their default build leaves off, and the set each is
-# built in to reach that code. The census of the tests only a feature build reaches
+# R2133 (no register item) -- the workspace members that have a feature their default build leaves
+# off, and the set each is built in to reach that code. The census of the tests only a feature build reaches
 # (`nondefault-tests-census.sh`) lists the tests of these.
 #
 # It builds nothing. Whether that code compiles, and lints clean, is Layer C1bf's verdict: it
