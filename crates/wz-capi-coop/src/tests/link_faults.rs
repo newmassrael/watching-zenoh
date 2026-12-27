@@ -17,8 +17,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, DialCount, HandedSession, IpEngine, Sim, SESSION_HOST};
-use super::{client_config, config_zid};
+use super::sim::{each_seed, DialCount, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+use super::{client_config, config_zid, CatchAll};
 use crate::CoopConfig;
 
 /// Where the listener takes its peers.
@@ -292,6 +292,57 @@ fn a_length_past_a_batch_ends_a_dialled_link_at_once_with_its_close() {
             sim.turns_until("the listener to hear the put after the length", || {
                 heard_of(&heard) == [b"after"]
             });
+        }
+    });
+}
+
+/// Under the `reliable-gap-reconnect` that ends a link at every jump, a client whose peer declares
+/// still ends the link at a jump behind an old frame, and dials it again: the peer's first frame
+/// has been, though it was dropped. The CONTROLs are the old frame alone and the jump alone, which
+/// is the peer's first frame, numbered from where its own sending stood: each keeps the link.
+/// Turned red by an old frame that leaves the next one passing for the first
+/// (`drive::refuse_frame`).
+#[test]
+fn a_jump_behind_an_old_frame_ends_the_link_of_a_peer_that_declares_still() {
+    use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+    use wz_session_core::policy::ReliableGapReconnect;
+    const FRAME: u8 = T_MID_FRAME | FLAG_T_FRAME_R;
+    // The peer's Open announces 0: the number before it, and one that leaves it out.
+    const OLD: &[u8] = &[5, 0, FRAME, 0xff, 0xff, 0xff, 0x7f];
+    const JUMP: &[u8] = &[2, 0, FRAME, 1];
+    each_seed(|seed| {
+        for (frames, dials) in [(&[OLD][..], 1), (&[JUMP], 1), (&[OLD, JUMP], 2)] {
+            let sim = Sim::new(seed);
+            let _peer =
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xa1, WhatAmI::Peer, CatchAll::None);
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_reliable_gap_reconnect(ReliableGapReconnect::Always)
+                .expect("a test build carries every value");
+            let client = sim.open_handed_under(DIALLER_HOST, config, policy);
+            sim.turns_until("the client's link to come up", || client.faces_up() == 1);
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(DIALLER_HOST, STAND_IN_AT)
+                .expect("the client dialled the peer");
+            for frame in frames {
+                sim.write_into(at, frame);
+                sim.turns_to_rest();
+            }
+            assert_eq!(
+                sim.dialled(DIALLER_HOST, STAND_IN_AT).begun,
+                dials,
+                "seed {seed:#x}: {} frames, the first {:?}",
+                frames.len(),
+                frames[0]
+            );
         }
     });
 }
