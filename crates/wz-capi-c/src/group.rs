@@ -539,19 +539,6 @@ macro_rules! closure_doors {
                 }
             }
 
-            /// Adopt the fields of a moved closure, gravestoning the slot, so
-            /// the returned value owns the `drop(context)`.
-            ///
-            /// # Safety
-            /// `moved` must be a valid, writable moved closure.
-            unsafe fn adopt(moved: *mut $moved) -> FfiClosure<$callback> {
-                // SAFETY: the caller's contract.
-                let owned = unsafe { &mut (*moved)._this };
-                let adopted = FfiClosure::new(owned.context, owned.call, owned.drop);
-                *owned = Self::null_value();
-                adopted
-            }
-
             /// The C constructor's body.
             ///
             /// # Safety
@@ -622,12 +609,12 @@ macro_rules! closure_doors {
                 // SAFETY: the caller's contract; dropping the adopted value runs the C
                 // `drop(context)`.
                 unsafe {
-                    crate::abi::retire(this_, |v| drop(FfiClosure::new(v.context, v.call, v.drop)))
+                    crate::abi::retire(this_, |v| drop(FfiClosure::<$callback>::from(v)))
                 };
             }
         }
 
-        crate::abi::owned_type!(closure $owned, $moved);
+        crate::abi::owned_type!(closure $owned, $moved, $callback);
     };
 }
 
@@ -1134,11 +1121,11 @@ pub unsafe extern "C" fn wz_capi_c_group_view(
     callback: *mut wz_capi_c_moved_closure_member_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract; consumed on every path from here.
-        let closure = unsafe { wz_capi_c_owned_closure_member_t::adopt(callback) };
+        let taken = unsafe { FfiClosure::<wz_capi_c_closure_member_callback_t>::take(callback) };
+        let Some(closure) = taken else {
+            return Z_ENULL;
+        };
         // SAFETY: the caller's contract.
         let Some(group) = (unsafe { group_state(this_) }) else {
             return Z_ENULL;
@@ -1212,12 +1199,10 @@ pub unsafe extern "C" fn wz_capi_c_group_subscribe(
     callback: *mut wz_capi_c_moved_closure_group_event_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract; consumed on every path from here.
-        let closure: CEventClosure =
-            unsafe { wz_capi_c_owned_closure_group_event_t::adopt(callback) };
+        let Some(closure) = (unsafe { CEventClosure::take(callback) }) else {
+            return Z_ENULL;
+        };
         // SAFETY: the caller's contract.
         let Some(group) = (unsafe { group_state(this_) }) else {
             return Z_ENULL;
