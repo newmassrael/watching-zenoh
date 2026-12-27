@@ -10252,6 +10252,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8270": {
+      "decision_summary": "A table given back empties its head once\n\nA table that gives its rows back wrote its head again after each row, so that the count of the rows left was read from it, and emptied it before the next item's drop. The rows left are now counted beside the head, which names no row from the start to the end. The four images of the steps before it, measured as they landed, are recorded as what the replacement owes.",
+      "changes_bullets": [
+        "RawRows::clear takes the head once and counts the rows left apart; a drop that panics finds the table empty and leaks the rows after it, as before",
+        "docs/size/steps/decl-receive.md names the bodies that grew in the landed steps DRX-55 to DRX-59 and their bytes: 96, 608, 704 and 672 in the four images"
+      ],
+      "verification_bullets": [
+        "On 04e731b72a: cargo test -p wz-session-core --lib by row_pool, id_map, alias_absorb, slot_observer and peer_row, 118 passed with all features and 70 with tx-lend-only alone; cargo clippy -p wz-session-core --all-targets in the default form and with all features, 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The bytes this step gives back are estimated at 150 to 350 in an image with a peer's tables, not measured",
+        "The unlink of a row found and taken in one body is still written into it, 456 bytes of it apart"
+      ]
     }
   },
   "inventory_entries": {
