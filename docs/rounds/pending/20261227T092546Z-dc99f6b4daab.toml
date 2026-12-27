@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A step of a link's walk holds what it reads in its own frame, and one body walks and serves a face (one-read step 5i2).
+
+Step 5i made a take one unit and left the unit held, the marks of a record and the receive's pointers in the caller's frame, written and read back for each unit. The step takes the receive and gives it back where it ends at a record alone.
+
+A session that reads one unit a call comes to each of its links in turn.
+
+A read of one unit began at the first link every time, so a first link that never ran dry kept every later link's input unread for as long as it sent. The next read of one unit begins past the link the last one read.
+'''
+changes = '''
+- wz-session-core walk.rs: WalkBeside::step owns the receive while it walks, the bound of a run is computed once a run, and serve_rx and through_rx are deleted into run_rx. wz-runtime-coop session_drive.rs: one place tells the link of a unit read. wz-capi-coop direct.rs: Session::walk_link holds the hand and the loop. Design note one-read.md 5i2, register row one-read-5i2.
+- wz-capi-coop deliveries.rs, direct.rs, app_step.rs: the one-thread session keeps which link its last read of one unit ended at (OneThreadDeliveries::past, in bytes the record left unused) and the pump begins past it. A build with threads, and a read of no unit bound, begin where they did.
+'''
+verification = '''
+- wz-session-core face_read and group_step 28 passed, wz-runtime-coop session_drive 37 passed, wz-capi-coop 439 passed with threads, 83 with one thread, 154 with one lock. Clippy of wz-capi-coop in four forms: 0. The instructions and the images are not measured yet.
+- wz-capi-coop app_step reads_of_one_unit_come_to_every_link_beside_one_that_never_runs_dry: failed before the change (the second link had 0 of its 2 messages), passes after it. One-thread form: 83 passed.
+'''
+carry = '''
+- The session is still asked after each unit whether it stands, so nothing behind the peer's Close is read. A unit that reads the Close could end its run instead; that is a later step.
+- A build with threads keeps its order of links: its reads carry no bound of one unit.
+'''

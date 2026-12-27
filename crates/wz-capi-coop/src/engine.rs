@@ -27590,7 +27590,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `if (curr_peer == NULL) {`). A read that found the reader's seat taken took none. A
     /// `single` read takes one unit of input and leaves what came behind it to the next, and takes
-    /// the first such unit in the order of the face table's rows.
+    /// the first such unit in the order of the face table's rows from a row on, one further at each
+    /// (`Self::pass_past`).
     #[cfg(not(feature = "threads"))]
     pub fn read_took(&self, single: bool) -> Result<ReadTook, SessionClosed> {
         // A session its steps open is read before it has either: the read is one of them.
