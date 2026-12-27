@@ -144,7 +144,8 @@ typedef struct zext_session_step_report_t {
  * with Z_OK and no further than its struct_size: set struct_size first, e.g.
  * zext_session_step_report_t r = {.struct_size = sizeof r};.
  *
- * Z_OK once the step ran; ZEXT_ERR_SESSION_CLOSED for a closed session;
+ * Z_OK once the step ran; ZEXT_ERR_SESSION_CLOSED for a closed session, or why
+ * its links did not come up (link-activation at-first-run);
  * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread of
  * its own; ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose
  * struct_size is short of the struct, the session not stepped then.
@@ -371,8 +372,8 @@ zext_session_task_arm(const z_loaned_session_t *session, size_t index);
  * (link-activation at-first-run) has them opened by its run, on this thread.
  * Z_OK once the run ended, also for a task stopped before its run began;
  * Z_EINVAL for a task not armed or run already; ZEXT_ERR_SESSION_CLOSED for a
- * session closed before the run began, or whose links did not come up, which
- * closes it. */
+ * session closed before the run began; the code z_open would have answered for
+ * one whose links did not come up, which closes it. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_run(const z_loaned_session_t *session, size_t index);
 
@@ -751,7 +752,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * is answered by nobody, its closure dropped before it returns; and a batch
  * call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where
  * the links do not come up the session is closed: z_session_is_closed answers
- * true, a step ZEXT_ERR_SESSION_CLOSED, and zext_session_get_state why. */
+ * true, and the step that found it, as each after it, the code z_open would
+ * have answered, which zext_session_get_state tells too. */
 
 /* ================================================ where a session is in its life
  *

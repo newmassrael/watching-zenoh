@@ -7427,10 +7427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>(),
             ));
-            // What a step or a send reads of the words ends in two lines.
-            const {
-                assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
-            }
+            const { Session::<L, C, Abi>::WORDS_HELD };
             FaceRead::write_at(
                 addr_of_mut!((*read.as_ptr()).0),
                 |rx| {
@@ -10847,6 +10844,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *at = self.door();
         at.is_quiet()
     }
+
+    /// What a build of this engine must hold of its own layout, read as one constant. A check of a
+    /// crate (`cargo check`) evaluates no constant of a type and none written inline in a function: it
+    /// passes where one of them fails, and the build that makes the engine's code is the first to say
+    /// so. A free constant it does evaluate, so the crate that names the engine's types names this in
+    /// one, and an assertion of this engine over its own types is named here beside the use it guards.
+    pub const BUILD_HOLDS: () = {
+        let () = Self::WORDS_HELD;
+        let () = Self::CALL_HELD;
+        let _places = Self::PLACE_ROWS;
+        let _app = super::RegistryRegion::<super::FaceRec<C, L, Abi>, Abi>::APP_LAID_ROOM;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let _step = Self::STEP_WORDS;
+        #[cfg(wz_face_spans)]
+        let _row = Self::FACE_ROW_BYTES;
+        #[cfg(all(feature = "host-pages", wz_face_spans))]
+        let () = Self::OPEN_ROWS_HELD;
+    };
+
+    /// What a step or a send reads of a face's words ends in two lines.
+    const WORDS_HELD: () = assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
 
     /// The bytes of the session's fields a step that finds nothing reads ([`Self::door`]),
     /// from the faces' table to the clock: laid beside each other past the state, so they lie in two

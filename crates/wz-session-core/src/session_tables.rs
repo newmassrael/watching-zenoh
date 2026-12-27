@@ -5251,8 +5251,10 @@ fn includes(superset: &str, subset: &str) -> bool {
 /// ([`SessionTables::write_row`]).
 enum RowWrite<'a, F: RowCallbacks> {
     /// An entity's, in the one table of entities: its facts, its links and its callback, whose kind
-    /// is the row's; and where a refusal leaves what the caller lets go of where it holds no lock.
+    /// is the row's and is stated beside it by who knows it, so the row is written without asking the
+    /// callback; and where a refusal leaves what the caller lets go of where it holds no lock.
     Listener(
+        ListenerKind,
         RowFacts,
         RowLinks,
         ListenerCallback<F>,
@@ -5269,7 +5271,7 @@ impl<F: RowCallbacks> RowWrite<'_, F> {
     #[cold]
     #[inline(never)]
     fn leave(self) {
-        if let Self::Listener(_, _, callback, left) = self {
+        if let Self::Listener(.., callback, left) = self {
             *left = Some(TakenRow::of_listener(callback));
         }
     }
@@ -6916,8 +6918,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         what: RowWrite<'_, F>,
     ) -> Result<Declared<()>, RegisterError> {
         let (quota, bound, spends) = match &what {
-            RowWrite::Listener(stated, _, callback, _) => {
-                let kind = callback.kind();
+            RowWrite::Listener(kind, stated, _, callback, _) => {
+                let kind = *kind;
+                debug_assert_eq!(kind, callback.kind(), "a row's kind is its callback's");
                 // A listener is named on no wire, so it spends none of the bounded ids.
                 let spends = kind != ListenerKind::Matching;
                 let quota = Quota::of_entity(kind, stated.history);
@@ -6949,10 +6952,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let AdmittedKey { id, lent, .. } = admitted;
         match what {
-            RowWrite::Listener(stated, links, mut callback, _) => {
+            RowWrite::Listener(kind, stated, links, mut callback, _) => {
                 // SAFETY: an entity's slot is one of the one table of entities.
                 let vacant = unsafe { vacant.retyped::<kind::Subscriber, Subscriber<F, P>>() };
-                let kind = callback.kind();
                 callback.numbered(id);
                 let (handle, row) = vacant.insert(SubscriberRow {
                     id,
@@ -7126,7 +7128,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: ListenerCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<TakenRow<F>>> {
         let mut left = None;
-        let row = RowWrite::Listener(stated, links, callback, &mut left);
+        let row = RowWrite::Listener(callback.kind(), stated, links, callback, &mut left);
         self.write_row(key, form, row)
             .map(Declared::retag)
             .map_err(|why| Refused::new(why, left.unwrap_or(TakenRow::Token)))
@@ -7922,7 +7924,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let declared = self.write_row(
             "",
             KeyForm::default(),
-            RowWrite::Listener(facts, RowLinks::ANY, Listener::Matching(row), left),
+            RowWrite::Listener(
+                ListenerKind::Matching,
+                facts,
+                RowLinks::ANY,
+                Listener::Matching(row),
+                left,
+            ),
         )?;
         if let Some(row) = self.kept_write_filter_mut(filter) {
             row.listeners = row.listeners.saturating_add(1);
