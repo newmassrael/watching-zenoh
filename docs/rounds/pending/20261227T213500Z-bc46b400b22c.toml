@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a landing waits to see compiled now holds the builds eight compile breaks of 2026-12-27 and a ninth on its way to main went past. Before a landing: the library that ships is compiled with the features of each release profile, the one with threads and the one without, instead of its default features, which turn on none of the packages' doors (57 features of the interface where a release profile resolves to 122 or 126; the ninth break stood under config-document, shared-key-ids and os-host together, of which the default holds the last alone); the session core's library is compiled with every feature but the one that widens what a send place may weigh, beside the build with every feature, where that bound hides a state too large; and the package that must answer each case of the capture crate's findings is compiled where that crate changed. The lists of features are derived from the profiles (`forms pico-shipped`) and no hand writes them. After a landing, first of the turn: the engine under the C interface in its own default features and in few. An item the queue judges alone, before it joins a batch and whose pass lands nothing, is asked for no build: the batch that lands it is, and where a build fails there the queue asks that one by name of each item. What it costs: an item that does not compile is no longer found before its batch and turns it red once. A day comes to about 219 core-minutes by the counts of 2026-12-27 (104 batches), of the 240 these builds are given; the judgments of a suspected item, asked for all, are not in that sum. Without the queue's word for a judgment alone each of those would be asked for all too, some 500 at most, so this lands after the release of bx that says it. Not here: the profiles a deployment keeps outside this repository, whose package asks for them itself. It takes in the branch that first compiled the shipped library before a landing (land-ships).
+'''
+changes = '''
+- scripts/lib/land_compiles.py: the builds of the release profiles (units `compile:wz-capi-pico-lib.<profile>`), the core without what raises a bound (`less-detail`), the reader of the capture crate's cases, the two builds of the engine asked first after a landing, and no build for an item judged alone.
+- scripts/lib/wz_config.py, scripts/lib/lane_forms_derived.toml: the derived set `pico-shipped`, one row for each release profile.
+- scripts/lib/postsubmit_forms.py: the turn after a landing asks the engine's two builds first.
+- bx.toml, .githooks/pre-push, docs/agent-reference.md: the words that say what is compiled.
+'''
+verification = '''
+- cargo check through bx on the merged tip: the library in each of the two release profiles, wz-capi-coop in its default features and in std with transport-stats, wz-session-core with every feature but link-loss-detail: pass. wz-analyze in its default features passed on the branch before the merge.
+- selftests of the modules changed: land_compiles (80 cases), postsubmit_forms (368 cases), wz_config (1117 arms): pass.
+- the static gates of scripts/lib and the four of tools/wz-verify a lane runs itself, and the landing's own checks (land_preflight.py --tip): exit 0.
+- not run: the integrator's own call with BX_LAND_JUDGING set, which the queue does not say until its next release; the lanes after the landing.
+'''
+carry = '''
+- None.
+'''
