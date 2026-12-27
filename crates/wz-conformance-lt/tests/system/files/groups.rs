@@ -208,6 +208,40 @@ fn a_hold_of_a_group_is_a_fault() {
     assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
 }
 
+/// Each message to a group is a datagram: the first of a join is a fault and is not sent, and the
+/// next one is sent as ever.
+#[test]
+fn a_join_of_messages_to_a_group_is_a_fault() {
+    struct Join;
+    let implementation = Implementation::new();
+    let mut adapter = LiveAdapter::new(environment(None));
+    let control = AdapterControl {
+        port: "ac".to_string(),
+        link_closed: |_| panic!("nobody ends a group"),
+        asked_of: |message| message.value_as::<Join>().map(|_| Asked::Join(1)),
+    };
+    let end = LinkEnd::Group(implementation.group());
+    adapter
+        .link("link", end, "Batch", Some(control))
+        .expect("the group is joined");
+    let join = Message::new("ac.join", Join, "AcJoin", |_| Value::Null);
+    adapter.send("ac", &Crossing::Value(join), 0);
+    adapter.send("link", &octets("Batch", &[1]), 0);
+    let refused = Fault::Unsent {
+        port: "link".to_string(),
+        why: Unsent::GroupJoined,
+    };
+    assert_eq!(
+        refused.to_string(),
+        "system port link: a join of messages to a multicast group"
+    );
+    assert_eq!(*adapter.faults().lock().unwrap(), [refused.clone()]);
+    adapter.send("link", &octets("Batch", &[2]), 0);
+    let faults = adapter.faults();
+    drop(adapter);
+    assert_eq!(*faults.lock().unwrap(), [refused]);
+}
+
 /// Nobody ends a group: the ask is a fault, and the link stands.
 #[test]
 fn an_end_of_a_group_is_a_fault() {

@@ -324,6 +324,9 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
             | Unsent::GroupHeld
             | Unsent::AfterOwnEnd
             | Unsent::GroupEnded
+            | Unsent::Joining
+            | Unsent::JoinOfOne
+            | Unsent::GroupJoined
             | Unsent::Refused(
                 WriteRefused::FirstWriteEmpty
                 | WriteRefused::SecondWriteEmpty { .. }
@@ -680,6 +683,9 @@ mod tests {
             (on("ac", Unsent::Unknown("X".into())), true, Some(At::Suite)),
             (on("ac", Unsent::GroupHeld), true, Some(At::Suite)),
             (on("ac", Unsent::GroupEnded), true, Some(At::Suite)),
+            (on("link", Unsent::Joining), true, Some(At::Suite)),
+            (on("ac", Unsent::JoinOfOne), true, Some(At::Suite)),
+            (on("link", Unsent::GroupJoined), true, Some(At::Suite)),
             (on("link", Unsent::AfterOwnEnd), true, Some(At::Suite)),
             (on("x", Unsent::NotHeld), true, Some(At::Suite)),
             (

@@ -19,7 +19,7 @@ use wz_conformance_lt::adapter::{AdapterControl, Asked, Environment, LinkEnd, Li
 use wz_conformance_lt::cancel::Cancel;
 use wz_conformance_lt::fault::{Ended, Fault, HostError, Opening, Unmade, Unsent};
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent, BESIDE_ITS_OCTETS};
+use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent, Split, BESIDE_ITS_OCTETS};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
@@ -483,4 +483,93 @@ fn a_control_port_ends_its_link() {
             (Direction::FromImplementation, came[2..].to_vec()),
         ]
     );
+}
+
+/// What a component joins reaches the implementation in one write, which each of its messages names,
+/// and the next one leaves on its own again.
+#[test]
+fn a_control_port_joins_messages_into_one_write() {
+    let (listener, address) = listening();
+    let kept = Arc::new(Kept::default());
+    let mut adapter = LiveAdapter::new(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
+    let end = LinkEnd::Dial {
+        to: address,
+        from: None,
+    };
+    adapter
+        .link("link", end, "StreamBatch", control())
+        .expect("the link");
+    let sent = [batch(&[1]), batch(&[2, 3]), batch(&[4]), batch(&[5])];
+    adapter.send("ac", &asks(Asked::Join(2)), 0);
+    adapter.send("link", &octets("StreamBatch", &sent[0]), 0);
+    let (mut peer, _) = listener.accept().expect("the dial");
+    adapter.send("link", &octets("StreamBatch", &sent[1]), 0);
+    assert_eq!(kept.told(), [], "written before the last of them came");
+    for message in &sent[2..] {
+        adapter.send("link", &octets("StreamBatch", message), 0);
+    }
+    let writes = [sent[..3].concat(), sent[3].clone()];
+    let told = writes
+        .clone()
+        .map(|write| (Direction::ToImplementation, write));
+    assert_eq!(kept.told(), told);
+    let crossed = adapter.crossings().lock().unwrap().clone();
+    let named = crossed.iter().filter_map(|crossed| crossed.octets.as_ref());
+    let named: Vec<(u64, u64)> = named.map(|span| (span.first, span.last)).collect();
+    assert_eq!(named, [(0, 0), (0, 0), (0, 0), (1, 1)]);
+    let faults = adapter.faults();
+    drop(adapter);
+    assert_eq!(rest(&mut peer), writes.concat());
+    assert_eq!(*faults.lock().unwrap(), []);
+}
+
+/// A join of one message is a fault. While a message waits for others, a component may ask for
+/// nothing that would lose it, and a run that ends then has not written it, which is a fault too
+/// unless the run was cancelled.
+#[test]
+fn messages_that_wait_for_a_write_are_not_lost_unsaid() {
+    let split = Split {
+        first_octets: 1,
+        gap: Duration::ZERO,
+    };
+    for cancels in [false, true] {
+        let (listener, address) = listening();
+        let cancel = Cancel::default();
+        let mut placed = environment(None);
+        placed.cancel = cancel.clone();
+        let mut adapter = LiveAdapter::new(placed);
+        let end = LinkEnd::Dial {
+            to: address,
+            from: None,
+        };
+        adapter
+            .link("link", end, "StreamBatch", control())
+            .expect("the link");
+        let said = |faults: &[Fault]| faults.iter().map(Fault::to_string).collect::<Vec<_>>();
+        let faults = adapter.faults();
+        adapter.send("ac", &asks(Asked::Join(0)), 0);
+        assert_eq!(
+            said(&faults.lock().unwrap()),
+            ["system port ac: a join of a message with none after it"]
+        );
+        // Nothing waits yet, so the last ask is what counts.
+        adapter.send("ac", &asks(Asked::Split(split)), 0);
+        adapter.send("ac", &asks(Asked::Join(1)), 0);
+        adapter.send("link", &octets("StreamBatch", &batch(&[1])), 0);
+        let (mut peer, _) = listener.accept().expect("the dial");
+        for asked in [Asked::Split(split), Asked::Join(1), Asked::Close] {
+            adapter.send("ac", &asks(asked), 0);
+        }
+        let waits =
+            |port: &str| format!("system port {port}: messages still wait to leave as one write");
+        assert_eq!(said(&faults.lock().unwrap()[1..]), vec![waits("ac"); 3]);
+        adapter.send("ac", &asks(Asked::Hold(false)), 0);
+        if cancels {
+            cancel.cancel();
+        }
+        drop(adapter);
+        let last = said(&faults.lock().unwrap()[4..]);
+        assert_eq!(last, vec![waits("link"); usize::from(!cancels)]);
+        assert_eq!(rest(&mut peer), []);
+    }
 }
