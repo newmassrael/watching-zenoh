@@ -1283,11 +1283,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(any(feature = "push", feature = "query"))]
     fn names_everywhere(&self, id: ExprId) -> bool;
 
-    /// Whether every face that is up and that `reach` takes a put to was told the key expression
-    /// declaration `declared` names, where it is told by match (`SessionTables::matched_at`): what
-    /// a put reads beside [`Self::names_everywhere`], as a face owes nothing of such a declaration
+    /// Whether every face that is up and that `reach` takes a put or a get to was told the key
+    /// expression declaration `declared` names, where it is told by match
+    /// (`SessionTables::matched_at`): what both read beside [`Self::names_everywhere`], as a face owes nothing of such a declaration
     /// its peer declared nothing for. Always where it is told on every link.
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", feature = "query"))]
     fn names_to(
         &self,
         declared: wz_session_core::session_tables::KeyexprRef,
@@ -2629,7 +2629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !tables.tells(row, super::FaceRec::told_face(place)) || tables.told_to(row).has(at)
     }
 
-    #[cfg(feature = "push")]
+    #[cfg(any(feature = "push", feature = "query"))]
     fn names_to(
         &self,
         declared: wz_session_core::session_tables::KeyexprRef,

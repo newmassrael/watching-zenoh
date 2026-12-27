@@ -770,12 +770,12 @@ fn a_group_is_told_a_key_once_with_the_first_link_that_matches() {
     });
 }
 
-/// A get that goes to every link names its key by its id to the link that was told it and whole to
-/// the other. Turned red by a get that reads whether a link owes the key and not whether it was told
-/// it (`Replays::names_on`).
+/// A get that goes to every link names its key whole while one of them was not told it, and by its
+/// id once each was. Turned red by a get that reads whether a link owes the key and not whether it
+/// was told it (`Replays::names_to`), or one that names a key told by match whole for good.
 #[cfg(feature = "query")]
 #[test]
-fn a_get_names_the_key_on_each_link_as_it_was_told() {
+fn a_get_names_the_key_by_its_id_once_each_link_was_told_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, to) = listening(&sim, policy_of(DeclaredKeyAnnounce::AtFirstMatch));
@@ -783,25 +783,36 @@ fn a_get_names_the_key_on_each_link_as_it_was_told() {
         let second = dials(&sim, &listener, to, 4, 2);
         let (_hold, id, wire) = held(&listener, "lab/x");
         declares(&sim, &listener, &first, 1, "lab/**");
-        let issued = listener.issue_get(
-            &wz_capi_port::GetOrder::plain(
-                "lab/x",
-                &wire,
-                wz_capi_port::GetOf::Query(super::get::remote_get().ask()),
-            ),
-            None,
-            wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
-        );
-        assert!(issued.is_ok());
-        sim.rest(&listener);
+        let asks = || {
+            let issued = listener.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "lab/x",
+                    &wire,
+                    wz_capi_port::GetOf::Query(super::get::remote_get().ask()),
+                ),
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            );
+            assert!(issued.is_ok());
+            sim.rest(&listener);
+        };
+        asks();
         let asked = |peer: &StandIn| {
             peer.seen(|s| {
                 assert_eq!(s.undeclared_requests, []);
                 s.request_wire.clone()
             })
         };
-        assert_eq!(asked(&first), [(id, None)]);
-        assert_eq!(asked(&second), [whole()]);
+        assert_eq!(
+            (asked(&first), asked(&second)),
+            (vec![whole()], vec![whole()])
+        );
+        declares(&sim, &listener, &second, 1, "lab/x");
+        asks();
+        let both = vec![whole(), (id, None)];
+        assert_eq!((asked(&first), asked(&second)), (both.clone(), both));
     });
 }
 

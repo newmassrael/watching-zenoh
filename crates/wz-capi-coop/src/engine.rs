@@ -10667,7 +10667,8 @@ struct GetSend<'a> {
     order: &'a wz_capi_port::GetOrder<'a>,
     /// The id and the rest the key goes by on every link, read under the get's first hold: as the
     /// ABI named it where the session may send it so ([`sent_wire`]) and every face was told the
-    /// declaration (`Replays::names_everywhere`), and whole otherwise, as a put's is.
+    /// declaration (`Replays::names_everywhere`, `Replays::names_to`), and whole otherwise, as a
+    /// put's is.
     named: core::cell::Cell<(ExprId, Option<&'a str>)>,
     /// The id every leg carries, written by the decision once the get's row is begun.
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
@@ -22852,7 +22853,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`declared-key-announce`), as does one a face was not told, to every face.
                 if let Some(wire) = sent_wire(tables(&core.app), wire) {
                     let named = abi_names(wire, keyexpr);
-                    if named.0 != 0 && core.names_everywhere(named.0) {
+                    if named.0 != 0
+                        && core.names_everywhere(named.0)
+                        && (!wz_session_core::session_tables::HOLDS_FOR_MATCH
+                            || core.names_to(wire.declared(), &reach))
+                    {
                         send.named.set(named);
                     }
                 }
