@@ -2580,6 +2580,127 @@ mod stalled_link {
         }
     }
 
+    /// A block-first publish of `payload` at `priority` on the stalled link's key: its answer, and
+    /// the session's clock it took.
+    #[cfg(wz_link_pipeline)]
+    fn block_first(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        priority: wz_session_core::qos::Priority,
+        payload: &'static [u8],
+    ) -> (Result<usize, FanoutError>, u64) {
+        let started = sim.clock().now_us();
+        let answer = publisher.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            payload,
+            &publish(CongestionControl::BlockFirst).with_priority(priority),
+        );
+        (answer, sim.clock().now_us() - started)
+    }
+
+    /// Block-first on a link with no room is zenoh's
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`):
+    /// one publish of a priority waits for the room, its caller answered at once; the next of that
+    /// priority waits `wait_before_drop` for the first to leave and is dropped, answered as sent,
+    /// the session kept; one of another priority has a place of its own and is answered at once.
+    /// Once the link has room the two that waited are heard, each once, and the dropped one is
+    /// not. The time is the session's clock, the world's. Turned red by a block-first publish sent
+    /// as a blocking one, by a place all priorities share, and by a second one that is kept.
+    #[cfg(wz_link_pipeline)]
+    #[test]
+    fn one_block_first_publish_a_priority_waits_and_the_next_is_dropped() {
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = stalling_publisher(&sim, 0xbf, zenohs());
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            for priority in [Priority::DEFAULT, Priority::Background] {
+                let filled = sender.publish_on_wire_all(
+                    "demo/stall",
+                    &WireKey::literal(),
+                    b"filled",
+                    &publish(CongestionControl::Drop).with_priority(priority),
+                );
+                assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
+            }
+
+            let (first, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"first");
+            assert!(first.is_ok(), "{first:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "its caller waits for nothing (seed {seed:#x})");
+            let (next, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"next");
+            assert!(next.is_ok(), "{next:?} (seed {seed:#x})");
+            assert_eq!(
+                took_us, DROP_WAIT_US,
+                "and is dropped then (seed {seed:#x})"
+            );
+            let (other, took_us) = block_first(&sim, &sender, Priority::Background, b"other");
+            assert!(other.is_ok(), "{other:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "a place of its own (seed {seed:#x})");
+
+            assert!(rested_with_room(&sim, &sender), "kept (seed {seed:#x})");
+            let heard = |payload: &[u8]| {
+                peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, heard)| heard.as_slice() == payload)
+                        .count()
+                })
+            };
+            assert_eq!(
+                [&b"first"[..], b"next", b"other"].map(heard),
+                [1, 0, 1],
+                "what waited left and what was dropped did not (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// The block-first publish that waits is a blocking one but for its caller, who has gone on:
+    /// one that finds no room for `wait_before_close` closes the session, as zenoh's background
+    /// push does, and no sooner. Turned red by one dropped when its wait is spent, and by one that
+    /// waits for ever.
+    #[cfg(wz_link_pipeline)]
+    #[test]
+    fn a_block_first_publish_that_waits_out_its_wait_closes_the_session() {
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = stalling_publisher(&sim, 0xbe, zenohs());
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            let filled = sender.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"filled",
+                &publish(CongestionControl::Drop),
+            );
+            assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
+
+            let (first, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"first");
+            assert!(first.is_ok(), "{first:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "its caller waits for nothing (seed {seed:#x})");
+            assert!(
+                !SessionDrive::is_closed(&*sender),
+                "nor closes anything (seed {seed:#x})"
+            );
+            sim.advance_ms(CLOSE_WAIT_US / 1_000 - 1);
+            for _ in 0..4 {
+                let _ = SessionDrive::step_once(&*sender, 0);
+            }
+            assert!(
+                !SessionDrive::is_closed(&*sender),
+                "a millisecond before its wait is out (seed {seed:#x})"
+            );
+            sim.advance_ms(1);
+            sim.steps_until_closed(&sender, "the session to close after the wait");
+        });
+    }
+
     /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
     fn subscribe(
         sender: &EngineHold<IpEngine>,
