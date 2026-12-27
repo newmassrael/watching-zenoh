@@ -533,10 +533,8 @@ const _: () = {
     assert!(mem::align_of::<z_owned_slice_t>() == mem::align_of::<z_owned_bytes_t>());
     assert!(mem::offset_of!(z_owned_slice_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
     // An empty slice's mark lies past every word of the payload a slice holds.
-    assert!(
-        mem::offset_of!(z_owned_slice_t, _pad) + EMPTY_MARK_AT * mem::size_of::<*mut c_void>()
-            >= mem::size_of::<ByteBuf>()
-    );
+    assert!(mem::offset_of!(z_owned_slice_t, _pad) == mem::size_of::<*mut c_void>());
+    assert!(mem::size_of::<ByteBuf>() <= mem::size_of::<[*mut c_void; 1 + EMPTY_MARK_AT]>());
     assert!(mem::size_of::<z_owned_string_t>() == mem::size_of::<z_owned_bytes_t>());
     assert!(mem::align_of::<z_owned_string_t>() == mem::align_of::<z_owned_bytes_t>());
     assert!(mem::offset_of!(z_owned_string_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
