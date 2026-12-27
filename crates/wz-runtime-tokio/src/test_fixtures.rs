@@ -187,7 +187,9 @@ pub(crate) fn recording_driver_over(
 /// ([`SessionLinkActions::enter_established`]) as a session that completed its
 /// handshake stands, so a data send leaves. Returns both
 /// handles so a caller can drive a signature-stable emit method and then
-/// assert on the emitted frames (count / bytes).
+/// assert on the emitted frames (count / bytes). A form with `codec-push` always holds a test
+/// that takes it (`session::probe_tests`); in one without, which other test does is the form's.
+#[cfg_attr(not(feature = "codec-push"), allow(dead_code))]
 pub(crate) fn recording_actions() -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     recording_actions_with_params(fixture_session_init_params())
 }
@@ -197,7 +199,9 @@ pub(crate) fn recording_actions() -> (Arc<SessionLinkActions>, Arc<RecordingLink
 /// specific field — typically `initial_sn`, which seeds
 /// `next_outbound_frame_sn` and therefore the SN byte of every emitted
 /// Frame. Build the params from [`fixture_session_init_params`] and
-/// override only the asserted field so the rest stays on the SSOT.
+/// override only the asserted field so the rest stays on the SSOT. Allowed unused as
+/// [`recording_actions`] is.
+#[cfg_attr(not(feature = "codec-push"), allow(dead_code))]
 pub(crate) fn recording_actions_with_params(
     params: SessionInitParams,
 ) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
@@ -222,7 +226,8 @@ pub(crate) fn handshaking_actions_with_params(
 /// as a session that completed its handshake stands: the one door every fixture here that sends
 /// data takes, since a session refuses a data send before establishment. A test that sets an
 /// offer the handshake settles first (QoS, lowlatency) builds its bundle and enters establishment
-/// after it instead.
+/// after it instead. Allowed unused as [`recording_actions`] is.
+#[cfg_attr(not(feature = "codec-push"), allow(dead_code))]
 pub(crate) fn established_actions(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     params: SessionInitParams,
