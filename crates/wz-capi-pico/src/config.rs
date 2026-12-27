@@ -498,6 +498,13 @@ mod entries {
             }
         }
 
+        /// Whether the process keeps a document with this table's place ([`Self::keep_document`]).
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        pub(crate) fn keeps_a_document(&self) -> bool {
+            KEPT_IN.load(Ordering::Relaxed) == core::ptr::from_ref(self).addr()
+        }
+
         /// What was kept of `document` with this table's place ([`Self::keep_document`]), by this
         /// config or one before it: `None` where the process keeps no document there, or another.
         #[cfg(feature = "config-document")]
@@ -505,7 +512,7 @@ mod entries {
             &self,
             document: &[u8],
         ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
-            if KEPT_IN.load(Ordering::Relaxed) != core::ptr::from_ref(self).addr() {
+            if !self.keeps_a_document() {
                 return None;
             }
             let room = self.text_read().get(KEPT_AT..)?;

@@ -162,6 +162,14 @@ impl StatedPolicies {
         if self.doors == Layered::NONE && !profiled {
             return Some(*self);
         }
+        self.document_past_doors(base)
+    }
+
+    /// [`Self::document_alone`] of a config a door of the caller stated a policy or a profile of.
+    // Out of line: a config is most often handed its document alone.
+    #[cold]
+    #[inline(never)]
+    fn document_past_doors(&self, base: &SessionPolicy) -> Option<Self> {
         if self.document.without(self.doors) != self.document {
             return None;
         }

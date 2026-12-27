@@ -753,12 +753,12 @@ impl KeyIds {
     #[must_use]
     pub fn named<T: Copy + Send + Sync + 'static>(
         self,
-        beside: Option<(T, impl Iterator<Item = usize>)>,
+        beside: Option<(&T, impl Iterator<Item = usize>)>,
     ) -> Self {
         match Making::again(self.0) {
             Ok(mut block) => {
                 if let Some((value, numbers)) = beside {
-                    block.keep_beside(&value, numbers);
+                    block.keep_beside(value, numbers);
                 }
                 Self(block.named())
             }
@@ -3952,7 +3952,7 @@ mod document_tests {
         let other = format!("{{dictionary:{LIST}}}");
         let ids = placed_of(&whole);
         assert!(!ids.is_of(whole.as_bytes()), "not named");
-        let kept = ids.named(Some(((7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
+        let kept = ids.named(Some((&(7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
         assert!(kept.is_of(whole.as_bytes()) && !kept.is_of(other.as_bytes()));
         let (value, numbers) = kept.beside::<(u8, u32)>().expect("kept");
         assert_eq!(value, (7, 40_000));
@@ -3978,7 +3978,7 @@ mod document_tests {
     fn a_dictionary_is_kept_with_its_document_as_it_is_first_named() {
         let whole = format!("{{ dictionary: {LIST} }}");
         let keeps = |ids: KeyIds, document: &str| {
-            let named = ids.named(Some((1u8, core::iter::empty())));
+            let named = ids.named(Some((&1u8, core::iter::empty())));
             assert_eq!(
                 named.beside::<u8>().is_some(),
                 named.is_of(document.as_bytes())
@@ -3995,7 +3995,7 @@ mod document_tests {
         let ids = placed_of(&wide);
         assert_eq!(ids.list(), Some(LIST), "the list alone");
         assert!(!keeps(ids, &wide), "wider than the place");
-        let filled = placed_of(&whole).named(Some((1u8, 0..PLACE)));
+        let filled = placed_of(&whole).named(Some((&1u8, 0..PLACE)));
         assert!(!filled.is_of(whole.as_bytes()), "refused, nothing is kept");
         assert!(filled.beside::<u8>().is_none());
         assert_eq!(filled.key_of(9), Some("lab/b/two"));
