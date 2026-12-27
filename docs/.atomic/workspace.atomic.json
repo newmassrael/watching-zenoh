@@ -9361,6 +9361,23 @@
         "63 tests are left in session_glue.rs: the lanes, the waits for room, the reconnect and the advertised sizes",
         "reset_for_reopen, replay_declarations, begin_paced_replay, declaration_cache_snapshot, install_send_deferral and install_block_first_handoff are called by the tokio engine alone and go with it"
       ]
+    },
+    "Round 8226": {
+      "decision_summary": "A build a landing waits for is given three cores\n\nThe build of wz-ap-demo took 330 seconds in one landing's judgment and decided how long it was. Compiled by\nitself with nothing kept, the same build is 38 seconds at three cores and 61 processor seconds.\n\nA unit of a plan is given the cores its line says, and one where it says none. No line of the builds a landing\nwaits for said any, so cargo compiled one crate at a time whatever the machine had free. Of 295 units of the\nlanding forms, which have the same runner and say no cores either, every one was given one.\n\nEach line now says three. That is what the widest of these builds holds: it never kept more than 2.4 cores busy,\nand one process, the session core's own compile, is half of its time.",
+      "changes_bullets": [
+        "scripts/lib/land_compiles.py: CORES, the parallelism each plan line says, and the case that holds it"
+      ],
+      "verification_bullets": [
+        "land_compiles.py --selftest: 58 cases, one of them that every build says its cores",
+        "the 14 static gates, the 4 gates of tools/wz-verify, the land preflight of the tip: pass",
+        "Not measured: no landing's judgment has run with the new line, so its seconds there are not known"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
