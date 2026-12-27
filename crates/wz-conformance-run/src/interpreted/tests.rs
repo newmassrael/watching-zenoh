@@ -362,6 +362,8 @@ faults! {
     RefusesCutMessage,
     /// It closes every link it accepts, at the InitSyn.
     RefusesLink,
+    /// It refuses a message that has a node id, as one with an extension it does not know.
+    RefusesNodeId,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It takes no member whose Join states no sizes.
@@ -2194,7 +2196,13 @@ impl Implementation {
                 _ => self.takes(past_oam(message), now),
             };
         }
-        if has_mandatory(message) {
+        const NODE_ID: u8 = 0x33;
+        const TARGET: u8 = 0x34;
+        let known: &[u8] = match self.fault {
+            Fault::RefusesNodeId => &[TARGET],
+            _ => &[NODE_ID, TARGET],
+        };
+        if has_mandatory(message, known) {
             match self.fault {
                 Fault::TakesMandatory => {}
                 Fault::SkipsRefused => return,
@@ -2583,13 +2591,14 @@ fn beside(bytes: &[u8]) -> Vec<u8> {
     [&[BESIDE, length], bytes].concat()
 }
 
-/// Whether the Push or the Request `message` has a mandatory extension of the message itself that
-/// nothing here knows: one other than the node id and the target.
-fn has_mandatory(message: &[u8]) -> bool {
+/// Whether the Push, the Request or the Declare `message` has a mandatory extension of the message
+/// itself other than those of the headers `known`.
+fn has_mandatory(message: &[u8], known: &[u8]) -> bool {
     const REQUEST: u8 = 0x1c;
     const PUSH: u8 = 0x1d;
     const MANDATORY: u8 = 0x10;
-    const KNOWN: [u8; 2] = [0x33, 0x34];
+    const DECLARE: u8 = 0x1e;
+    const OF_INTEREST: u8 = 0x20;
     let of = Plain {
         plain: Vec::new(),
         rest: message,
@@ -2598,12 +2607,13 @@ fn has_mandatory(message: &[u8]) -> bool {
         _ if message[0] & EXTENDED == 0 => return false,
         PUSH => of.past_key(1),
         REQUEST => of.past_key(of.past_number()),
+        DECLARE if message[0] & OF_INTEREST == 0 => 1,
         _ => return false,
     };
     let mut extensions = &message[at..];
     loop {
         let header = extensions[0] & !EXTENDED;
-        if header & MANDATORY != 0 && !KNOWN.contains(&header) {
+        if header & MANDATORY != 0 && !known.contains(&header) {
             return true;
         }
         if extensions[0] & EXTENDED == 0 {

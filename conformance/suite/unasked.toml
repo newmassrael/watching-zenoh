@@ -285,46 +285,6 @@ because = "unwritten"
 why = "The case that reads it left out, and sends a message without it, does so of a Push alone."
 
 [[unasked]]
-requirement = "B-NET-5"
-because = "unwritten"
-why = "No case sends or reads a timestamp."
-
-[[unasked]]
-requirement = "B-NET-6"
-because = "unwritten"
-why = "No case sends or reads a node id."
-
-[[unasked]]
-requirement = "B-PUSH-1"
-text = "timestamp 0x2, node id 0x3, timestamp stack 0x7 a byte sequence with M = 0"
-because = "unwritten"
-why = "No case sends or reads one of them."
-
-[[unasked]]
-requirement = "B-REQ-1"
-text = "QoS 0x1, timestamp 0x2, node id 0x3"
-because = "unwritten"
-why = "No case sends or reads one of them."
-
-[[unasked]]
-requirement = "B-REQ-1"
-text = "budget id 0x5 a 64-bit integer"
-because = "unwritten"
-why = "No case sends or reads one."
-
-[[unasked]]
-requirement = "B-REQ-1"
-text = "timestamp stack 0x7"
-because = "unwritten"
-why = "No case sends or reads one."
-
-[[unasked]]
-requirement = "B-RESP-1"
-text = "(QoS 0x1 ... timestamp stack 0x7)"
-because = "unwritten"
-why = "No case sends or judges one of them."
-
-[[unasked]]
 requirement = "B-RESP-2"
 text = "bits 6 and 5 reserved"
 because = "unwritten"
@@ -335,12 +295,6 @@ requirement = "B-DECL-1"
 text = "bit 6 reserved"
 because = "unwritten"
 why = "No case judges the bit in a Declare it reads, or sets it in one it sends."
-
-[[unasked]]
-requirement = "B-DECL-1"
-text = "(QoS 0x1, timestamp 0x2, node id 0x3)"
-because = "unwritten"
-why = "No case sends or judges one of them."
 
 [[unasked]]
 requirement = "B-DECL-4"
@@ -406,18 +360,6 @@ requirement = "B-DEL-1"
 text = "each with M = 0."
 because = "unwritten"
 why = "The case that reads the attachment does not judge the flag M of its header."
-
-[[unasked]]
-requirement = "B-QUERY-1"
-text = "source info id 0x1 byte sequence,"
-because = "unwritten"
-why = "No case sends or judges a Query with one."
-
-[[unasked]]
-requirement = "B-QUERY-1"
-text = "and attachment id 0x5 byte sequence,"
-because = "unwritten"
-why = "No case sends or judges a Query with one: a user of the upper tester gives a query none."
 
 [[unasked]]
 requirement = "B-REPLY-1"
