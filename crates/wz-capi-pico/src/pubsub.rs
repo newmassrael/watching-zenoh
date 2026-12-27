@@ -7673,7 +7673,7 @@ mod tests {
     /// `Z_ERR_SESSION_CLOSED`,
     /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
     /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
-    /// the engine (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past
+    /// the engine (`EngineHold::weak` in `door::write_handle`): the engine then stands past
     /// the session's drop; by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`);
     /// and by a key made of the loan that counts the engine that went
     /// (`DeclaredKeyexpr::standing_engine`).
