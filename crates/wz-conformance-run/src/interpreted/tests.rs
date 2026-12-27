@@ -2751,8 +2751,11 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
 fn read_text(octets: &[u8]) -> String {
-    let text = octets[1..][..usize::from(octets[0] & 0x1f)].to_vec();
-    String::from_utf8(text).unwrap()
+    let (length, text) = match octets[0] & 0x1f {
+        24 => (octets[1], &octets[2..]),
+        few => (few, &octets[1..]),
+    };
+    String::from_utf8(text[..usize::from(length)].to_vec()).unwrap()
 }
 
 /// The byte string that begins `octets`, in CBOR.
