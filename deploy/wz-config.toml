@@ -10708,6 +10708,9 @@ too, since the key may be one the peer did declare.
 # `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);`).
 zenoh-pico = "none"
 
+[policy.basis]
+empty-final = "upstream: zenoh ends a query whose key names an id it was never told with a Final, sent at once (`zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope`)."
+
 [[policy]]
 id = "zid-derivation"
 kind = "choice"

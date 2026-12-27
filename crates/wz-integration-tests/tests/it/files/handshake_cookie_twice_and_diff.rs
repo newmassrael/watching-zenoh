@@ -346,7 +346,7 @@ const UNREADABLE: RequestId = 7;
 const LAST: RequestId = 9;
 
 /// The Finals `listener` sends the bare initiator, in the order they came, up to that of
-/// [`LAST`], the link's end or the wait's; and what its program printed.
+/// [`LAST`] or the link's end; and what its program printed.
 fn finals_of(listener: &Path, arm: &str) -> (Vec<RequestId>, String) {
     let mut dialled = dial(listener, arm, Echo::ItsOwn);
     assert!(
@@ -371,9 +371,9 @@ fn finals_of(listener: &Path, arm: &str) -> (Vec<RequestId>, String) {
         );
     }
     let mut finals = Vec::new();
-    let until = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < until && !finals.contains(&LAST) {
-        // The listener's keepalives and declarations come between.
+    while !finals.contains(&LAST) {
+        // The listener's keepalives and declarations come between, and its program's end behind
+        // them all.
         let Ok(Some(message)) = receive(&mut dialled.stream) else {
             break;
         };
