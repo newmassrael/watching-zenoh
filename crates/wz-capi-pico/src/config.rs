@@ -283,11 +283,15 @@ mod entries {
         let Some(room) = caps::CONFIG_TEXT_BYTES.checked_sub(end) else {
             return None;
         };
-        let left = PAGE - text.wrapping_add(end) % PAGE;
-        let span = if need <= left { left } else { left + PAGE };
+        let left = PAGE.saturating_sub(text.wrapping_add(end) % PAGE);
+        let span = if need <= left {
+            left
+        } else {
+            left.saturating_add(PAGE)
+        };
         let span = if span < room { span } else { room };
         match span.checked_sub(need) {
-            Some(past) => Some(end + past),
+            Some(past) => end.checked_add(past),
             None => None,
         }
     }
