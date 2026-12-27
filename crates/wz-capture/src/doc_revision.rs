@@ -3443,6 +3443,17 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: FIELDS_R104_CARRIES,
     },
+    // Revision 106: `keyexpr_cause` gains the word the census's `cause` gained at its
+    // 32, `declaration_let_go`. A word arrives; nothing retires.
+    DocumentShape {
+        document: FIELDS,
+        revision: 106,
+        keys: FIELDS_R105_KEYS,
+        retiring: &[],
+        families: &FIELDS_R106_FAMILIES,
+        planes: &[],
+        carries: FIELDS_R104_CARRIES,
+    },
     DocumentShape {
         document: SUMMARY,
         revision: 1,
@@ -4993,6 +5004,19 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: &[],
     },
+    // Revision 11 moves no key: `held.body_bytes` counts more. The keys that messages
+    // no longer held declared, kept for the messages after them, are in it and under
+    // `caps.stream_bytes_total` with the rest. A consumer pinned to revision 10 reads
+    // a figure that is larger by them.
+    DocumentShape {
+        document: RETENTION,
+        revision: 11,
+        keys: RETENTION_R10_KEYS,
+        retiring: &[],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
     // What a live handle has lost or doubted, in the summary's own words.
     //
     // A document of its own because the summary is the only other place the
@@ -6261,6 +6285,17 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: ROW_FACTS_R45_CARRIES,
     },
+    // Revision 47 goes with the field document's 106: `keyexpr_cause` gains
+    // `declaration_let_go`. Nothing retires.
+    DocumentShape {
+        document: ROW_FACTS,
+        revision: 47,
+        keys: ROW_FACTS_R46_KEYS,
+        retiring: &[],
+        families: &ROW_FACTS_R47_FAMILIES,
+        planes: &[],
+        carries: ROW_FACTS_R45_CARRIES,
+    },
     // THE SAME MOVE ON THE CENSUS: a `zid` prefix is read against the capture
     // and an ambiguous one is reported.
     //
@@ -6627,6 +6662,19 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         keys: CENSUS_R31_KEYS,
         retiring: &[],
         families: CENSUS_R20_FAMILIES,
+        planes: CENSUS_R6_PLANES,
+        carries: CENSUS_R20_CARRIES,
+    },
+    // Revision 32: `cause` gains a word, `declaration_let_go`: the reference may be
+    // to a key whose declaration was let go of to stay inside the byte ceiling, where
+    // `no_declaration` said the session never declared it. A word arrives; nothing
+    // retires.
+    DocumentShape {
+        document: CENSUS,
+        revision: 32,
+        keys: CENSUS_R31_KEYS,
+        retiring: &[],
+        families: &CENSUS_R32_FAMILIES,
         planes: CENSUS_R6_PLANES,
         carries: CENSUS_R20_CARRIES,
     },
@@ -16631,6 +16679,68 @@ pub const CENSUS_R15_CARRIES: &[KeyCarries] = &[
 /// `crate::agg::UnresolvedCause::name` is the one place these are spelled, and
 /// this list is what makes them a vocabulary a consumer may switch on.
 pub const UNRESOLVED_CAUSE_R11: &[&str] = &["no_declaration", "no_session"];
+
+/// WHY a keyexpr reference did not resolve, at census revision 32: revision 11's
+/// two words and that the declaration may have been let go of for a ceiling.
+pub const UNRESOLVED_CAUSE_R32: &[&str] = &["declaration_let_go", "no_declaration", "no_session"];
+
+/// `before`, the families of an older revision, with `key` saying one of `values`:
+/// a revision that moves one vocabulary and no other.
+const fn with_words<const N: usize>(
+    before: &[ValueFamily],
+    key: &str,
+    values: &'static [&'static str],
+) -> [ValueFamily; N] {
+    assert!(before.len() == N, "one family for each there was");
+    let mut after = [const {
+        ValueFamily {
+            key: "",
+            values: &[],
+        }
+    }; N];
+    let mut moved = 0;
+    let mut at = 0;
+    while at < N {
+        after[at].key = before[at].key;
+        after[at].values = if same_word(before[at].key, key) {
+            moved += 1;
+            values
+        } else {
+            before[at].values
+        };
+        at += 1;
+    }
+    assert!(moved == 1, "the key is a family of the older revision");
+    after
+}
+
+/// Whether `a` and `b` are the same word, where `==` cannot be asked.
+const fn same_word(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut at = 0;
+    while at < a.len() && at < b.len() && a[at] == b[at] {
+        at += 1;
+    }
+    at == a.len() && at == b.len()
+}
+
+/// The census document's value families at revision 32: revision 20's, with the
+/// words of [`UNRESOLVED_CAUSE_R32`].
+pub const CENSUS_R32_FAMILIES: [ValueFamily; CENSUS_R20_FAMILIES.len()] =
+    with_words(CENSUS_R20_FAMILIES, "cause", UNRESOLVED_CAUSE_R32);
+
+/// The field document's value families at revision 106: revision 104's, with the
+/// words of [`UNRESOLVED_CAUSE_R32`].
+pub const FIELDS_R106_FAMILIES: [ValueFamily; FIELDS_R104_FAMILIES.len()] =
+    with_words(FIELDS_R104_FAMILIES, "keyexpr_cause", UNRESOLVED_CAUSE_R32);
+
+/// The row facts document's value families at revision 47: revision 45's, with the
+/// words of [`UNRESOLVED_CAUSE_R32`].
+pub const ROW_FACTS_R47_FAMILIES: [ValueFamily; ROW_FACTS_R45_FAMILIES.len()] = with_words(
+    ROW_FACTS_R45_FAMILIES,
+    "keyexpr_cause",
+    UNRESOLVED_CAUSE_R32,
+);
 
 /// The census document's value families at revision 11 (R2457, item 702).
 ///
@@ -78402,7 +78512,8 @@ mod tests {
             // documents give the rows: values only.
             // To 30 when `dropped_by_limits.caps` gained `stream_bytes_total`.
             // To 31 when a body let go of was counted and named.
-            (CENSUS, 31u32),
+            // To 32 when a key let go of for a ceiling was told from one never declared.
+            (CENSUS, 32u32),
             // R2175 (open-debt item 552) — the field document moved to 2 when
             // its PAYLOAD PLANE joined the pin (fifteen keys revision 1 had
             // never covered) and its first three value families were declared.
@@ -78631,7 +78742,8 @@ mod tests {
             // answer comes to and whether its offer was seen.
             // To 104 when a body let go of was counted and named.
             // To 105 when a value read under a limit said whether it was cut.
-            (FIELDS, 105),
+            // To 106 when a key let go of for a ceiling was told from one never declared.
+            (FIELDS, 106),
             // R2121 (open-debt item 460) — the summary moved to 2 when it
             // gained `inert_counters`; R2122 (item 238) to 3 when its
             // `framing` group stopped disagreeing with the capture report's.
@@ -78846,7 +78958,8 @@ mod tests {
             // them that is not a message.
             // To 9 when a body let go of was counted and named.
             // To 10 when `body_bytes` counted what a message leaves without its body.
-            (RETENTION, 10),
+            // To 11 when it counted the keys that messages no longer held declared.
+            (RETENTION, 11),
             // What a live handle has lost or doubted: the summary's `health`
             // object and the count of flows its stream counters are over.
             // To 2 when it gained `datagram_sequence`, the sequence group over
@@ -78908,7 +79021,8 @@ mod tests {
             // To 43 with its 102.
             // To 45 when a body let go of was counted and named.
             // To 46 with its 105.
-            (ROW_FACTS, 46),
+            // To 47 with its 106.
+            (ROW_FACTS, 47),
         ] {
             named.push(name);
             assert_eq!(revision(name), Some(expected), "{name}");

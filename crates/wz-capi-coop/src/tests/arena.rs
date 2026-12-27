@@ -4533,10 +4533,16 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face: a block an image holds is sized by the sessions it opens, and the
-    // build's bound of faces is no session's here.
+    // The dial role's one face and an image's room for keys: a block an image holds is sized by the
+    // sessions it opens, and the build's bound of faces and a host's room for keys are no session's
+    // here.
+    let limits = super::entity_tables::lowered(|l| {
+        l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
+            caps::KEY_ARENA_BYTES,
+        ))
+    });
     let one_face = |sim: &Sim| {
-        sim.config().with(|config| CoopConfig {
+        sim.config().under(limits).with(|config| CoopConfig {
             max_faces: 0,
             accept_pending: 0,
             ..config
@@ -4548,7 +4554,7 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
-            sim.config().limits,
+            limits,
             [Ok(one_face(&sim).shape())],
             HeldPlaces::NONE,
         )));

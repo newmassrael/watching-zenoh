@@ -1653,3 +1653,25 @@ a link did not take the request, its gate answered it, or an earlier leg has a n
 leg and the end of a leg with no link each laid it out. It pays part of what 9.24 and 9.25 left in
 the images: pdef 560 and api 736 bytes (measured at cb00ad95f0a over
 eb8f94d282b).
+
+### 9.31 S2K-6: an answer is stated once on its way down
+
+The deepest chain of the second session is a callback that answers the query it was handed, 4,296
+bytes in the one-thread profile (measured at ab9376f90d0) of which the answer's own bodies above
+the send are `send_reply` 576, `reply_query` 256 and `reply_stated` 352. The parts of the answer
+stood in three of them.
+
+- `reply_query` copied the parts to put the clock's time in them and called `reply_stated`. The
+  stage that writes the answer already asks a clock for a reply left bare (`AnswerOf::reply_clock`),
+  so the session is that clock (`ReplyClock`) and the two bodies are one. A reply the query's key
+  expression refuses now takes no time of the clock. A reply to a query the router handed is stamped
+  where it is handed on, as the router's responder holds no clock of the session.
+- `send_reply` read the timestamp of its options into an owned one and lent that. It lends the
+  options' own, and makes its source info once.
+- `dispatch_beside` made a message of the caller's to change two of its fields. It changes them in
+  the message it was given.
+- `send_declare_entity_in` is written in its caller, `write_declaration`: 9.29 left the chain that
+  tells a declaration 80 bytes deeper (measured, c5310788f09 to ab9376f90d0, less what an unlanded
+  step of the declaration's own accounts for).
+
+Target: the three answering bodies 1,184 to 890 (estimated).

@@ -1962,7 +1962,7 @@ memory-rows = []
 # it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
 # pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
 # it is given.
-commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows", "wz-heap/commit-rows"]
+commit-rows = ["wz-session-core/commit-rows", "wz-heap/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
 # says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches. Off, the
