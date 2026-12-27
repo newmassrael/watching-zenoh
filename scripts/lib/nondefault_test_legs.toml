@@ -10770,6 +10770,12 @@
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
 
+# A send whose codec the build leaves out is refused by that name, and nothing goes to the link:
+# the form with a handshake codec for the bundle's tests and none of the codecs a send is made of.
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written|"
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a session-unicast" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
