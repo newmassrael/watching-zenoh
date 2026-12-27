@@ -7554,11 +7554,6 @@
 "wz-host-sync:one_thread_models:::85406da8 model" = ""
 "wz-host-sync:one_thread_models:::85406da8 one-thread" = ""
 
-# The host's pages in the form that reserves a block's addresses and commits its pages apart
-# (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.
-"wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
-"wz-host-sync:pages:::0e9d155a commit-rows" = ""
-
 # The crate's tests in the build that names its threads: the names of a thread of the library and of
 # `std` (`thread-names`, `std-thread`), a thread's attributes (`thread-attributes`), and a hold told
 # to the counter of takes (`count-takes`).

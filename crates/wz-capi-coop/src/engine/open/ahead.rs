@@ -22,7 +22,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(past) => Some(AheadRows {
                 past,
                 #[cfg(wz_rows_late)]
-                late: region::rows_wait::<L, C, Abi>(region::rows_kept(limits)),
+                late: region::rows_wait::<L, C, Abi>(limits),
             }),
             None => None,
         };
