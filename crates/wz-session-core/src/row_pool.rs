@@ -107,6 +107,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
+use core::num::NonZeroUsize;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
@@ -716,6 +717,11 @@ impl RawRows {
                 pool.set_kid(above, if high { Side::High } else { Side::Low }, None);
             }
             if at != place.at {
+                /// The bytes of a word, of a type no division fails by.
+                const WORD: NonZeroUsize = match NonZeroUsize::new(size_of::<usize>()) {
+                    Some(word) => word,
+                    None => NonZeroUsize::MIN,
+                };
                 let (gone, last) = (
                     pool.row(place.at, shape.slot_bytes),
                     pool.row(at, shape.slot_bytes),
@@ -728,7 +734,7 @@ impl RawRows {
                     ptr::swap_nonoverlapping(
                         gone.cast::<MaybeUninit<usize>>().as_ptr(),
                         last.cast::<MaybeUninit<usize>>().as_ptr(),
-                        shape.slot_bytes / size_of::<usize>(),
+                        shape.slot_bytes / WORD,
                     )
                 };
             }
