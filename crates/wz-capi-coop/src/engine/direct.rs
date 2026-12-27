@@ -149,9 +149,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(wz_row_marks)]
 use wz_session_core::face_read::{FaceMarks, RowKind};
-use wz_session_core::face_read::{
-    FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
-};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
@@ -8945,16 +8943,6 @@ pub(super) unsafe fn inline_face_places<
     }
 }
 
-/// The bound of a read the open makes of input its links hold (`Session::read_until_open`), a read
-/// that waits for nothing. Made from the seat the open holds it needs no bound of its own: no other
-/// read takes that input before it, and input a face holds makes a read's wait none
-/// (`Session::look_rows`). Where reads lead and follow each other another may have taken it.
-const HELD_READ_US: u64 = if cfg!(wz_leaders) {
-    0
-} else {
-    NO_STEP_BOUND_US
-};
-
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
@@ -10508,11 +10496,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the dial role's walk is the open's partial connectivity (`dial_refusal`), `None` where the
     /// session dials nothing.
     ///
-    /// What a link took off its stack with the last answer the open waited for is read here too, with
-    /// no wait (`Self::faces_hold_input`): a peer writes what it declares right behind its answer, and a
-    /// program's first call finds it told, whenever the session's reader comes to run. That takes as
-    /// many reads as read through a link's whole buffer at most, so a peer that keeps sending holds no
-    /// open. A session such input ends, by the peer's Close, is no session to open.
+    /// What a link took off its stack behind the last answer the open waited for stays held in it, for
+    /// the reads after the open: no program could name yet who hears it, and one that opens without the
+    /// read task has it handed out once that task runs, as zenoh-pico's session keeps it
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_read_task) {`).
     #[cfg_attr(not(feature = "group"), inline(always))]
     fn read_until_open(
         &self,
@@ -10520,7 +10507,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut ended: bool,
         partial: Option<bool>,
     ) -> Result<(), OpenError> {
-        let mut walks = WALKS_OF_A_BUFFER;
         // Until when the open waits for the faces its gossip names, set as it first waits for them.
         #[cfg(all(feature = "listen", feature = "gossip"))]
         let mut told_until_us = None;
@@ -10539,10 +10525,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut told_until_us,
                     &mut short,
                 );
-            }
-            if waits_us.is_none() && walks != 0 && self.faces_hold_input() {
-                walks = walks.wrapping_sub(1);
-                waits_us = Some(HELD_READ_US);
             }
             let Some(most_us) = waits_us else {
                 break;
