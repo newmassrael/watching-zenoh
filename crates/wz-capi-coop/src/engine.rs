@@ -23576,8 +23576,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
     /// query's row came by, written into that place's transmit slot under the session's lock, or to
     /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
-    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`; dropped, as a lost link drops it, when the
-    /// session is closed or the place holds another session than the query came on. A reply onto
+    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, or when its place lent it nothing to go over
+    /// (`ReplyError::NoRoom`); dropped, as a lost link drops it, when the session is closed or the
+    /// place holds another session than the query came on. A reply onto
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
@@ -23619,7 +23620,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             refused: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
-            #[cfg(wz_owes_answers)]
+            #[cfg(not(all(wz_send_lock, wz_in_place)))]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
@@ -23636,6 +23637,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if reply.raised.get() {
             raised.set(true);
+        }
+        // The place the take found was not lent to the reply: another holder had it, or it holds no
+        // link any more. It was written nowhere and is held nowhere, so its caller is told. The form
+        // that writes it in the call under the send lock the faces share finds there the link the
+        // take found (`Self::write_at_query_place`), and asks nothing.
+        #[cfg(not(all(wz_send_lock, wz_in_place)))]
+        if stale == Some(false) && reply.first.get() && reply.refused.get().is_none() {
+            return Err(ReplyError::NoRoom);
         }
         reply.refused.take().map_or(Ok(()), Err)
     }

@@ -21600,6 +21600,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs.get()
     }
 
+    /// Let go of the parts of the link the face at row `at` holds, its record left as it stands: what
+    /// a test of a send whose take found a link the face's place no longer lends runs before it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        not(all(wz_send_lock, wz_in_place))
+    ))]
+    pub(crate) fn let_go_of_the_parts_at(&self, at: usize) {
+        if let (Some(core), Some(face)) = (self.live(), self.direct.get(at)) {
+            face.site.empty_parts_under(PlaceKey::under(&core.0));
+        }
+    }
+
     /// Whether a reader sits in the session's seat with the session's lock free, read by a try of
     /// that lock, so a caller is answered while another thread holds it.
     #[cfg(all(
