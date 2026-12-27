@@ -2688,10 +2688,12 @@
 # `tests::group::member_keyexprs::`): two members that declare one keyexpr id for two keys each
 # put on, and declare a subscriber on, the key that member declared, and one that leaves takes
 # its keyexprs with it. The group still reads its records where the datagram lies, each under
-# its member's tag, so the module's other tests, a get and its answer among them, run there too.
+# its member's tag, so the module's other tests, a get and its answer among them, run there too,
+# and with `liveliness-get` the gets of the tokens its members hold (`tests::group::alive_now::`).
 "wz-capi-coop:tests::group:::b68839c6" = "wz-capi-coop|hook|tests::group::|"
 "wz-capi-coop:tests::group:::b68839c6 app-transport" = ""
 "wz-capi-coop:tests::group:::b68839c6 group" = ""
+"wz-capi-coop:tests::group:::b68839c6 liveliness-get" = ""
 "wz-capi-coop:tests::group:::b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::group:::b68839c6 query" = ""
 "wz-capi-coop:tests::group:::b68839c6 queryable" = ""
@@ -2998,12 +3000,13 @@
 "wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
 
 # A group governed by the session's traffic policy, in both directions, with the rate, overwrite
-# and query kinds the rules judge on it.
+# and query kinds the rules judge on it, a get of its members' tokens among them.
 "wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
 "wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
 "wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a liveliness-get" = ""
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
@@ -3936,6 +3939,20 @@
 "wz-capi-coop:tests::put_targets:::ca9cb1ab publish-targets" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
+
+# The answers a link has no room for, in the send-lock form whose read waits for no link's room
+# (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
+# place lent nothing to is refused to its caller.
+"wz-capi-coop:tests::queryable:::15014106" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::15014106 -default" = ""
+"wz-capi-coop:tests::queryable:::15014106 key-matching-listener" = ""
+"wz-capi-coop:tests::queryable:::15014106 listen" = ""
+"wz-capi-coop:tests::queryable:::15014106 push" = ""
+"wz-capi-coop:tests::queryable:::15014106 query" = ""
+"wz-capi-coop:tests::queryable:::15014106 queryable" = ""
+"wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::15014106 std" = ""
+"wz-capi-coop:tests::queryable:::15014106 threads" = ""
 
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
@@ -7031,6 +7048,16 @@
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a app-transport" = ""
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a link-settings" = ""
 
+# What an open asks of a config, beside a document that states tables, sets and groups
+# (`session::read_open_tests::`, its document's test behind `app-transport` and
+# `config-document`).
+"wz-capi-pico:session::read_open_tests:::efb6d059" = "wz-capi-pico|hook|session::read_open_tests::|"
+"wz-capi-pico:session::read_open_tests:::efb6d059 app-transport" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 config-document" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 entity-link-table" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 session-groups" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 shared-key-ids" = ""
+
 # A peer of a build that does not scout (`session::read_open_tests::`, no `scout` and no
 # `scout-mcu` beside `peer`): it listens and dials, and is refused where it names no locator.
 "wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a" = "wz-capi-pico|hook|session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials|"
@@ -8687,7 +8714,6 @@
 "wz-runtime-tokio:*:50964007 router-connect-reconcile" = ""
 "wz-runtime-tokio:*:50964007 router-multicast-faces" = ""
 "wz-runtime-tokio:*:50964007 routing-accept" = ""
-"wz-runtime-tokio:*:50964007 routing-gossip" = ""
 "wz-runtime-tokio:*:50964007 routing-interceptor-hotreload" = ""
 "wz-runtime-tokio:*:50964007 routing-interest-pending-gc" = ""
 "wz-runtime-tokio:*:50964007 routing-namespace" = ""
@@ -9113,6 +9139,7 @@
 "wz-session-core:*:991a4e99 ext-pubsub-serde-codec" = ""
 "wz-session-core:*:991a4e99 keyexpr-prefix" = ""
 "wz-session-core:*:991a4e99 lifecycle-contract" = ""
+"wz-session-core:*:991a4e99 link-sets" = ""
 "wz-session-core:*:991a4e99 liveliness-get" = ""
 "wz-session-core:*:991a4e99 liveliness-subscriber" = ""
 "wz-session-core:*:991a4e99 liveliness-token" = ""
@@ -9252,8 +9279,8 @@
 "wz-session-core:*:d1554218 query-queryable" = ""
 "wz-session-core:*:d1554218 query-reply-err" = ""
 
-# A client that reads no Request, answers no Interest, replies with no Err, keeps no shared half and
-# names no wildcard: what such a build refuses, crosses or tells is behind the features it leaves
+# A client that reads no Request, answers no Interest, replies with no Err and names no
+# wildcard: what such a build refuses, crosses or tells is behind the features it leaves
 # out, which the defaults and the wide legs turn on.
 "wz-session-core:*:d6a90220" = "wz-session-core|hook||"
 "wz-session-core:*:d6a90220 -default" = ""
@@ -9790,12 +9817,14 @@
 # default since a build with no watcher holds none): the dial role's lost link waiting in
 # `Departing` until its owner tells it (`link_life::`). A group's members are told from the
 # face table's peer rows, so no group admission and no MCU group drive reads it. Under the pace
-# (`carries-reconnect-pace`) a first wait after the loss is held past the departure. NOT YET
-# MEASURED.
+# (`carries-reconnect-pace`) a first wait after the loss is held past the departure, and a face
+# added to an endpoint of a session that listens (`session-unicast-accept`) dials it again. NOT
+# YET MEASURED.
 "wz-session-core:link_life:::ee56a85f" = "wz-session-core|hook|link_life::|"
 "wz-session-core:link_life:::ee56a85f carries-reconnect-pace" = ""
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
+"wz-session-core:link_life:::ee56a85f session-unicast-accept" = ""
 
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
@@ -11190,7 +11219,6 @@
 "wz-session-core:tests:::6836c700 session-reconnect" = ""
 "wz-session-core:tests:::6836c700 session-unicast" = ""
 "wz-session-core:tests:::6836c700 session-unicast-accept" = ""
-"wz-session-core:tests:::6836c700 shared-application-half" = ""
 "wz-session-core:tests:::6836c700 storage-profile" = ""
 "wz-session-core:tests:::6836c700 transport-batching" = ""
 "wz-session-core:tests:::6836c700 transport-fragmentation" = ""
