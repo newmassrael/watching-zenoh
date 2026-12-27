@@ -109,6 +109,7 @@ fn put_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> 
 
 /// [`put_with`] of a put its full group drops, told its caller as pico's queue tells a drop: a
 /// droppable one as a congestion drop, a blocking one as its wait spent, the group open.
+#[cfg(feature = "multicast-send-hold")]
 fn dropped_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> u64 {
     let (sent, took) = answer_with(sim, engine, congestion);
     let told = if matches!(congestion, CongestionControl::Drop) {

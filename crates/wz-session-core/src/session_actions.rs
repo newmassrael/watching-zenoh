@@ -12625,10 +12625,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
             // One that may be dropped is dropped there, as one no room was found for before it was
-            // written is: no expiry of a blocking message, whatever the expiry policy.
+            // written is: no expiry of a blocking message, whatever the expiry policy. The write
+            // its link refused was counted as the drop it is (`TransportTx::count_wire`).
             Pushed::Written(Ok(PushOutcome::Lost)) if droppable && self.lost_for_room() => {
-                #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 self.note_lost_for_room();
                 if self.params.tx_queue.held_drop.tells() {
                     return Err(SendWireError::HeldConduit);

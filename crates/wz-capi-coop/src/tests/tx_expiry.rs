@@ -917,16 +917,26 @@ fn a_links_own_wait_for_room_ends_its_blocking_put() {
 
 /// The wait a link's statement names bounds its droppable put's: a link that states a shorter one
 /// than the queue's `wait_before_drop` has its put dropped and told by then, and one that states a
-/// longer one has it dropped no later than one that states none. Turned red by a droppable put's
-/// wait that reads the session's queue alone, or one the link's statement lengthens.
+/// longer one has it dropped no later than one that states none. Where a write ends in its call,
+/// the first put a stream takes nothing of waits in its write for as long as the link's writes do,
+/// as zenoh-pico's waits in its socket's, and no longer. Turned red by a droppable put's wait that
+/// reads the session's queue alone, or one the link's statement lengthens.
 #[cfg(feature = "link-times")]
 #[test]
 fn a_links_own_wait_for_room_bounds_its_droppable_put() {
+    /// The first wait past every one of a link whose writes wait `write_us`.
+    const fn most(write_us: u64) -> u64 {
+        if cfg!(wz_runtime_link_owes) {
+            CLOSE_WAIT_US
+        } else {
+            write_us + 1
+        }
+    }
     each_seed(|seed| {
         for (stated, least_us, most_us) in [
             (Some(SHORT_WAIT_MS), SHORT_WAIT_MS * 1_000, DROP_WAIT_US),
-            (Some(LONG_WAIT_MS), DROP_WAIT_US, CLOSE_WAIT_US),
-            (None, DROP_WAIT_US, CLOSE_WAIT_US),
+            (Some(LONG_WAIT_MS), DROP_WAIT_US, most(LONG_WAIT_MS * 1_000)),
+            (None, DROP_WAIT_US, most(CLOSE_WAIT_US)),
         ] {
             let sim = Sim::new(seed);
             let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
