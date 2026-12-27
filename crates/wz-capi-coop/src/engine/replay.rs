@@ -1941,7 +1941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>) {
         let mut entry = None;
         let groups = crate::engine::groups_of(&self.faces).joins();
-        for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+        for group in groups.filter(|group| link_sets::reaches_group(links, group.nth())) {
             legs.tell_group(group, change, &mut entry);
         }
     }
@@ -3099,9 +3099,9 @@ enum AnswerReach {
     /// The face of the linked peer whose link this is.
     #[cfg(feature = "interest-answer")]
     Link(FaceLink),
-    /// The group in this row of the session's list of groups.
+    /// This group of the session's.
     #[cfg(feature = "group")]
-    Group(usize),
+    Group(super::group::NthGroup),
 }
 
 #[cfg(any(feature = "interest-answer", feature = "group"))]
@@ -3112,7 +3112,7 @@ impl AnswerReach {
             #[cfg(feature = "interest-answer")]
             Self::Link(link) => links.admits(link),
             #[cfg(feature = "group")]
-            Self::Group(row) => super::link_sets::reaches_group(links, row),
+            Self::Group(nth) => super::link_sets::reaches_group(links, nth),
         }
     }
 }
@@ -3244,7 +3244,7 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         replies,
         refused: false,
     };
-    let reach = AnswerReach::Group(answering.row);
+    let reach = AnswerReach::Group(answering.group);
     let to = InterestAnswer::over(&mut answer, MemberAnswer::step);
     let tells_keyexprs = asked.keyexprs && answering.told.declares_keyexprs();
     let read = ToldPasses::NONE
@@ -5409,7 +5409,7 @@ mod tests {
                 &asked,
                 &mut AnswerProgress::start(tables),
                 super::super::group::Answering {
-                    row: 0,
+                    group: super::super::group::NthGroup::of_config(0),
                     told: GroupDeclarations::Entities,
                     form: wz_session_core::declare_ext_qos::DeclareForm::of(
                         wz_session_core::policy::DeclareQosExt::Stamped,
@@ -5553,7 +5553,7 @@ mod tests {
                 key: None,
             };
             let answering = super::super::group::Answering {
-                row: 0,
+                group: super::super::group::NthGroup::of_config(0),
                 told: GroupDeclarations::Entities,
                 form: wz_session_core::declare_ext_qos::DeclareForm::of(
                     wz_session_core::policy::DeclareQosExt::Stamped,
@@ -6012,7 +6012,7 @@ mod tests {
             }
             expected.push(String::from("final 7"));
             let answering = super::super::group::Answering {
-                row: 0,
+                group: super::super::group::NthGroup::of_config(0),
                 told: GroupDeclarations::Entities,
                 form: wz_session_core::declare_ext_qos::DeclareForm::of(
                     wz_session_core::policy::DeclareQosExt::Stamped,

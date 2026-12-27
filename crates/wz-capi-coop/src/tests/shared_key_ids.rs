@@ -1928,21 +1928,21 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
 
 /// Under `query-unanswerable-final = empty-final` a query on an id outside the listener's
 /// dictionary, which no declaration will ever resolve, is answered at once with a final and no
-/// reply. The CONTROL is the same listener under `query-unanswerable-final = none`, upstream's,
-/// whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
+/// reply. The CONTROL is the same listener under `query-unanswerable-final = none`,
+/// zenoh-pico's, whose asker is told nothing. Turned red by a listener that leaves the asker to its timeout.
 #[test]
 #[cfg(feature = "push")]
 fn a_query_on_an_id_outside_the_dictionary_ends_at_once() {
     use wz_session_core::policy::QueryUnanswerableFinal;
     let policy = shared_dictionary_policy();
-    let mut upstream = policy;
-    upstream
+    let mut silent = policy;
+    silent
         .select_query_unanswerable_final(QueryUnanswerableFinal::None)
-        .expect("the default is always in the domain");
+        .expect("policy-selection keeps every value in the test build's domain");
     each_seed(|seed| {
         assert!(
-            !unanswerable_get_ends_at_once(&Sim::new(seed), upstream),
-            "CONTROL: upstream's listener sends nothing back"
+            !unanswerable_get_ends_at_once(&Sim::new(seed), silent),
+            "CONTROL: a listener told to say nothing sends nothing back"
         );
         assert!(unanswerable_get_ends_at_once(&Sim::new(seed), policy));
     });

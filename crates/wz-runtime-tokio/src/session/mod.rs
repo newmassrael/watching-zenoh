@@ -1332,14 +1332,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
-
-    /// How many handles share this session. Test-facing: it is how a leak is
-    /// PROVEN rather than argued -- a handle that should not keep a session
-    /// alive must not move this number.
-    #[cfg(all(test, feature = "ext-pubsub-advanced-subscriber"))]
-    pub(crate) fn strong_count(&self) -> usize {
-        Arc::strong_count(&self.0)
-    }
 }
 
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> WeakSession<R, T, Tp> {
