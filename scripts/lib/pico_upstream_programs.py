@@ -3301,12 +3301,12 @@ def host_target_dir(instrument: Instrumentation = NONE, env: dict[str, str] | No
     return artifact("target", env)
 
 
-def host_build_command(features: list[str], target: str, instrument: Instrumentation = NONE,
+def host_build_command(features: list[str], patches: list[str], target: str, instrument: Instrumentation = NONE,
                        env: dict[str, str] | None = None) -> list[str]:
-    """The cargo command that builds the host library of `features` for `target` under `instrument`
-    (`Instrumentation.cargo_configs`), always in the target directory `host_target_dir` names for
-    `env`."""
-    return ["cargo", "build", "-p", pwp.LIB_CRATE, "--lib", *pwp.library_args(features),
+    """The cargo command that builds the host library of `features` and the configuration's `patches`
+    (`pwp.library_args`) for `target` under `instrument` (`Instrumentation.cargo_configs`), always in
+    the target directory `host_target_dir` names for `env`."""
+    return ["cargo", "build", "-p", pwp.LIB_CRATE, "--lib", *pwp.library_args(features, patches=patches),
             "--profile", pwp.NOSTD_PROFILE, "--config", pwp.NOSTD_CONFIG,
             "--target", target, "--message-format=json-render-diagnostics",
             *(word for config in instrument.cargo_configs(target) for word in ("--config", config)),
@@ -3330,7 +3330,7 @@ def host_library(profile: str, scratch: pathlib.Path,
     said = f"{pwp.LIBRARY} {plan['profile']}"
     say_profile_file(plan)
     env = {**os.environ, **plan["env"], **library_toolchain(instrument)}
-    report = pwp.run(host_build_command(features, target, instrument, env), CRATES, env)
+    report = pwp.run(host_build_command(features, plan["patches"], target, instrument, env), CRATES, env)
     built = pwp.pick(pwp.artifact_files(report, pwp.LIBRARY), ".so")
     if built is None:
         raise Refusal(f"cargo reported no single shared library of {pwp.LIBRARY}")
@@ -3422,7 +3422,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, instrument: Instru
     target_dir = artifact(instrument.directory("pico"))
     configs = instrument.cargo_configs(target, linker)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
-        features, plan["env"], target, target_dir, configs)}
+        features, plan["env"], target, target_dir, configs, patches=plan["patches"])}
     if "release" not in links:
         raise Refusal(f"the package build links its library as {', '.join(links)}, and no build is named release")
     cmd, build_env = links["release"]
@@ -7838,8 +7838,8 @@ def selftest() -> int:
            and nightly_channel('[toolchain]\nchannel = "nightly-2026-01-02"\n') == "nightly-2026-01-02"
            and refused(lambda: nightly_channel("[toolchain]\n")))
     under_asan, under_tsan = Instrumentation.under_sanitizer("address"), Instrumentation.under_sanitizer("thread")
-    built_under = host_build_command(["z"], "x86_64-unknown-linux-gnu", under_asan, {"WZ_ARTIFACT_ROOT": "/t"})
-    plain_build = host_build_command(["z"], "x86_64-unknown-linux-gnu", NONE, {"WZ_ARTIFACT_ROOT": "/t"})
+    built_under = host_build_command(["z"], [], "x86_64-unknown-linux-gnu", under_asan, {"WZ_ARTIFACT_ROOT": "/t"})
+    plain_build = host_build_command(["z"], [], "x86_64-unknown-linux-gnu", NONE, {"WZ_ARTIFACT_ROOT": "/t"})
     expect("a library under a sanitizer rebuilds its standard library with the abort runtime, gives the flags to "
            "the host's target beside the configuration's own, and builds in a directory of its own; the rest of "
            "its command is the package build's",
@@ -7926,7 +7926,7 @@ def selftest() -> int:
     covered_by = Instrumentation.with_coverage("condition")
     coverage_flags = ["-Cinstrument-coverage", "-Zcoverage-options=condition", "-Csymbol-mangling-version=legacy",
                       "-Zunstable-options", "-Cllvm-args=-runtime-counter-relocation"]
-    under_coverage = host_build_command(["z"], "x86_64-unknown-linux-gnu", covered_by, {"WZ_ARTIFACT_ROOT": "/t"})
+    under_coverage = host_build_command(["z"], [], "x86_64-unknown-linux-gnu", covered_by, {"WZ_ARTIFACT_ROOT": "/t"})
     expect("a library under coverage gives its flags to the host's target beside the configuration's own, as a "
            "sanitizer's are given, keeps the toolchain's standard library and builds in a directory of its own; the "
            "rest of its command is the package build's",
@@ -8847,10 +8847,10 @@ def selftest() -> int:
     triple = "x86_64-unknown-linux-gnu"
     expect("the host library's build under WZ_ARTIFACT_ROOT names one target directory, under the root where the "
            "checkout's would be, with a sanitizer and without",
-           target_of(host_build_command([], triple, NONE, rooted)) == pathlib.Path("/art/target")
-           and target_of(host_build_command([], triple, under_asan, rooted))
+           target_of(host_build_command([], [], triple, NONE, rooted)) == pathlib.Path("/art/target")
+           and target_of(host_build_command([], [], triple, under_asan, rooted))
            == pathlib.Path("/art/target/pico-upstream-address"),
-           (host_build_command([], triple, NONE, rooted), host_build_command([], triple, under_asan, rooted)))
+           (host_build_command([], [], triple, NONE, rooted), host_build_command([], [], triple, under_asan, rooted)))
     expect("a CARGO_TARGET_DIR in the checkout moves under the root and one outside it is kept; without a root "
            "the build writes where cargo would",
            host_target_dir("", {**rooted, "CARGO_TARGET_DIR": "t2"}) == pathlib.Path("/art/crates/t2")
@@ -10141,6 +10141,21 @@ def selftest() -> int:
                    and plans[1]["profile"] == kept.stem and from_file.getvalue().splitlines() == want_ids
                    and said_file.getvalue().count("\n") == 1 and file_digest(kept) in said_file.getvalue(),
                    (from_file.getvalue(), said_file.getvalue()))
+            # Red when a host's build leaves the patches off: the tree's empty slot is linked then.
+            slotted = pathlib.Path(tmp) / "pkg-slotted.conf"
+            slot = wz_config.ROOT / "crates" / wz_config.PACKAGE_SLOT_CRATE
+            slotted.write_text(kept.read_text(encoding="utf-8")
+                               + f'CONFIG_{wz_config.PACKAGE_SLOT_SYMBOL}="{slot.as_posix()}"\n', encoding="utf-8")
+            filled = resolved_library(wz_config.load_decl(), str(slotted))
+            named = pwp.library_args(["z"], patches=filled["patches"])
+            built = {"linux": host_build_command(["z"], filled["patches"], "x86_64-unknown-linux-gnu"),
+                     **{f"windows {where}": cmd for where, cmd, _ in pwp.release_link_commands(
+                         ["z"], {}, "x86_64-pc-windows-msvc", pathlib.Path(tmp), patches=filled["patches"])}}
+            expect("a host library of a profile that fills the package's slot is built with the slot's patch, on "
+                   "Linux and on Windows",
+                   filled["patches"] != [] and plans[1]["patches"] == []
+                   and all(any(cmd[at:at + len(named)] == named for at in range(len(cmd))) for cmd in built.values()),
+                   built)
         expect("a list narrowed to a host library prints its ids alone on standard output, one a line, as its "
                "rendered header plays them, and every diagnostic of rendering it on standard error",
                listed.returncode == 0 and want_ids and listed.stdout.splitlines() == want_ids

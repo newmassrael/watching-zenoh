@@ -187,7 +187,8 @@ tests).
   network the lane's `_runci_fixture` leg. A recipe that builds from the tree and its submodules
   (the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
   tree (store `cargo`) builds offline (`CARGO_NET_OFFLINE`), from the tree and the local
-  registry; neither is listed.
+  registry; neither is listed. A test that lists `wz-test-clock` runs on a clock of its own
+  there, lists every fixture it reads, and builds none inside.
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
   test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
   machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.

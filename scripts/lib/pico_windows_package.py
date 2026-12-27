@@ -6061,20 +6061,20 @@ def stable_link(target_root: pathlib.Path, roots: pathlib.Path, env: Mapping[str
 
 
 def release_link_commands(features: list[str], env: dict[str, str], target: str, target_dir: pathlib.Path,
-                          configs: tuple[pathlib.Path | str, ...] = (),
-                          rustc_args: tuple[str, ...] = ()) -> list[tuple[str, list[str], dict[str, str]]]:
+                          configs: tuple[pathlib.Path | str, ...] = (), rustc_args: tuple[str, ...] = (),
+                          patches: list[str] | tuple[str, ...] = ()) -> list[tuple[str, list[str], dict[str, str]]]:
     """The links of wz's one library of a profile for `target`, each build of `NOSTD_BUILDS` composed
     as `build` composes that library's link (`capi_library_build.cargo_command`: the profile and
-    its configuration, then `configs`, the profile's feature list and its environment `env` with
-    the debug information of `DEBUG_INFO_ENV`, `LINK_ARGS` and then `rustc_args`), in the target
-    directory `target_dir`. Each link is (which build, the command, its environment over the
-    caller's)."""
+    its configuration, then `configs`, the profile's feature list with its `patches`
+    (`library_args`) and its environment `env` with the debug information of `DEBUG_INFO_ENV`,
+    `LINK_ARGS` and then `rustc_args`), in the target directory `target_dir`. Each link is (which
+    build, the command, its environment over the caller's)."""
     out = []
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
         out.append((where, capi_library_build.cargo_command(
             ROOT / "Cargo.toml", LIB_CRATE, target, [capi_library_build.NOSTD_CONFIG, *configs],
-            library_args(features), profile=profile, tool="rustc", target_dir=target_dir,
+            library_args(features, patches=patches), profile=profile, tool="rustc", target_dir=target_dir,
             message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, *rustc_args)),
             {**env, **DEBUG_INFO_ENV}))
     return out

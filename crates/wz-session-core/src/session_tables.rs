@@ -5062,8 +5062,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
     subscriber_epoch: u64,
-    /// Moves after every subscriber, queryable or write filter declared or undeclared
-    /// ([`Self::declared_epoch`]).
+    /// Moves after every write filter declared or undeclared, and after every subscriber or
+    /// queryable while a write filter stands ([`Self::declared_epoch`]).
     declared_epoch: u64,
     /// Moves after every write filter declared or undeclared, and every key expression held back for
     /// a peer's match ([`Self::filter_moves`]).
@@ -5622,8 +5622,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
         self.published.gated(!gate.is_closed());
         self.key_gate = gate;
-        // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
+        // An answer a peer's side keeps for a key, and a filter's verdict, hold what the gate it
+        // replaces admitted.
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+    }
+
+    /// A row of a kind a verdict reads, as `judged` says, came, went or changed: the declared epoch
+    /// moves where a write filter stands to be judged by it. Where none does there is no verdict to
+    /// take again, and the filter declared next moves the epoch itself.
+    #[inline(always)]
+    fn count_declared(&mut self, judged: bool) {
+        let moved = judged && !self.keeps_no_write_filter();
+        self.declared_epoch = self.declared_epoch.wrapping_add(u64::from(moved));
     }
 
     // ---- delivery plans --------------------------------------------------------------------
@@ -6763,9 +6774,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         self.published.written(handle.place(), row);
                     }
                 }
-                self.declared_epoch = self
-                    .declared_epoch
-                    .wrapping_add(u64::from(kind.judges_writes()));
+                self.count_declared(kind.judges_writes());
                 self.count_token(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
@@ -7432,9 +7441,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscriber_epoch = self
             .subscriber_epoch
             .wrapping_add(u64::from(kind == ListenerKind::Samples));
-        self.declared_epoch = self
-            .declared_epoch
-            .wrapping_add(u64::from(kind.judges_writes()));
+        self.count_declared(kind.judges_writes());
         self.count_token(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
@@ -7835,9 +7842,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .map(|(handle, _)| handle)
     }
 
-    /// A count that moves after every row a write filter's verdict is read off is declared or
-    /// undeclared: the session's subscribers and queryables ([`ListenerKind::judges_writes`]) and
-    /// its write filters. A verdict holds for as long as this reads what it read when the verdict
+    /// A count that moves after every change of a row a write filter's verdict is read off: its
+    /// write filters declared or undeclared, and while one stands the session's subscribers and
+    /// queryables ([`ListenerKind::judges_writes`]). A verdict holds for as long as this reads what it read when the verdict
     /// was taken, as one read off the peers holds for [`PeerDeclarations::written`].
     pub fn declared_epoch(&self) -> u64 {
         self.declared_epoch

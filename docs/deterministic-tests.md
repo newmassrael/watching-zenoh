@@ -1003,3 +1003,51 @@ relies on: `align=on,sleep=off` is refused as incompatible, and sleep=off is the
 removed. `scripts/host-bench/mcu_speed.py` builds its argv from a name it is given and states its
 own clock (shift 0, sleep=on: a figure there is a count of instructions, read on the platform its
 table pins), which its selftest holds.
+
+## 13. A program's own clock: `wz-test-clock`
+
+A test over a real program (upstream's library, a stock binary, a C program above wz's) cannot hand
+it a clock: the program reads the host's. Judged by that one, a library that did right fails on a
+host that held it back. A longer tolerance only makes that rarer, so the test is given the clock:
+
+    wz-test-clock PROGRAM ARGUMENTS
+
+runs the program with every process it starts on one clock of their own. The test's own process
+belongs on it too, so that the two ends of a link count alike. The clock stands still while any
+thread of them runs. When all of them wait and nothing is on its way to one, it goes to the earliest
+deadline they wait for and that one wait ends; then it waits for all of them again. So
+
+- a deadline comes when the program's own waits bring it, whatever the host's load, and each run
+  gives each wait the same length to the nanosecond;
+- a lease of an hour is waited out in no time;
+- work takes no time: a test on it does not say how fast a program is.
+
+A test in a network lists the fixture `wz-test-clock` for the door `wz_codegen_build::enter_network`,
+and then every other fixture it reads; the tests of
+`crates/wz-integration-tests/tests/system/files/conformance_cases_netns.rs` do. Any other caller puts the program before its command (`fixtures.py ensure wz-test-clock` says
+where it is), as for a test binary of upstream's.
+
+**How it knows that all of them wait.** It asks the kernel, not the program. All the processes and
+the keeper share one processor, so while the keeper reads, none of them runs. It reads that each
+thread is off the processor in a system call (`/proc/<pid>/task/<tid>/syscall`), that no packet is
+queued for the kernel's receive there, that no TCP socket of theirs waits for an acknowledgement, and
+that no thread ran while it read all this (`src/stillness.rs`).
+
+**What it answers.** A library loaded before the others (`c/shim.c`) answers each read of the time
+and makes each wait for a time one without, which the keeper ends: the sleeps, `poll`, `select`,
+`epoll`, a socket's receive time, condition variables, semaphores, and a futex by the system call's
+number, which is how Rust waits. A thread that reads the same time a thousand times is waiting for a
+later one, as zenoh-pico's executor does for its last millisecond: its next read is a wait of 100 us.
+
+**Where it does not hold.** Such a run ends with 125 and says why, and its test fails with those words
+and no verdict:
+
+- a program that calls for a time by a call the library does not answer (`c/refused.c`);
+- a process that does not load the library: linked without the host's C library, or started without
+  its parent's environment.
+
+A program that waits for one outside, which is on the host's clock, has its deadline come at once. One
+that asks over and over without a wait whether something is there holds the clock where it is; every
+ten seconds the clock stands, it says which thread runs. The processor's own
+time (`CLOCK_THREAD_CPUTIME_ID`) stays the host's. The program sees one processor.
+
