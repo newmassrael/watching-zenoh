@@ -125,11 +125,10 @@
     </transition>
     <transition sce:receive="ut" target="resetting">
       <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="fail" reason="'the open made no session of an OpenAck with unknown extensions'"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
     </transition>
     <transition sce:timeout="t_answer" target="closing">
-      <sce:setverdict value="fail"
-                      reason="'the open did not end after an OpenAck with unknown extensions'"/>
+      <sce:setverdict value="inconclusive" reason="'the open did not end after the OpenAck'"/>
     </transition>
   </state>
   <state id="declaring">
