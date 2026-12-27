@@ -4451,9 +4451,8 @@ mod asked {
     /// session, is answered between the issue's first hold and the group's write: the member that
     /// asks hears those answers while its get owes the issue's own leg alone. The CONTROL is the
     /// other member's get, which ended inside the issue. Turned red by a Final of another member's
-    /// get taken for the issue's leg in a build that counts a get's Finals
-    /// (`wz_session_core::get_legs::FinalCount`): the get is over before the group is asked, its
-    /// caller told of no refusal and no member asked.
+    /// get taken for the issue's leg: the get is over before the group is asked, its caller told of
+    /// no refusal and no member asked.
     #[test]
     fn a_get_of_the_group_is_asked_though_another_members_ends_before_its_write() {
         for order in [[0, 1, 2], [2, 1, 0]] {
