@@ -398,19 +398,11 @@ unsafe fn put(lib: &PicoLib, session: &Slot, key: Handle) -> i8 {
     )
 }
 
-/// A client session of `lib` to the router at `endpoint`, opened once the router takes one.
+/// A client session of `lib` to the router at `endpoint`, whose listener [`Router::start_joined`]
+/// returned open.
 unsafe fn connect(lib: &PicoLib, endpoint: &CString) -> Box<Slot> {
-    let deadline = Instant::now() + STALL;
-    loop {
-        if let Some(session) = lib.open_session(Z_CONFIG_CONNECT_KEY, endpoint) {
-            return session;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no session of the library reached the router at {endpoint:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    lib.open_session(Z_CONFIG_CONNECT_KEY, endpoint)
+        .unwrap_or_else(|| panic!("the library opened no session to the router at {endpoint:?}"))
 }
 
 /// A pinned zenohd on a loopback port, its log at `z=debug` in a file of its own.

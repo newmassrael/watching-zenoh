@@ -218,7 +218,7 @@ one function (`lease::lease_left_us`). A link reads it of the lease its peer may
 smaller of its own and its peer's (`SessionLinkActions::lease_left_us`, `paced_lease_of`), and of its
 keep-alive's interval, and its own waits are bounded by that: its wait in place, `wait_before_close`
 and what the reader owes it. A wait where no one link is read uses the session's configuration
-(`KeepAliveConf::lease_left_us`, capi-coop `blocking_wait_us`).
+(`KeepAliveConf::lease_left_us`, capi-coop `wait_within_lease_us`).
 
 Residue `KA-SUM`, not held by the bound: two stalled links wait one after the other, and their sum
 may pass the lease. A wait bounded by its own link does not see a shorter lease that another link is
@@ -295,7 +295,7 @@ nostd / api: `LinkBody::send_blocking` 142 / 142, `LinkBody::tx_last` 131 / 131,
 ### What is left
 
 - A link that takes a byte now and then has its whole wait again at each byte, and a send to n links
-  waits for one after another, each up to 3.334 s at the defaults (`blocking_wait_us`). So n such links
+  waits for one after another, each up to 3.334 s at the defaults (`wait_within_lease_us`). So n such links
   add up to n times that, past the lease with three. zenoh-pico's peer does not wait, as it drops the
   batch; that is not followed, since a reliable message would be lost. A later step bounds the wait of
   links that take nothing by one limit a send; this sum stays.

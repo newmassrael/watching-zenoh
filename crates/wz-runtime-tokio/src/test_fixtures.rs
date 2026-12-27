@@ -38,13 +38,8 @@ use crate::Reliability;
 /// of a typed-reject contract (`frame_count() == 0` — "no wire bytes leave on
 /// Err").
 pub(crate) struct RecordingLinkDriver {
-    /// Every frame, in the order it was handed over, each with (R2919) the
-    /// priority it arrived at: what `send_prioritized` was handed,
-    /// or `Priority::DEFAULT` for a bare `send_blocking`. One entry under one
-    /// lock, so a thread that counts the frames while another records one sees
-    /// the frame whole or not at all; the priorities were a second vector once,
-    /// and a count taken between the two pushes found them unequal.
-    frames: Mutex<Vec<(Vec<u8>, wz_session_core::qos::Priority)>>,
+    /// Every frame, in the order it was handed over.
+    frames: Mutex<Vec<Vec<u8>>>,
     /// R2943 — the link this recorder stands for, when a test needs one:
     /// egress selection reads a link's intrinsic reliability class off its
     /// kind. `None` (the default) is a driver that names no kind.
@@ -64,21 +59,7 @@ impl RecordingLinkDriver {
     /// a wire-byte assertion can compare against an independently encoded
     /// expectation without reaching into the driver's private storage.
     pub(crate) fn frame_bytes(&self, idx: usize) -> Vec<u8> {
-        self.frames.lock().expect("recording driver mutex poisoned")[idx]
-            .0
-            .clone()
-    }
-
-    /// R2919 — the priority the `idx`-th frame was handed to the link at
-    /// (panics if absent): the key the link's writer queues it by. Gated like its consumers, the
-    /// tests of the lane each frame is handed over on.
-    #[cfg(all(
-        feature = "transport-qos",
-        feature = "codec-push",
-        feature = "codec-frame"
-    ))]
-    pub(crate) fn frame_priority(&self, idx: usize) -> wz_session_core::qos::Priority {
-        self.frames.lock().expect("recording driver mutex poisoned")[idx].1
+        self.frames.lock().expect("recording driver mutex poisoned")[idx].clone()
     }
 
     /// Discard all recorded frames — lets a test ignore set-up emits (e.g. a
@@ -107,19 +88,11 @@ impl RecordingLinkDriver {
 }
 
 impl BoxedLinkDriver for RecordingLinkDriver {
-    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        self.send_prioritized(bytes, reliability, wz_session_core::qos::Priority::DEFAULT)
-    }
-    fn send_prioritized(
-        &self,
-        bytes: &[u8],
-        _reliability: Reliability,
-        priority: wz_session_core::qos::Priority,
-    ) -> LinkSendOutcome {
+    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         self.frames
             .lock()
             .expect("recording driver mutex poisoned")
-            .push((bytes.to_vec(), priority));
+            .push(bytes.to_vec());
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
@@ -237,25 +210,10 @@ pub(crate) fn established_actions(
     actions
 }
 
-/// A4 — a bare [`RecordingLinkDriver`] handle, for tests that place the
-/// recorder under a session themselves (a reconnect's placement) instead of
-/// using it as the driver the actions are made over.
-pub(crate) fn recording_driver() -> Arc<RecordingLinkDriver> {
+/// A recorder that names no link.
+fn recording_driver() -> Arc<RecordingLinkDriver> {
     Arc::new(RecordingLinkDriver {
         frames: Mutex::new(Vec::new()),
         subject: None,
     })
-}
-
-/// A4 — [`recording_actions`] variant that accepts the caller's driver
-/// (e.g. a [`RecordingLinkDriver`] it keeps a handle on, to place another
-/// link after it) while keeping the deterministic
-/// [`fixture_session_init_params`]. Gated like its sole consumer
-/// (`session_glue::reconnect_tx_tests`) so the C1j deny-warnings subset
-/// lane (no `session-reconnect`) does not see it as dead code.
-#[cfg(feature = "session-reconnect")]
-pub(crate) fn recording_actions_with_driver(
-    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
-) -> Arc<SessionLinkActions> {
-    established_actions(driver, fixture_session_init_params())
 }
