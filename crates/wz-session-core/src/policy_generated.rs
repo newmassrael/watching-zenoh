@@ -2559,9 +2559,12 @@ impl Default for DeclaredKeyRetire {
 /// (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the key as `declared` names
 /// it, or the whole key as one text, which a peer reads without the declaration. Every peer
 /// finds the entity by its id under each value, and a key that cannot be composed within
-/// the bound of a key goes by the id alone. The retraction of a key expression and the end
-/// of an Interest carry no key under any value. A session opens at the value its document
-/// or profile states, else at the build's; a build that keeps one value has no other.
+/// the bound of a key goes by the id alone. A session that routes for other nodes numbers
+/// what it tells one of another itself, as zenoh's router does, and retracts it by that id:
+/// with the whole key beside it where the package answers the whole key, and alone
+/// otherwise. The retraction of a key expression and the end of an Interest carry no key
+/// under any value. A session opens at the value its document or profile states, else at
+/// the build's; a build that keeps one value has no other.
 /// Upstream: Names no key when a session's subscriber, queryable or liveliness token goes
 /// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`):
 /// a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs`
@@ -18986,7 +18989,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b111,
     0b11,
-    0b11,
+    0b111,
     0b11,
     0b11,
     #[cfg(feature = "carries-initial-final-every-peer-link")]

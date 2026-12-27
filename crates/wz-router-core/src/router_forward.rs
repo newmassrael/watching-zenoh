@@ -603,7 +603,41 @@ struct Egress<'a> {
     held_back: held_back::HeldBack<'a>,
 }
 
-/// A declaration that names no key (the close of an interest's answer, a retraction by id), as
+/// The kinds of entity whose retraction names the whole key beside the id, as the node's
+/// `retraction-naming` and the build's package have it (`relayed_retraction_names_key`): read as
+/// the node is made, as the policy is fixed at its open.
+#[derive(Clone, Copy)]
+struct RetractionKeys {
+    subscriber: bool,
+    queryable: bool,
+    token: bool,
+}
+
+impl RetractionKeys {
+    fn of(policy: &wz_session_core::policy::SessionPolicy) -> Self {
+        let names = |kind| {
+            wz_session_core::declare_form::relayed_retraction_names_key(
+                policy.retraction_naming(),
+                kind,
+            )
+        };
+        Self {
+            subscriber: names(EntityKind::Subscriber),
+            queryable: names(EntityKind::Queryable),
+            token: names(EntityKind::Token),
+        }
+    }
+
+    fn names(self, kind: EntityKind) -> bool {
+        match kind {
+            EntityKind::Subscriber => self.subscriber,
+            EntityKind::Queryable => self.queryable,
+            EntityKind::Token => self.token,
+        }
+    }
+}
+
+/// A declaration that names no key (the close of an interest's answer), as
 /// the session's one writer writes it in `form`, read back as the message the egress carries. The
 /// writer refuses only a key past the protocol's length, so every one of them is written.
 fn keyless_declaration(
@@ -3774,6 +3808,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// sharing, its link admission, the rule for a second link to one node) read them here and
     /// never from the build.
     policy: wz_session_core::policy::SessionPolicy,
+    retraction_keys: RetractionKeys,
     /// The snapshot of the session limits the node's creator resolved, the one its sessions are
     /// handed ([`Self::with_limits`]); the build's until it is stated. The replies a hosted
     /// queryable writes are staged under its reply bounds.
@@ -6456,6 +6491,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             clock,
             epoch_us,
             policy: *policy,
+            retraction_keys: RetractionKeys::of(policy),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
     }
@@ -12032,7 +12068,6 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let form = self.declare_form();
         #[cfg(feature = "router-multicast-faces")]
         let group_subs = &self.fwd.group_subs;
         let tables: &mut Tables<F, L> = &mut self.tables;
@@ -12058,12 +12093,7 @@ impl<
             },
         );
         for (face, reply_ke, id) in forgets {
-            if let Some(message) = keyless_declaration(
-                form,
-                &LentDeclaration::UndeclareSubscriber { id, key: None },
-            ) {
-                self.send_one_to_face_about(face, message, &reply_ke);
-            }
+            self.retract_from_face(face, EntityKind::Subscriber, id, Some(&reply_ke));
         }
     }
 
@@ -12111,11 +12141,7 @@ impl<
             (forgets, re_pushes)
         };
         for (face, reply_ke, id) in forgets {
-            if let Some(message) =
-                keyless_declaration(form, &LentDeclaration::UndeclareQueryable { id, key: None })
-            {
-                self.send_one_to_face_about(face, message, &reply_ke);
-            }
+            self.retract_from_face(face, EntityKind::Queryable, id, Some(&reply_ke));
         }
         for (face, reply_ke, id, info) in re_pushes {
             match (LentDeclaration::Queryable {
@@ -12544,7 +12570,6 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn_in(
@@ -12554,12 +12579,7 @@ impl<
             |_, reply_ke, _, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
-            if let Some(message) = keyless_declaration(
-                form,
-                &LentDeclaration::UndeclareSubscriber { id, key: None },
-            ) {
-                self.send_one_to_face_about(face, message, &reply_ke);
-            }
+            self.retract_from_face(face, EntityKind::Subscriber, id, Some(&reply_ke));
         }
     }
 
@@ -12569,7 +12589,6 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let form = self.declare_form();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_qabls).forgets_for_withdrawn_in(
@@ -12579,11 +12598,7 @@ impl<
             |_, reply_ke, _, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
-            if let Some(message) =
-                keyless_declaration(form, &LentDeclaration::UndeclareQueryable { id, key: None })
-            {
-                self.send_one_to_face_about(face, message, &reply_ke);
-            }
+            self.retract_from_face(face, EntityKind::Queryable, id, Some(&reply_ke));
         }
     }
 
@@ -13007,11 +13022,7 @@ impl<
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         for (face, reply_ke, id) in forgets {
-            if let Some(message) =
-                keyless_declaration(form, &LentDeclaration::UndeclareToken { id, key: None })
-            {
-                self.send_one_to_face_about(face, message, &reply_ke);
-            }
+            self.retract_from_face(face, EntityKind::Token, id, Some(&reply_ke));
         }
         // R3334 — the second arm of upstream's `maybe_unpropagate_token`: a face
         // that asked for tokens and was never declared this one (it predates a
@@ -16623,13 +16634,25 @@ impl<
         });
     }
 
-    /// [`send_one_to_face`](Self::send_one_to_face) for an undeclaration by id, with the key it
-    /// concerns (see [`send_to_face_about`](Self::send_to_face_about)).
-    fn send_one_to_face_about(&self, face: FaceId, msg: NetworkMessage, known: &str) {
-        let mut carrier = Some(msg);
-        self.send_to_face_about(face, true, Some(known), || {
-            carrier.take().expect("send_one_to_face_about builds once")
-        });
+    /// Retract from `face` the entity of `kind` on `key` that it was told under `id`: by the id
+    /// alone, or with the whole key beside it where the node's policy has it named
+    /// ([`RetractionKeys`]) and the key is known. The id is what the face holds the entity by
+    /// either way.
+    fn retract_from_face(&self, face: FaceId, kind: EntityKind, id: u64, key: Option<&str>) {
+        let named = key.filter(|_| self.fwd.retraction_keys.names(kind));
+        let literal = named.map(LiteralKeyexpr::new);
+        let named = literal.as_ref().map(LiteralKeyexpr::ext);
+        let retraction = match kind {
+            EntityKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key: named },
+            EntityKind::Queryable => LentDeclaration::UndeclareQueryable { id, key: named },
+            EntityKind::Token => LentDeclaration::UndeclareToken { id, key: named },
+        };
+        if let Ok(undeclare) = retraction.written_as(self.declare_form()).read_back() {
+            let mut carrier = Some(NetworkMessage::Declare(Box::new(undeclare)));
+            self.send_to_face_about(face, true, key, || {
+                carrier.take().expect("retract_from_face builds once")
+            });
+        }
     }
 }
 
@@ -38851,6 +38874,69 @@ mod tests {
                 );
             }
             other => panic!("expected an UndeclToken, got {other:?}"),
+        }
+    }
+
+    /// The retraction a face is sent of an entity it was told names the whole key beside the id for
+    /// the kinds the node names, and the id alone for the others. Turned red by a retraction that
+    /// reads another kind's answer (`RetractionKeys::names`) or names no key
+    /// (`retract_from_face`).
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_retraction_names_the_key_of_the_kinds_the_node_names() {
+        const KEY: &str = "group/k";
+        let named_in = |declare: &DeclareOwned| {
+            let extensions = match &declare.body {
+                DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => &u.extensions,
+                DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => &u.extensions,
+                DeclareOwnedVariant::CodecZenohUndeclToken(u) => &u.extensions,
+                other => panic!("a retraction, not {other:?}"),
+            };
+            wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(
+                wz_session_core::held_list::HeldList::entries(extensions),
+            )
+            .map(str::to_owned)
+        };
+        let kinds = [
+            EntityKind::Subscriber,
+            EntityKind::Queryable,
+            EntityKind::Token,
+        ];
+        for whole in kinds {
+            let mut fwd = RouterForwarder::new(zid(0x01));
+            fwd.retraction_keys = RetractionKeys {
+                subscriber: whole == EntityKind::Subscriber,
+                queryable: whole == EntityKind::Queryable,
+                token: whole == EntityKind::Token,
+            };
+            let (router, _sr) = face(zid(0xAA), WIRE_ROUTER);
+            let (holder, _sh) = face(zid(0xBB), WIRE_CLIENT);
+            let (reader, sink_r) = face(zid(0xCC), WIRE_CLIENT);
+            fwd.register(FaceId(0), &router);
+            fwd.register(FaceId(1), &holder);
+            fwd.register(FaceId(2), &reader);
+            ask_future_tokens(&fwd, FaceId(2), &sink_r);
+            forward_one(
+                &fwd,
+                FaceId(2),
+                interest_with_mode(7, KEY, true, true, true, true, false),
+            );
+            forward_one(&fwd, FaceId(0), declare_sub(KEY));
+            forward_one(&fwd, FaceId(0), declare_qabl(KEY, true));
+            forward_one(&fwd, FaceId(1), declare_client_token_msg(77, KEY));
+            let withdrawn = [
+                (FaceId(0), undeclare_sub(KEY)),
+                (FaceId(0), undeclare_qabl(KEY)),
+                (FaceId(1), undeclare_client_token_msg(77)),
+            ];
+            for (kind, (from, withdrawal)) in kinds.into_iter().zip(withdrawn) {
+                sink_r.reset();
+                forward_one(&fwd, from, withdrawal);
+                assert_eq!(sink_r.frame_count(), 1, "one retraction of a {kind:?}");
+                let expected = (kind == whole).then(|| KEY.to_owned());
+                let sent = forwarded_declare(&sink_r.frame_bytes(0));
+                assert_eq!(named_in(&sent), expected, "a {kind:?}, {whole:?} named");
+            }
         }
     }
 

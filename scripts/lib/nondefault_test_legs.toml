@@ -9569,6 +9569,11 @@
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 session-unicast" = ""
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758 storage-profile" = ""
 
+# What a node that routes names of an entity it retracts for another: the rule is under
+# `declare-relay`, which no form of the crate turns on by itself.
+"wz-session-core:declare_form::relayed_retraction_tests::a_node_names_no_key_of_anothers_entity_unless_a_package_says_so:e80ecbb9" = "wz-session-core|hook|declare_form::relayed_retraction_tests::a_node_names_no_key_of_anothers_entity_unless_a_package_says_so|"
+"wz-session-core:declare_form::relayed_retraction_tests::a_node_names_no_key_of_anothers_entity_unless_a_package_says_so:e80ecbb9 declare-relay" = ""
+
 # The ids a link's peer was told, where the session keeps the table and a link may be under
 # `on-use` (`keyexpr-declare-on-use`): a row for each in the link itself, so none takes memory.
 "wz-session-core:declared_keyexprs:::8dc2b187" = "wz-session-core|hook|declared_keyexprs::|"
