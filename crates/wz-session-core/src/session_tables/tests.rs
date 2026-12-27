@@ -18500,6 +18500,23 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     );
 }
 
+/// A row's plain way is made without reading its levels, since every levels word is sent plain
+/// where the build sends any so. Turned red by a word of levels no plain Put is made of
+/// (`QosLevels::plain_params_in`), which a row would then keep a way for (`PlainWay::of`).
+#[cfg(feature = "alloc")]
+#[test]
+fn a_plain_way_is_kept_of_every_levels_word() {
+    use crate::publish_options::QosLevels;
+    for word in 0..=QosLevels::MASK {
+        for bodied in [false, true] {
+            let way = PlainWay::of(bodied);
+            assert_eq!(way.map(|way| way.bodied), {
+                QosLevels::plain_params_in(word).map(|_| bodied)
+            });
+        }
+    }
+}
+
 /// An entity's word names its row by the whole generation the row was taken at: read back while
 /// the row stands, and of no row once it went, nor for a word whose generation differs from the
 /// row's above the 16 bits a handle names. The CONTROL is the word read back as it was made.

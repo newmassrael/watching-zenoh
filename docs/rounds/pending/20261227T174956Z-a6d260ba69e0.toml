@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Whether a write goes the plain way is the build's answer, not its levels'
+
+The row of a publisher or a querier keeps whether a write that brings nothing of its own is sent plain. That was asked of the levels the row's word holds: the word was unpacked, the levels packed again and the facts of a Put made of them, to learn whether any come of it. A build that sends plain Puts sends one of every levels word, and one that sends none sends none, so the row's write reads no level for it.
+'''
+changes = '''
+- PlainWay::of takes whether the entity's encoding rides alone, and answers by the build's codec-push
+- A test asks the plain way of every levels word against the way the levels themselves give, so a word that stops being sent plain turns it red
+'''
+verification = '''
+- On ce8c3228f4: cargo test -p wz-session-core --lib by session_tables, publish_options and filter_verdicts, 450 passed with all features and 339 with tx-lend-only alone; cargo test -p wz-capi-coop --lib --all-features by plain_put, prepared, matching, publisher and querier, 122 passed
+- On a6d260ba69, which adds a type's name in one test of row_pool to it: cargo clippy -p wz-session-core --all-targets in the default form and with all features, 18 static gates and the landing preflight, exit 0
+'''
+carry = '''
+- The instructions and lines of a declaration are not measured; the estimate is 4 lines and 25 to 35 instructions of each publisher or querier declared
+'''
