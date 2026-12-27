@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two things a session held more than once are held once. The key gate lay in the session's tables, in each face's row, beside the replies of its own queryables and in the legs of its gets; it is the tables' alone now, and every reply, a peer's, a routed one's or of the session's own queryables, is judged there. The closed key set lay in the engine and again in the C handle; the handle now reads an entity's set of links off the engine's, for an entity declared into an open session and for one declared with the open, before the engine is made. A routed reply was judged by the build's default gate and is judged by the session's now, which is a change of behaviour in a session that closes its key set. No product code read a refusal count of a face apart from the session's, so the count is the session's. The change also carries AO-first-rows: a page is held whole for one byte written, so the first row of a pending query and the first reply held for it meet on one page, a session's first prepared put lies right before its first link's queue, and the process's first payload block lies beside the clocks' places. No table grew and none was added. Both are steps of the structural replacement AO-one-place.
+'''
+changes = '''
+- crates/wz-session-core/src/reply.rs, get_legs.rs, session_tables.rs, session_state.rs, link_life.rs: a reply is admitted by the tables' one key gate; the gate of a face's legs and the state's part for the gets are deleted
+- crates/wz-capi-coop/src/engine.rs, engine/registry.rs: no gate is made for a face or for the gets beside the tables; named_link_set and named_link_set_prepared answer the number an entity's row of the key set names
+- crates/wz-capi-pico/src/link_table.rs, session.rs, session_ext.rs, door.rs: the handle keeps the sets of links and no key set; EntitySets is deleted
+- crates/wz-session-core/src/bounded.rs, slot_map.rs, session_tables.rs: a slot map may lie down from the end of its run with none beside it, and says where its first row meets the next table's
+- crates/wz-heap/src/late_commit.rs: such a table commits its own rows as it grows
+- crates/wz-capi-coop/src/engine/registry/placed.rs, table_rows.rs, crates/wz-session-core/src/filter_verdicts/held.rs, crates/wz-capi-pico/src/process_pool.rs: where the first rows lie
+- crates/wz-capi-pico/tests/system/files/region_pages.rs: the pages held apart from a session's body are counted and named
+- crates/wz-capi-coop/src/arena.rs, engine/direct.rs, crates/wz-capi-pico/src/session.rs: the test of a quiet step reads its lines within the session's block, which starts at a page
+- crates/wz-session-lwip/tests/session_slot_allocations.rs: the handshake is free of the heap only where the cookie is empty
+- scripts/lib/nondefault_test_legs.toml, deploy/test-sets/removed.toml, docs/size/steps/listener-face-at-open.md 8.22, deploy/size-steps/register/AO-first-rows.toml: the leg, the tests that went and the step
+'''
+verification = '''
+- wz-session-core library tests named for the gate, the replies, the tables and the slot map at 8ffc2b884ac: 235 passed
+- wz-capi-coop library tests of the key set, the arena, the image's layout and the told sets at 8ffc2b884ac: 144 passed, 5 ignored
+- wz-capi-pico library tests of the link table, the process's pools, the step's words, the key set and the open's declarations at 8ffc2b884ac: 101 passed
+- wz-capi-pico clippy with warnings denied, the largest form, at 8ffc2b884ac: exit 0
+- What followed 8ffc2b884ac is three merges of main, the removal of the second gate main's prepare made, a leg and two rows; the tests were asked again at the tip and had not ended when this was written
+- Not run at the tip: clippy, the two tests of the pages, the images' sizes
+'''
+carry = '''
+- The body's pages are no longer judged by the test of the pages: only what lies apart from it is
+- The page of the process's pools is reckoned off the layout and was not read
+- What the warm pages the open writes still cost is the next steps of AO-one-place
+- The sizes the row, the state and the handle lost are reckoned off their fields: 64 bytes a face row, 64 a session's state, 80 a handle
+'''

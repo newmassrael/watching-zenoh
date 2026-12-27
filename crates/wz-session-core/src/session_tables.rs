@@ -501,17 +501,6 @@ pub enum GetKind {
     Snapshot,
 }
 
-/// What an answer handed to a pending get is ([`SessionTables::admit_reply`]): a Response to a
-/// query, with the key gate of what it came from (a face, or the session's own queryables), or an
-/// alive token answering a liveliness snapshot, which no key gate reads.
-#[cfg(feature = "storage-profile")]
-pub enum Answering<'g> {
-    /// A Response, read through the key gate of what it came from before any get's row is.
-    Reply(&'g mut crate::reply::ReplyReceive),
-    /// An alive token.
-    Token,
-}
-
 /// What a write filter or a matching listener counts: the subscribers, or the queryables, complete
 /// ones alone where the querier's target requires them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5159,7 +5148,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// a peer's match ([`Self::filter_moves`]).
     filter_moves: crate::declare::remote::FilterMoves,
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
-    /// up ([`Self::set_key_gate`]).
+    /// up and before a Response's get is ([`Self::set_key_gate`]): one for the session, whichever
+    /// face the message came from.
     key_gate: KeyGate<'static>,
     /// Where the subscribers' rows are told as they are written and before they go, and the key
     /// gate as it is replaced ([`Self::publish_rows_to`]): no one until the session names where.
@@ -8769,12 +8759,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     /// Hand `reply`, an answer of the kind `answers` names (a Response a query's, an alive token a
     /// snapshot's) that came from the face at place `at`, to the get `handle` names, with the
-    /// tables held: the one admission of an answer. Refused unless a Response is on a key the gate
-    /// it came through takes (the refusal counted there, whatever get it names), the get is of
-    /// that kind, stands, that face still owes it a Final (a reply after its face's Final, or from
-    /// a face it never asked, is no answer of it) and its gate admits the reply; then its mode's
-    /// consolidation holds it back,
-    /// drops it as stale, or lets it through, with a call of the get's callback begun for the
+    /// tables held: the one admission of an answer. Refused unless a Response is on a key the
+    /// tables' gate takes (the refusal counted there, whatever get it names; a token is asked of no
+    /// gate), the get is of that kind, stands, that face still owes it a Final (a reply after its
+    /// face's Final, or from a face it never asked, is no answer of it) and its gate admits the
+    /// reply; then its mode's consolidation holds it back, drops it as stale, or lets it through, with a call of the get's callback begun for the
     /// caller to make once the tables are let go, as a subscriber's call is begun. An Err and every
     /// reply of a get that does not consolidate are let through; one `Latest` has no room to hold
     /// is let through at once and counted ([`Self::held_refused`]). The rule is
@@ -8789,7 +8778,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn admit_reply(
         &mut self,
         handle: PendingGetHandle,
-        answers: Answering<'_>,
+        answers: GetKind,
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
@@ -8804,7 +8793,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn admit_reply_from(
         &mut self,
         handle: PendingGetHandle,
-        answers: Answering<'_>,
+        answers: GetKind,
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
@@ -8816,21 +8805,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn admit_reply_of(
         &mut self,
         handle: PendingGetHandle,
-        answers: Answering<'_>,
+        answers: GetKind,
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         use crate::get_legs::LegColumn;
-        let answers = match answers {
-            Answering::Reply(keys) => {
-                if !keys.admits_key(reply) {
-                    return ReplyAdmitted::Dropped;
-                }
-                GetKind::Query
-            }
-            Answering::Token => GetKind::Snapshot,
-        };
+        if answers == GetKind::Query && !reply.admitted_by(&mut self.key_gate) {
+            return ReplyAdmitted::Dropped;
+        }
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
@@ -10330,7 +10313,8 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
     /// and a region's open at the build's bounds
     /// ([`write_laid_out`](crate::bounded::write_laid_out)).
     pub const fn places(at: usize) -> RegionLines<SESSION_TABLE_LINES> {
-        // The tables a declaration takes a row of may lie beside one another; a get's lies alone.
+        // The tables a declaration takes a row of may lie beside one another; a get's lies alone, its
+        // first row beside the first of the replies held for it.
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
         let subscriber_rows = if Self::OTHER_ROWS {
@@ -10368,7 +10352,8 @@ impl<F: RowCallbacks, P: Described> SessionTables<F, P> {
                 <PendingGets<F, P>>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, pending_gets)),
                 )
-                .counted(RowCount::PendingGets),
+                .counted(RowCount::PendingGets)
+                .of_slots(SlotsLie::Down),
             );
         }
         #[cfg(feature = "storage-profile")]
