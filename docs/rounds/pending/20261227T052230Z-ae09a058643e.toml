@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test expects a standing interest its link failed to say so
+
+482912d770b made a declaration its client's link drops answer that it was not sent, where it had answered as sent, and one test still held the old rule for one of its five writes: an Interest that stands. The rule is zenoh-pico's. Its liveliness subscriber lets go of the subscription whose Interest it could not send and answers the failure (vendor/zenoh-pico/src/net/liveliness.c @ `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and what it keeps for its reconnect is what was sent (vendor/zenoh-pico/src/net/primitives.c @ `_z_cache_declaration(zn, n_msg);`). No code of the library changes.
+'''
+changes = '''
+- crates/wz-session-core: the test of what a client answers each write its link failed expects the standing Interest to answer the failure, as the other four do
+- The test now also reads what the session's replay holds for the next link: neither Interest of the client that was told they failed, and both of a client that accepts writes without a link and of a peer
+'''
+verification = '''
+- On ae09a058643: cargo test -p wz-session-core --lib a_client_answers_each_write_its_link_failed with codec-push, transport-batching, declare-interest, session-unicast, codec-init-body and codec-open-body, with session-reconnect and without it, ran 1 in each; none failed
+- On ae09a058643: clippy --lib --tests of wz-session-core in the form with session-reconnect, warnings denied, exit 0
+- On ae09a058643: the static gates and the landing preflight, exit 0
+- Not run: the form tx-lend-only, whose build does not hold this test
+'''
+carry = '''
+- The finding was in the test alone: a refused Interest was already taken out of the replay, so a next link's peer is not asked what the caller was told failed
+'''
