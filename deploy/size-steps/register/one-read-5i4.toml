@@ -13,6 +13,8 @@ owner = "rx-session-1223"
 # with which hand_left is 117 bytes longer. By body, pdef:
 # walk_read 4,203 gone and row_step +4,697, hand_left +415, pump +59, step_group +45. Pump to walk stands 992 B deep
 # before and after. With one-read-5i the replacement owes pdef 2,256 bytes, and is complete where that is 0 or less.
+# No design pays it yet: of the bodies the note deletes, session_turn alone stands with a size of its own, and it is
+# the ports', the Scouts' and the bookkeeping's turn.
 # Not paid by turn_input: receive_placed, hold_input and let_go_input stand in none of nostd, pdef and api. Nor by one
 # walk for a group and a link: the group's body of 4,625 bytes and row_step have some 230 bytes of code alike.
 measured = ["nostd=-400", "pdef=+1024", "api=+1024", "ship=+1004"]
