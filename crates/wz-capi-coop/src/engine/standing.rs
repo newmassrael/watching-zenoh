@@ -52,20 +52,21 @@ impl FacesStanding {
         self.count != 0 && self.apart == 0
     }
 
-    /// Count the move of a face's facts that stood as `was`, none where none did, and stand where
-    /// `is`: how those name keys is counted once they are read ([`Self::came`]).
-    fn moved(&mut self, was: Option<&UpFacts>, is: bool) {
+    /// Count the move of a face's facts that stood where `was`, and stand where `is`.
+    fn moved(&mut self, was: bool, is: bool) {
         // A count out of step with the faces is found by the read that holds it to them.
         self.count = self
             .count
             .wrapping_add(u16::from(is))
-            .wrapping_sub(u16::from(was.is_some()));
-        #[cfg(feature = "shared-key-ids")]
-        {
-            self.apart = self
-                .apart
-                .wrapping_sub(was.map_or(0, |facts| u16::from(!facts.names_by_shared_ids)));
-        }
+            .wrapping_sub(u16::from(was));
+    }
+
+    /// Count no more how the facts that stood as `was` named keys, none where none did.
+    #[cfg(feature = "shared-key-ids")]
+    fn went(&mut self, was: Option<&UpFacts>) {
+        self.apart = self
+            .apart
+            .wrapping_sub(was.map_or(0, |facts| u16::from(!facts.names_by_shared_ids)));
     }
 
     /// Count how the `facts` that stand from now on name keys.
@@ -136,7 +137,9 @@ impl HeldFacts {
         standing: &mut FacesStanding,
         facts: impl FnOnce() -> UpFacts,
     ) -> &UpFacts {
-        standing.moved(self.standing(), true);
+        #[cfg(feature = "shared-key-ids")]
+        standing.went(self.standing());
+        standing.moved(self.standing().is_some(), true);
         self.facts.clear();
         self.ended = false;
         let facts = self.facts.insert(facts());
@@ -148,15 +151,21 @@ impl HeldFacts {
     /// Mark the facts held as read off a session that ended: the face no longer stands, and its
     /// facts stay until its link's loss is told by them. Nothing for a face that holds none.
     pub(super) fn end(&mut self, standing: &mut FacesStanding) {
-        standing.moved(self.standing(), false);
+        #[cfg(feature = "shared-key-ids")]
+        standing.went(self.standing());
+        let was = self.standing().is_some();
         self.ended = self.facts.is_some();
+        standing.moved(was, false);
     }
 
     /// Let go of the facts with the link they were said over.
     pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
-        standing.moved(self.standing(), false);
+        #[cfg(feature = "shared-key-ids")]
+        standing.went(self.standing());
+        let was = self.standing().is_some();
         self.facts.clear();
         self.ended = false;
+        standing.moved(was, false);
     }
 }
 
