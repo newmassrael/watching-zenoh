@@ -64,6 +64,7 @@
 
 use core::cell::Cell;
 use core::fmt;
+use core::hint::cold_path;
 use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{addr_of_mut, NonNull};
@@ -329,6 +330,8 @@ impl KeyStore {
     fn take(&self, need: u32) -> Option<u32> {
         let (mut prev, mut at) = (NIL, self.free.get());
         while at != NIL {
+            // The bump area's own block lies in one run of code, a freed one's walk past it.
+            cold_path();
             let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
             if let Some(rest) = size.checked_sub(need) {
                 if rest >= MIN_BLOCK {
@@ -577,6 +580,7 @@ impl KeySpace {
         write: impl FnOnce(*mut u8),
     ) -> Result<ArenaBytes, KeysExhausted> {
         if len == 0 {
+            cold_path();
             return Ok(ArenaBytes {
                 store: self.store,
                 at: NIL,
@@ -586,6 +590,7 @@ impl KeySpace {
         let store = self.store();
         store.assert_owner_lock();
         let refused = |asked: Option<usize>| {
+            cold_path();
             store.refused.set(store.refused.get().wrapping_add(1));
             KeysExhausted { asked }
         };
@@ -613,6 +618,7 @@ impl KeySpace {
         // blocks, and no key reads them until this one is made.
         write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
         if FAR && at >= store.bytes && BlockKind::is_text(kind.bits()) {
+            cold_path();
             store.index_far(at);
         }
         // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
