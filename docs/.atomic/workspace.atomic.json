@@ -9310,6 +9310,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8224": {
+      "decision_summary": "A live run held what an implementation sent on a link until the test case took it, with no bound: one that sends faster than the case reads took the memory of the caller. The log of a run has a bound, and this is the other half.\nA run is now handed at most MOST_LOG_OCTETS of one link, each message counted with 128 octets beside its own. What comes past that is read and dropped, and one event takes its place in the order of arrival.\nThe link reads on, since a link that stops would hold the implementation up and move the instants the case judges. The bound is of all a link brought and not of what waits, so how fast the implementation sends decides nothing: a run that ended on what came before keeps its verdict, and one that went past the event has none.\nThe same holds of the upper tester's channel. There a run that ended by itself had a verdict even where the channel had dropped a message the case then waited for.",
+      "changes_bullets": [
+        "Added: HeardBy, Handing, LinkEvent::Overrun and Ended::Overrun of wz-conformance-lt, and Environment::most.",
+        "Changed: At::Link and At::UpperTester are also what a link or a channel that brought too much ends a run with.",
+        "Changed: a frame past the bound of the upper tester's channel leaves no verdict, whether or not the run was stopped by it."
+      ],
+      "verification_bullets": [
+        "wz-conformance-lt's tests, 52 of its library and 25 of the host; wz-conformance-run's, 85 of its library and 13 of the host. All passed. Clippy of the two crates found nothing.",
+        "The live run of every case above the six upper testers, 1 test passed, 703 records.",
+        "The eighteen static gates and the preflight of the tip: no finding."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No test runs a whole case past the bound: that the executor hands a live link MOST_LOG_OCTETS is read from its code and not tested."
+      ]
     }
   },
   "inventory_entries": {
