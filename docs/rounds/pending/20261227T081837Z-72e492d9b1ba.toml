@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A value written at a place its caller lent is held by an owner that reads as the value itself. That owner had a method that moves the value out, named as the method by which an option is emptied where it lies, so a listener's order, an option held by such an owner, was moved away where its door meant to empty it and write it again. The door of a history cache's queryable did so, and every build with the replay cache stopped compiling. The move out is now a function named on the owner's type, which no value's own method can be hidden by, and the door is the text it was.
+'''
+changes = '''
+- The move of a value out of its place is a function of the owner's type and no method of it.
+- The places that move a value out name the function: the assembled session, the stated open, the sources of its links, and the scout of both libraries.
+- A test empties an option where it lies and writes it again.
+'''
+verification = '''
+- The static gates and the landing's preflight, at this commit over main: no refusal.
+- Every use of the owner's type was read: the history queryable's door was the one place that took the wrong method.
+- Asked and not yet answered when this was filed: a check of the packaged single-threaded form with the replay cache, and of wz-capi-pico in its default form.
+- Not run yet: the tests of the placed values in wz-session-core, a check of wz-capi-c, clippy and the sizes.
+'''
+carry = '''
+- No build with the replay cache was among those checked before the step that broke it; the next step of this replacement is checked in the packaged single-threaded form before it is reported.
+'''
