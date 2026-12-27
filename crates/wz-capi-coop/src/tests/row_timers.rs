@@ -51,7 +51,7 @@ fn put(engine: &SimEngine) {
 
 /// A peer that goes silent is held for at least half its lease and lost within one of the last it
 /// was heard, wherever between two turns a lease apart from the open that fell: it goes silent half
-/// a lease past such a turn, where zenoh-pico's lease task would hold it a lease and a half. The
+/// a lease past such a turn (cell `z_open 0 scene-dead-peer`). The
 /// CONTROL is the face up before the peer goes silent. Turned red by a lease armed on the
 /// keep-alive's interval or never re-armed past a receipt (lost early), by one judged at turns a
 /// lease apart, or by one whose step wakes at such a turn and not at the lease's end (lost late).
