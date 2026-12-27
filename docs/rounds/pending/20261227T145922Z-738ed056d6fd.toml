@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five more scenes are asked, four of them at the edge of what a node holds. TP-REQ-15 has the user hold the queries of 20 Requests and answer them afterwards, one after the other: each must be given to the user, and each must read one Response and then one ResponseFinal (B-RESP-3). TP-INT-9 sends 17 Interests of mode future in key expressions none of which another matches, and the declaration that the last alone asks for must be told (B-INT-3). TP-DECL-13 has a client close its session, come back with the same zenoh id and declare another key expression under the expression id it had used (B-NET-3, B-CLOSE-5). TP-REPLY-4 has two links answer one get, the first of them to its end before the second begins: the reply of the second must be given, and the end of the get after it (B-RESP-4). TP-NOAM-1 puts three network OAMs of an unknown id, one of each encoding, before a Push in one Frame (B-NOAM-1), which no case had sent. wz fails one of them: it lets a session owe the end of 8 queries, ends the ninth Request with a ResponseFinal at once and tells its user nothing. The libraries pass the others where they are asked them.
+'''
+changes = '''
+- TP-REQ-15, TP-INT-9, TP-DECL-13, TP-REPLY-4 and TP-NOAM-1, with their documents, their expected verdicts on the six libraries, the cause of the one fail of wz, their made faults and their records
+- the template of a Frame of three network OAMs and a Push
+- the made implementation sends a get on each of its links and ends it with the last of them, leaves a network OAM, and writes and reads a key of 24 bytes and more; it has six faults more: it ends a get with the first of its Requests, ends the session over an OAM, takes nothing of a Frame after one, holds 16 Interests of its peer and no more, gives no query while 16 are not ended, and holds what a client declared past the end of its session
+- the rows of unasked.toml for a network OAM are gone
+'''
+verification = '''
+- cargo test -p wz-conformance-run --lib, interpreted and catalog: 73 passed, before the merge of main, which moved nothing of that crate
+- cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed
+- cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage and purposes: 51 passed
+- both live groups over the six libraries on the tip: each verdict is the expected one
+- cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean
+'''
+carry = '''
+- TP-REQ-15 is an expected fail of wz-pico, wz-zenoh and wz-zenoh-c: when a session may owe the end of more than 8 queries, the three become pass, the cause leaves the expected file and the wz-zenoh-c record is made again
+- TP-INT-9 does not see the limit of 16 Interests a session holds (MAX_INBOUND_SUB_INTERESTS) on the side of zenoh-pico's interface: the case needs a peer that answers Interests, and zenoh-pico and wz-pico are excluded from it
+'''
