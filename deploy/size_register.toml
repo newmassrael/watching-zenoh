@@ -960,6 +960,10 @@ path = "docs/size/steps/turn-work.md"
 about = "ST-RX3: a turn of the read runs only what has work, told by one word a row (replacement ST-RX3)"
 
 [[document]]
+path = "docs/size/steps/document-one-walk.md"
+about = "DR: the config's document read by one walk, over one table form, into one value (replacement DR)"
+
+[[document]]
 path = "docs/size/steps/look-by-events.md"
 about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
 

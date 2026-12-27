@@ -481,7 +481,7 @@ fn the_lease_and_the_rejoin_ceiling_a_document_states_reach_the_plan() {
                           unicast: { accept_timeout: 2500, accept_pending: 7 } } }"#,
     );
     assert_eq!(stated.lease_ms, 4000);
-    assert_eq!(stated.keep_alive, KeepAliveConf::zenoh(2));
+    assert_eq!(stated.keep_alive, KeepAliveConf::new(2));
     assert_eq!(stated.link_rx.max_message_size, 4096);
     assert_eq!(
         stated.accept,
@@ -969,7 +969,7 @@ fn what_three_documents_decide_is_held_as_goldens() {
              exit_on_failure: true }}, schedule: {SCHEDULE} }}\n\
              batch_size: 65535\n\
              lease_ms: 10000\n\
-             keep_alive: 4 per lease, of the Own lease\n\
+             keep_alive: 4 per lease\n\
              accept: 10000ms, 100 pending\n\
              max_message_size: 1073741824\n\
              offer: mode=Qos compression=false shm=false\n\

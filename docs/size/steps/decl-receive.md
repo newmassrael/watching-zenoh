@@ -2029,13 +2029,27 @@ place, not from the machine code.
 
 A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
 (`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
-tables' reader (`owed_as`) as they did before section 33.
+tables' reader (`say_owed`) as they did before section 33.
 
 What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
 answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
 memory changes.
 
-The step itself is not measured.
+Measured since, the profile build with threads (95905b76d56, then this step), instructions:
+
+| scene | change |
+|---|---:|
+| a token on a declared key undeclared, one session | -123 |
+| a liveliness subscriber on a declared key undeclared, one session | -99 |
+| two sessions closed | -85 |
+| a subscriber declared, two sessions | -22 |
+| a token declared, two sessions | -20 |
+| a liveliness subscriber on a declared key declared, one session | -16 |
+| a subscriber declared, one session | 0 |
+| a token on a declared key declared, one session | +10 |
+
+`tell_made` fell from 1,468 to 1,369 for the liveliness subscriber that goes, where it had been 1,143 before section 33. So the
+facts read ahead of the walk were a part of the growth and not all of it.
 
 ## 42. A write filter is judged for the first that asks: DRX-46
 
@@ -2073,3 +2087,36 @@ A matching listener reads the peers itself as it is registered and never read th
 
 The first put pays the 531 instructions once, so a declaration and its first put together cost what they did. The step itself is
 not measured.
+
+## 43. A retraction is written where the walk holds it: DRX-47
+
+What was left is in two places of the walk, by the same measurement: 140 instructions on the line that takes the answer of the
+tables' reader, which were not among its sixteen heaviest lines before, and 136 where the key held beside an entity is
+declared, which had been 96.
+
+The change the walk says of a row is a place of its own now, which `MadeSays::say_to` writes. The tables' reader still answered
+with a value, so what a retraction says was made in the reader and moved into that place. The reader now writes the place itself
+(`say_owed`), from the row to the words of the retraction (`say_gone`), as the walk of what a face is owed had its declarations
+written already. `owed_as`, `told_as` and `gone_as` are gone.
+
+The key held beside the entity is three words, written where they lie before and after this step. No cause is known for the 40
+instructions that line gained, and nothing is done for it here.
+
+The estimate is up to 140 instructions for each retraction told. The step itself is not measured.
+
+### The two frames above a client's telling
+
+A client tells a declaration while it decides, as its one link's refusal is the declaration's answer, so everything the
+declaration and the walk keep on the stack stands under the send. In the single-thread profile the walk (`tell_made`) was
+720 bytes and the declaration (`declare_row`) 688, read off an image built before this section's changes. Neither held them
+for the send itself: the walk held what the tables read a row through, and the declaration held each thing its decision
+leaves behind twice over, once for itself and once as an address the decision was handed.
+
+* What a row is read through leaves the stack before its change is sent: `say_owed` and `key_gone` are calls that return.
+* What the decision leaves the call is one place (`DeclareLeft`), handed by one address.
+* What the rows are told as was kept again for a liveliness subscriber that asks behind its history. The rows an
+  operation tells hold it already (`Made`), so the call lends that place to its decision (`planned_in`) and reads it there.
+
+Measured after the change, in the single-thread profile (c5310788f09, beside 48d2d6edd08 without this section): `tell_made`
+448 bytes where it was 768, `declare_row` 688 where it was 736. The scene of a second watch no longer reaches its deepest
+stack there. The images the size steps are built for tell each change as it is made and hold no `tell_made`.
