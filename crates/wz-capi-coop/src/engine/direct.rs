@@ -14253,7 +14253,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read's look ends it, a placing it owes is made by the read's next look, and the open is
         // over where it settled the face (`Self::look`).
         let ended = !held.as_mut().is_some_and(|(face, slot)| {
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            let _ = face;
             self.look(
+                #[cfg(any(feature = "listen", feature = "group"))]
                 face,
                 &mut slot.0,
                 #[cfg(any(feature = "listen", feature = "group"))]
@@ -18524,12 +18527,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Where a send may hold a place past the close's tell, the row is closed under its places
     /// (`Self::places_to_close`), and one held past `wait` is left as it is, no close under way to
     /// come back for it: `true`.
+    ///
+    /// Where the dial role's face is the only one, no caller names it: here and in `Self::look`, the
+    /// body reads it off the session.
     fn close_row(
         &self,
-        face: &DirectFace<L, C, Abi>,
+        #[cfg(any(feature = "listen", feature = "group"))] face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
         wait: &mut HoldersWait,
     ) -> bool {
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let face = self.direct.dial();
         #[cfg(not(wz_close_waits_place))]
         let _ = wait;
         // Read before the places are taken too, so a close under way finds none of them held here.
@@ -18925,7 +18933,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             if !keeps(face, &held.0) {
-                whole &= self.close_row(face, &mut held.0, wait);
+                whole &= self.close_row(
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    face,
+                    &mut held.0,
+                    wait,
+                );
             }
         }
         whole
@@ -20490,6 +20503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         }
         self.look(
+            #[cfg(any(feature = "listen", feature = "group"))]
             face,
             slot,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -20766,10 +20780,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn look(
         &self,
-        face: &DirectFace<L, C, Abi>,
+        #[cfg(any(feature = "listen", feature = "group"))] face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
         #[cfg(any(feature = "listen", feature = "group"))] walk: &mut RowWalk,
     ) -> Result<(), SessionClosed> {
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let face = self.direct.dial();
         let Looked {
             life:
                 LifeLooked {
@@ -32275,7 +32291,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         continue;
                     }
                 }
-                let _ = self.close_row(face, &mut held.0, &mut HoldersWait::none());
+                let _ = self.close_row(
+                    #[cfg(any(feature = "listen", feature = "group"))]
+                    face,
+                    &mut held.0,
+                    &mut HoldersWait::none(),
+                );
             }
         }
         #[cfg(feature = "link-facts")]
