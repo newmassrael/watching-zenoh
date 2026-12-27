@@ -173,11 +173,6 @@ const fn entry_word(id: ExprId, key: &str) -> u64 {
     mix(fnv)
 }
 
-/// One step of 64-bit FNV-1a.
-const fn fnv_byte(fnv: u64, byte: u8) -> u64 {
-    (fnv ^ byte as u64).wrapping_mul(FNV_PRIME)
-}
-
 /// The place `bytes` hash to in a table of `len` places whose buckets are displaced by
 /// `buckets`, `None` for a table of no place.
 fn place(seed: u64, buckets: &[[u16; 2]], bytes: &[u8], len: usize) -> Option<usize> {
@@ -191,10 +186,6 @@ fn place(seed: u64, buckets: &[[u16; 2]], bytes: &[u8], len: usize) -> Option<us
     usize::try_from(spread.checked_rem(u64::try_from(len).ok()?)?).ok()
 }
 
-/// The offset basis of 64-bit FNV-1a.
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-/// The prime of 64-bit FNV-1a.
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// What the second word is mixed from apart from the first: the 64-bit golden ratio.
 const SECOND: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -203,23 +194,9 @@ const SECOND: u64 = 0x9e37_79b9_7f4a_7c15;
 /// finished by MurmurHash3's 64-bit mix (`fmix64`), and a second word mixed from the first.
 /// What `static_key_hash` in `scripts/lib/wz_config.py` computes.
 pub(crate) fn hash(seed: u64, bytes: &[u8]) -> (u32, u32, u32) {
-    let mut fnv = FNV_OFFSET ^ seed;
-    for byte in bytes {
-        fnv ^= u64::from(*byte);
-        fnv = fnv.wrapping_mul(FNV_PRIME);
-    }
-    let first = mix(fnv);
+    let first = crate::text_hash::hash(seed, bytes);
     let second = mix(first ^ SECOND);
     (first.wrapping_shr(32) as u32, first as u32, second as u32)
-}
-
-/// MurmurHash3's 64-bit finaliser (`fmix64`).
-const fn mix(mut word: u64) -> u64 {
-    word ^= word.wrapping_shr(33);
-    word = word.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    word ^= word.wrapping_shr(33);
-    word = word.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    word ^ word.wrapping_shr(33)
 }
 
 /// The table the build was given (`WZ_STATIC_KEY_IDS`, read by `build.rs`).
