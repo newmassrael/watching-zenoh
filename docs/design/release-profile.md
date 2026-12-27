@@ -1,6 +1,6 @@
 # Release builds compiled by a recorded profile
 
-Status: step 1 of section 9 is built. Owner decision of 2026-12-26: a release build of the zenoh-pico C library, on
+Status: steps 1 and 2 of section 9 are built; no record is made yet. Owner decision of 2026-12-26: a release build of the zenoh-pico C library, on
 Linux and on Windows, is compiled by a profile recorded from runs of the library. Steps and their state are in
 section 9.
 
@@ -63,11 +63,16 @@ moved, drops its counts, and goes on.
 
 ## 4. The scenes it is recorded from
 
-`deploy/profiles/scenes.toml` lists them: publish, receive, get and answer, declare and undeclare, open and
-close, liveliness, each over the transports of the release and at sizes and counts of its own. The list is
-not the measured cells, and is held apart from them by a check: a scene that names the operation, transport,
-size and peer count of a measured cell is refused by name. A reading over the cells is then of scenes the
-compiler was not shown. Of the gain, 94% stood on cells whose scenes were left out of the record, on one
+`deploy/profiles/scenes.toml` lists them, and `scripts/host-bench/profile_scene.c` runs one: publish (alone, in
+batch windows, with an encoding and an attachment), one publisher to many, an echo out of a callback, get and
+answer, declare and undeclare, liveliness, open and close, over TCP and over a multicast group, the two the
+measured cells use. They are written for this repository from what the API does.
+
+The list is not the measured cells, and `scripts/lib/profile_scenes.py --check` holds it apart from them. The
+performance tables name the payload size of every cell that has one; a scene of any such size is refused by name,
+whatever its operation, transport and peers, which is wider than refusing the same cell. The cells of an operation
+that carries no payload (a declaration, a token, an open) are of one pair of nodes, so such a scene at one peer is
+refused. A reading over the cells is then of scenes the compiler was not shown. Of the gain, 94% stood on cells whose scenes were left out of the record, on one
 arm; that reading is made again whenever the scenes change.
 
 A path no scene runs, a refusal most of all, is compiled for size and is slower than before; what it answers
@@ -86,13 +91,16 @@ Three things hold that:
 
 ## 6. How a record is made
 
-Two builds, one command:
+`capi_library_build.py --record-profile RECORD`, with the words that print the release's build. Two builds:
 
 1. the library compiled as the release compiles it, with `-C profile-generate` in the record's place. Its
    counters need the C runtime to write their file, so on Windows this link takes the C runtime the release
    leaves out; counters are placed before the link, so the counts are those of the release's code. This library
    is never packaged: the check for instrumentation refuses its sections already;
-2. each scene run against it, the counts merged, the key written, both files put under `deploy/profiles/`.
+2. each scene run against it, the counts merged, the key written, both files put under `deploy/profiles/`. A scene
+   is two processes, the hub and its peers, since a library of one thread answers only while its own program steps
+   it. A scene that fails, or a process that left no counts, ends the recording with nothing written: a record is of
+   every scene of its list. The scenes run on the host of the library's own target.
 
 The recording is of the toolchain's own instrumentation. Sampled profiles are not used: they need a counter
 the measuring hosts do not all lend, and read rare paths as absent.
@@ -134,7 +142,8 @@ says so.
 1. The key: computed from the library's graph, written, read, held; each field's refusal named
    (`scripts/lib/library_profile.py`). The build takes a record by an option (`capi_library_build.py
    --profile-record`), refused for any target but a GNU/Linux one. No release uses it yet.
-2. The scenes, their check against the cells, the recorder on Linux.
+2. The scenes, their check against the cells (`scripts/lib/profile_scenes.py`), the recorder on Linux
+   (`capi_library_build.py --record-profile`).
 3. Linux records of both arms; the release requires one, and its manifest says what it was compiled by; two
    builds compared; the reading over the cells.
 4. Windows: the instrumented link, the recorder, the order from the record, the reading. Turned on where it
@@ -147,7 +156,7 @@ says so.
 |---|---|---|
 | The record is kept with the sources | step 1 for its form and key, step 3 for the records themselves | `deploy/profiles/<target>-<arm>.profdata` and `.json` are tracked files; the key names the record's own digest, so a record swapped alone is refused |
 | A stale record refuses the build | step 1 | the build computes the key of what it is about to compile and holds the record's to it before cargo runs: exit 2, each field and crate that moved by name, and the command that records again. No option ships a stale one. A release without any record is refused from step 3, on Linux |
-| The gain is read on scenes the record was not made from | step 2 for the separation, step 3 for the reading | `deploy/profiles/scenes.toml` is checked against the measured cells and a scene that is a cell is refused; the reading is over the cells |
+| The gain is read on scenes the record was not made from | step 2 for the separation, step 3 for the reading | `deploy/profiles/scenes.toml` is checked against the measured cells and a scene of a cell's size is refused; the reading is over the cells |
 | Windows only after its own reading shows a gain | step 4 | until the reading is filed the build refuses a record for a Windows target, and the Windows manifest says it was compiled by none |
 
 The official table is counted as it is now, of builds with no record. What a build with a record reads is written
