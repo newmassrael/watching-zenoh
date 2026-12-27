@@ -907,13 +907,9 @@ fn main() {
     if pushes_apart || names_placed {
         println!("cargo:rustc-cfg=wz_names_kept");
     }
-    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face), the synced event, and the text of a name
+    // A read of a face's set in place (`FaceSets::set`): the synced event, and the text of a name
     // kept by where it lies.
-    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
-        || names_placed
-    {
+    if set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT") || names_placed {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the

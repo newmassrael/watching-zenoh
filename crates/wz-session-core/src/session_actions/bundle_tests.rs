@@ -44,6 +44,14 @@ use crate::session_init_params::{
     feature = "transport-fragmentation"
 ))]
 mod recorded_batches;
+// Its sends are puts, and it takes a session's own waits: what a build of any fewer parts has not.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "alloc",
+    feature = "codec-push",
+    feature = "pubsub-qos"
+))]
+mod recorded_rooms;
 #[cfg(not(feature = "tx-lend-only"))]
 mod recorded_sends;
 
@@ -2071,6 +2079,85 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         1,
         "one link, the one placed last"
     );
+}
+
+/// A reopen of a session with a link still live is a no-op of what its links share: the link
+/// stays live and the numbers go on, since a survivor's peer holds each channel to them. Once the
+/// last link is gone the reopen numbers the session from its origin again. Turned red by a reset
+/// that reaches the numbers under a live link, or one that misses them once none is.
+#[cfg(all(feature = "transport-multilink", feature = "session-reconnect"))]
+#[test]
+fn reset_for_reopen_preserves_shared_sn_while_a_link_is_live() {
+    let mut params = params();
+    params.initial_sn = 42;
+    let link = Arc::new(CountingLink::default());
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    actions.register_first_link(actions.link.clone());
+    actions.enter_established();
+    let next = || {
+        let mask = crate::sn::mask_from_res(2);
+        actions.next_outbound_frame_sn(crate::qos::Priority::DEFAULT, true, mask)
+    };
+    assert_eq!([next(), next()], [42, 43]);
+
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(actions.live_link_count(), 1, "the survivor stays live");
+    assert_eq!(next(), 44, "and its numbers go on");
+
+    assert_eq!(actions.del_link(&actions.link), 0, "the last link is gone");
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(next(), 42, "numbered from the origin again");
+}
+
+/// An Init states the widths its session's parameters carry and a batch no wider than its link
+/// receives, as zenoh caps its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `.min(link_unicast.config.batch.mtu)`), and an InitAck is held to the batch stated, not to the
+/// one configured. Turned red by an Init that writes one width whatever the parameters say, or the
+/// configured 1024, which a peer would send and the link could not receive.
+#[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+#[test]
+fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
+    use crate::ext_chain_role::ExtChainRole;
+    for code in 0..=3u8 {
+        let mut params = params();
+        params.seq_num_res = crate::policy::SnResolution::from_wire_code(code);
+        params.link_rx.wider_init_ack_batch = crate::peer_init_caps::WiderInitAckBatch::Refuse;
+        let link: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+            256,
+            ("near", "far"),
+            crate::link::LinkKind::Tcp,
+        ));
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(link, params, StillClock)
+                .expect("the heap has room");
+        // The header, the version and the role stand before the zid, and the sizes behind it.
+        let sizes = 3 + 4..3 + 4 + 3;
+        let widths = code | 2 << 2;
+        for (is_ack, role) in [
+            (false, ExtChainRole::InitSyn),
+            (true, ExtChainRole::InitAck),
+        ] {
+            let init = actions
+                .encode_init_with_role(is_ack, None, role)
+                .expect("encodes");
+            assert_eq!(
+                init[sizes.clone()],
+                [widths, 0, 1],
+                "{role:?} of width {code}"
+            );
+        }
+        for (batch, held) in [(256, true), (257, false)] {
+            assert_eq!(
+                actions.init_ack_caps_acceptable(Some((widths, batch))),
+                held
+            );
+        }
+    }
 }
 
 /// A session opens its link's stats slot under the locators of the ends the link names, and a
@@ -16055,6 +16142,58 @@ mod group_tx_tests {
             [close_us],
             "only the holder asked for room"
         );
+    }
+
+    /// A send that holds one priority's conduit holds no send of another: made from inside its
+    /// write, a message of another priority is sent, and one of its own (CONTROL) finds the conduit
+    /// held. Turned red by one lock for every priority's conduit, under which a send that waits for
+    /// room would hold every other back.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_send_holds_the_conduit_of_its_own_priority_alone() {
+        let link = Arc::new(Fillable::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
+        let group = GroupTx::<PlainRuntime>::new(
+            sink,
+            7,
+            GroupTxLimits {
+                qos: true,
+                ..limits()
+            },
+            TxQueueConf {
+                held_drop: HeldDrop::DropAtOnce,
+                ..waits()
+            },
+        );
+        let inside = |priority| {
+            let droppable = Outbound {
+                conduit: Conduit {
+                    priority,
+                    ..PUT.conduit
+                },
+                qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
+                ..PUT
+            };
+            group
+                .send(droppable, crate::tx_buf::WireWriter::new(&body))
+                .ok()
+        };
+        let sent = core::cell::Cell::new(None);
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
+            sent.set(Some((
+                inside(Priority::RealTime),
+                inside(PUT.conduit.priority),
+            )));
+            body(out)
+        };
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            sent.take(),
+            Some((Some(PushOutcome::Pushed), Some(PushOutcome::Held)))
+        ));
     }
 
     /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not

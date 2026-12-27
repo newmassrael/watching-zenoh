@@ -19,9 +19,6 @@ use std::{
 /// which no outcome is judged.
 pub const WAIT: Duration = Duration::from_secs(10);
 
-/// How long a liveliness get is left to answer before the asker's own query ends it.
-pub const LIVELINESS_GET: Duration = Duration::from_secs(1);
-
 /// The crate a node of a scenario is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Crate {
@@ -54,8 +51,9 @@ pub trait Node {
     fn declare_token(&mut self, key: &str);
     /// Undeclare the token `declare_token` declared.
     fn undeclare_token(&mut self);
-    /// The keys of the tokens a liveliness get on `key` finds, sorted, or `None` when the get
-    /// did not end within three of its timeouts.
+    /// The keys of the tokens a liveliness get on `key` is handed up to its final, sorted, or
+    /// `None` when the get never ended. The get is asked with [`WAIT`], the guard against a hang:
+    /// one it ends was never sent its final, and is told by the error reply it ends with.
     fn liveliness_get(&self, key: &str) -> Option<Vec<String>>;
     /// Close the session.
     fn close(self: Box<Self>);
@@ -336,12 +334,12 @@ macro_rules! node {
                         .session
                         .liveliness()
                         .get(key)
-                        .timeout($crate::LIVELINESS_GET)
+                        .timeout($crate::WAIT)
                         .wait()
                         .expect("asks");
                     let mut found = Vec::new();
                     loop {
-                        match replies.recv_timeout($crate::LIVELINESS_GET * 3) {
+                        match replies.recv_timeout($crate::WAIT * 3) {
                             Ok(Some(reply)) => found.push(match reply.result() {
                                 Ok(sample) => sample.key_expr().to_string(),
                                 Err(_) => "an error reply".to_owned(),
